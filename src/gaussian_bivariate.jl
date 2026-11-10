@@ -210,7 +210,17 @@ fit = drm(
     method in (:ML, :REML) ||
         throw(ArgumentError("drm: `method` must be :ML (default) or :REML (got :$method)"))
     rhs = Dict(f.forms)
+    rhs, ordinary_re = _extract_ordinary_biv_re(rhs)   # `(1 | p | g)` on mu1 and mu2
     fixed, structured_marker = _bivariate_q4_marker(rhs)
+    if ordinary_re !== nothing
+        structured_marker === nothing || throw(ArgumentError(
+            "drm: an ordinary `(1 | p | g)` random effect cannot be combined with structured " *
+            "phylo/relmat/animal/spatial markers in the same bivariate model."))
+        V === nothing || throw(ArgumentError(
+            "drm: known sampling covariance `V` is not supported with the bivariate ordinary random-effect route."))
+        return _fit_bivariate_ordinary_re(f, fam, data, fixed, ordinary_re;
+                                          g_tol = Float64(g_tol), method = method)
+    end
     (structured_marker !== nothing && structured_marker[1] in (:structured_q2, :structured_q4) &&
      structured_marker[2] === :spatial && K !== nothing && coords !== nothing) &&
         _refuse_spatial_k_and_coords(true)
