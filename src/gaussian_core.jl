@@ -2957,6 +2957,7 @@ end
 
 # Rows used in the fit. A univariate route keeps one mean per input row and marks a
 # row with a missing response by `NaN` in `fit.obs[:mu]`; drmTMB's `fitted()` returns the
+    re === :conditional && _is_biv_ordinary_re_fit(fit) && return _biv_ordinary_re_fitted(fit)   # `(1 | p | g)` on mu1 and mu2: BLUPs kept
 # used rows only (`nobs`).
 function _fitted_used_rows(fit::DrmFit, v::AbstractVector)
     haskey(fit.obs, :mu) || return v

@@ -16,9 +16,9 @@
 # Not the structured q=2 route: that one shares one design and an intercept-only
 # sigma/rho, and builds a sparse Laplace problem. This route is dense per group.
 #
-# Post-fit conventions. `fit.means` holds X b only (no BLUPs), so `residuals(fit)` are MARGINAL
-# (y - X b), the same convention as the other bivariate routes; drmTMB's `residuals()` are
-# conditional on the fitted group effects. The BLUPs are in `ranef(fit)`. `simulate(fit; data)`
+# Post-fit conventions. `fit.means` holds X b only (population level, no BLUPs). `fitted(fit)` and
+# `residuals(fit)` are conditional, as drmTMB's: X b + u_g, with the BLUPs below (`_biv_ordinary_re_fitted`);
+# `re = :zero` gives X b and y - X b. The BLUPs are in `ranef(fit)`. `simulate(fit; data)`
 # and the parametric bootstrap draw fresh group effects from `fit.ranef.Sigma_g`
 # (`_biv_ordinary_re_simulator`).
 #
@@ -296,6 +296,16 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     re = (; effects = Dict(Symbol(grp) => U), Sigma_g = L * L', axes = (:mu1, :mu2),
           kind = :ordinary, tag = tag, group = grp, group_index = gidx)
     return _withiterations(_withranef(_withformula(_withnll(fit, nll_full), f), re), Optim.iterations(res))
+end
+
+# Conditional fitted values for `fitted(fit)` (the default `re = :conditional`): the fixed-effect mean of
+# each response plus its group's BLUP, `Xb + u_g`, as drmTMB's `fitted()` (its two columns mu1, mu2). The
+# BLUPs `fit.ranef.effects` are the ones computed after the fit above (at the fitted variance parameters
+# and, for REML, the GLS coefficients); `fit.means` keeps the population values, so `re = :zero` is unchanged.
+function _biv_ordinary_re_fitted(fit::DrmFit)
+    re = fit.ranef
+    U = re.effects[Symbol(re.group)]; gi = re.group_index
+    return Dict(:mu1 => fit.means[:mu1] .+ U[1, gi], :mu2 => fit.means[:mu2] .+ U[2, gi])
 end
 
 # Fresh-draw simulator for `simulate(fit; data)` and the parametric bootstrap: per group a new

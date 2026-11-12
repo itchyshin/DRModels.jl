@@ -128,9 +128,10 @@ and `mu2` may have different fixed-effect designs, and `sigma1`, `sigma2`, `rho1
 may have covariates. The group covariance is `fit.ranef.Sigma_g` and its
 log-Cholesky coefficients are the `Sigma_g:L11/L21/L22` entries of the
 `:phylocov` block. `tree`, `K`, `A`, `coords`, and `spatial_range` are refused on
-this route. `fit.means` holds `X b` only, so `residuals(fit)` are MARGINAL
-(`y - X b`), unlike drmTMB's `residuals()`, which are conditional on the fitted
-group effects; the group effects themselves are in `ranef(fit)`.
+this route. `fit.means` holds `X b` only (the population level, `fitted(fit; re = :zero)`);
+`fitted(fit)` and `residuals(fit)` are conditional on the fitted group effects, as drmTMB's
+are (the two columns mu1, mu2 are returned as `Dict(:mu1 => ..., :mu2 => ...)`), and
+`residuals(fit; re = :zero)` is `y - X b`. The group effects themselves are in `ranef(fit)`.
 The fit keeps the best of three starts for the group covariance (the default,
 and group SD 0.2 with correlation +0.99 or -0.99); the default result is kept
 unless another start converged with a log-likelihood higher by more than 1e-6.
