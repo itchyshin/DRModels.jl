@@ -216,22 +216,22 @@ end
         e_fe_g = _va_err(() -> drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), DV.Gamma();
                                    data = data_g, marginal = :VA))
         e_cross_g = _va_err(() -> drm(bf(@formula(y ~ x + (1 | g) + (1 | h)), @formula(sigma ~ 1)),
-                                      Gamma(); data = data_g, marginal = :VA))
+                                      DV.Gamma(); data = data_g, marginal = :VA))
         e_sig_g = _va_err(() -> drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ x)),
-                                    Gamma(); data = data_g, marginal = :VA))
+                                    DV.Gamma(); data = data_g, marginal = :VA))
 
         e_fe_β = _va_err(() -> drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), DV.Beta();
                                    data = data_β, marginal = :VA))
         e_corr_β = _va_err(() -> drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1)),
-                                     Beta(); data = data_β, marginal = :VA))
+                                     DV.Beta(); data = data_β, marginal = :VA))
         e_sig_β = _va_err(() -> drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ x)),
-                                    Beta(); data = data_β, marginal = :VA))
+                                    DV.Beta(); data = data_β, marginal = :VA))
 
         phy = random_balanced_tree(8; branch_length = 0.2)
         species = repeat(1:8, inner = 3)
         ygp = Float64.([rand(rng, Distributions.Gamma(4.0, 1.0 / 4.0)) for _ in species])
         e_phy_g = _va_err(() -> drm(bf(@formula(y ~ 1 + phylo(1 | species)), @formula(sigma ~ 1)),
-                                    Gamma(); data = (; y = ygp, species), tree = phy, se = false,
+                                    DV.Gamma(); data = (; y = ygp, species), tree = phy, se = false,
                                     marginal = :VA))
 
         for e in (e_fe_b, e_cross_b, e_corr_b, e_fe_nb, e_corr_nb, e_sig_nb, e_zi_nb,
