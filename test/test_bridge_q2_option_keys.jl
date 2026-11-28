@@ -54,3 +54,15 @@ end
     @test !occursin("wald", msg)
     @test occursin("method = \"bootstrap\"", msg)
 end
+
+@testset "bridge bootstrap status refuses too few retained refits (#1011)" begin
+    @test DRModels._bridge_bootstrap_retention_ok(2, 199) == false
+    @test DRModels._bridge_bootstrap_retention_ok(98, 199) == false
+    @test DRModels._bridge_bootstrap_retention_ok(99, 199) == true
+    @test DRModels._bridge_bootstrap_retention_ok(9, 16) == false
+    @test DRModels._bridge_bootstrap_retention_ok(10, 16) == true
+    few = (used = 2, attempted = 199, failed = 197, boundary_params = String[])
+    @test DRModels._bridge_bootstrap_status(few) == "bootstrap_unavailable"
+    ok = (used = 12, attempted = 16, failed = 4, boundary_params = String[])
+    @test DRModels._bridge_bootstrap_status(ok) == "bootstrap_incomplete"
+end

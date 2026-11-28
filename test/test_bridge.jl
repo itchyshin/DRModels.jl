@@ -459,7 +459,7 @@ using Test, Random, LinearAlgebra
     row_ib = only(filter(r -> r.param === :mu && r.coef == "x", result_ib.summary))
     internal_boot = DRModels._bridge_inference_flatten(
         row_ib; method = "bootstrap",
-        status = result_ib.used >= 2 ? "bootstrap" : "bootstrap_unavailable",
+        status = DRModels._bridge_bootstrap_status(result_ib, row_ib.param, row_ib.coef),
         attempted = result_ib.attempted, used = result_ib.used, failed = result_ib.failed,
         elapsed = result_ib.elapsed, threaded = result_ib.threaded,
         worker_threads = result_ib.worker_threads, julia_threads = result_ib.julia_threads,
@@ -507,7 +507,7 @@ using Test, Random, LinearAlgebra
     row_sdb = only(filter(r -> r.param in (:resd_sigma, :resd, :resd_mu), result_sdb.summary))
     internal_sd_boot = DRModels._bridge_inference_flatten(
         row_sdb; method = "bootstrap",
-        status = result_sdb.used >= 2 ? "bootstrap" : "bootstrap_unavailable",
+        status = DRModels._bridge_bootstrap_status(result_sdb, row_sdb.param, row_sdb.coef),
         attempted = result_sdb.attempted, used = result_sdb.used, failed = result_sdb.failed,
         elapsed = result_sdb.elapsed, threaded = result_sdb.threaded,
         worker_threads = result_sdb.worker_threads, julia_threads = result_sdb.julia_threads,

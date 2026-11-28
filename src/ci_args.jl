@@ -116,6 +116,13 @@ end
 # Status for one bridge row. `param === nothing` reports the whole replicate
 # set (any boundary parameter in the run). A clean coefficient is not labelled
 # `bootstrap_at_boundary` just because a different coefficient pinned.
+# Retention floor for a bridge bootstrap interval (#1011 item 3). The same rule
+# as `_mf_boot_status` (src/mixed_family.jl): fewer than `max(10, attempted ÷ 2)`
+# kept refits is not a usable percentile interval.
+function _bridge_bootstrap_retention_ok(used::Integer, attempted::Integer)
+    return used >= max(10, attempted ÷ 2)
+end
+
 function _bridge_bootstrap_status(result, param=nothing, coef=nothing)
     bounds = hasproperty(result, :boundary_params) ? result.boundary_params : String[]
     at_boundary = if param === nothing
@@ -125,6 +132,11 @@ function _bridge_bootstrap_status(result, param=nothing, coef=nothing)
         bare = string(param)
         any(n -> n == key || n == bare, bounds)
     end
+    used = Int(result.used)
     failed = hasproperty(result, :failed) ? Int(result.failed) : 0
-    return _bootstrap_status(Int(result.used), failed, at_boundary)
+    attempted = hasproperty(result, :attempted) ? Int(result.attempted) :
+        used + failed
+    _bridge_bootstrap_retention_ok(used, attempted) ||
+        return "bootstrap_unavailable"
+    return _bootstrap_status(used, failed, at_boundary)
 end
