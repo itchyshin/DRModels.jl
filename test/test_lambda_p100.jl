@@ -45,7 +45,9 @@ using DRModels
 using Test, LinearAlgebra, Statistics
 using DelimitedFiles: readdlm
 
-const D = DRModels
+if !isdefined(Main, :D)
+    const D = DRModels
+end
 const FIX = joinpath(@__DIR__, "..", "bench", "fixtures")
 
 @testset "sparse-EM Λ M-step ascends the true Laplace marginal (q4_p100; was #472's descent, an artefact fixed in #577)" begin
