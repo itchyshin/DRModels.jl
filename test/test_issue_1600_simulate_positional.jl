@@ -9,12 +9,6 @@ using DRModels, Random, Test
     data = (; y, x, g)
     fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian(); data = data)
     nd = (; x = randn(5), g = fill(1, 5))
-    msg = "simulate(fit; newdata"
-    @test_throws ArgumentError simulate(fit, nd)
-    try
-        simulate(fit, nd)
-    catch e
-        e isa ArgumentError || rethrow()
-        @test occursin(msg, e.msg)
-    end
+    err = @test_throws ArgumentError simulate(fit, nd)
+    @test occursin("simulate(fit; newdata =", sprint(showerror, err))
 end
