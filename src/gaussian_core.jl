@@ -3297,10 +3297,10 @@ function corpairs(fit::DrmFit)
 end
 
 """
-    predict(fit, newdata; type = :response, se = false) -> Vector / Dict / NamedTuple
+    predict(fit, newdata; type = :response, se = false, re = :zero) -> Vector / Dict / NamedTuple
 
 Population-level prediction on `newdata` (a NamedTuple / column table) with every
-random and structured effect **set to zero**: the prediction for an average group
+random and structured effect **set to zero** (the default `re = :zero`): the prediction for an average group
 (`b = 0`), not an average over groups. `type = :link` returns `Xβ̂`;
 `type = :response` (default) returns `invlink(Xβ̂)` of the location parameter with
 those random effects set to 0 (equivalently `g⁻¹(Xβ̂)`: `exp` for Poisson/Gamma,
@@ -3346,7 +3346,9 @@ GLM-type families above the two packages' predictions compare like with like
 (drmTMB's LogNormal prediction is the log-scale `μ`, which `type = :response` and
 `type = :link` both return). Without `newdata`, drmTMB's `predict()`, and so its `fitted()`, add
 the fitted random-effect modes for the fitted rows; DRModels.jl's `predict` always
-takes `newdata`, and the in-sample conditional value is `fitted(fit)`.
+takes `newdata`. Pass `re = :conditional` on the **same rows, in the same order**
+as the training data to include the stored modes (matching [`fitted`](@ref));
+the default `re = :zero` is the population-level value.
 
 A factor in `newdata` is coded with the levels and contrasts of the fitted data
 (`drm` records them), so `newdata` may hold any subset of the fitted levels, in
@@ -3390,12 +3392,49 @@ function _predict_ignore_label_response(nd::NamedTuple, response::Symbol)
     return merge(nd, NamedTuple{(response,)}((zeros(length(col)),)))
 end
 
-function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = false)
+# Per-row link-scale random-effect modes for in-sample `predict(...; re = :conditional)`.
+function _predict_conditional_eta_re(fit::DrmFit, nrows::Int, re::Symbol)
+    _check_fitted_re(re, :predict)
+    re === :zero && return nothing
+    haskey(fit.scales, :cond_fit_failed) && throw(ArgumentError(
+        "predict: the conditional modes could not be computed at the fitted parameters " *
+        "(the inner mode solve failed or was not finite); pass `re = :zero` for the " *
+        "population-level values."))
+    sc = fit.scales
+    eta = haskey(sc, :cond_fit_eta_re) ? sc[:cond_fit_eta_re] :
+          haskey(sc, :cond_eta_re) ? sc[:cond_eta_re] : nothing
+    if eta === nothing
+        _fit_mean_has_random_term(fit) && throw(ArgumentError(_fitted_no_modes_message(fit, :predict)))
+        return nothing
+    end
+    if length(eta) == nrows
+        return eta
+    end
+    if haskey(fit.obs, :mu) && length(fit.obs[:mu]) == nrows &&
+       count(!isnan, fit.obs[:mu]) == length(eta)
+        full = zeros(nrows)
+        full[.!isnan.(fit.obs[:mu])] .= eta
+        return full
+    end
+    throw(ArgumentError(
+        "predict: `re = :conditional` needs `newdata` with the same number of rows and row " *
+        "order as the training data (got $nrows rows, $(length(eta)) conditional modes)."))
+end
+
+function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = false,
+                 re::Symbol = :zero)
     se && _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("predict: standard errors are not qualified for $(_prior_kind_label(fit)) fits"))
+    re !== :zero && se && throw(ArgumentError(
+        "predict: standard errors are only defined for the default `re = :zero` (population level)."))
     f = fit.formula
     f === nothing && error("predict: this fit did not retain its formula")
     type in (:response, :link, :mean, :median) ||
         error("predict: `type` must be :response, :link, :mean or :median")
+    nd0 = NamedTuple(pairs(newdata))
+    nrows0 = isempty(nd0) ? 0 : length(first(values(nd0)))
+    re !== :zero && type === :mean && throw(ArgumentError(
+        "predict: `re = :conditional` is not supported for `type = :mean`; use `type = :response` or `:link`."))
+    re_eta = _predict_conditional_eta_re(fit, nrows0, re)
     if type === :mean
         se && throw(ArgumentError("predict: standard errors are not available for `type = :mean`"))
         return _predict_mean(fit, newdata)
@@ -3414,8 +3453,8 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
     # drmTMB's `predict(type = "response")` for lognormal is the log-scale `mu`
     # (the "response scale" of the location parameter), i.e. the link scale.
     fit.family isa LogNormal && type === :response && (type = :link)
-    nd = NamedTuple(pairs(newdata))
-    nrows = length(first(values(nd)))
+    nd = nd0
+    nrows = nrows0
     V = se ? vcov(fit) : nothing
     if f isa DrmFormula
         # allow_phylo_slope: a fitted Gaussian `phylo(1 + x | g)` formula (#620)
@@ -3460,6 +3499,7 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
         ndr = _predict_data(nd, f.response)
         Xnew, η = _predict_design(fit, f.response, fixed_mu, ndr, :mu, f.schema_cache, off;
                                   drop_intercept = fit.family isa CumulativeLogit)
+        re_eta !== nothing && (η = η .+ re_eta)
         pred = type === :link ? η : _mean_response(fit.family, η)
         se || return pred
         r = _block_range(fit, :mu)
