@@ -87,8 +87,11 @@ end
     φ = DRModels.pack_phi(prob, β0.rho, Λ)
     nll = DRModels.reml_nll_exact(prob, Q, φ; n_newton = 25, joint_iter = 12, joint_tol = 1e-9)
     @test nll == Inf || (isfinite(nll) && nll > 0)
+    # reml_ll_and_mode whitens internally; warm-start in u-space from the same prior.
+    Pw = DRModels.whitened_prior(Q, DRModels.lc_to_chol(DRModels.unpack_phi(prob, φ)[2], 4).L)
+    u_reml, _, _ = DRModels.estep_mode(prob, Pw, β0; n_newton = 25)
     raw, u_hat, _, beta_hat, _, inner_ok = DRModels.reml_ll_and_mode(prob, Q, φ;
-                                                                      n_newton = 20, u0 = u, beta0 = β1)
+                                                                      n_newton = 30, u0 = u_reml, beta0 = β0)
     @test inner_ok in (true, false)
     @test isfinite(raw) || raw == -Inf
     @test length(u_hat) == 4 * prob.n_total
