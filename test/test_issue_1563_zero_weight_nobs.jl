@@ -1,4 +1,4 @@
-# #1563: zero prior weight rows are excluded from nobs / dof_residual (drmTMB #1863 parity).
+# #1563: nobs counts all rows; BIC uses rows with weight > 0 (twin RULE A).
 using DRModels, StatsAPI, Random, Test
 
 @testset "#1563 zero prior weight nobs" begin
@@ -14,7 +14,8 @@ using DRModels, StatsAPI, Random, Test
 
     @test loglikelihood(fit_w) ≈ loglikelihood(fit_d)
     @test coef(fit_w) ≈ coef(fit_d)
-    @test nobs(fit_w) == nobs(fit_d) == 19
+    @test nobs(fit_w) == 20
+    @test nobs(fit_d) == 19
     @test dof_residual(fit_w) == dof_residual(fit_d)
     @test sum(weights(fit_w)) == 19.0
     @test bic(fit_w) ≈ bic(fit_d) rtol = 1e-10

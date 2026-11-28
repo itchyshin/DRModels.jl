@@ -2745,9 +2745,12 @@ vcov(fit::DrmFit) = _wald_withheld(fit) ? _homtoep_refuse_wald("vcov") : fit.vco
 
 Number of observations. Extends `StatsAPI.nobs`.
 """
-function nobs(fit::DrmFit)
+nobs(fit::DrmFit) = fit.nobs
+
+# Rows with positive prior weight: BIC sample-size term (RULE A; #1563 / #931).
+function _bic_nobs(fit::DrmFit)
     w = weights(fit)
-    w === nothing && return fit.nobs
+    w === nothing && return nobs(fit)
     return count(>(0), w)
 end
 
@@ -4651,7 +4654,9 @@ end
 """
     bic(fit) -> Float64
 
-Bayesian (Schwarz) information criterion, `-2·loglik + dof·log(nobs)`.
+Bayesian (Schwarz) information criterion, `-2·loglik + dof·log(n)`, with
+`n` the effective sample size (rows with positive prior weight when weights
+were used; otherwise [`nobs`](@ref)).
 
 On a **REML** fit this carries the same variance-only-comparison caveat as
 [`aic`](@ref) and emits a one-time warning.
@@ -4661,7 +4666,7 @@ function bic(fit::DrmFit)
     _va_infocrit_guard(fit, "bic")
     _reml_infocrit_warn(fit, "bic")
     _sentinel_infocrit_nan(fit, "bic") && return NaN
-    return -2 * fit.loglik + length(fit.theta) * log(nobs(fit))
+    return -2 * fit.loglik + length(fit.theta) * log(_bic_nobs(fit))
 end
 
 # A predictor-dependent random-effect SD block: `:sd` / `:sd_phylo` (Gaussian and the
