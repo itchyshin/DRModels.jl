@@ -178,7 +178,8 @@ end
     @test occursin("column `grp`", m1) && occursin("missing", m1)
     @test !occursin("not seen", m1)
     m2 = msg(() -> predict(fit, (x = [missing, 1.0], grp = ["a", "a"])))
-    @test occursin("column `x`", m2) && occursin("missing", m2)
+  # drmTMB 0.8.1 parity wording (#1498): names the predictor, not `column \`x\``.
+    @test occursin("`x`", m2) && occursin("missing", m2)
     @test !occursin("not seen", m2)
     m3 = msg(() -> predict(fit, (x = [0.0], grp = ["z"])))
     @test occursin("not seen when the model was fitted", m3) && occursin("z", m3)
