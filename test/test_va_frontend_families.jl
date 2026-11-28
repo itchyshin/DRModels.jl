@@ -50,11 +50,11 @@ end
         fail = ntr .- s
         data = (; s, fail, x, g)
 
-        fit_va = drm(bf(@formula(cbind(s, fail) ~ x + (1 | g))), Binomial();
+        fit_va = drm(bf(@formula(cbind(s, fail) ~ x + (1 | g))), DV.Binomial();
                      data = data, marginal = :VA)
-        fit_la = drm(bf(@formula(cbind(s, fail) ~ x + (1 | g))), Binomial(); data = data)
+        fit_la = drm(bf(@formula(cbind(s, fail) ~ x + (1 | g))), DV.Binomial(); data = data)
         gidx, _ = DV._group_index(g)
-        ker = DV._fit_binomial_ranef_va(Binomial(), s, ntr, hcat(ones(n), x), gidx, G,
+        ker = DV._fit_binomial_ranef_va(DV.Binomial(), s, ntr, hcat(ones(n), x), gidx, G,
                                         ["(Intercept)", "x"], :g, 1e-8)
 
         @test is_converged(fit_va)
@@ -102,11 +102,11 @@ end
         y = Float64.([rand(rng, Distributions.Gamma(α, μi / α)) for μi in μ])
         data = (; y, x, g)
 
-        fit_va = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), Gamma();
+        fit_va = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), DV.Gamma();
                      data = data, marginal = :VA)
-        fit_la = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), Gamma(); data = data)
+        fit_la = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), DV.Gamma(); data = data)
         gidx, _ = DV._group_index(g)
-        ker = DV._fit_gamma_ranef_va(Gamma(), y, hcat(ones(n), x), ones(n, 1), gidx, G,
+        ker = DV._fit_gamma_ranef_va(DV.Gamma(), y, hcat(ones(n), x), ones(n, 1), gidx, G,
                                      ["(Intercept)", "x"], ["(Intercept)"], :g, 1e-8)
 
         @test is_converged(fit_va)
@@ -128,11 +128,11 @@ end
         y = Float64.([rand(rng, Distributions.Beta(μi * φ, (1 - μi) * φ)) for μi in μ])
         data = (; y, x, g)
 
-        fit_va = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), Beta();
+        fit_va = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), DV.Beta();
                      data = data, marginal = :VA)
-        fit_la = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), Beta(); data = data)
+        fit_la = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), DV.Beta(); data = data)
         gidx, _ = DV._group_index(g)
-        ker = DV._fit_beta_ranef_va(Beta(), y, hcat(ones(n), x), ones(n, 1), gidx, G,
+        ker = DV._fit_beta_ranef_va(DV.Beta(), y, hcat(ones(n), x), ones(n, 1), gidx, G,
                                     ["(Intercept)", "x"], ["(Intercept)"], :g, 1e-8)
 
         @test is_converged(fit_va)
@@ -171,7 +171,7 @@ end
         s = Float64.([rand(rng, Distributions.Binomial(6, μi)) for μi in μ])
         fail = ntr .- s
         data = (; s, fail, x, g)
-        err = _va_err(() -> drm(bf(@formula(cbind(s, fail) ~ x + (1 | g))), Binomial();
+        err = _va_err(() -> drm(bf(@formula(cbind(s, fail) ~ x + (1 | g))), DV.Binomial();
                                 data = data, method = :VA))
         @test err isa ArgumentError
         msg = sprint(showerror, err)
@@ -197,12 +197,12 @@ end
         data_g = (; y = yg, x, g, h)
         data_β = (; y = yβ, x, g, h)
 
-        e_fe_b = _va_err(() -> drm(bf(@formula(cbind(s, fail) ~ x)), Binomial();
+        e_fe_b = _va_err(() -> drm(bf(@formula(cbind(s, fail) ~ x)), DV.Binomial();
                                    data = data_b, marginal = :VA))
         e_cross_b = _va_err(() -> drm(bf(@formula(cbind(s, fail) ~ x + (1 | g) + (1 | h))),
-                                      Binomial(); data = data_b, marginal = :VA))
+                                      DV.Binomial(); data = data_b, marginal = :VA))
         e_corr_b = _va_err(() -> drm(bf(@formula(cbind(s, fail) ~ x + (1 + x | g))),
-                                     Binomial(); data = data_b, marginal = :VA))
+                                     DV.Binomial(); data = data_b, marginal = :VA))
 
         e_fe_nb = _va_err(() -> drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), NegBinomial2();
                                     data = data_nb, marginal = :VA))
@@ -213,14 +213,14 @@ end
         e_zi_nb = _va_err(() -> drm(bf(@formula(y ~ x + (1 | g)), @formula(zi ~ 1)),
                                     NegBinomial2(); data = data_nb, marginal = :VA))
 
-        e_fe_g = _va_err(() -> drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gamma();
+        e_fe_g = _va_err(() -> drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), DV.Gamma();
                                    data = data_g, marginal = :VA))
         e_cross_g = _va_err(() -> drm(bf(@formula(y ~ x + (1 | g) + (1 | h)), @formula(sigma ~ 1)),
                                       Gamma(); data = data_g, marginal = :VA))
         e_sig_g = _va_err(() -> drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ x)),
                                     Gamma(); data = data_g, marginal = :VA))
 
-        e_fe_β = _va_err(() -> drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Beta();
+        e_fe_β = _va_err(() -> drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), DV.Beta();
                                    data = data_β, marginal = :VA))
         e_corr_β = _va_err(() -> drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1)),
                                      Beta(); data = data_β, marginal = :VA))
@@ -255,10 +255,10 @@ end
                        end for i in 1:n])
 
         pairs = (
-            (bf(@formula(cbind(s, fail) ~ x + (1 | g))), Binomial(), (; s, fail, x, g)),
+            (bf(@formula(cbind(s, fail) ~ x + (1 | g))), DV.Binomial(), (; s, fail, x, g)),
             (bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), NegBinomial2(), (; y = ynb, x, g)),
-            (bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), Gamma(), (; y = yg, x, g)),
-            (bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), Beta(), (; y = yβ, x, g)),
+            (bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), DV.Gamma(), (; y = yg, x, g)),
+            (bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), DV.Beta(), (; y = yβ, x, g)),
         )
         for (fml, fam, dat) in pairs
             f_default = drm(fml, fam; data = dat)

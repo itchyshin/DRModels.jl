@@ -35,7 +35,7 @@ _noconv(f::DRModels.DrmFit; scales = f.scales) = DRModels.DrmFit(f.family, f.blo
     @testset "boundary fit is not called unconverged" begin
         wall = _noconv(full; scales = merge(full.scales, Dict(:cond_logsd_wall => [-9.0])))
         @test DRModels.convergence_status(wall) === :boundary
-        @test_logs lrtest(reduced, wall)
+        @test_logs (:warn, r"convergence_status = boundary") lrtest(reduced, wall)
     end
 
     @testset "same nobs, different observed rows is refused" begin
