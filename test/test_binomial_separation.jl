@@ -282,7 +282,7 @@ end
         fit, recs, _ = _sep_fit(y, x)
         @test length(recs) == 1
         _, brecs, _ = _sep_capture(() -> bootstrap_result(fit; data = (; y = y, x = x), B = 3,
-                                                          failures = :skip))
+                                                          failures = :skip, check_converged = false))
         @test isempty(brecs)
     end
 end
