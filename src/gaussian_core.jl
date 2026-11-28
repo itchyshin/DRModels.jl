@@ -1182,8 +1182,8 @@ refits of a `:Laplace` fit use `:Laplace` too.
 Incomplete responses (`missing` or `NaN` in `y`) are supported under the
 observed-rows pattern (matching `response = "include"` in the R bridge).
 `missing = miss_control(response = "include")` is accepted on these routes: the fit is the
-observed-rows fit, reported without the "dropped" notice; `response = "drop"` is the default and
-`response = "fail"` refuses a missing response. `fitted`, `residuals` and `sigma` return the rows
+observed-rows fit, reported without the "dropped" notice; `response = "drop"` is accepted too; the all-default
+`miss_control()` (response `"fail"`) stays refused on a formula without `mi(x)`. `fitted`, `residuals` and `sigma` return the rows
 used, not one value per input row.
 `Inf` and `-Inf` are not missing values: they raise `ArgumentError` naming
 the response column and the row. A non-finite predictor on an *observed* row,

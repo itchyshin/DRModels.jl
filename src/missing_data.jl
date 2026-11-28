@@ -143,8 +143,8 @@ end
 # shape. A row with a missing response contributes no likelihood term (a Gaussian response with
 # conditionally independent rows integrates out), and the marker is `NaN` in `fit.obs[:mu]`, which
 # `_used_row_mask` reads, so `fitted`, `residuals`, `sigma` and the quantile residuals return the
-# rows used (`nobs(fit)`), as for the default. `"include"` differs from the default `"drop"` only
-# in being silent (nothing is dropped by accident); `"fail"` refuses a missing response. The
+# rows used (`nobs(fit)`), as for the default. `"include"` differs from `"drop"` only
+# in being silent (nothing is dropped by accident); the all-default control is refused. The
 # estimates are those of the observed rows.
 const _INCLUDE_RESPONSE_KEY = :DRModels_include_response
 
@@ -170,14 +170,13 @@ function _univariate_response_policy(f::DrmFormula, kwargs)
     mc.predictor === :fail || throw(ArgumentError(
         "drm: `miss_control(predictor = \"model\")` needs an additive `mi(x)` joint-model formula; " *
         "on this route missing predictor values are dropped row-wise, as in R's `na.omit`."))
+    # The all-default control (response and predictor both "fail") carries no policy for this
+    # route and stays refused, as before; name `response = "include"` or `"drop"` to use it.
+    mc.response === :fail && throw(ArgumentError(
+        "drm: `miss_control()` without `mi(x)` needs an explicit response policy on this route: " *
+        "`miss_control(response = \"include\")` or `miss_control(response = \"drop\")`. " *
+        "Pass `impute = ...` with an additive `mi(x)` formula to model a missing predictor."))
     rest = (; (k => v for (k, v) in pairs(kwargs) if k !== :missing)...)
-    if mc.response === :fail && haskey(kwargs, :data) && Tables.istable(kwargs[:data])
-        observed = _formula_response_observed_mask(f, kwargs[:data])
-        all(observed) || throw(ArgumentError(
-            "drm: $(count(!, observed)) of $(length(observed)) rows have a missing response and " *
-            "`miss_control(response = \"fail\")` was requested. Use `miss_control(response = \"drop\")` " *
-            "(the default, complete cases) or `miss_control(response = \"include\")`."))
-    end
     return rest, mc.response === :include
 end
 

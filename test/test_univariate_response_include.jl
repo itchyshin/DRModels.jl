@@ -72,11 +72,10 @@ const _quiet = Logging.NullLogger()
         @test length(residuals(fq; type = :quantile)) == nobs(fq)
     end
 
-    @testset "fail refuses; predictor = \"model\" needs mi(x)" begin
-        err = try drm(f, Gaussian(); data = d, missing = miss_control(response = "fail")); nothing catch e; e end
-        @test err isa ArgumentError && occursin("miss_control(response = \"fail\")", err.msg) &&
-              occursin("$nmiss of $(length(d.y))", err.msg)
-        ok = drm(f, Gaussian(); data = dc, missing = miss_control(response = "fail"))   # complete data passes
+    @testset "default control refused; predictor = \"model\" needs mi(x)" begin
+        err = try drm(f, Gaussian(); data = d, missing = miss_control()); nothing catch e; e end
+        @test err isa ArgumentError && occursin("response = \"include\"", err.msg)
+        ok = drm(f, Gaussian(); data = dc, missing = miss_control(response = "drop"))   # complete data passes
         @test nobs(ok) == length(dc.y)
         err2 = try drm(f, Gaussian(); data = d, missing = miss_control(response = "include", predictor = "model")); nothing catch e; e end
         @test err2 isa ArgumentError && occursin("mi(x)", err2.msg)
