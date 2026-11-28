@@ -798,7 +798,7 @@ delta-method standard errors. Without `K`, only the SD multiplier is returned.
 """
 function predict_parameters(fit::DrmFit{Tweedie}, newdata;
                             type::Symbol = :response, se::Bool = false,
-                            K = nothing)
+                            K = nothing, mask_dropped_response::Bool = true)
     f = fit.formula
     f === nothing && throw(ArgumentError(
         "predict_parameters: this fit did not retain its formula"))
@@ -812,6 +812,7 @@ function predict_parameters(fit::DrmFit{Tweedie}, newdata;
                 "predict_parameters: `K` is used only for one Tweedie related-matrix SD target"))
     end
     nd = NamedTuple(pairs(newdata))
+    resp_mask = _predict_response_row_mask(f, nd)
     nrows = length(first(values(nd)))
     ytrain = get(fit.obs, :mu, Float64[])
     response_placeholder = isempty(ytrain) ? 0.0 : first(ytrain)
@@ -883,7 +884,8 @@ function predict_parameters(fit::DrmFit{Tweedie}, newdata;
             out[p] = value
         end
     end
-    return out
+    mask_dropped_response || return out
+    return _predict_apply_unobserved_mask(resp_mask, out)
 end
 
 function _fit_tweedie_sd_regression(fam::Tweedie, y, Xmu, Xsigma, Xnu, loading, Wsd,
