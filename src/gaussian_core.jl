@@ -4096,6 +4096,12 @@ ys  = simulate(fit; newdata = (x = [0.0, 1.0],))  # one row per newdata row
 parameters. Omit it to draw for the training design. Temporal fits refuse
 `newdata`.
 """
+function simulate(fit::DrmFit, newdata; kwargs...)
+    throw(ArgumentError(
+        "simulate(fit, newdata) is not supported; call simulate(fit; newdata = newdata" *
+        (isempty(kwargs) ? ")" : ", kwargs...)")))
+end
+
 function simulate(fit::DrmFit; nsim::Integer = 1, rng = default_rng(), newdata = nothing,
                   kwargs...)
     out = _simulate_all_rows(fit; nsim, rng, newdata, kwargs...)
