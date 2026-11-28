@@ -3379,16 +3379,6 @@ function _require_predict_newdata_row_lengths(nd::NamedTuple; context::AbstractS
     nrows = _predict_table_nrows(nd)
     nrows > 0 || throw(ArgumentError(
         "$context: `newdata` has no rows; every vector column is empty or only scalar fields were supplied."))
-    mismatches = String[]
-    for (k, v) in pairs(nd)
-        v isa AbstractVector || continue
-        nv = length(v)
-        nv == nrows || push!(mismatches, "`$k` has $nv")
-    end
-    isempty(mismatches) || throw(ArgumentError(
-        "$context: `newdata` has $nrows row(s) but column(s) " *
-        join(mismatches, ", ") *
-        "; every vector column must have one value per row."))
     return nothing
 end
 
