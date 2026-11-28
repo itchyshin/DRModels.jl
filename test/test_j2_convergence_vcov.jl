@@ -129,7 +129,18 @@ end
         zeros(3), Matrix(1.0I, 3, 3), -10.0, 5, true,
         Dict(:mu => zeros(5)), Dict(:mu => collect(1.0:5.0)), Dict(:sigma => ones(5)),
         nothing, nothing, nothing, _J2ThrowingDict(), :ML, NaN, -10.0, :LA)
-    @test_logs (:warn, r"diagnostic failed") match_mode = :any DRModels._warn_variance_boundary(fit)
+    @test_throws ErrorException DRModels._warn_variance_boundary(fit)
+end
+
+@testset "#1074 boundary diagnostics catch only fit-shape errors" begin
+    @test_logs (:warn, r"diagnostic failed") match_mode = :any begin
+        DRModels._boundary_diagnostic_failed("variance-boundary", KeyError(:missing))
+    end
+    @test_logs (:warn, r"diagnostic failed") match_mode = :any begin
+        DRModels._boundary_diagnostic_failed("variance-boundary", BoundsError((1,), (2,)))
+    end
+    @test_throws ErrorException DRModels._boundary_diagnostic_failed("variance-boundary",
+        ErrorException("boom"))
 end
 
 @testset "#1005 Nelder-Mead locscale results need an exact-gradient certificate" begin
