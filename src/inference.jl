@@ -4843,12 +4843,11 @@ Returns a `NamedTuple` and logs a short report:
   `fixed_effect_rank_deficiency`). Such a fit is not converged (`is_converged` is
   `false`), the aliased coordinates' SEs are `NaN`, and `ok` is `false`. Detected on the
   Gaussian location-scale route.
-- `ok` — `true` when the fit passes the family convergence gate, the gradient is
+- `ok` — `true` when the fit passes the twin convergence gate, the gradient is
   small (when scored), the covariance is PD, and no fixed-effect design is
-  rank-deficient. Non-Gaussian families use the pre-FX3b geometry gate
-  `_converged_nondegenerate`; Gaussian uses [`is_converged`](@ref)
-  (so a twin `:degenerate` inflated-SE fit is not `ok`, #1545) except at
-  `:boundary`, where the pre-FX3b gate still applies.
+  rank-deficient. Every family uses [`is_converged`](@ref) for `:converged` and
+  still allows `:boundary` (the pre-FX3b `_converged_nondegenerate` gate),
+  so a twin `:degenerate` fit (e.g. inflated standard error, #1545) is not `ok`.
   On a phylogenetic-penalty fit the gradient criterion is **dropped** because
   its stored objective is the unpenalized likelihood. Fixed-prior fits retain
   the penalized objective and its gradient is checked. The criterion is also dropped
@@ -4892,8 +4891,7 @@ function check_drm(fit::DrmFit; grad_tol::Real=1e-3)
     frd = _fixed_effect_rank_deficiency(fit)   # #1110: `nothing` unless a design is aliased
     conv = status === :converged       # is_converged(fit)
     fixed_prior = _is_fixed_prior_fit(fit) && penalized
-    converged_gate = fit.family isa Gaussian ? (conv || status === :boundary) :
-        _converged_nondegenerate(fit)
+    converged_gate = conv || status === :boundary
     ok = converged_gate && ((penalized && !fixed_prior) || isnan(mag) || mag <= grad_tol) && pd && frd === nothing
     report = (
         convergence_status=status,
