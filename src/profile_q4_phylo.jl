@@ -72,6 +72,14 @@ function profile_sigma_a(fit::DrmFit; level::Real = 0.95, axes = :all, chibar::B
     sd_hat = sqrt.(max.(diag(Σa), 0.0))         # = vc(fit); the reported point estimate
     # keep nll_hat ≤ the fit's own nll so dev(sd̂) ≥ 0 (the refit only refines convergence)
     nll_hat = min(nll_hat, fz_marginal_nll(prob, Q_cond, ψ̂0; n_newton = nn))
+    reference_nll = -Float64(loglik(fit))
+    improvement = reference_nll - nll_hat
+    scale = max(1.0, abs(reference_nll), abs(nll_hat))
+    if improvement > 1e-6 * scale
+        @warn "profile_sigma_a: an unconstrained re-optimisation from the fitted point " *
+              "reached a lower objective by $(improvement) nats than `loglik(fit)` " *
+              "implies; profile CIs are taken around a suboptimal point and may be misleading"
+    end
 
     thr = chibar ? quantile(Chisq(1), max(2 * level - 1, 1e-6)) : quantile(Chisq(1), level)
     axisnames = (:sd_mu1, :sd_mu2, :sd_sigma1, :sd_sigma2)

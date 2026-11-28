@@ -58,3 +58,39 @@ using DRModels, Test, Random, LinearAlgebra
     # default (naive) threshold: a 0.90 CI uses χ²₁(0.90) ≈ 2.706
     @test isapprox(pr.threshold, 2.706, atol = 0.05)
 end
+
+function _subopt_loglik(f, ll)
+    vals = Any[getfield(f, k) for k in fieldnames(typeof(f))]
+    vals[findfirst(==(:loglik), fieldnames(typeof(f)))] = ll
+    vals[findfirst(==(:ml_loglik), fieldnames(typeof(f)))] = ll
+    return typeof(f).name.wrapper(vals...)
+end
+
+@testset "profile_sigma_a warns when the fit is suboptimal (#1360)" begin
+    Random.seed!(20260613)
+    p, m = 12, 4
+    phy = random_balanced_tree(p; branch_length = 0.3)
+    C = sigma_phy_dense(phy; σ²_phy = 1.0)
+    LC = cholesky(Symmetric(C)).L
+    Z = randn(p, 4)
+    Lmu = cholesky([0.64 0.30; 0.30 0.64]).L
+    U = hcat(LC * Z[:, 1:2] * Lmu', LC * Z[:, 3] * 0.5, zeros(p))
+    species = repeat(1:p, inner = m)
+    n = length(species)
+    x = randn(n)
+    μ1 = 0.5 .+ 0.3 .* x .+ U[species, 1]
+    μ2 = -0.2 .+ 0.4 .* x .+ U[species, 2]
+    σ1 = exp.(-1.0 .+ U[species, 3])
+    σ2 = exp.(-1.0 .+ U[species, 4])
+    ρ = 0.3
+    e1 = randn(n); e2 = ρ .* e1 .+ sqrt(1 - ρ^2) .* randn(n)
+    dat = (; y1 = μ1 .+ σ1 .* e1, y2 = μ2 .+ σ2 .* e2, x, species)
+    form = bf(mu1 = @formula(y1 ~ x + phylo(1 | species)),
+              mu2 = @formula(y2 ~ x + phylo(1 | species)),
+              sigma1 = @formula(sigma1 ~ 1 + phylo(1 | species)),
+              sigma2 = @formula(sigma2 ~ 1 + phylo(1 | species)),
+              rho12 = @formula(rho12 ~ 1))
+    fit = drm(form, Gaussian(); data = dat, tree = phy)
+    bad = _subopt_loglik(fit, fit.loglik - 8.0)   # stored loglik far below the MLE refit finds
+    @test_logs (:warn, r"suboptimal point") match_mode = :any profile_sigma_a(bad; level = 0.90)
+end
