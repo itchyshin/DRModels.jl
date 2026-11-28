@@ -3391,21 +3391,14 @@ end
 # Refuse zero-row and ragged vector tables before design construction (#1559,
 # #1560). Scalar metadata columns are already stripped by `_predict_prepare_newdata`
 # (#1548); remaining vector columns must share one length.
-function _require_predict_newdata_row_lengths(nd::NamedTuple; context::AbstractString = "predict")
+function _require_predict_newdata_row_lengths(f::Union{DrmFormula,BivariateDrmFormula}, nd::NamedTuple;
+                                            context::AbstractString = "predict")
     nrows = _predict_table_nrows(nd)
     nrows > 0 || throw(ArgumentError(
         "$context: `newdata` has no rows; every vector column is empty or only scalar fields were supplied."))
-    mismatches = String[]
-    for (k, v) in pairs(nd)
-        v isa AbstractVector || continue
-        nv = length(v)
-        nv == nrows || push!(mismatches, "`$k` has $nv")
-    end
-    isempty(mismatches) || throw(ArgumentError(
-        "$context: `newdata` has $nrows row(s) but column(s) " *
-        join(mismatches, ", ") *
-        "; every vector column must have one value per row."))
-    return nothing
+    # Only columns the formula reads must be row-aligned; group-level SD predictors
+    # in training `data` may be shorter (#1560).
+  return _require_formula_column_lengths(f, nd; context)
 end
 
 # Keep a response column that is already in `newdata`, so a missing response
@@ -3457,7 +3450,7 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
     # (the "response scale" of the location parameter), i.e. the link scale.
     fit.family isa LogNormal && type === :response && (type = :link)
     nd = _predict_prepare_newdata(newdata)
-    _require_predict_newdata_row_lengths(nd)
+    _require_predict_newdata_row_lengths(f, nd)
     nrows = _predict_table_nrows(nd)
     V = se ? vcov(fit) : nothing
     if f isa DrmFormula
@@ -3800,7 +3793,7 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
         end
     end
     nd = _predict_prepare_newdata(newdata)
-    _require_predict_newdata_row_lengths(nd; context = "predict_parameters")
+    _require_predict_newdata_row_lengths(f, nd; context = "predict_parameters")
     # Same label-response handling as `predict` (CumulativeLogit univariate fits only).
     fit.family isa CumulativeLogit && f isa DrmFormula &&
         (nd = _predict_ignore_label_response(nd, f.response))
