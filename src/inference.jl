@@ -1734,8 +1734,8 @@ function bootstrap_ci(
     failures::Symbol=:skip,
     check_converged::Bool=true,
 )
-    data = _require_postfit_bootstrap_data(data, "bootstrap_ci")
     _refuse_selected_optimizer_refit(fit, "bootstrap_ci")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_ci")
     rows = bootstrap_summary(
         fit; data, B, level, rng, K, A, tree, tree1, tree2, coords, threads, failures, check_converged
     )
@@ -1759,8 +1759,8 @@ function bootstrap_ci(
     algorithm::Symbol=:auto,
     g_tol::Real=1e-8,
 )
-    data = _require_postfit_bootstrap_data(data, "bootstrap_ci")
     _refuse_selected_optimizer_refit(fit, "bootstrap_ci")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_ci")
     rows = bootstrap_summary(
         fit;
         data,
@@ -1882,8 +1882,8 @@ function bootstrap_summary(
     failures::Symbol=:skip,
     check_converged::Bool=true,
 )
-    data = _require_postfit_bootstrap_data(data, "bootstrap_summary")
     _refuse_selected_optimizer_refit(fit, "bootstrap_summary")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_summary")
     result = bootstrap_result(
         fit; data, B, level, rng, K, A, tree, tree1, tree2, coords, threads, failures, check_converged
     )
@@ -1906,8 +1906,8 @@ function bootstrap_summary(
     algorithm::Symbol=:auto,
     g_tol::Real=1e-8,
 )
-    data = _require_postfit_bootstrap_data(data, "bootstrap_summary")
     _refuse_selected_optimizer_refit(fit, "bootstrap_summary")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_summary")
     result = bootstrap_result(
         fit;
         data,
@@ -2049,8 +2049,8 @@ function bootstrap_result(
     algorithm::Symbol=:auto,
     g_tol::Real=1e-8,
 )
-    data = _require_postfit_bootstrap_data(data, "bootstrap_result")
     _refuse_selected_optimizer_refit(fit, "bootstrap_result")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_result")
     # Bivariate q=4 phylogenetic fit (also a DrmFit{<:Gaussian}): no scalar SD
     # block to refit-and-recoef — the quantities of interest are the among-axis
     # SDs sqrt.(diag(Σ_a)). Route to the dedicated parametric bootstrap, which
@@ -2172,8 +2172,8 @@ function bootstrap_result(
     check_converged::Bool=true,
     g_tol::Real=1e-8,
 )
-    data = _require_postfit_bootstrap_data(data, "bootstrap_result")
     _refuse_selected_optimizer_refit(fit, "bootstrap_result")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_result")
     # Bivariate q=4 phylogenetic fit: there is no scalar SD block to refit-and-
     # recoef; the quantities of interest are the among-axis SDs sqrt.(diag(Σ_a)).
     # Route to the dedicated parametric bootstrap (boundary-honest percentile CIs).
