@@ -177,6 +177,9 @@ function _refuse_selected_optimizer_refit(fit::DrmFit, entrypoint::AbstractStrin
     return nothing
 end
 
+# drmTMB names intervals "wald" and "profile"; accept any Symbol casing (#1537).
+_normalize_confint_method(method::Symbol) = Symbol(lowercase(String(method)))
+
 """
     confint(fit; level = 0.95, method = :wald, threads = false, parm = nothing)
 
@@ -238,9 +241,6 @@ depend on this field.
 
 Mirrors drmTMB's `confint(fit, method = "wald" | "profile")`.
 """
-# drmTMB names intervals "wald" and "profile"; accept any Symbol casing (#1537).
-_normalize_confint_method(method::Symbol) = Symbol(lowercase(String(method)))
-
 function confint(
     fit::DrmFit; level::Real=0.95, method::Symbol=:wald, threads::Bool=false, parm=nothing
 )
