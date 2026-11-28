@@ -981,8 +981,16 @@ full    = drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1 + x)), Gaussian(); data
 # Drop x everywhere, keeping the same Gaussian family and the seed estimator:
 reduced = update(full, bf(@formula(y ~ 1), @formula(sigma ~ 1)); data = data)
 length(coef(reduced)) < length(coef(full))   # fewer parameters
+# Refit on new data with the stored formula (no formula argument):
+refit = update(full; data = newdata)
 ```
+
+When `formula` is omitted, the fit's stored [`bf`](@ref) bundle is reused.
 """
+function update(fit::DrmFit; data, kwargs...)
+    update(fit, fit.formula; data, kwargs...)
+end
+
 function update(fit::DrmFit, formula, args...; data, kwargs...)
     isempty(args) || throw(ArgumentError(
         "update requires named arguments. Pass values as `data = ...`, " *
