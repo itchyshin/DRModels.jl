@@ -183,6 +183,20 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - name: Reject stale draft-era workflow on a ready PR
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          event_draft='${{ github.event.pull_request.draft }}'
+          pr='${{ github.event.pull_request.number }}'
+          live_draft="$(gh api "repos/${{ github.repository }}/pulls/${pr}" --jq .draft)"
+          echo "event.pull_request.draft=${event_draft} live draft=${live_draft}"
+          if [ "${event_draft}" = "true" ] && [ "${live_draft}" = "false" ]; then
+            echo "::error::This run used draft CI (1/4 test shards) but the PR is now ready for review. Push a new commit or re-run from a ready_for_review-triggered workflow — do not re-run a draft-era workflow."
+            exit 1
+          fi
       - name: Every shard must have succeeded
         run: |
           echo "aggregate result of the test matrix: ${{ needs.test.result }}"

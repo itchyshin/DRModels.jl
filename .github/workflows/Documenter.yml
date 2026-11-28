@@ -62,6 +62,7 @@ jobs:
 
   docs:
     needs: changes
+    if: always()
     runs-on: ubuntu-latest
     # The REQUIRED gate. It BUILDS on every event and never deploys, so it never
     # joins the repo-wide gh-pages group and gets a group unique to its own run.
@@ -88,6 +89,10 @@ jobs:
       pull-requests: read
       statuses: write
     steps:
+      - name: Require changes job success
+        run: |
+          echo "changes job result: ${{ needs.changes.result }}"
+          test "${{ needs.changes.result }}" = "success"
       - name: Draft PR — defer full docs build
         if: github.event_name == 'pull_request' && github.event.pull_request.draft
         run: |
