@@ -42,14 +42,20 @@ end
 end
 
 @testset "cov 1125n4: Gaussian (1+x|g) + sigma (1|g) fit" begin
-    Random.seed!(1125)
-    n = 200
-    g = repeat(1:10, outer = 20)
+    # Match the live #960 / #1260 B1 fingerprint: grouped random mean + σ-RE needs
+    # signal in both fixed and random parts; a flat DGP often hits the 1e18 sentinel.
+    Random.seed!(12602)
+    G, m = 8, 6
+    n = G * m
+    g = repeat(1:G, inner = m)
     x = randn(n)
-    y = 0.5 .+ 0.7 .* x .+ randn(n)
+    b0 = 0.25 .* randn(G)
+    b1 = 0.15 .* randn(G)
+    y = 0.3 .+ 0.4 .* x .+ b0[g] .+ b1[g] .* x .+ 0.35 .* randn(n)
     d = (; y, x, g)
     fit = drm(bf(@formula(y ~ 1 + x + (1 + x | g)), @formula(sigma ~ 1 + (1 | g))),
               Gaussian(); data = d)
+    @test fit.marginal === :Laplace
     @test fit.converged
     @test isfinite(loglik(fit))
     @test haskey(Dict(fit.blocks), :recov)
