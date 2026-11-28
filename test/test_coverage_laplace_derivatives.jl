@@ -7,8 +7,8 @@ import Distributions
 import ForwardDiff
 import SpecialFunctions: loggamma
 
-const _ATOL = 1e-7
-const _RTOL = 1e-7
+const _ATOL_COVERAGE_LAPLACE_DERIVATIVES = 1e-7
+const _RTOL_COVERAGE_LAPLACE_DERIVATIVES = 1e-7
 
 _d1(f, x) = ForwardDiff.derivative(f, x)
 _d2(f, x) = ForwardDiff.derivative(t -> ForwardDiff.derivative(f, t), x)
@@ -40,11 +40,11 @@ end
     lconst = loggamma(y + r) - loggamma(r) - loggamma(y + 1)
     aux = (y = [y], size = r, lconst = [lconst])
     v, d1, d2, d3 = DRModels._laplace_v123(Val(:nb2_fixed), aux, 1, η)
-    @test v ≈ _nb2_nll(y, η, log(r)) atol = _ATOL rtol = _RTOL
-    @test d1 ≈ _d1(e -> _nb2_nll(y, e, log(r)), η) atol = _ATOL rtol = _RTOL
-    @test d2 ≈ _d2(e -> _nb2_nll(y, e, log(r)), η) atol = _ATOL rtol = _RTOL
-    @test d3 ≈ _d3(e -> _nb2_nll(y, e, log(r)), η) atol = _ATOL rtol = _RTOL
-    @test DRModels._laplace_d3(Val(:nb2_fixed), aux, 1, η) ≈ d3 atol = _ATOL rtol = _RTOL
+    @test v ≈ _nb2_nll(y, η, log(r)) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test d1 ≈ _d1(e -> _nb2_nll(y, e, log(r)), η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test d2 ≈ _d2(e -> _nb2_nll(y, e, log(r)), η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test d3 ≈ _d3(e -> _nb2_nll(y, e, log(r)), η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test DRModels._laplace_d3(Val(:nb2_fixed), aux, 1, η) ≈ d3 atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
     nv = DRModels._laplace_nuisance_value(Val(:nb2_fixed), aux, 1, η)
     nd1 = DRModels._laplace_nuisance_d1(Val(:nb2_fixed), aux, 1, η)
     nd2 = DRModels._laplace_nuisance_d2(Val(:nb2_fixed), aux, 1, η)
@@ -52,9 +52,9 @@ end
     # nuisance_value is ∂nll/∂log(r). nuisance_d1 and nuisance_d2 are the
     # first and second derivatives of that score with respect to η.
     score_logr(e) = _d1(logr -> _nb2_nll(y, e, logr), log(r))
-    @test nv ≈ score_logr(η) atol = _ATOL rtol = _RTOL
-    @test nd1 ≈ _d1(score_logr, η) atol = _ATOL rtol = _RTOL
-    @test nd2 ≈ _d2(score_logr, η) atol = _ATOL rtol = _RTOL
+    @test nv ≈ score_logr(η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test nd1 ≈ _d1(score_logr, η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test nd2 ≈ _d2(score_logr, η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
 end
 
 @testset "NB2 and Gamma hetero v123 match the density in both axes" begin
@@ -65,16 +65,16 @@ end
     lconst = loggamma(y + r) - loggamma(r) - loggamma(y + 1)
     aux = (y = [y], size = [r], lconst = [lconst])
     v, d1, d2, d3, nv, nd1, nd2 = DRModels._laplace_v123_nuisance(Val(:nb2_hetero), aux, 1, η)
-    @test v ≈ _nb2_nll(y, η, log(r)) atol = _ATOL rtol = _RTOL
-    @test d1 ≈ _d1(e -> _nb2_nll(y, e, log(r)), η) atol = _ATOL rtol = _RTOL
-    @test d2 ≈ _d2(e -> _nb2_nll(y, e, log(r)), η) atol = _ATOL rtol = _RTOL
-    @test d3 ≈ _d3(e -> _nb2_nll(y, e, log(r)), η) atol = _ATOL rtol = _RTOL
+    @test v ≈ _nb2_nll(y, η, log(r)) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test d1 ≈ _d1(e -> _nb2_nll(y, e, log(r)), η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test d2 ≈ _d2(e -> _nb2_nll(y, e, log(r)), η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test d3 ≈ _d3(e -> _nb2_nll(y, e, log(r)), η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
     # ψ = log σ and r = exp(−2ψ), so the hetero score is the fixed score
     # with the chain factor, then differentiated in η.
     score_ψ(e) = _d1(p -> _nb2_nll(y, e, -2 * p), ψ)
-    @test nv ≈ score_ψ(η) atol = _ATOL rtol = _RTOL
-    @test nd1 ≈ _d1(score_ψ, η) atol = _ATOL rtol = _RTOL
-    @test nd2 ≈ _d2(score_ψ, η) atol = _ATOL rtol = _RTOL
+    @test nv ≈ score_ψ(η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test nd1 ≈ _d1(score_ψ, η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test nd2 ≈ _d2(score_ψ, η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
     vv, dd1, dd2, dd3 = DRModels._laplace_v123(Val(:nb2_hetero), aux, 1, η)
     @test (vv, dd1, dd2, dd3) == (v, d1, d2, d3)
 
@@ -84,14 +84,14 @@ end
     lc = α * log(α) - loggamma(α) + (α - 1) * log(yg)
     auxg = (y = [yg], shape = [α], lconst = [lc])
     gv, gd1, gd2, gd3, gnv, gnd1, gnd2 = DRModels._laplace_v123_nuisance(Val(:gamma_hetero), auxg, 1, η)
-    @test gv ≈ _gamma_nll(yg, η, ψ) atol = _ATOL rtol = _RTOL
-    @test gd1 ≈ _d1(e -> _gamma_nll(yg, e, ψ), η) atol = _ATOL rtol = _RTOL
-    @test gd2 ≈ _d2(e -> _gamma_nll(yg, e, ψ), η) atol = _ATOL rtol = _RTOL
-    @test gd3 ≈ _d3(e -> _gamma_nll(yg, e, ψ), η) atol = _ATOL rtol = _RTOL
+    @test gv ≈ _gamma_nll(yg, η, ψ) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test gd1 ≈ _d1(e -> _gamma_nll(yg, e, ψ), η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test gd2 ≈ _d2(e -> _gamma_nll(yg, e, ψ), η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test gd3 ≈ _d3(e -> _gamma_nll(yg, e, ψ), η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
     score_γ(e) = _d1(p -> _gamma_nll(yg, e, p), ψ)
-    @test gnv ≈ score_γ(η) atol = _ATOL rtol = _RTOL
-    @test gnd1 ≈ _d1(score_γ, η) atol = _ATOL rtol = _RTOL
-    @test gnd2 ≈ _d2(score_γ, η) atol = _ATOL rtol = _RTOL
+    @test gnv ≈ score_γ(η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test gnd1 ≈ _d1(score_γ, η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test gnd2 ≈ _d2(score_γ, η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
 end
 
 @testset "Beta fixed v123 matches the Beta density" begin
@@ -101,11 +101,11 @@ end
     aux = (y = [y], precision = φ, ylogit = [log(y) - log1p(-y)],
            lgammaφ = loggamma(φ))
     v, d1, d2, d3 = DRModels._laplace_v123(Val(:beta_fixed), aux, 1, η)
-    @test v ≈ _beta_nll(y, η, log(φ)) atol = _ATOL rtol = _RTOL
-    @test d1 ≈ _d1(e -> _beta_nll(y, e, log(φ)), η) atol = _ATOL rtol = _RTOL
-    @test d2 ≈ _d2(e -> _beta_nll(y, e, log(φ)), η) atol = _ATOL rtol = _RTOL
+    @test v ≈ _beta_nll(y, η, log(φ)) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test d1 ≈ _d1(e -> _beta_nll(y, e, log(φ)), η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
+    @test d2 ≈ _d2(e -> _beta_nll(y, e, log(φ)), η) atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES rtol = _RTOL_COVERAGE_LAPLACE_DERIVATIVES
     @test d3 ≈ _d3(e -> _beta_nll(y, e, log(φ)), η) atol = 1e-6 rtol = 1e-6
-    @test DRModels._laplace_value(Val(:beta_fixed), aux, 1, η) ≈ v atol = _ATOL
+    @test DRModels._laplace_value(Val(:beta_fixed), aux, 1, η) ≈ v atol = _ATOL_COVERAGE_LAPLACE_DERIVATIVES
     @test DRModels._laplace_d3(Val(:beta_fixed), aux, 1, η) ≈
         _d3(e -> _beta_nll(y, e, log(φ)), η) atol = 1e-6 rtol = 1e-6
 end
