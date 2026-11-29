@@ -1,4 +1,10 @@
+using DRModels
 using Test, Tables
+
+# Julia 1.10: do not `include(src/prior_table.jl)` into `Main`; after other shard
+# files load, defining `resolve_priors` there requires an explicit import to extend.
+const _parse_prior_table = DRModels._parse_prior_table
+const _expand_prior_table = DRModels._expand_prior_table
 
 struct PriorTableDuplicateColumns end
 Tables.istable(::Type{PriorTableDuplicateColumns}) = true
@@ -10,7 +16,6 @@ Tables.columnnames(::PriorTableDuplicateColumns) = (:prior, :class, :coef, :coef
     parser = joinpath(@__DIR__, "..", "src", "prior_table.jl")
     @test isfile(parser)
     if isfile(parser)
-        include(parser)
         normal = (prior=["normal( 0, 2 )"], class=["fixef"], coef=["x"])
         rows = _parse_prior_table(normal)
         @test length(rows) == 1
