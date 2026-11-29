@@ -47,10 +47,16 @@ using StableRNGs, Statistics
             @test Dict(fit.coefnames)[DRModels._BIV_RE_GROUP_BLOCK] == ["Sigma_g:L11", "Sigma_g:L21", "Sigma_g:L22"]
         end
 
-        @testset "residuals are marginal (y - X b), not conditional on BLUPs" begin
+        @testset "residuals are conditional on the BLUPs by default (as drmTMB); re = :zero is y - X b" begin
+            # P26b (SHINICHI-0940-1129): the default moved from marginal to conditional.
             r = DRModels.residuals(fit)
-            @test r[:mu1] ≈ dbal.y1 .- fit.means[:mu1]
-            @test r[:mu2] ≈ dbal.y2 .- fit.means[:mu2]
+            f = fitted(fit)
+            @test r[:mu1] ≈ dbal.y1 .- f[:mu1]
+            @test r[:mu2] ≈ dbal.y2 .- f[:mu2]
+            @test maximum(abs.(r[:mu1] .- (dbal.y1 .- fit.means[:mu1]))) > 1e-3   # not the marginal value
+            rz = DRModels.residuals(fit; re = :zero)
+            @test rz[:mu1] ≈ dbal.y1 .- fit.means[:mu1]
+            @test rz[:mu2] ≈ dbal.y2 .- fit.means[:mu2]
         end
 
         @testset "keywords of other routes are refused by name" begin
