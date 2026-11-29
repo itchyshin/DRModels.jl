@@ -26,10 +26,10 @@ using Random
     end
 
     # Default (no `failures` argument): record, warn with the denominator, continue.
-    res = @test_logs (:warn, r"dropping 1 of 4 refits \(3 retained\)") match_mode = :any DRModels._bootstrap_result(
-        fit0, form, data, 4, 0.95, MersenneTwister(3), false, flaky)
-    @test res.attempted == 4
-    @test res.used == 3
+    res = @test_logs (:warn, r"dropping 1 of 20 refits \(19 retained\)") match_mode = :any DRModels._bootstrap_result(
+        fit0, form, data, 20, 0.95, MersenneTwister(3), false, flaky)
+    @test res.attempted == 20
+    @test res.used == 19
     @test res.failed == 1
     @test res.bootstrap_incomplete === true
     @test res.status == "bootstrap_incomplete"
@@ -40,7 +40,7 @@ using Random
 
     # A complete run is not flagged.
     clean = DRModels._bootstrap_result(
-        fit0, form, data, 3, 0.95, MersenneTwister(3), false,
+        fit0, form, data, 20, 0.95, MersenneTwister(3), false,
         d -> drm(form, Gaussian(); data = d))
     @test clean.bootstrap_incomplete === false
     @test clean.status == "bootstrap"
@@ -48,20 +48,20 @@ using Random
     # Public wrapper: failures = :skip is still accepted explicitly.
     calls[] = 0
     res_skip = @test_logs (:warn, r"bootstrap_incomplete") match_mode = :any DRModels._bootstrap_result(
-        fit0, form, data, 4, 0.95, MersenneTwister(3), false, flaky; failures = :skip)
-    @test res_skip.used == 3
+        fit0, form, data, 20, 0.95, MersenneTwister(3), false, flaky; failures = :skip)
+    @test res_skip.used == 19
 
     # Explicit failures = :error aborts and names the first failure.
     calls[] = 0
     err = try
         DRModels._bootstrap_result(
-            fit0, form, data, 4, 0.95, MersenneTwister(3), false, flaky; failures = :error)
+            fit0, form, data, 20, 0.95, MersenneTwister(3), false, flaky; failures = :error)
         nothing
     catch e
         e
     end
     @test err isa ErrorException
-    @test occursin("bootstrap failed in 1 of 4 replicates", err.msg)
+    @test occursin("bootstrap failed in 1 of 20 replicates", err.msg)
     @test occursin("forced refit failure", err.msg)
 
     allfail = try
