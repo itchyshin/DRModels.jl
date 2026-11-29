@@ -2947,9 +2947,9 @@ end
 # default refuses instead of returning the population values.
 function _fitted_nonunivariate(fit::DrmFit, re::Symbol)
     if re === :conditional && _fit_mean_has_random_term(fit)
-        # Bivariate ordinary `(1 | p | g)`: `fit.means` is fixed effects only; BLUPs sit in
-        # `ranef`. Marginal response residuals (y - X b) match the other bivariate routes.
-        _is_biv_ordinary_re_fit(fit) && return fit.means
+        # Bivariate ordinary `(1 | p | g)`: `fit.means` is fixed effects only; the BLUPs sit in
+        # `ranef`, so the conditional value is X b + u_g (drmTMB's `fitted()` and `residuals()`).
+        _is_biv_ordinary_re_fit(fit) && return _biv_ordinary_re_fitted(fit)
         throw(ArgumentError(_fitted_no_modes_message(fit, :fitted)))
     end
     return fit.means
@@ -2957,7 +2957,6 @@ end
 
 # Rows used in the fit. A univariate route keeps one mean per input row and marks a
 # row with a missing response by `NaN` in `fit.obs[:mu]`; drmTMB's `fitted()` returns the
-    re === :conditional && _is_biv_ordinary_re_fit(fit) && return _biv_ordinary_re_fitted(fit)   # `(1 | p | g)` on mu1 and mu2: BLUPs kept
 # used rows only (`nobs`).
 function _fitted_used_rows(fit::DrmFit, v::AbstractVector)
     haskey(fit.obs, :mu) || return v
