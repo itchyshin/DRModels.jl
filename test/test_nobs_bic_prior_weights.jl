@@ -1,4 +1,5 @@
-# Prior weights are not frequency weights: BIC uses nobs (row count), drmTMB #1863.
+# Prior weights are not frequency weights (drmTMB #1863). nobs counts every
+# row, including zero-weight rows. bic uses the count of rows with weight > 0.
 using Test
 using DRModels, Random
 
@@ -19,10 +20,10 @@ using DRModels, Random
     @test loglik(f_w) ≈ loglik(f_rep) atol = 1e-10
     @test aic(f_w) ≈ aic(f_rep) atol = 1e-10
     @test bic(f_w) != bic(f_rep)
-    @test bic(f_w) < bic(f_rep)  # fewer rows => smaller log(n) penalty term
+    @test bic(f_w) < bic(f_rep)  # fewer positive-weight rows => smaller log(n) penalty
 end
 
-@testset "prior weights: zero-weight rows excluded from nobs and bic (drmTMB #1878)" begin
+@testset "prior weights: nobs keeps zero-weight rows; bic drops them (drmTMB #1878)" begin
     Random.seed!(931931)
     n = 24
     k = 5
@@ -32,7 +33,8 @@ end
     f = bf(@formula(y ~ x), @formula(sigma ~ 1))
     ctrl = DRMControl(se = false)
     fit = drm(f, Gaussian(); data = d, weights = w, control = ctrl)
-    @test nobs(fit) == n - k
+    @test nobs(fit) == n
     @test bic(fit) ≈ -2 * loglik(fit) + dof(fit) * log(n - k) atol = 1e-12
-    @test aicc(fit) > aic(fit)
+    kpar = dof(fit)
+    @test aicc(fit) ≈ aic(fit) + 2 * kpar * (kpar + 1) / (n - kpar - 1) atol = 1e-12
 end

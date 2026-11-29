@@ -2839,27 +2839,21 @@ vcov(fit::DrmFit) = _wald_withheld(fit) ? _homtoep_refuse_wald("vcov") : fit.vco
 """
     nobs(fit::DrmFit)
 
-Number of observations. Extends `StatsAPI.nobs`. Returns the count of rows that
-entered the likelihood after missing-value drops and **excludes rows whose prior
-weight is zero** when `drm(...; weights = w)` was used.
+Number of observations. Extends `StatsAPI.nobs`. Counts every row that entered
+the likelihood after missing-value drops, **including rows whose prior weight
+is zero**.
 
-With prior weights, this is **not** `sum(weights(fit))` and not an effective
-sample size for frequency weights: `weights = 2` on every row doubles each
-log-likelihood contribution but leaves `nobs` at the number of rows with weight
-`> 0`, so [`bic`](@ref) can differ from a physically replicated dataset even when
-[`loglik`](@ref) and [`aic`](@ref) match (drmTMB
+This is not `sum(weights(fit))`. Prior weights are not frequency weights:
+`weights = 2` on every row doubles each log-likelihood contribution and leaves
+`nobs` at the row count, so [`bic`](@ref) can differ from a physically
+replicated dataset even when [`loglik`](@ref) and [`aic`](@ref) match (drmTMB
 [itchyshin/drmTMB#1863](https://github.com/itchyshin/drmTMB/issues/1863),
 [itchyshin/drmTMB#1878](https://github.com/itchyshin/drmTMB/issues/1878)).
-Prior weights multiply each row's log-likelihood; they are **not** frequency
-weights.
+[`bic`](@ref) uses the number of rows with prior weight `> 0`, which is
+smaller than `nobs` when some weights are zero. [`aicc`](@ref) keeps using
+`nobs`.
 """
-function nobs(fit::DrmFit)
-    w = fit.control_info === nothing ? nothing : fit.control_info.weights
-    if w === nothing
-        return fit.nobs
-    end
-    return count(>(0), w)
-end
+nobs(fit::DrmFit) = fit.nobs
 
 """
     fitted(fit; re = :conditional)
@@ -4763,17 +4757,27 @@ function aic(fit::DrmFit)
     return -2 * fit.loglik + 2 * length(fit.theta)
 end
 
+# Rows that carry a positive prior weight. Unweighted fits use `fit.nobs`, which
+# already counts every row. Zero-weight rows stay in [`nobs`](@ref) and drop out
+# of this count only (decision A, 29 Nov 2026; refs #1552, #931).
+function _bic_effective_n(fit::DrmFit)
+    w = fit.control_info === nothing ? nothing : fit.control_info.weights
+    w === nothing && return fit.nobs
+    return count(>(0), w)
+end
+
 """
     bic(fit) -> Float64
 
 Bayesian (Schwarz) information criterion, `-2·loglik + k·log(n)` with
-`k = dof(fit)` and `n = nobs(fit)` (rows with prior weight `> 0`, not the sum of
-prior weights).
+`k = dof(fit)` and `n` the number of rows whose prior weight is `> 0` (every
+row when the fit is unweighted). This `n` is not `sum(weights(fit))` and is
+not [`nobs`](@ref) when some prior weights are zero: `nobs` counts those rows.
 
 Prior weights are **not** frequency weights: a weighted fit and a row-expanded
-dataset can share `loglik` and `aic` but not `bic` when their `nobs` counts differ
-(drmTMB #1863, #1878). On a **REML** fit this carries the same variance-only-comparison
-caveat as [`aic`](@ref) and emits a one-time warning.
+dataset can share `loglik` and `aic` but not `bic` (drmTMB #1863, #1878).
+On a **REML** fit this carries the same variance-only-comparison caveat as
+[`aic`](@ref) and emits a one-time warning.
 
 `bic` is unavailable for penalized `:MAP` fits because `loglik` is the
 unpenalized data log-likelihood evaluated at a penalized estimate.
@@ -4784,7 +4788,7 @@ function bic(fit::DrmFit)
     _va_infocrit_guard(fit, "bic")
     _reml_infocrit_warn(fit, "bic")
     _sentinel_infocrit_nan(fit, "bic") && return NaN
-    return -2 * fit.loglik + length(fit.theta) * log(nobs(fit))
+    return -2 * fit.loglik + length(fit.theta) * log(_bic_effective_n(fit))
 end
 
 # A predictor-dependent random-effect SD block: `:sd` / `:sd_phylo` (Gaussian and the
