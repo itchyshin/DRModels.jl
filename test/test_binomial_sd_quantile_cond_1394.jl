@@ -1,4 +1,10 @@
 # Refs #1394: quantile residuals on Binomial `sd(g) ~ …` use Laplace modes when stored.
+#
+# `D` stays inside this module. A top-level `import Distributions as D` binds
+# `Main.D`, and Julia 1.10 then rejects `const D = DRModels` in a later file of
+# the same process (shard 3, `test_cox_reid_poisson_phylo.jl`).
+module TestBinomialSDQuantileCond1394
+
 using DRModels
 using Test, Random
 import Distributions as D
@@ -34,3 +40,5 @@ import Distributions as D
     inside_cond = count(i -> lo1[i] - 1e-8 <= q[i] <= hi1[i] + 1e-8, 1:n)
     @test inside_cond > inside_pop
 end
+
+end # module TestBinomialSDQuantileCond1394
