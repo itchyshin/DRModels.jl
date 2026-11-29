@@ -3488,7 +3488,7 @@ end
 # Refuse zero-row and ragged vector tables before design construction (#1559,
 # #1560). Scalar metadata columns are already stripped by `_predict_prepare_newdata`
 # (#1548); remaining vector columns must share one length.
-function _require_predict_newdata_row_lengths(f::Union{DrmFormula,BivariateDrmFormula}, nd::NamedTuple;
+function _require_predict_newdata_row_lengths(f, nd::NamedTuple;
                                             context::AbstractString = "predict")
     nrows = _predict_table_nrows(nd)
     nrows > 0 || throw(ArgumentError(
