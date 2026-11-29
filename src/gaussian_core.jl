@@ -3285,7 +3285,8 @@ function _scales_bookkeeping_key(k::Symbol)
     k in (:q2_restarts, :sd, :sd_group, :sd_group_index, :aghq_nodes, :trials,
           :cond_blup_unavailable, :cond_logsd_wall, :optimizer_logsd_bound,
           :sigma_fixed, :sigma_random_effect,
-          :sigma_random_effect_slope, :sigma_group_index) && return true
+          :sigma_random_effect_slope, :sigma_group_index,
+          :reml_fd_zero_fill) && return true
     k in _COND_FIT_KEYS && return true
     startswith(String(k), "sdtarget_") && return true
     startswith(String(k), "cond_") && return true
