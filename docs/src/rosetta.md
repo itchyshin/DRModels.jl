@@ -210,8 +210,11 @@ distributional parameters:
   adaptive-quadrature opt-in routes) refuses the
   default with a message that names `re = :zero`; it never returns population
   values under the conditional default. `residuals(fit)` is `y - fitted(fit)`
-  and takes the same `re` keyword. `residuals(fit; type = :quantile)` and
-  `sigma(fit)` also return the used rows only, so `fitted`, `residuals` and
+  and takes the same `re` keyword. `residuals(fit; type = :quantile)` defaults to
+  a **marginal** PIT (random intercept integrated out); drmTMB's
+  `residuals(type = "quantile")` is **conditional** on fitted modes ([#1101](https://github.com/itchyshin/DRModels.jl/issues/1101),
+  decision 29 Nov 2026). In Julia, `quantile_reference = :plugin` matches drmTMB
+  where modes exist. `sigma(fit)` also returns the used rows only, so `fitted`, `residuals` and
   `sigma` all have length `nobs(fit)`, and so does `simulate(fit)` (#1352: rows
   dropped for a missing response are not simulated). drmTMB has a second missing-data policy that returns full-length
   values with `NA` for the unused rows; DRModels.jl matches the default (drop)
