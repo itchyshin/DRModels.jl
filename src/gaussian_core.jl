@@ -3493,9 +3493,17 @@ function _require_predict_newdata_row_lengths(f, nd::NamedTuple;
     nrows = _predict_table_nrows(nd)
     nrows > 0 || throw(ArgumentError(
         "$context: `newdata` has no rows; every vector column is empty or only scalar fields were supplied."))
-    # Only columns the formula reads must be row-aligned; group-level SD predictors
-    # in training `data` may be shorter (#1560).
-  return _require_formula_column_lengths(f, nd; context)
+    mismatches = String[]
+    for (k, v) in pairs(nd)
+        v isa AbstractVector || continue
+        nv = length(v)
+        nv == nrows || push!(mismatches, "`$k` has $nv")
+    end
+    isempty(mismatches) || throw(ArgumentError(
+        "$context: `newdata` has $nrows row(s) but column(s) " *
+        join(mismatches, ", ") *
+        "; every vector column must have one value per row."))
+    return _require_formula_column_lengths(f, nd; context = context)
 end
 
 # Keep a response column that is already in `newdata`, so a missing response
