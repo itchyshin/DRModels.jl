@@ -19,7 +19,9 @@ using Random
 using Statistics
 import Distributions
 
-const D = DRModels   # internal kernels live under DRModels.*
+if !isdefined(Main, :D)
+    const D = DRModels   # internal kernels live under DRModels.*
+end
 
 @testset "Poisson random-intercept VA (ELBO) marginal (#136)" begin
 
