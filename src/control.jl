@@ -175,6 +175,7 @@ struct DRMControlReport
     optimizer_runs::Tuple
     selected_optimizer_stage::Symbol
     native_controls::NamedTuple
+    discarded_curvature::Union{Nothing,NamedTuple}
 end
 
 _ctl_control_snapshot(c::DRMControl) =
@@ -185,6 +186,15 @@ _ctl_control_snapshot(c::DRMControl) =
 _ctl_native_controls(c::DRMControl) =
     (maxit = c.maxit, start = c.start === nothing ? nothing : Tuple(c.start),
      multi_start = c.multi_start, seed = c.seed, jitter = c.jitter, se = c.se)
+
+# Preserve the solver-trace constructor used before discarded curvature was recorded.
+function DRMControlReport(c::DRMControl, lls::Vector{Float64}, kept::Int,
+                          agree::Bool, se::Symbol, weights::Union{Nothing,Vector{Float64}},
+                          requested::Symbol, actual::Symbol, runs::Tuple,
+                          stage::Symbol, native::NamedTuple)
+    return DRMControlReport(c, lls, kept, agree, se, weights, requested, actual,
+                            runs, stage, native, nothing)
+end
 
 # Retain the report constructor exported by the original six-field control API.
 # It has no solver trace, so the actual method must remain unrecorded.
@@ -338,6 +348,14 @@ function _ctl_preflight(scope::_ControlScope, f, fam)
     wants_w && push!(what, "`weights`")
     kind = f isa DrmFormula ? "a model with random, structured, `meta_V` or `sd()` terms" :
                               "a bivariate or multi-response model"
+    if wants_w && !wants_optim
+        throw(ArgumentError("drm: `weights` is supported on fixed-effect routes of univariate " *
+            "families, on a Gaussian or Poisson mean with one random intercept `(1 | g)`, and " *
+            "on a Gaussian mean with `meta_V`, and on a residual-only bivariate Gaussian model " *
+            "(no random terms). This is " * kind * " of another shape " *
+            "($(typeof(fam))), so the fit was refused before it started, not run with the " *
+            "weights ignored."))
+    end
     throw(ArgumentError("drm: " * join(what, " and ") * " is supported only on the " *
         "fixed-effect routes of univariate families for now (#948, #994, #931). This is " *
         kind * " ($(typeof(fam))), so the fit was refused before it started, not run " *
@@ -388,6 +406,10 @@ function _kw_advice(key::Symbol, fam, accepted = Symbol[])
         return "`coords` is read by a `spatial(...)` term, and $famn has no spatial route for " *
                "this model. Drop `coords` and the `spatial(...)` term, or use a family with a " *
                "spatial route." * _kw_r_note(key, fam)
+    elseif key === :contrasts
+        return "DRModels.jl codes every factor with treatment contrasts (StatsModels default). " *
+               "The `contrasts` keyword is not supported; recode the factor in the data instead. " *
+               "See the Formula grammar developer note."
     end
     if key === :se
         return "`se` is not a keyword of this route. Use `control = DRMControl(se = false)`, " *
@@ -544,11 +566,16 @@ function _ctl_finish(fit, scope::_ControlScope, fam)
         "on this $route, which returns a $(typeof(fit))"))
     se = :computed
     V = fit.vcov
+    discarded_curvature = nothing
     if !c.se
         if scope.used_se || all(isnan, V)
             se = :skipped
         else
             se = :discarded
+            prior_se = _twin_standard_errors(V)
+            discarded_curvature = (positive_definite=_twin_vcov_positive_definite(V),
+                finite_se=!isempty(prior_se) && all(isfinite, prior_se),
+                inflated_se=_twin_inflated_se(prior_se))
             V = fill(NaN, size(V))
         end
     end
@@ -570,7 +597,7 @@ function _ctl_finish(fit, scope::_ControlScope, fam)
     report = DRMControlReport(_ctl_control_snapshot(c), copy(lls), scope.kept, agree, se,
                               scope.weights === nothing ? nothing : copy(scope.weights),
                               c.optimizer, actual, Tuple(scope.optimizer_runs),
-                              scope.selected_optimizer_stage, _ctl_native_controls(c))
+                              scope.selected_optimizer_stage, _ctl_native_controls(c), discarded_curvature)
     return _withcontrolinfo(fit, V, report)
 end
 

@@ -227,6 +227,19 @@ end
 
 # #938: a route that cannot hold the offset at coefficient 1 refuses it by name,
 # instead of letting `_design` build it as an estimated column.
+# #941 / #1337: refuse an offset unless the mean carries at most one ordinary `(1 | g)`.
+function _refuse_offset_unless_ordinary_intercept!(fam, re, st, mv; isva::Bool = false)
+    st !== nothing && _refuse_offset_route(fam, "a phylogenetic/structured random effect")
+    length(re) > 1 && _refuse_offset_route(fam, "crossed/multiple random effects")
+    if length(re) == 1
+        _re_kind(re[1][1])[1] === :intercept ||
+            _refuse_offset_route(fam, "a random slope on the mean")
+        mv !== nothing && _refuse_offset_route(fam, "`meta_V` on the mean with a random effect")
+        isva && _refuse_offset_route(fam, "`marginal = :VA`")
+    end
+    return nothing
+end
+
 _refuse_offset_route(fam, route) = throw(ArgumentError(
     "$(_family_label(fam)): `offset(...)` in the mean formula is not supported with $route; " *
     "the offset (coefficient fixed at 1) is applied on the fixed-effects mean" *
@@ -1355,12 +1368,14 @@ function _fit_poisson_ranef(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol; rem
         ml_nll = nll(θ̂)
         θ̂, conv, ml_nll, reml_nll, _ =
             _glsp_reml_refit_clean(nll, grad_fn, θ̂, pμ; ml_converged = conv)
+        reml_obj, reml_grad! = _glsp_reml_objective_and_gradient(nll, grad_fn, pμ)
         # Wald vcov under a restricted objective must be the inverse Hessian OF THAT
         # objective (#310), not the ML observed information.
         V = _glsp_reml_vcov(grad_fn, θ̂, pμ)
         means = Dict(:mu => exp.(Xμ * θ̂[1:pμ] .+ off)); obs = Dict(:mu => Vector{Float64}(y))
         _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
-        fit = _withnll(DrmFit(fam, blocks, names, θ̂, V, -ml_nll, n, conv, means, obs, scales), nll)
+        fit = _withnll(DrmFit(fam, blocks, names, θ̂, V, -ml_nll, n, conv, means, obs, scales),
+                       reml_obj, reml_grad!)
         return _withreml(fit, -reml_nll, -ml_nll)
     end
     V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
@@ -1410,7 +1425,8 @@ function _fit_poisson_ranef_aghq(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol
         "Use the default marginal = :LA or marginal = :Laplace for this model.")
     blocks = [:mu => 1:pμ, :resd => (pμ+1):(pμ+1)]
     names = [:mu => nmμ, :resd => [String(grp)]]
-    scales = Dict{Symbol,Vector{Float64}}()
+    # #1377: store the node count so `update` and bootstrap refits repeat it.
+    scales = Dict{Symbol,Vector{Float64}}(:aghq_nodes => [Float64(nAGQ)])
     V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ] .+ off)); obs = Dict(:mu => Vector{Float64}(y))
     return _withiterations(
