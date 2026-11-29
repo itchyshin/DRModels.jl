@@ -1473,10 +1473,11 @@ function predict(fit::DrmFit{Binomial}, newdata;
 end
 
 function predict_parameters(fit::DrmFit{Binomial}, newdata;
-                            type::Symbol = :response, se::Bool = false)
+                            type::Symbol = :response, se::Bool = false,
+                            mask_dropped_response::Bool = true)
     prediction_fit = _binomial_animal_q2_prediction_fit(fit)
     return invoke(predict_parameters, Tuple{DrmFit,Any}, prediction_fit,
-                  newdata; type, se)
+                  newdata; type, se, mask_dropped_response)
 end
 
 _drm_binomial_relmat_sd_regression(f::DrmFormula, fam::Binomial; data, K,
