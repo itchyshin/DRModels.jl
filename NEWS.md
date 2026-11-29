@@ -6,6 +6,8 @@ human-readable changelog.
 
 ## Development
 
+- **`lrtest` / `anova` refuse fits with different prior `weights` (#1557, #1558).** Two fits estimated with different prior-weight vectors, or one weighted and one not, now throw an `ArgumentError` instead of returning a likelihood-ratio statistic that is not defined. `nothing` and an all-ones vector are the same unweighted likelihood. Behaviour change: comparisons that returned a finite statistic now error; accepted by Shinichi 29 Nov 2026, 1:38 PM MT (relayed in the comment on #1558). Matches drmTMB #1888.
+
 - **`update` errors when a control setting from the original fit is not restated (#1377).** A non-default `control` is not replayed. Pass `control =` with the same settings, or `control = nothing` to refit with the default control. A fit whose only non-default setting is `se = false` can repeat that with `se = false`. A default control, including a fit that only set prior `weights`, is left as it is. Poisson `(1 | g)` fits with `marginal = :AGHQ` keep their `nAGQ` on `update` and on bootstrap refits.
 
 - **`simulate(fit)` returns the used rows only (#1352).** A row dropped for a missing response is no longer simulated, so `simulate`, `fitted`, `residuals` and `nobs` have the same rows and match drmTMB (a Poisson fit on 60 rows with 10 missing responses returned 60 simulated rows, now 50; a `nsim > 1` matrix has `nobs(fit)` rows). `simulate(fit; newdata = ...)` is unchanged. The parametric bootstrap still draws over every data row internally, so its refits drop the same rows as before. A `temporal(..., homtoep)` fit that dropped missing responses no longer returns `NaN` at the dropped rows from `simulate`.
