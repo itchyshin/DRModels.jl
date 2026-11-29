@@ -47,6 +47,15 @@ A level the model never saw is an error that names the column, the level and the
 fitted levels (drmTMB: "unknown factor level"); it is never silently coded as the
 reference level.
 
+**Grouping levels in `newdata`.** Random effects are set to zero, so `predict` does not
+use a grouping column. A level of an ordinary `(1 | g)` grouping the model never saw
+is therefore not an error: its rows get the population-level prediction (random
+effect 0), the same value any fitted level gets. `predict` and `predict_parameters`
+warn and name the unseen levels, so a hold-out site is not mistaken for a
+group-specific forecast (#1564). This is drmTMB's `predict(newdata)` behaviour; the
+warning covers ordinary `(lhs | g)` terms, not `phylo()`, `animal()`, `relmat()` or
+`spatial()` terms.
+
 ### Standard errors (the delta method)
 
 Add `se = true` for delta-method standard errors — the glmmTMB `se.fit`

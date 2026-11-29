@@ -6,6 +6,8 @@ human-readable changelog.
 
 ## Development
 
+- **`predict` warns about unseen random-effect levels (#1564).** `newdata` with a level of an ordinary `(lhs | g)` grouping that the fit never saw gets the population-level prediction (random effect 0, as every row does), not an error, and `predict` and `predict_parameters` now warn and name the levels. Fixed-effect factor levels not seen in the fit are still an error. The values are unchanged; structured `phylo()`, `animal()`, `relmat()` and `spatial()` groupings are not covered by the warning.
+
 - **`update` errors when a control setting from the original fit is not restated (#1377).** A non-default `control` is not replayed. Pass `control =` with the same settings, or `control = nothing` to refit with the default control. A fit whose only non-default setting is `se = false` can repeat that with `se = false`. A default control, including a fit that only set prior `weights`, is left as it is. Poisson `(1 | g)` fits with `marginal = :AGHQ` keep their `nAGQ` on `update` and on bootstrap refits.
 
 - **`simulate(fit)` returns the used rows only (#1352).** A row dropped for a missing response is no longer simulated, so `simulate`, `fitted`, `residuals` and `nobs` have the same rows and match drmTMB (a Poisson fit on 60 rows with 10 missing responses returned 60 simulated rows, now 50; a `nsim > 1` matrix has `nobs(fit)` rows). `simulate(fit; newdata = ...)` is unchanged. The parametric bootstrap still draws over every data row internally, so its refits drop the same rows as before. A `temporal(..., homtoep)` fit that dropped missing responses no longer returns `NaN` at the dropped rows from `simulate`.
