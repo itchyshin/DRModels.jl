@@ -87,7 +87,7 @@ are listed below; SkewNormal is an advanced route (fixed effects, or one `(1 | g
 | [`LogNormal`](@ref) | positive, multiplicative | identity on `log y` | SD of `log y` |
 | [`Gamma`](@ref) | positive, continuous | log | CV → shape `α = 1/σ²` |
 | [`Tweedie`](@ref) | positive **with exact zeros** | log | √dispersion `σ` + power `nu` ∈ (1,2) |
-| [`Poisson`](@ref) | counts (var ≈ mean) | log | — (`+ zi` / `+ hu`) |
+| [`Poisson`](@ref) | counts (var ≈ mean) | log | — (`+ zi`) |
 | [`TruncatedPoisson`](@ref) | positive counts (≥ 1) | log (untruncated rate) | None |
 | [`NegBinomial2`](@ref) | overdispersed counts (NB2) | log | dispersion `θ` (`+ zi` / `+ hu`) |
 | [`TruncatedNegBinomial2`](@ref) | positive counts (≥ 1) | log | dispersion `θ` |

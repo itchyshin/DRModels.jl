@@ -41,7 +41,6 @@ _n3_cases() = [
     ("SkewNormal", SkewNormal(), bf(@formula(y ~ 1 + x), @formula(sigma ~ 1)), idx -> (y = _N3.ypos[idx], x = _N3.x[idx])),
     ("Poisson", Poisson(), bf(@formula(y ~ 1 + x)), idx -> (y = _N3.ypois[idx], x = _N3.x[idx])),
     ("Poisson zi", Poisson(), bf(@formula(y ~ 1 + x), @formula(zi ~ 1)), idx -> (y = _N3.ypois[idx], x = _N3.x[idx])),
-    ("Poisson hu", Poisson(), bf(@formula(y ~ 1 + x), @formula(hu ~ 1)), idx -> (y = _N3.ypois[idx], x = _N3.x[idx])),
     ("NegBinomial2", NegBinomial2(), bf(@formula(y ~ 1 + x), @formula(sigma ~ 1)), idx -> (y = _N3.ypois[idx], x = _N3.x[idx])),
     ("TruncatedPoisson", TruncatedPoisson(), bf(@formula(y ~ 1 + x)), idx -> (y = _N3.ypos_tp[idx], x = _N3.x[idx])),
     ("Beta", Beta(), bf(@formula(y ~ 1 + x), @formula(sigma ~ 1)), idx -> (y = _N3.yprop[idx], x = _N3.x[idx])),
