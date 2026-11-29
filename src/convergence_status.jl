@@ -111,6 +111,28 @@ function _twin_rho12_values(fit::DrmFit)
     return r isa AbstractVector ? collect(Float64, r) : Float64[]
 end
 
+# Labelled q2 routes (and `sd(g) ~ x` routes) keep their correlation as a single
+# `:recov` coordinate `<group>:atanh_rho`, which `vc` and `corpairs` do not expose.
+# Read it directly so a fit that ran to rho = +/-1 is `:boundary`, as drmTMB's rho
+# boundary is, with the same 0.98 cut as the other correlations.
+function _twin_recov_correlation_values(fit::DrmFit)
+    correlations = Float64[]
+    k = findfirst(p -> first(p) === :recov, fit.blocks)
+    k === nothing && return correlations
+    idx = last(fit.blocks[k])
+    nms = try
+        first(cn[2] for cn in fit.coefnames if cn[1] === :recov)
+    catch err
+        err isa InterruptException && rethrow()
+        return correlations
+    end
+    for (j, nm) in enumerate(nms)
+        endswith(String(nm), ":atanh_rho") || continue
+        push!(correlations, tanh(fit.theta[idx[j]]))
+    end
+    return correlations
+end
+
 function _twin_re_correlation_values(fit::DrmFit)
     covariances = try
         vc(fit)
@@ -387,7 +409,8 @@ function convergence_status(fit::DrmFit)
         !isempty(active_bounds.lower) || !isempty(active_bounds.upper) ||
         _twin_re_sd_below_boundary(fit) ||
         any(r -> isfinite(r) && abs(r) > _TWIN_RHO12_BOUNDARY,
-            vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit)))
+            vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit),
+                 _twin_recov_correlation_values(fit)))
     penalized = fit.estim_method === :MAP
     constraints = at_boundary ? _boundary_constraint_indices(fit) : nothing
     gradient = at_boundary ? _map_objective_gradient(fit) : nothing
