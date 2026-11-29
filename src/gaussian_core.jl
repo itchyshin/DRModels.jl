@@ -2898,7 +2898,7 @@ response mean, exactly as drmTMB does (the component `μ` stays available as
 | `LogNormal` | `exp(μ + σ²/2)` (the arithmetic mean) | same (checked against an R fit); bivariate: one such vector per response, as an `n × 2` matrix in drmTMB |
 | zero-inflated Poisson / NB2 (`zi`) | `(1 - π) μ` | same (checked against an R fit) |
 | zero-truncated NB2, truncated Poisson | `μ / (1 - P(0))` | same (checked against an R fit for NB2 only) |
-| hurdle Poisson / NB2 (`hu`) | `(1 - π) μ / (1 - P(0))` | same (checked against an R fit for NB2 only) |
+| hurdle NB2 (`hu`) | `(1 - π) μ / (1 - P(0))` | same (checked against an R fit) |
 | `ZeroOneBeta` | `(1 - zoi) μ + zoi coi` | same formula (not checked against an R fit) |
 | `CumulativeLogit` | expected category score | same formula (not checked against an R fit) |
 
@@ -3184,7 +3184,7 @@ Tweedie (no closed-form CDF in `Distributions.jl`) and SkewNormal:
   CumulativeLogit (ordinal);
 - **atomic** (point-mass mixture; the mass is randomized across): ZeroOneBeta.
 
-Zero-inflated and hurdle Poisson / NegBinomial2 fits (`zi ~ …`, `hu ~ …`) are
+Zero-inflated Poisson / NegBinomial2 and hurdle NegBinomial2 fits (`zi ~ …`, `hu ~ …`) are
 randomized within the jumps of the whole mixture CDF, zero part included:
 `F(y) = π + (1 − π)·F_c(y)` with zero-inflation probability `π`, and
 `F(0) = p₀`, `F(y) = p₀ + (1 − p₀)·F_t(y)` for `y ≥ 1` with hurdle probability
@@ -4175,7 +4175,7 @@ length-`nsim` `Vector` of such `Dict`s for `nsim > 1` (a matrix of paired
 responses is not well defined).
 
 Supported families: Gaussian (univariate & bivariate), Student-t, SkewNormal,
-Poisson (+ zero-inflated / hurdle), NegBinomial2 (+ zero-inflated / hurdle /
+Poisson (+ zero-inflated), NegBinomial2 (+ zero-inflated / hurdle /
 truncated), Beta, BetaBinomial, Binomial, Gamma, LogNormal, ZeroOneBeta,
 Tweedie, and CumulativeLogit.
 
