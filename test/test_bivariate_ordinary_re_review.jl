@@ -11,7 +11,7 @@
 # 3. Keywords of other routes (`tree`, `K`, `A`, ...) are refused by name.
 # 4. Naming: the group covariance is `fit.ranef.Sigma_g` and the coefficients are
 #    `Sigma_g:L11/L21/L22` (the structured routes own `Sigma_a`).
-# 5. `residuals` of this fit are marginal (y minus X b), not conditional on BLUPs.
+# 5. `residuals` of this fit are conditional on the BLUPs by default (P26 b, as drmTMB); `re = :zero` gives y minus X b.
 include(joinpath(@__DIR__, "biv_ordinary_re_helpers.jl"))
 using StableRNGs, Statistics
 
