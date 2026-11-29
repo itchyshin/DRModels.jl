@@ -172,7 +172,7 @@ end
 # Bivariate lognormal: the stored `means` are the log-scale locations (the fit is the
 # bivariate Gaussian on `log y`), but drmTMB's `fitted()` is `E[Y_k] = exp(mu_k + sigma_k^2 / 2)`
 # per response, the same rule as the univariate `LogNormal` row above.
-function fitted(fit::DrmFit{LogNormal}; re::Symbol = :conditional)
+function fitted(fit::DrmFit{F}; re::Symbol = :conditional) where {F <: LogNormal}
     haskey(fit.means, :mu1) && haskey(fit.scales, :sigma1) || return invoke(fitted, Tuple{DrmFit}, fit; re)
     _check_fitted_re(re, :fitted)
     re === :conditional && _fit_mean_has_random_term(fit) &&
@@ -229,7 +229,7 @@ end
 # diag(sigma) * Z`, `Z ~ N(0, R)`, using the SAME log-scale `mu1`/`mu2` this
 # family's docstring documents), then exponentiate — the inverse of
 # `_with_logged_responses`.
-function _simulate_once(fit::DrmFit{LogNormal}, rng; mu = nothing, sigma = nothing)
+function _simulate_once(fit::DrmFit{F}, rng; mu = nothing, sigma = nothing) where {F <: LogNormal}
     if haskey(fit.scales, :sigma1)   # bivariate biv_lognormal() fit
         μ1, μ2 = fit.means[:mu1], fit.means[:mu2]   # log-scale means
         σ1, σ2, ρ = fit.scales[:sigma1], fit.scales[:sigma2], fit.scales[:rho12]
