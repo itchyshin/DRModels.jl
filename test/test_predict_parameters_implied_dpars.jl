@@ -66,10 +66,12 @@ using Test, Random
                                                              SkewNormal(); data = (; ym, x))
         @test nobs(fm) == n - 5
         sim = simulate(fm; rng = Random.Xoshiro(20261113))
-        @test length(sim) == n
+        # main now returns the used rows only (#1352), so draw and compare over the kept rows.
+        @test length(sim) == nobs(fm)
+        keep = findall(!ismissing, ym)
         h = Random.Xoshiro(20261113)
-        u0 = randn(h, n); v = randn(h, n)
-        mu = coef(fm, :mu)[1] .+ coef(fm, :mu)[2] .* x
+        u0 = randn(h, n)[keep]; v = randn(h, n)[keep]
+        mu = coef(fm, :mu)[1] .+ coef(fm, :mu)[2] .* x[keep]
         sg = exp(only(coef(fm, :sigma))); al = only(coef(fm, :nu))
         dl = al / sqrt(1 + al^2); om = sg / sqrt(1 - 2dl^2 / pi); xi = mu .- om * dl * sqrt(2 / pi)
         by_hand = xi .+ om .* (dl .* abs.(u0) .+ sqrt(1 - dl^2) .* v)
