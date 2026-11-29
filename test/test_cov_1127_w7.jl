@@ -4,6 +4,7 @@
 using DRModels
 using Test
 using LinearAlgebra
+using SparseArrays
 using Random
 using StableRNGs
 import StatsModels
