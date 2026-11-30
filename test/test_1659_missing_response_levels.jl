@@ -7,7 +7,7 @@
 # that names `predict` (other families).
 
 using DRModels
-using Test, Random
+using Test, Random, LinearAlgebra
 import Distributions
 using StatsModels: @formula
 
@@ -71,5 +71,27 @@ end
                 @test_throws r"not seen when the model was fitted" predict(fit, (; f = ["gone"]))
             end
         end
+    end
+    @testset "Gaussian phylo mean: level only on missing rows == rows dropped" begin
+        Random.seed!(30)
+        p = 12; m = 5
+        phy = random_balanced_tree(p; branch_length = 1.0)
+        species = repeat(1:p, inner = m)
+        n = length(species)
+        f = [("a", "b", "gone")[mod1(i, 3)] for i in 1:n]
+        x = randn(n)
+        u = cholesky(Symmetric(sigma_phy_dense(phy; σ²_phy = 0.36))).L * randn(p)
+        y0 = 0.2 .+ 0.4 .* x .+ 0.5 .* (f .== "b") .+ u[species] .+ 0.3 .* randn(n)
+        y = Vector{Union{Missing,Float64}}(y0)
+        y[f .== "gone"] .= missing
+        keep = f .!= "gone"
+        form = bf(@formula(y ~ x + f + phylo(1 | species)), @formula(sigma ~ 1))
+        fit = redirect_stderr(devnull) do
+            drm(form, Gaussian(); data = (; y, x, f, species), tree = phy)
+        end
+        ref = drm(form, Gaussian(); data = (; y = y0[keep], x = x[keep], f = f[keep], species = species[keep]), tree = phy)
+        @test fit.converged
+        @test DRModels._block_coefnames(fit, :mu) == DRModels._block_coefnames(ref, :mu)
+        @test isapprox(fit.loglik, ref.loglik; atol = 1e-8)
     end
 end
