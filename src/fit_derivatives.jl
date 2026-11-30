@@ -94,7 +94,7 @@ function _fit_objective(fit::DrmFit, what::AbstractString)
     fit.nll === nothing && throw(ArgumentError(
         "$what(fit): this route did not store its objective (`fit.nll`), so the " *
         "$what cannot be evaluated"))
-    return fit.nll
+    return _public_order_objective(fit.nll)
 end
 
 function _fd_gradient(f, θ::Vector{Float64})
