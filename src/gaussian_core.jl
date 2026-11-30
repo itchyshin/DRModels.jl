@@ -798,6 +798,36 @@ function _replace_table_column(data, name::Symbol, replacement)
     return NamedTuple{names}(Tuple(vals))
 end
 
+# #1659: does a categorical term of `sch` miss a level that only unobserved rows carry?
+function _levels_only_on_unobserved_rows(sch, rhs, data, observed)
+    sch isa StatsModels.Schema || return false
+    cols = _rhs_columns(rhs)
+    cols === nothing && return false
+    for (_, t) in pairs(sch.schema)
+        t isa StatsModels.CategoricalTerm && t.sym in cols || continue
+        col = _table_column(data, t.sym)
+        col isa AbstractVector || continue
+        seen = Set(v for v in col[observed] if !ismissing(v))
+        any(l -> !(l in seen), t.contrasts.levels) && return true
+    end
+    return false
+end
+
+# Rows whose categorical values are all levels of `sch`.
+function _rows_with_schema_levels(sch, rhs, data, n)
+    known = trues(n)
+    sch isa StatsModels.Schema || return known
+    cols = _rhs_columns(rhs)
+    cols === nothing && return known
+    for (_, t) in pairs(sch.schema)
+        t isa StatsModels.CategoricalTerm && t.sym in cols || continue
+        col = _table_column(data, t.sym)
+        col isa AbstractVector || continue
+        known .&= [ismissing(v) || v in t.contrasts.levels for v in col]
+    end
+    return known
+end
+
 # Build a design matrix for one parameter's RHS. We reuse the response as a
 # dummy LHS so the formula is valid for `schema`/`modelcols`, then keep only the
 # predictor matrix. If the real response contains `missing` / `NaN`, the formula
@@ -863,6 +893,12 @@ function _design(response::Symbol, rhs, data; schema_cache = nothing, schema_key
         _catalogue_schema(ft, design_data, level_hints)
     else
         s = schema(ft, design_data)
+        # #1659: a factor level seen only on rows with a missing response is not part of the
+        # fit (complete cases first, then the level set, as in R's `model.frame`).
+        if !all(observed)
+            lost = _levels_only_on_unobserved_rows(s, rhs, design_data, observed)
+            lost && (s = schema(ft, _subset_rows_narrowed(Tables.columntable(design_data), observed)))
+        end
         (store_schema && schema_cache !== nothing) && (schema_cache[][schema_key] = s)
         s
     end
@@ -874,8 +910,19 @@ function _design(response::Symbol, rhs, data; schema_cache = nothing, schema_key
     reused_training_schema && _check_newdata_against_schema(rhs, sch, design_data, response, schema_key)
     predict_build = reused_training_schema || level_hints !== nothing
     ft = apply_schema(ft, sch, StatisticalModel)
+    # Rows whose factor level the schema lacks (#1659) are all unobserved rows; they get NaN
+    # design rows, which the observed-rows fit never reads.
+    known = predict_build ? trues(length(y_response)) : _rows_with_schema_levels(sch, rhs, design_data, length(y_response))
     _, X = try
-        modelcols(ft, design_data)
+        if all(known)
+            modelcols(ft, design_data)
+        else
+            _, Xk = modelcols(ft, _subset_rows_narrowed(Tables.columntable(design_data), known))
+            Xk = Xk isa AbstractMatrix ? Matrix{Float64}(Xk) : reshape(Float64.(collect(Xk)), :, 1)
+            Xf = fill(NaN, length(known), size(Xk, 2))
+            Xf[known, :] = Xk
+            (nothing, Xf)
+        end
     catch e
         if predict_build
             throw(ArgumentError("predict: could not build the `$(schema_key)` design matrix " *
@@ -2619,8 +2666,28 @@ function _full_means_and_scales(fit::DrmFit, data)
     return means, scales
 end
 
+# #1659: rows whose factor level the fit never saw (it occurs only on missing-response rows) have
+# no prediction; they stay NaN in the full-length means instead of raising the `predict` error.
+function _full_means_and_scales_known_levels(fit::DrmFit, f::DrmFormula, data)
+    levs = get(f.schema_cache[], _FACTOR_LEVELS_KEY, nothing)
+    levs isa Dict || return _full_means_and_scales(fit, data)
+    cols = Tables.columntable(data)
+    n = length(_table_column(data, f.response))
+    known = trues(n)
+    for (c, lv) in levs
+        haskey(cols, c) || continue
+        known .&= [ismissing(v) || v in lv for v in cols[c]]
+    end
+    all(known) && return _full_means_and_scales(fit, data)
+    means, scales = _full_means_and_scales(fit, _subset_rows_narrowed(cols, known))
+    expand(v) = (v isa AbstractVector && length(v) == count(known)) ?
+        (out = fill(NaN, n); out[known] = v; out) : v
+    return Dict(k => expand(v) for (k, v) in means),
+           Dict(k => (k === :ordinal_cuts ? v : expand(v)) for (k, v) in scales)
+end
+
 function _with_full_response_rows(fit::DrmFit, f::DrmFormula, data)
-    means, scales = _full_means_and_scales(fit, data)
+    means, scales = _full_means_and_scales_known_levels(fit, f, data)
     # Rebuild rowwise predictions on the original data, while retaining
     # family-specific fit metadata that is not a distributional parameter
     # (e.g. group-level SDs, group indices, and quadrature settings).
