@@ -3410,9 +3410,45 @@ end
 # so `re_sd` here reports the EM's σ_phy (documented), and the correctness anchor
 # is logLik + β + residual σ.
 #
-# EM does not produce a coefficient vcov (the M-steps are closed-form, no outer
-# Hessian); like other boundary cases we store NaNs in the vcov (documented).
+# EM itself produces no coefficient vcov (the M-steps are closed-form, no outer
+# Hessian), so the vcov is computed AFTER the EM stop from the same profiled
+# marginal the sparse L-BFGS route uses (`_loconly_em_vcov`; #1224). Only when
+# that fails to be finite do we fall back to NaNs.
 # ─────────────────────────────────────────────────────────────────────────────
+
+# #1224: Wald vcov for an EM fit. The EM θ̂ = [β; log σ_e; log σ_phy] lives on the
+# same scale as the sparse L-BFGS route's, so the ML covariance is built the same
+# way: the conditional GLS block (X'V⁻¹X)⁻¹, the finite-difference Hessian of the
+# profiled objective for (log σ_e, log σ_phy), and the β–variance coupling through
+# the profiled-GLS Jacobian. Returns an all-NaN matrix if any piece is not finite
+# (the previous behaviour), never a partial or non-PD matrix.
+function _loconly_em_vcov(prob::LocOnlyProblem, θ̂::AbstractVector, pμ::Int, n::Int)
+    nθ = length(θ̂)
+    nanV = fill(NaN, nθ, nθ)
+    try
+        vhat = [θ̂[pμ + 1], θ̂[pμ + 2]]
+        β̂, _, chM = _loconly_profile_beta(prob, vhat[1], vhat[2])
+        β̂ === nothing && return nanV
+        σ² = exp(2 * vhat[1])
+        VX = Vinv_mul(prob, chM, σ², prob.X)
+        V = zeros(nθ, nθ)
+        V[1:pμ, 1:pμ] .= inv(Symmetric((prob.X' * VX + VX' * prob.X) ./ 2))
+        fv = v -> _loconly_profile_fg(prob, v[1], v[2])[1]
+        Hv = _finite_hessian(fv, vhat; h = _fd_hessian_step(n))
+        Vvv = _vcov_from_fd_hessian(Hv; context = "EM phylo-mean variance block")
+        all(isfinite, Vvv) || return nanV
+        V[(pμ + 1):(pμ + 2), (pμ + 1):(pμ + 2)] .= Vvv
+        Gβ = _loconly_beta_jacobian(prob, vhat)
+        if Gβ !== nothing
+            V[1:pμ, 1:pμ] .+= Gβ * Vvv * Gβ'
+            V[1:pμ, (pμ + 1):(pμ + 2)] .= Gβ * Vvv
+            V[(pμ + 1):(pμ + 2), 1:pμ] .= (Gβ * Vvv)'
+        end
+        return all(isfinite, V) ? V : nanV
+    catch
+        return nanV
+    end
+end
 
 function _fit_structured_gaussian_em(
     fam::Gaussian, y, Xμ, Xσ, gidx, G, phy::AugmentedPhy, nmμ, nmσ, grp, g_tol
@@ -3445,8 +3481,9 @@ function _fit_structured_gaussian_em(
         :mu => 1:pμ, :sigma => (pμ + 1):(pμ + pσ), :resd => (pμ + pσ + 1):(pμ + pσ + 1)
     ]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
-    # EM yields no coefficient vcov → NaNs (documented), as for other boundary cases.
-    V = fill(NaN, length(θ̂), length(θ̂))
+    # #1224: EM has no Hessian of its own; take the ML observed information of the
+    # profiled marginal at the EM optimum so an interior EM fit can be `:converged`.
+    V = _loconly_em_vcov(prob, θ̂, pμ, n)
     means = Dict(:mu => Xμ * r.β + prob.S * r.u)
     obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => fill(sqrt(r.σ²), n))
@@ -3454,6 +3491,10 @@ function _fit_structured_gaussian_em(
     # misreads a stop that lands exactly on the cap).
     converged = r.converged
     fit = DrmFit(fam, blocks, names, θ̂, V, r.loglik, n, converged, means, obs, scales)
+    # #1224: attach the ML marginal and its analytic score (same θ scale as the
+    # sparse L-BFGS route) so the twin status can check the gradient at the EM stop.
+    loc_obj = LocOnlyObjective(prob, pμ)
+    fit = _withnll(fit, loc_obj, (g, θ) -> _loconly_objective_grad!(g, loc_obj, θ))
     return _withranef(fit, LocOnlyRanef(
         Dict{Symbol,Vector{Float64}}(Symbol(grp) => r.u[prob.leaf_pos]), Xμ * r.β, prob))
 end
