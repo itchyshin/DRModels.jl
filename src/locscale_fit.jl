@@ -62,6 +62,22 @@ function (o::LocScaleObjective)(θ)
     return result.status.ok ? result.value : 1e18
 end
 
+# The stored `LocScaleObjective` reads θ in the engine packing
+# `[βμ; βψ; logL11, L21, logL22]`, while `DrmFit.theta` is in public `:recov`
+# order `[βμ; βψ; logL11, logL22, L21]`. The swap of the last two entries is an
+# involution, so one permutation maps either way. Code holding a public θ must
+# go through these helpers before calling the objective (#1660).
+_ls_recov_perm(o::LocScaleObjective) =
+    (base = size(o.Xμ, 2) + size(o.Xψ, 2); vcat(collect(1:base), [base + 1, base + 3, base + 2]))
+
+# Public-order view of a fit objective: a `LocScaleObjective` is wrapped so that
+# it accepts `fit.theta`; any other objective is returned unchanged.
+function _public_order_objective(nll)
+    nll isa LocScaleObjective || return nll
+    perm = _ls_recov_perm(nll)
+    return θ -> nll(θ[perm])
+end
+
 function _ls_objective_gradient(o::LocScaleObjective, θ)
     o.whitened || return _ls_marginal_grad(o.kind, o.y, o.Xμ, o.Xψ, o.gidx, o.G, o.Q, θ)
     return _ls_whitened_eval(o.kind, o.y, o.Xμ, o.Xψ, o.gidx, o.G, o.Q, θ,

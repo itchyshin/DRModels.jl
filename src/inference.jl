@@ -572,7 +572,7 @@ end
 function _ls_profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm=nothing)
     obj = fit.nll::LocScaleObjective
     base = size(obj.Xμ, 2) + size(obj.Xψ, 2)
-    perm = vcat(collect(1:base), [base + 1, base + 3, base + 2])  # involution
+    perm = _ls_recov_perm(obj)  # involution
     θengine = fit.theta[perm]
     se = _stderror(fit)                                   # DrmFit (recov) order
     jobs = _profile_jobs(fit, parm)
@@ -4794,8 +4794,7 @@ function _check_max_abs_grad(fit::DrmFit)
         return _check_grad_fallback(isolated, fit.theta)
     end
     if nll isa LocScaleObjective
-        base = size(nll.Xμ, 2) + size(nll.Xψ, 2)
-        perm = vcat(collect(1:base), [base + 1, base + 3, base + 2])  # recov->engine
+        perm = _ls_recov_perm(nll)  # recov->engine
         theta = fit.theta[perm]
         m = _check_grad_attempt(() -> maximum(abs, _ls_objective_gradient(nll, theta)))
         isnan(m) || return (magnitude = m, source = :locscale)
