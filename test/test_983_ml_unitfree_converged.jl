@@ -95,3 +95,20 @@ end
     @test convergence_status(fit) === :boundary
 end
 
+
+@testset "#1049 singular-Hessian fallback uses the scaled gradient (unit invariance)" begin
+    # Collinear in correlation form, so the verdict comes from the singular
+    # fallback, not the Newton-step ratio. Reparameterise theta = D phi: the
+    # Hessian becomes D H D and the gradient D g. The verdict must not move.
+    H0 = [1.0 1.0; 1.0 1.0]
+    g_ok = [1e-6, 1e-6]
+    g_bad = [1.0, 1.0]
+    for c in (1e-5, 1e-2, 1.0, 1e2, 1e5)
+        D = Diagonal([c, 1 / c])
+        H = D * H0 * D
+        ev = eigvals(Symmetric(Matrix(H)))
+        @test minimum(abs, ev) <= 1e-8 * maximum(abs, ev)   # singular branch is exercised
+        @test DRModels._unitfree_converged(H, D * g_ok)
+        @test !DRModels._unitfree_converged(H, D * g_bad)
+    end
+end
