@@ -94,4 +94,53 @@ end
         @test DRModels._block_coefnames(fit, :mu) == DRModels._block_coefnames(ref, :mu)
         @test isapprox(fit.loglik, ref.loglik; atol = 1e-8)
     end
+
+    # Structured routes: a level only on missing-response rows must give the same fit as
+    # physically dropping those rows (mu-side factor, and a factor in the sigma formula).
+    @testset "Gaussian sigma-phylo: level only on missing rows == rows dropped" begin
+        for (label, sigf) in (("factor in mu", @formula(sigma ~ 1 + phylo(1 | species))),
+                              ("factor in sigma", @formula(sigma ~ 1 + f + phylo(1 | species))))
+            Random.seed!(31)
+            p = 12; m = 6
+            phy = random_balanced_tree(p; branch_length = 1.0)
+            species = repeat(1:p, inner = m)
+            n = length(species)
+            f = [("a", "b", "gone")[mod1(i, 3)] for i in 1:n]
+            x = randn(n)
+            u = cholesky(Symmetric(sigma_phy_dense(phy; σ²_phy = 0.36))).L * randn(p)
+            y0 = 0.2 .+ 0.4 .* x .+ 0.5 .* (f .== "b") .+ u[species] .+ 0.3 .* randn(n)
+            y = Vector{Union{Missing,Float64}}(y0)
+            y[f .== "gone"] .= missing
+            keep = f .!= "gone"
+            form = label == "factor in mu" ? bf(@formula(y ~ x + f + phylo(1 | species)), sigf) :
+                                             bf(@formula(y ~ x + phylo(1 | species)), sigf)
+            fit = redirect_stderr(devnull) do
+                drm(form, Gaussian(); data = (; y, x, f, species), tree = phy)
+            end
+            ref = redirect_stderr(devnull) do
+                drm(form, Gaussian(); data = (; y = y0[keep], x = x[keep], f = f[keep], species = species[keep]), tree = phy)
+            end
+            @testset "$label" begin
+                @test fit.converged == ref.converged   # the small tree fit may not converge; fit and reference must agree
+                @test DRModels._block_coefnames(fit, :mu) == DRModels._block_coefnames(ref, :mu)
+                @test DRModels._block_coefnames(fit, :sigma) == DRModels._block_coefnames(ref, :sigma)
+                @test isapprox(fit.loglik, ref.loglik; atol = 1e-6)
+            end
+        end
+    end
+
+    @testset "Gaussian spatial: missing responses are refused up front (no NaN design rows reached)" begin
+        Random.seed!(32)
+        G = 20; m = 6
+        coords = rand(G, 2) .* 10.0
+        site = repeat(1:G, inner = m)
+        n = G * m
+        f = [("a", "b", "gone")[mod1(i, 3)] for i in 1:n]
+        y = Vector{Union{Missing,Float64}}(randn(n) .+ 0.5 .* (f .== "b"))
+        y[f .== "gone"] .= missing
+        for fm in (@formula(y ~ f + spatial(1 | site)), @formula(y ~ spatial(1 | site)))
+            @test_throws r"missing Gaussian responses are currently supported" drm(bf(fm, @formula(sigma ~ 1 + f)), Gaussian();
+                data = (; y, f, site), coords = coords)
+        end
+    end
 end
