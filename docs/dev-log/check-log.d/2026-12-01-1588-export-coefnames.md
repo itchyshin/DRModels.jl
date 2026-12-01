@@ -1,0 +1,1 @@
+| 2026-12-01 | **Export / document / test `coefnames(fit)`** (refs #1588, #1580; cursor-cloud-1129) | `test/test_cursor_1127fx_1580.jl` (9), `test/test_api_stability.jl` (206); `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 JULIA_NUM_THREADS=1` | ✅ 215/215 pass, 44s wall | Shannon |
