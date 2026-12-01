@@ -61,15 +61,53 @@ end
 # `T` is the promoted element type of θ-derived quantities and v.
 # `rho` (optional): correlation between va[g] and vb[g] on ONE shared grouping
 # factor (Ga == Gb, same level indices), i.e. (va[g], vb[g]) ~ N(0, [1 rho; rho 1]).
+#
+# `cor_eta` (optional, ML route; PR #1457): the same correlated pair with rho = tanh(cor_eta), but
+# evaluated in WHITENED coordinates: `va`, `vb` here hold (za, zb) ~ N(0, I) and the latent pair is
+#   va = za,   vb = tanh(cor_eta) * za + sech(cor_eta) * zb,
+# so the prior is the identity and g, H are built directly in z (no 1 / (1 - rho^2) factor, whose
+# product with a nearly cancelling sum made F wrong by ~20 units at rho = prevfloat(1.0)). The
+# whitening Jacobian sech(cor_eta)^Ga cancels the correlation's -1/2 log det term, so the caller adds
+# NO log(1 - rho^2) term. The caller maps z back to (va, vb) before reporting modes.
+@inline _gsl_sech(x) = (e = exp(-abs(x)); 2 * e / (1 + e * e))
 function _gsl_joint(fam, y, mu0, eta0, ga, c, gb, d, Pb, va, vb, Ga::Int, Gb::Int; deriv::Bool,
-                    rho = nothing)
+                    rho = nothing, cor_eta = nothing)
     T = promote_type(eltype(mu0), eltype(eta0), eltype(c), eltype(d), eltype(va), eltype(vb),
-                     rho === nothing ? Float64 : typeof(rho))
+                     rho === nothing ? Float64 : typeof(rho),
+                     cor_eta === nothing ? Float64 : typeof(cor_eta))
     n = length(y)
     m = Ga + Gb
     F = zero(T)
     g = deriv ? zeros(T, m) : nothing
     H = deriv ? zeros(T, m, m) : nothing
+    if cor_eta !== nothing
+        tr = tanh(cor_eta); sr = _gsl_sech(cor_eta)
+        @inbounds for i in 1:n
+            k = ga[i]
+            A = c[i] * va[k]
+            eta = eta0[i] + d[i] * (tr * va[k] + sr * vb[k])
+            f, fa, fe, faa, fae, fee = _gsl_kernel(fam, y[i], mu0[i] + A, eta)
+            F += f
+            if deriv
+                da = d[i] * tr; db = d[i] * sr           # d eta / d za, d eta / d zb
+                g[k] += c[i] * fa + da * fe
+                g[Ga + k] += db * fe
+                H[k, k] += c[i] * c[i] * faa + 2 * c[i] * da * fae + da * da * fee
+                x = c[i] * db * fae + da * db * fee
+                H[k, Ga + k] += x
+                H[Ga + k, k] += x
+                H[Ga + k, Ga + k] += db * db * fee
+            end
+        end
+        F += 0.5 * (sum(abs2, va) + sum(abs2, vb))
+        if deriv
+            @inbounds for k in 1:m
+                g[k] += k <= Ga ? va[k] : vb[k - Ga]
+                H[k, k] += 1
+            end
+        end
+        return F, g, H
+    end
     @inbounds for i in 1:n
         A = Ga > 0 ? c[i] * va[ga[i]] : zero(T)
         eta = eta0[i] + d[i] * vb[gb[i]]
@@ -132,8 +170,7 @@ end
 
 # Damped Newton for the inner mode (Float64). The joint density is not convex in
 # (A, eta), so a non-PD Hessian is regularised and every step is backtracked.
-function _gsl_mode(joint, v0::Vector{Float64}; tol::Float64 = 1e-10, maxit::Int = 80,
-                   prior_prec::Float64 = 0.0)
+function _gsl_mode(joint, v0::Vector{Float64}; tol::Float64 = 1e-10, maxit::Int = 80)
     v = copy(v0)
     F, g, H = joint(v, true)
     for _ in 1:maxit
@@ -176,32 +213,10 @@ function _gsl_mode(joint, v0::Vector{Float64}; tol::Float64 = 1e-10, maxit::Int 
             end
             t *= 0.5
         end
-        accepted || return v, maximum(abs, g) < 1e-8 || _gsl_at_gradient_floor(g, H, v, prior_prec)
+        accepted || return v, maximum(abs, g) < 1e-8
         F, g, H = joint(v, true)
     end
-    return v, maximum(abs, g) < 1e-9 || _gsl_at_gradient_floor(g, H, v, prior_prec)
-end
-
-# Roundoff floor of the inner-mode gradient (#1366). With a correlated pair (`rho`) the prior
-# precision is sr = 1 / (1 - rho^2), which is ~1e8 once atanh(rho) is about 8 (|rho| within 1e-7 of 1,
-# a normal outcome with few groups), and the gradient `sr * (va - rho * vb)` then carries roundoff of
-# order sr * |v| * eps, above the absolute 1e-9 test: Newton sits at the exact mode yet the loop
-# reports failure and the outer objective takes the 1e18 sentinel. The scale-free question is the
-# Newton decrement g' H^-1 g (the objective gap to the mode): at 1e-14 the Laplace value is exact
-# to far below the outer tolerance. Only consulted where the absolute test already said "failed",
-# so a mode that passes today is unchanged and a stalled mode (large decrement) still fails.
-# The floor is off unless the caller passes `prior_prec` (the correlated-pair precision sr; 0 = off,
-# the default, so every other mode behaves exactly as before). When on, it also requires the absolute
-# gradient to lie within the roundoff bound 100 * eps * prior_prec * max(1, |v|_inf), which is ~1e-6
-# only at sr ~ 1e8 (|rho| near 1). The data part of diag(H) is deliberately NOT used: it explodes in
-# wild optimiser trials and would let a genuinely unconverged mode through.
-function _gsl_at_gradient_floor(g, H, v, prior_prec)
-    prior_prec > 0 || return false
-    all(isfinite, g) || return false
-    maximum(abs, g) <= 100 * eps(Float64) * prior_prec * max(1.0, maximum(abs, v)) || return false
-    C = cholesky(Symmetric(H); check = false)
-    issuccess(C) || return false
-    return dot(g, C \ g) < 1e-14
+    return v, maximum(abs, g) < 1e-9
 end
 
 # `mean_re` is `nothing` or (gidx, G, Zg, nmsd, grp, block); `sigma_re` is
@@ -250,7 +265,7 @@ function _fit_gaussian_sigma_sd_laplace(fam::Union{Gaussian,NegBinomial2,Gamma},
         (vv, deriv) -> begin
             vaa = @view vv[1:Ga]; vbb = @view vv[(Ga+1):m]
             _gsl_joint(fam, y, mu0, eta0, ga, c, gb, d, Pb, vaa, vbb, Ga, Gb; deriv = deriv,
-                       rho = corr ? tanh(θ[ic]) : nothing)
+                       cor_eta = corr ? θ[ic] : nothing)
         end
     end
 
@@ -269,15 +284,15 @@ function _fit_gaussian_sigma_sd_laplace(fam::Union{Gaussian,NegBinomial2,Gamma},
         F, _, H = joint(v, true)
         C = cholesky(Symmetric(H); check = false)
         issuccess(C) || return T(REML_NONPD_PENALTY)
-        ldR = corr ? 0.5 * Ga * log(1 - tanh(θ[ic])^2) : zero(T)
-        return F + 0.5 * logdet(C) + 0.5 * logdetK + ldR
+        # corr: v is whitened (see `_gsl_joint`), so the -1/2 log(1 - rho^2) per group is absorbed.
+        return F + 0.5 * logdet(C) + 0.5 * logdetK
     end
 
     fg = function (θ, b0, grad)
         θf = Vector{Float64}(θ)
         joint = joint_at(θf)
-        v, ok = _gsl_mode(joint, Vector{Float64}(b0); prior_prec = corr ? 1 / (1 - tanh(θf[ic])^2) : 0.0)
-        ok || ((v, ok) = _gsl_mode(joint, zeros(m); prior_prec = corr ? 1 / (1 - tanh(θf[ic])^2) : 0.0))
+        v, ok = _gsl_mode(joint, Vector{Float64}(b0))
+        ok || ((v, ok) = _gsl_mode(joint, zeros(m)))
         ok || return grad ? (1e18, fill(NaN, ntheta), zeros(m), false) : (1e18, zeros(m), false)
         _, _, H = joint(v, true)
         issuccess(cholesky(Symmetric(H); check = false)) ||
@@ -316,7 +331,7 @@ function _fit_gaussian_sigma_sd_laplace(fam::Union{Gaussian,NegBinomial2,Gamma},
     # If the prior-mode start v = 0 reaches a different Laplace value at θ̂, the
     # likelihood is not well defined there: warn and do not claim convergence.
     let joint = joint_at(θ̂)
-        v0, ok0 = _gsl_mode(joint, zeros(m); prior_prec = corr ? 1 / (1 - tanh(θ̂[ic])^2) : 0.0)
+        v0, ok0 = _gsl_mode(joint, zeros(m))
         if ok0
             _, _, H0 = joint(v0, true)
             if issuccess(cholesky(Symmetric(H0); check = false))
@@ -341,7 +356,10 @@ function _fit_gaussian_sigma_sd_laplace(fam::Union{Gaussian,NegBinomial2,Gamma},
     end
 
     # Conditional modes and fitted scales at θ̂.
-    vhat, _ = _gsl_mode(joint_at(θ̂), zeros(m); prior_prec = corr ? 1 / (1 - tanh(θ̂[ic])^2) : 0.0)
+    vhat, _ = _gsl_mode(joint_at(θ̂), zeros(m))
+    if corr   # whitened (za, zb) -> standardised (va, vb) = (za, tanh(eta) za + sech(eta) zb)
+        vhat[(Ga+1):m] .= tanh(θ̂[ic]) .* vhat[1:Ga] .+ _gsl_sech(θ̂[ic]) .* vhat[(Ga+1):m]
+    end
     βμ = θ̂[1:pμ]; βσ = θ̂[(pμ+1):(pμ+pσ)]
     sd_a = has_a ? exp.(Za * θ̂[ia]) : Float64[]
     sd_b = exp.(Zb * θ̂[ib])
