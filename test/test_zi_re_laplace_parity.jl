@@ -230,12 +230,17 @@ end
         @test fitted(fit; re = :conditional) == fc
         r = residuals(fit)
         @test r == d.y .- fc
+        # drmTMB 0.8.1 fitted() reference (tag v0.8.1 / 6fc0910ede9dff8312bd1bd0cd9ea5dd71d23c94).
+        # Required: this parity check must run, not skip when the file is absent (refs #1606).
         fr = joinpath(_ZR_DIR, route, "fitted_r.csv")
-        if isfile(fr)
-            fref = readlines(fr)[2:end]
-            fcond = [parse(Float64, split(l, ',')[2]) for l in fref]
-            @test maximum(abs.(fc .- fcond)) <= _ZR_FITTED_TOL
-        end
+        @test isfile(fr)
+        prov = TOML.parsefile(joinpath(_ZR_DIR, route, "fitted_r.provenance.toml"))
+        @test prov["drmTMB_version"] == "0.8.1"
+        @test prov["drmTMB_commit"] == "6fc0910ede9dff8312bd1bd0cd9ea5dd71d23c94"
+        fref = readlines(fr)[2:end]
+        fcond = [parse(Float64, split(l, ',')[2]) for l in fref]
+        @test length(fcond) == length(fc)
+        @test maximum(abs.(fc .- fcond)) <= _ZR_FITTED_TOL
     end
 end
 
