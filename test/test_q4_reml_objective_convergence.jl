@@ -100,25 +100,27 @@ end
     @test fit.nll isa DRModels._FitObjectiveGradient
     theta = Vector{Float64}(fit.theta)
     p = length(theta) - 3
-    v = theta[(p + 1):end]
-    edge_sign = sign(v[2])
+    # fit.theta uses public :recov order [logL11, logL22, L21], not the
+    # optimizer's internal [logL11, L21, logL22] packing.
+    logL22, L21 = theta[p + 2], theta[p + 3]
+    edge_sign = sign(L21)
     offset = 0.5 * log1p(-cap^2)
-    w2 = v[3] - offset
+    w2 = logL22 - offset
     c = edge_sign * cap
 
     gradient = zeros(length(theta))
     fit.nll.gradient!(gradient, theta)
     tangent = zeros(length(theta))
-    tangent[p + 2] = c * exp(w2)
-    tangent[p + 3] = 1.0
+    tangent[p + 2] = 1.0
+    tangent[p + 3] = c * exp(w2)
 
     h = 1e-4
     theta_plus = copy(theta)
     theta_minus = copy(theta)
-    theta_plus[p + 2] = c * exp(w2 + h)
-    theta_minus[p + 2] = c * exp(w2 - h)
-    theta_plus[p + 3] = w2 + h + offset
-    theta_minus[p + 3] = w2 - h + offset
+    theta_plus[p + 2] = w2 + h + offset
+    theta_minus[p + 2] = w2 - h + offset
+    theta_plus[p + 3] = c * exp(w2 + h)
+    theta_minus[p + 3] = c * exp(w2 - h)
     finite_difference = (fit.nll.objective(theta_plus) - fit.nll.objective(theta_minus)) / (2h)
     @test dot(gradient, tangent) ≈ finite_difference atol = 1e-5 rtol = 1e-4
 end
