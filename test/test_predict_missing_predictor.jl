@@ -58,6 +58,8 @@ end
 const _PM_REFUSAL = let (m, h) = _pm_read("refusals.csv")
     Dict(String(m[i, 1]) => String(m[i, 2]) for i in axes(m, 1))
 end
+# drmTMB 0.8.1 text (refusals.csv) minus the R-only `emmeans` hint (Shinichi, 1 Dec 2026).
+_pm_julia_refusal(cell) = replace(_PM_REFUSAL[cell], " or emmeans" => "")
 
 _pm_rows(idx) = NamedTuple{keys(_PM_D)}(map(v -> v[idx], values(_PM_D)))
 const _PM_OK = findall(!ismissing, _PM_D.x1m)                       # rows with a complete predictor
@@ -93,10 +95,13 @@ const _PM_CELLS = [
             nd = _pm_newdata()
             _pm_check_pred(predict(fit, nd), cell, "newdata_response")
             _pm_check_pred(predict(fit, nd; type = :link), cell, "newdata_link")
-            # A missing predictor in newdata is refused with drmTMB 0.8.1 wording (R returns no NA row).
+            # A missing predictor in newdata is refused with drmTMB 0.8.1 wording (R returns no NA row),
+            # minus the R-only emmeans hint.
             err = try predict(fit, _PM_D); nothing catch e; e end
             @test err isa ArgumentError
-            @test err.msg == _PM_REFUSAL[cell]
+            @test occursin(" or emmeans", _PM_REFUSAL[cell])
+            @test err.msg == _pm_julia_refusal(cell)
+            @test !occursin("emmeans", err.msg)
         end
     end
     # Gaussian random-intercept cell: same logLik and fixed effects as R; population-level newdata
@@ -108,14 +113,16 @@ const _PM_CELLS = [
         nd = _pm_newdata()
         _pm_check_pred(predict(fit, nd), "K_gauss_both_re", "newdata_response")
         err = try predict(fit, _PM_D); nothing catch e; e end
-        @test err isa ArgumentError && err.msg == _PM_REFUSAL["K_gauss_both_re"]
+        @test err isa ArgumentError && err.msg == _pm_julia_refusal("K_gauss_both_re")
+        @test !occursin("emmeans", err.msg)
     end
     # Poisson random-intercept cell: R and Julia logLik differ by about 4.6e-3 (Laplace vs R), so
     # predictions are not pinned; only the shared refusal is.
     @testset "K_pois_both_re (refusal only)" begin
         fit = drm(bf(@formula(y_pm ~ x1m + (1 | g))), DRModels.Poisson(); data = _PM_D)
         err = try predict(fit, _PM_D); nothing catch e; e end
-        @test err isa ArgumentError && err.msg == _PM_REFUSAL["K_pois_both_re"]
+        @test err isa ArgumentError && err.msg == _pm_julia_refusal("K_pois_both_re")
+        @test !occursin("emmeans", err.msg)
     end
     # A predictor that only the sigma formula uses: R does not refuse and returns no NA for mu.
     @testset "K_gauss_sigma (NA only in the sigma formula)" begin

@@ -1052,10 +1052,9 @@ function _check_unseen_levels(hints, rhs, data, key)
 end
 
 # drmTMB 0.8.1 refusal when `predict(fit, newdata)` sees a missing mean-formula predictor
-# (gap-map v2 cells K|*; issue #1498).
-_predict_missing_required_predictor(col::Symbol) = throw(ArgumentError(
-    "New prediction data contains missing value for required predictor `$col`. " *
-    "ℹ Supply complete prediction rows before calling `predict()` or emmeans."))
+# (gap-map v2 cells K|*; issue #1498). The R-only emmeans hint is omitted.
+_predict_missing_required_predictor(col::Symbol) =
+    throw(ArgumentError(_predict_missing_required_predictor_msg(col)))
 
 function _check_newdata_against_schema(rhs, sch, data, response::Symbol, key)
     cols = _rhs_columns(rhs)

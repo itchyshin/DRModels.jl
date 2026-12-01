@@ -79,6 +79,12 @@ function _require_finite_response(values, name; allow_missing::Bool, context::Ab
     return nothing
 end
 
+# drmTMB 0.8.1 wording for a missing mean-formula predictor in `newdata`, minus
+# the R-only `{.pkg emmeans}` hint (Shinichi, 1 Dec 2026).
+_predict_missing_required_predictor_msg(col) =
+    "New prediction data contains missing value for required predictor `$col`. " *
+    "ℹ Supply complete prediction rows before calling `predict()`."
+
 function _require_finite_predictors(values, names; context::AbstractString, observed=nothing)
     if values isa AbstractVector
         label = names isa AbstractString ? names : (isempty(names) ? "predictor" : string(first(names)))
@@ -100,9 +106,7 @@ function _require_finite_predictors(values, names; context::AbstractString, obse
             bad = _input_offender(values[i, j]; allow_missing=false)
             bad === nothing && continue
             context == "predict" && bad == "missing" &&
-                throw(ArgumentError(
-                    "New prediction data contains missing value for required predictor `$label`. " *
-                    "ℹ Supply complete prediction rows before calling `predict()` or emmeans."))
+                throw(ArgumentError(_predict_missing_required_predictor_msg(label)))
             throw(ArgumentError(
                 "$context: predictor `$label` contains a non-finite value ($bad) at row $i."))
         end
@@ -131,9 +135,7 @@ function _require_finite_array(values, argument; context::AbstractString="drm",
             bad = _input_offender(x; allow_missing=false)
             bad === nothing && continue
             if context == "predict" && bad == "missing" && kind == "predictor"
-                throw(ArgumentError(
-                    "New prediction data contains missing value for required predictor `$argument`. " *
-                    "ℹ Supply complete prediction rows before calling `predict()` or emmeans."))
+                throw(ArgumentError(_predict_missing_required_predictor_msg(argument)))
             end
             throw(ArgumentError(
                 "$context: $prefix contains a non-finite value ($bad) at row $i."))
