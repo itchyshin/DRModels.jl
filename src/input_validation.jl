@@ -17,7 +17,8 @@
 #
 # Every message names the offending argument.
 
-using StatsModels: StatsModels, FormulaTerm, FunctionTerm, ConstantTerm
+using StatsModels: StatsModels, AbstractTerm, FormulaTerm, FunctionTerm,
+    InteractionTerm, Term, ConstantTerm
 
 # ── #1027: secondary parameters each family models ──────────────────────────
 #
@@ -778,6 +779,39 @@ function drm(f::FormulaTerm, fam; kwargs...)
     throw(ArgumentError(
         "drm: `formula` must be created with `drm_formula()` or `bf()`. " *
         "Wrap your formulas, e.g. `bf(@formula(y ~ x), @formula(sigma ~ 1))`."))
+end
+
+function _each_formula_subterm(t)
+    t isa Term && return AbstractTerm[t]
+    t isa FunctionTerm && return vcat(AbstractTerm[t], mapreduce(_each_formula_subterm, vcat, t.args))
+    t isa InteractionTerm && return AbstractTerm[t]
+    return AbstractTerm[]
+end
+
+# R-style `a:b` in a `@formula` is Julia's `Colon` call, not StatsModels' `&` interaction.
+function _check_r_colon_interactions(rhs, response::Symbol)
+    lhs = String(response)
+    for t in _each_formula_subterm(rhs)
+        t isa FunctionTerm{Colon} || continue
+        length(t.args) == 2 || continue
+        a, b = t.args
+        if a isa Term && b isa Term
+            sym = "$(a):$(b)"
+            throw(ArgumentError(
+                "drm: in `$(lhs) ~ …`, Julia parses `$sym` as `Colon()`, not an R-style interaction. " *
+                "Use `$(a) & $(b)` or `$(a) * $(b)` (drmTMB's `$sym` spelling)."))
+        end
+        if a isa FunctionTerm && a.f === Base.:+ && b isa Term
+            preds = Term[x for x in a.args if x isa Term]
+            hint = isempty(preds) ? "…:$(b)" : "$(preds[end]):$(b)"
+            alt = isempty(preds) ? "$(b)" :
+                "$(preds[end]) & $(b) or $(preds[end]) * $(b)"
+            throw(ArgumentError(
+                "drm: in `$(lhs) ~ …`, Julia binds `:` tighter than `+`, so drmTMB-style " *
+                "`$hint` is parsed as `(… + predictor):$(b)`, not an R interaction. " *
+                "Use `&` or `*` instead (e.g. `$alt`)."))
+        end
+    end
 end
 
 """R-style `x1:x2` parses as a Julia range and then fails in `modelcols` with a raw `MethodError`."""
