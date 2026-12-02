@@ -12,6 +12,9 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
+    # ready_for_review builds the docs when a draft is marked ready (CI speed-up,
+    # Shinichi approved recs 1-4, 4:14 PM MT 29 Nov 2026).
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 concurrency:
@@ -34,6 +37,10 @@ concurrency:
 
 jobs:
   docs:
+    # 2026-11-29: draft PRs skip the docs build (and so the preview, ~17
+    # runner-min per PR run). A skipped job still reports the required `docs`
+    # context; the build runs in full when the PR is marked ready.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     # The REQUIRED gate. It BUILDS on every event and never deploys, so it never
     # joins the repo-wide gh-pages group and gets a group unique to its own run.
