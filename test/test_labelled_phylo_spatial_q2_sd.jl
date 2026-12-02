@@ -139,9 +139,9 @@ end
     xy, Csp = _lps_grid(length(ids))
     coords = Dict(ids[k] => [xy[k]...] for k in eachindex(ids))
     for (kind, C) in ((:phylo, Cphy), (:spatial, Csp)),
-        (family, resp) in ((Poisson(), :yp), (NegBinomial2(), :yn), (Gaussian(), :yg))
+        (family, resp) in ((DRModels.Poisson(), :yp), (DRModels.NegBinomial2(), :yn), (DRModels.Gaussian(), :yg))
         @testset "$kind $(nameof(typeof(family)))" begin
-            small = family isa Gaussian
+            small = family isa DRModels.Gaussian
             fx = _lps_fixture(C, ids)
             data = fx.data
             kw = kind === :phylo ? (; tree = nwk) : (; coords)
