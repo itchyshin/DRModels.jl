@@ -171,6 +171,13 @@ function lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1)
     _map_compare_guard(fit_reduced, fit_full, "lrt_boundary")
     _nobs_compare_guard(fit_reduced, fit_full, "lrt_boundary")
     _unconverged_compare_warn(fit_reduced, fit_full, "lrt_boundary")
+    Δdof = dof(fit_full) - dof(fit_reduced)
+    Δdof > 0 || throw(ArgumentError(
+        "lrt_boundary: `fit_full` must have more parameters than `fit_reduced` " *
+        "(dof(full) = $(dof(fit_full)), dof(reduced) = $(dof(fit_reduced)); " *
+        "did you pass the arguments as (fit_reduced, fit_full)?)"))
+    q > 0 && q <= Δdof || throw(ArgumentError(
+        "lrt_boundary: `q` must satisfy 1 <= q <= dof(full) - dof(reduced) = $Δdof (got q = $q)"))
     statistic = 2 * (loglik(fit_full) - loglik(fit_reduced))
     pvalue = chibar_pvalue(statistic, q)
     pvalue_naive = ccdf(Chisq(q), max(statistic, 0.0))
