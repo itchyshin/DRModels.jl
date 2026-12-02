@@ -164,6 +164,12 @@ parameters held by prior curvature.
 [`is_converged`](@ref) and [`converged`](@ref) are `true` only for
 `:converged`. The raw optimiser flag is `fit.converged`.
 """
+function _diagnostic_objective(nll::_AGHQDiagnosticObjective)
+    snapshot = copy(nll.bcache)
+    return θ -> nll.diagnostic(θ, copy(snapshot))
+end
+_diagnostic_objective(nll) = nll
+
 function _fit_objective_gradient(fit::DrmFit)
     nll = fit.nll
     nll === nothing && return nothing
@@ -188,12 +194,7 @@ function _fit_objective_gradient(fit::DrmFit)
         return all(isfinite, g) ? g : nothing
     end
 
-    objective = if nll isa _AGHQDiagnosticObjective && fit.nllgrad === nothing
-        snapshot = copy(nll.bcache)
-        x -> nll.diagnostic(x, copy(snapshot))
-    else
-        nll
-    end
+    objective = _diagnostic_objective(nll)
     if fit.nllgrad !== nothing
         g = zeros(length(θ))
         try
@@ -237,7 +238,7 @@ function _relative_objective_gradient(fit::DrmFit)
     # Some REML fitters keep the full ML objective in `fit.nll` for profile
     # inference, while the optimizer targeted the profiled restricted objective.
     # Their callback carries the actual fitting objective as well as its score.
-    objective_fn = nll isa _FitObjectiveGradient ? nll.objective : nll
+    objective_fn = nll isa _FitObjectiveGradient ? nll.objective : _diagnostic_objective(nll)
     objective = try
         fit.estim_method === :MAP ? _map_objective_nll(fit, θ) : Float64(objective_fn(θ))
     catch err
@@ -320,7 +321,7 @@ function _relative_projected_gradient(fit::DrmFit, g, constraints)
     pg = _projected_kkt_gradient(g, constraints.lower, constraints.upper)
     pg === nothing && return NaN
     pg === false && return Inf
-    objective_fn = fit.nll isa _FitObjectiveGradient ? fit.nll.objective : fit.nll
+    objective_fn = fit.nll isa _FitObjectiveGradient ? fit.nll.objective : _diagnostic_objective(fit.nll)
     objective = try
         fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(objective_fn(fit.theta))
     catch
@@ -335,7 +336,7 @@ end
 function _twin_objective_curvature(fit::DrmFit)
     fit.nll === nothing && return nothing
     try
-        objective = fit.estim_method === :MAP ? t -> _map_objective_nll(fit, t) : fit.nll
+        objective = fit.estim_method === :MAP ? t -> _map_objective_nll(fit, t) : _diagnostic_objective(fit.nll)
         H = try
             ForwardDiff.hessian(objective, fit.theta)
         catch err
@@ -374,7 +375,7 @@ function convergence_status(fit::DrmFit)
     objective = NaN
     if fit.nll !== nothing
         objective = try
-            fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(fit.nll(fit.theta))
+            fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(_diagnostic_objective(fit.nll)(fit.theta))
         catch err
             err isa InterruptException && rethrow()
             NaN
