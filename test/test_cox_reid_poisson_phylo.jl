@@ -35,7 +35,9 @@ using Test, Random, LinearAlgebra
 using StableRNGs
 import Distributions
 
-const D = DRModels
+if !isdefined(@__MODULE__, :D)
+    const D = DRModels
+end
 
 function _cr_phylo_draw(seed::Int; ntip::Int = 12, per::Int = 4, σphy::Float64 = 0.45)
     rng = StableRNG(seed)

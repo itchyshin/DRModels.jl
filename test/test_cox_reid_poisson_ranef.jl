@@ -29,7 +29,9 @@ using DRModels
 using Test, Random, LinearAlgebra
 import Distributions
 
-const D = DRModels
+if !isdefined(@__MODULE__, :D)
+    const D = DRModels
+end
 
 # One Poisson `(1 | g)` draw with a genuine scalar cluster effect, so σ̂_b is identified
 # (a σ→0 boundary fit has nothing for a restricted objective to correct).
