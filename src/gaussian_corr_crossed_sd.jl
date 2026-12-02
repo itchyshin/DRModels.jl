@@ -161,10 +161,13 @@ function _drm_gaussian_corr_crossed(f::DrmFormula, fam::Gaussian, split, re, sdp
     extras = NamedTuple[]
     for e in ext
         gi2, G2 = _group_index(getproperty(data, e.grp); col = e.grp)
+        # A bare `sd(grp)` also names a slope-only term when it is the grouping's only random-effect
+        # coefficient, counted across the correlated blocks and the independent terms (#1687).
+        only_term = count(x -> x.grp === e.grp, ext) + count(bk -> bk.grp === e.grp, blkinfo) == 1
         hit_idx = [k for (k, item) in enumerate(targets)
                    if item.target.group === e.grp &&
                       (item.target.member === e.mem ||
-                       (item.target.member === nothing && e.mem === :intercept))]
+                       (item.target.member === nothing && (e.mem === :intercept || only_term)))]
         length(hit_idx) ≤ 1 || throw(ArgumentError(
             "drm: one `sd($(e.grp)$(e.mem === :intercept ? "" : ", coef($(e.mem))")) ~ …` formula per term."))
         if isempty(hit_idx)
