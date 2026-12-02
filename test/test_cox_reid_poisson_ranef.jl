@@ -29,7 +29,9 @@ using DRModels
 using Test, Random, LinearAlgebra
 import Distributions
 
-const D = DRModels
+# Sharded test files share `Main`; other tests bind `D` to Distributions.
+# Keep this file's DRModels alias unique across the test process.
+const DCRR = DRModels
 
 # One Poisson `(1 | g)` draw with a genuine scalar cluster effect, so σ̂_b is identified
 # (a σ→0 boundary fit has nothing for a restricted objective to correct).
@@ -44,16 +46,16 @@ function _cr_poisson_draw(seed::Int; G::Int = 10, m::Int = 6, σb::Float64 = 0.6
     return (; y, x, g)
 end
 
-_sigma_b(fit) = exp(D.coef(fit)[end])
+_sigma_b(fit) = exp(DCRR.coef(fit)[end])
 
 @testset "Cox–Reid REML on Poisson (1|g) (#443)" begin
-    form = D.bf(D.@formula(y ~ x + (1 | g)))
+    form = DCRR.bf(DCRR.@formula(y ~ x + (1 | g)))
 
     @testset "opt-in :REML is admitted and tagged" begin
         data = _cr_poisson_draw(443)
-        fit = D.drm(form, D.Poisson(); data = data, method = :REML)
-        @test D.estimation_method(fit) === :REML
-        @test D.is_converged(fit)
+        fit = DCRR.drm(form, DCRR.Poisson(); data = data, method = :REML)
+        @test DCRR.estimation_method(fit) === :REML
+        @test DCRR.is_converged(fit)
         # `_withreml` is a tag: it records BOTH likelihoods and puts the restricted one
         # in the public slot. Both must be real numbers, and they must differ — an
         # identical pair would mean the penalty never entered the objective.
@@ -66,17 +68,17 @@ _sigma_b(fit) = exp(D.coef(fit)[end])
         # not the ML seed objective.
         @test fit.nll !== nothing
         @test fit.nll(fit.theta) ≈ -fit.reml_loglik atol = 1e-8
-        @test D._relative_objective_gradient(fit) <= 1e-4
+        @test DCRR._relative_objective_gradient(fit) <= 1e-4
     end
 
     @testset "ML stays the default and is unchanged" begin
         data = _cr_poisson_draw(443)
-        fit_default = D.drm(form, D.Poisson(); data = data)
-        fit_ml = D.drm(form, D.Poisson(); data = data, method = :ML)
-        @test D.estimation_method(fit_default) === :ML
-        @test D.estimation_method(fit_ml) === :ML
+        fit_default = DCRR.drm(form, DCRR.Poisson(); data = data)
+        fit_ml = DCRR.drm(form, DCRR.Poisson(); data = data, method = :ML)
+        @test DCRR.estimation_method(fit_default) === :ML
+        @test DCRR.estimation_method(fit_ml) === :ML
         # `method = :ML` is a no-op, so it must reproduce the default fit exactly.
-        @test D.coef(fit_default) == D.coef(fit_ml)
+        @test DCRR.coef(fit_default) == DCRR.coef(fit_ml)
         @test fit_default.loglik == fit_ml.loglik
         @test fit_default.loglik == fit_default.ml_loglik
     end
@@ -88,27 +90,27 @@ _sigma_b(fit) = exp(D.coef(fit)[end])
         # not a bias estimate.
         for seed in (443, 4431, 4432)
             data = _cr_poisson_draw(seed)
-            fit_ml = D.drm(form, D.Poisson(); data = data)
-            fit_reml = D.drm(form, D.Poisson(); data = data, method = :REML)
+            fit_ml = DCRR.drm(form, DCRR.Poisson(); data = data)
+            fit_reml = DCRR.drm(form, DCRR.Poisson(); data = data, method = :REML)
             @test _sigma_b(fit_reml) > _sigma_b(fit_ml)
             # The mean block should barely move — the correction targets the variance
             # component, not β.
-            @test maximum(abs.(D.coef(fit_reml, :mu) .- D.coef(fit_ml, :mu))) < 0.2
+            @test maximum(abs.(DCRR.coef(fit_reml, :mu) .- DCRR.coef(fit_ml, :mu))) < 0.2
         end
     end
 
     @testset "REML vcov is the restricted observed information (#310)" begin
         data = _cr_poisson_draw(443)
-        fit_ml = D.drm(form, D.Poisson(); data = data)
-        fit_reml = D.drm(form, D.Poisson(); data = data, method = :REML)
-        Vr = D.vcov(fit_reml)
-        @test size(Vr) == size(D.vcov(fit_ml))
+        fit_ml = DCRR.drm(form, DCRR.Poisson(); data = data)
+        fit_reml = DCRR.drm(form, DCRR.Poisson(); data = data, method = :REML)
+        Vr = DCRR.vcov(fit_reml)
+        @test size(Vr) == size(DCRR.vcov(fit_ml))
         @test all(isfinite, Vr)
         @test issymmetric(Symmetric(Vr))
         @test all(>(0), diag(Vr))
         # It must NOT be the ML observed information: the restricted objective carries
         # the penalty curvature too.
-        @test maximum(abs.(Vr .- D.vcov(fit_ml))) > 1e-8
+        @test maximum(abs.(Vr .- DCRR.vcov(fit_ml))) > 1e-8
     end
 
     @testset "scalar-per-cluster only — other Poisson routes still reject" begin
@@ -121,7 +123,7 @@ _sigma_b(fit) = exp(D.coef(fit)[end])
         # Correlated random slope `(1 + x | g)` is a 2-D RE, not scalar-per-cluster.
         data = _cr_poisson_draw(4434)
         err2 = try
-            D.drm(D.bf(D.@formula(y ~ x + (1 + x | g))), D.Poisson();
+            DCRR.drm(DCRR.bf(DCRR.@formula(y ~ x + (1 + x | g))), DCRR.Poisson();
                   data = data, method = :REML)
             nothing
         catch e
@@ -132,7 +134,7 @@ _sigma_b(fit) = exp(D.coef(fit)[end])
 
         # Fixed-effects-only Poisson has no variance component to restrict.
         err3 = try
-            D.drm(D.bf(D.@formula(y ~ x)), D.Poisson(); data = data, method = :REML)
+            DCRR.drm(DCRR.bf(DCRR.@formula(y ~ x)), DCRR.Poisson(); data = data, method = :REML)
             nothing
         catch e
             e
@@ -144,7 +146,7 @@ _sigma_b(fit) = exp(D.coef(fit)[end])
         data = _cr_poisson_draw(4435)
         nt = (; y = Float64.(data.y .> 0), x = data.x, g = data.g)
         err = try
-            D.drm(form, D.Binomial(); data = nt, method = :REML)
+            DCRR.drm(form, DCRR.Binomial(); data = nt, method = :REML)
             nothing
         catch e
             e
@@ -157,7 +159,7 @@ _sigma_b(fit) = exp(D.coef(fit)[end])
         data = _cr_poisson_draw(4436)
         for bad in (:VA, :LA)
             err = try
-                D.drm(form, D.Poisson(); data = data, method = bad)
+                DCRR.drm(form, DCRR.Poisson(); data = data, method = bad)
                 nothing
             catch e
                 e
@@ -166,7 +168,7 @@ _sigma_b(fit) = exp(D.coef(fit)[end])
             @test occursin("marginal = :$bad", sprint(showerror, err))
         end
         err = try
-            D.drm(form, D.Poisson(); data = data, method = :NOPE)
+            DCRR.drm(form, DCRR.Poisson(); data = data, method = :NOPE)
             nothing
         catch e
             e
@@ -183,8 +185,8 @@ _sigma_b(fit) = exp(D.coef(fit)[end])
         x = randn(rng, n)
         y = 1.0 .+ 0.5 .* x .+ 0.8 .* randn(rng, G)[g] .+ 0.7 .* randn(rng, n)
         gdata = (; y, x, g)
-        @test D.estimation_method(D.drm(form, D.Gaussian(); data = gdata)) === :ML
-        @test D.estimation_method(D.drm(form, D.Gaussian(); data = gdata,
+        @test DCRR.estimation_method(DCRR.drm(form, DCRR.Gaussian(); data = gdata)) === :ML
+        @test DCRR.estimation_method(DCRR.drm(form, DCRR.Gaussian(); data = gdata,
                                        method = :REML)) === :REML
     end
 end
