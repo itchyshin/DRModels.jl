@@ -4,7 +4,45 @@ All notable changes are recorded here. The live work ledger is
 [GitHub Issues](https://github.com/itchyshin/DRModels.jl/issues); this file is the
 human-readable changelog.
 
-## Development
+## v0.9.0: Generalised prior table release (2026-12-01)
+
+- **`lrtest` and `anova` refuse two `marginal = :VA` fits.** A VA `loglik` is an ELBO, not a Laplace log-likelihood; the same-marginal early-return in `_marginal_compare_guard` no longer bypasses that check when both fits are `:VA` (#1036). Matches the existing refusal on `aic` / `bic` / `aicc`.
+
+- **Removed unreachable `_simulate_once` branches for `LogNormal`, `Student`, and `CumulativeLogit` in `gaussian_core.jl`.** Simulation for those families already dispatches to typed methods in `bivariate_lognormal.jl`, `bivariate_student.jl`, and `cumulative.jl` (#1297). No change to draws or bootstrap behaviour.
+
+- **Bootstrap response-mask helpers use an all-rows store (j112 hardening).** `_restore_response_mask!` and `_bootstrap_keep_unobserved` no longer use `@inbounds` loops with a store only inside an `if`, matching the `#1326` fix for `_coerce_response_column` (#1374). Output is unchanged on current Julia versions; the change blocks a known 1.12 miscompile class.
+
+- **`ZeroOneBeta()` fits with a missing response no longer stop with `KeyError: key :zoi not found`, and `predict_parameters()` / `predict(type = :mean)` work on a ZeroOneBeta fit that wrote no `zoi` or `coi` formula.** `bf()` keeps only the formulas the user wrote, so `predict_parameters` returned no `:zoi` or `:coi` for `bf(y ~ x)` although both are estimated (intercept only). The fit rebuilds its per-row parameters from that prediction after the optimiser finishes, so any response with a `missing` value failed there; `predict(fit, newdata; type = :mean)` failed the same way on complete data. `predict_parameters` now supplies the implied `zoi ~ 1` and `coi ~ 1`, equal to the fit with those formulas written out. The fixed-effect fits give `nobs = 50` and the drmTMB 0.8.1 log-likelihoods (2.533589 and 2.585723) on the issue's data; the random-intercept fit now runs. Test: `test/test_1389_zeroonebeta_missing_response.jl`.
+
+- **A bridge `"gradient"` is shipped only when `nllgrad` is finite, and its top-level `grad_source` is `"stored"` (#1402).**
+  That vector has one producer, the stored callback, so the label is `"stored"` exactly when the vector is sent. A non-finite callback result omits the vector. With no vector, the top-level key echoes `"none"` or `"unavailable"` when the scalar diagnostic says so, and is omitted otherwise (drmTMB reads a missing key as `unknown`). The nested diagnostics keep the scalar producer (`"locscale"`, `"forward"`, `"finite"`, and the rest). `check_drm` is unchanged.
+
+- **Docs: the reference pages now list the exported names that had no `@docs` entry (#985).** `gradient`, `hessian`, the fixed-effect prior names (`AbstractDrmPrior`, `drm_priors`, `drm_prior_normal`, `drm_prior_ridge`, `drm_prior_sd_gamma`, `resolve_priors`) and `phylo_interaction` are added to the existing reference pages. No behaviour or docstring change. `checkdocs` stays `:none`.
+
+- **Bootstrap now flags a collapsed `(1 + x | g)` covariance block as `bootstrap_at_boundary` (#1046).** The `:recov` and `:phylocov` log-Cholesky blocks were never unpacked, so a slope SD of 0 in a large share of replicates still reported status `bootstrap` with no `boundary_params`. Each replicate is now unpacked to the intercept SD, slope SD and correlation, and the existing cutoffs apply (SD below 1e-4 or |correlation| above 0.98 in at least 5% of at least 20 retained draws). The names read `recov:g:sd_slope`, `recov:g:sd_intercept` and `recov:g:cor`. Only 2x2 blocks are classified; other block shapes are unchanged.
+
+- **Gamma, Beta and Student `(1 + x | g)` no longer throw a line-search `AssertionError`.** On Julia 1.10.12, one dataset per family with a strong slope correlation stopped with `AssertionError: B > A` from the default L-BFGS line search. These routes now use the same retry as LogNormal `(1 + x | g)`: if the default call throws, the fit is retried from the start with a finite sentinel and BackTracking, then polished with the default line search. A fit that did not throw before is unchanged to the last bit. `converged` stays honest and can be `false` on a retried fit. drmTMB 0.8.1 does not implement `(1 + x | g)` for these three families, so there is no R value to compare with.
+
+- **Fixed-effect prior tables now support normalized Student-t densities.** The table interface accepts `student_t(location, scale, df)` for fixed-effect coefficients alongside the existing normal density and ridge penalty. The Gaussian random-intercept and residual-SD Gamma rows keep their natural-scale parameterization.
+<!-- slop-ok: The news-fragment convention requires a bold short lead sentence. -->
+
+- **LogNormal `(1 + x | g)` no longer throws a line-search `AssertionError`.** On data where the slope SD or the correlation sits at a boundary, the default L-BFGS line search could stop with `AssertionError: isfinite(phi_c) && isfinite(dphi_c)` or `B > A`, depending on the Julia version and CPU (found in the R-against-Julia grid: 2 of 12 datasets on Julia 1.10.12, others on 1.12.7 and 1.13.3). The fit is now retried from the start with a finite sentinel and BackTracking, then polished with the default line search, and it agrees with drmTMB 0.8.1 on logLik, fixed effects and log SDs. A fit that did not throw before is unchanged to the last bit (checked on 105 fits on Julia 1.10.12 and 107 on 1.13.3). `converged` stays honest and can be `false` on the retried fit.
+
+* Gaussian models with one phylogenetic mean intercept and a matching phylogenetic SD regression can use normal priors on `mu` and `sigma` coefficients. The dense route returns penalized point estimates; the prior does not target phylogenetic SD-regression coefficients.
+
+- **`predict(type = :mean)` now works for CumulativeLogit (#1322).** `predict(fit, newdata; type = :mean)` on a `CumulativeLogit` fit used to throw. It now returns the
+expected category score at `newdata` (`sum_k k * P(Y = k)`), matching drmTMB's
+`predict(type = "mean")` (drmTMB #1320, PR #1647). In-sample it equals `fitted(fit)`.
+Thanks to Russell Dinnage for the original report (drmTMB #1320).
+
+- **A fit with priors and a `missing` response now stops with a clear error instead of a raw `MethodError`.** `drm(...; priors = ...)` (a prior table or `drm_priors`, Gaussian including phylogenetic SD regression, or binomial; also `resolve_priors`, `update` and `miss_control(response = "include")`) already refused a `NaN` response with "requires complete responses"; a response column holding `missing` reached a `Vector{Float64}` conversion first and failed with `MethodError: Cannot convert an object of type Missing to an object of type Float64`. Both now give the same `ArgumentError`. Fits without priors are unchanged: they still drop the incomplete rows and report the count. drmTMB 0.8.1 also refuses incomplete data when `priors` is given, and asks for the incomplete rows to be removed explicitly. Test: `test/test_prior_table_missing_response.jl`.
+
+- **`residuals(fit; type = :quantile, quantile_reference = :plugin)` gives drmTMB's plug-in quantile residual (#1101).** The default `quantile_reference = :marginal` is unchanged: a mean random effect is averaged out of the reference distribution. `:plugin` evaluates the family CDF at the fitted-row parameters with the random-effect modes plugged in (the mean of `fitted(fit)`), as drmTMB's `residuals(type = "quantile")` does. On a Gaussian `y ~ x + (1 | g)` fit it equals drmTMB's residual to 2e-11. It throws where `fitted(fit)` has no modes, for a random effect on `sigma`, and for `ZeroOneBeta` / `CumulativeLogit` with a random effect. Without a random effect on the mean both settings agree.
+
+- **The simple Gaussian and Student-t fit no longer depends on the units of `y` (#936, twin of drmTMB #1751; owner ruling SHINICHI-0900-1119).**
+  For fixed effects plus at most one ordinary `(1 | g)` on the mean, maximum likelihood, no `control` / `weights`, and `sd(y)` outside `[0.01, 100]`, `drm` fits `y / sd(y)` and maps the result back. Reported coefficients, the log SD of `(1 | g)`, standard errors, fitted means, random-effect estimates and `loglik` are on the original scale (`loglik = loglik* - n log sd(y)`, the same density as before). The convergence flags now see the same standardised problem at `y`, `1000 y` and `1e-6 y`. Every other route (slopes, structured effects, `sd()`, REML, offsets, weights, `control`, priors, missing responses, other families) is unchanged and not refused. Within `[0.01, 100]` nothing changes.
+
+- **A second structured term is refused on every non-Gaussian route, not dropped.** `_split_ranef` returns only the first structured marker, so a formula such as `y ~ x + spatial(1 | g) + relmat(1 | h)` (or `relmat + animal`, `phylo + spatial`, the same kind on two groups) was fitted with the first term alone and the second vanished without a message. Confirmed on Poisson (log-likelihood and parameter count identical to the one-term fit), NB2 (including the new coordinate spatial route), Gamma, Beta, ZeroOneBeta, Binomial, BetaBinomial and CumulativeLogit; the Student coordinate route had its own guard added earlier today. The shared entry check (`_require_one_structured_marker`, run by `_drm_entry_guard`) now raises an `ArgumentError` that names both terms and the route, and says to keep one structured term or use `Gaussian()`, whose mean fits two (`phylo(1 | species) + relmat(1 | id)`). Gaussian and LogNormal (which passes its markers to the Gaussian two-structured router on `log(y)`) are exempt and unchanged; no fit that was correct, default or tolerance changes. New test `test/test_second_structured_marker_refusal.jl`.
 
 - **`update` errors when a control setting from the original fit is not restated (#1377).** A non-default `control` is not replayed. Pass `control =` with the same settings, or `control = nothing` to refit with the default control. A fit whose only non-default setting is `se = false` can repeat that with `se = false`. A default control, including a fit that only set prior `weights`, is left as it is. Poisson `(1 | g)` fits with `marginal = :AGHQ` keep their `nAGQ` on `update` and on bootstrap refits.
 
@@ -699,20 +737,20 @@ The control starting-vector hint refers to the retained coefficient-label field 
 
 - **`sigma(fit)` reports the scale the likelihood scored, on every NB2 / Gamma / Beta
   route (Dinnage audit M2, D-268).** Each of those fitters guards the log-scale linear
-  predictor before exponentiating it — `_softclamp` on the fixed-effects and NB2 ranef routes, a hard
-  `clamp` on the Gamma / Beta ranef and the zi / hurdle / truncated routes — but then
+  predictor before exponentiating it: `_softclamp` on the fixed-effects and NB2 ranef routes, a hard
+  `clamp` on the Gamma / Beta ranef and the zi / hurdle / truncated routes; but then
   stored the UNguarded `exp.(Xσ * θ̂)` in `scales[:sigma]`. On any row where the guard
   bit, `sigma(fit)`, `simulate`, `residuals` and `predict` (all of which read
   `fit.scales[:sigma]`) described a scale the model never evaluated, and `loglik(fit)`
   could not be reproduced from the reported parameters. MEASURED on the new fixtures: the
   reported NB2 scale was 75x the scale the likelihood scored (6.99e11 vs 9.30e9), Gamma
   3.3x low, Beta 1.45x low. Twelve reporting sites now route θ̂ through the same guard the
-  objective used, via `_reported_sigma` — the design DRModels.jl's multi-RE Gaussian route
+  objective used, via `_reported_sigma`; the design DRModels.jl's multi-RE Gaussian route
   already used, and the Julia twin of drmTMB's `drm_clamped_sigma_eta()`. INSIDE the band
   the guard is exactly the identity, so every fit that never approached it reports
   bit-for-bit what it reported before (asserted with `==`, not `≈`). The BANDS are
-  unchanged and deliberately differ from drmTMB's ±12 — NB2 ±20, Gamma ±15, Beta ±15,
-  and no clamp at all in the Gaussian fixed-effects core — now written up in
+  unchanged and deliberately differ from drmTMB's ±12; NB2 ±20, Gamma ±15, Beta ±15,
+  and no clamp at all in the Gaussian fixed-effects core are now written up in
   `docs/src/rosetta.md`. NOT covered: `predict`/`predict_parameters` at new data, which
   still map η → σ unguarded, and the kernel-based Laplace routes.
   `test/test_report_clamped_sigma.jl`.
