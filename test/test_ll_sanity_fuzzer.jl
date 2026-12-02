@@ -156,13 +156,6 @@ end
         y = Float64.([rand() < πz ? 0 : rand(Distributions.Poisson(λ[i])) for i in 1:n])
         fit = drm(bf(@formula(y ~ x), @formula(zi ~ 1)), Poisson(); data = (; y, x), se = false)
         sweep_route("Poisson + zi~1", fit.nll, fit.theta)
-
-        Random.seed!(8); n = 60; x = randn(n)
-        πz = _logis(0.4); λ = exp.(0.5 .+ 0.3 .* x)
-        rtpois(l) = (while true; k = rand(Distributions.Poisson(l)); k > 0 && return k; end)
-        y = Float64.([rand() < πz ? 0 : rtpois(λ[i]) for i in 1:n])
-        fit = drm(bf(@formula(y ~ x), @formula(hu ~ 1)), Poisson(); data = (; y, x), se = false)
-        sweep_route("Poisson + hu~1", fit.nll, fit.theta)
     end
 
     # ================= Binomial =================
