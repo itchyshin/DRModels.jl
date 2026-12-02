@@ -3487,6 +3487,19 @@ function _predict_ignore_label_response(nd::NamedTuple, response::Symbol)
     return merge(nd, NamedTuple{(response,)}((zeros(length(col)),)))
 end
 
+# One prediction row: scalar covariate values (e.g. `(; x = 0.0)`) become length-1
+# columns, matching drmTMB / bridge behaviour for length-1 table fields (#1577, #1591).
+function _predict_expand_scalar_column(v)
+    v isa AbstractVector && return v
+    v isa AbstractArray && return vec(collect(v))
+    return [v]
+end
+
+function _predict_expand_newdata(nd::NamedTuple)
+    cols = map(_predict_expand_scalar_column, Tuple(values(nd)))
+    return NamedTuple{keys(nd)}(cols)
+end
+
 function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = false)
     se && _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("predict: standard errors are not qualified for $(_prior_kind_label(fit)) fits"))
     f = fit.formula
@@ -3511,7 +3524,7 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
     # drmTMB's `predict(type = "response")` for lognormal is the log-scale `mu`
     # (the "response scale" of the location parameter), i.e. the link scale.
     fit.family isa LogNormal && type === :response && (type = :link)
-    nd = NamedTuple(pairs(newdata))
+    nd = _predict_expand_newdata(NamedTuple(pairs(newdata)))
     nrows = length(first(values(nd)))
     V = se ? vcov(fit) : nothing
     if f isa DrmFormula
@@ -3853,7 +3866,7 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
             p in (:zoi, :coi) && !haskey(forms, p) && (forms[p] = ConstantTerm(1))
         end
     end
-    nd = NamedTuple(pairs(newdata))
+    nd = _predict_expand_newdata(NamedTuple(pairs(newdata)))
     # Same label-response handling as `predict` (CumulativeLogit univariate fits only).
     fit.family isa CumulativeLogit && f isa DrmFormula &&
         (nd = _predict_ignore_label_response(nd, f.response))
