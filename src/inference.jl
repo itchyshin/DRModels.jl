@@ -1936,11 +1936,13 @@ Auditable parametric bootstrap. Returns a `NamedTuple` with:
 - `attempted`, `used`, `failed`: replicate counts (`used` is the denominator of
   every summary);
 - `bootstrap_incomplete`: `true` when any replicate was dropped;
-- `status`: `"bootstrap"` when every replicate was kept, `"bootstrap_incomplete"`
-  when any replicate was dropped and at least two remain, `"bootstrap_at_boundary"`
-  when those retained draws pile up on a variance-component or correlation bound,
-  or `"bootstrap_unavailable"` when exactly one replicate remains. If none
-  remain, the call raises an error;
+- `status`: `"bootstrap"` when `used >= max(10, attempted ÷ 2)` retained refits
+  and every replicate was kept (same floor as `_mf_boot_status` /
+  `_mf_boot_ci`, #1051), `"bootstrap_incomplete"` when the floor is met but any
+  replicate was dropped, `"bootstrap_at_boundary"` when the floor is met and
+  retained draws pile up on a variance-component or correlation bound, or
+  `"bootstrap_unavailable"` when fewer than `max(10, attempted ÷ 2)` refits were
+  retained. If none remain, the call raises an error;
 - `boundary_params`: `"param:coef"` names that triggered the boundary status;
 - `seeds`: the per-replicate seeds used for reproducibility;
 - `estimation_method`, `marginal`: the estimator of the seed fit (`:ML`, `:REML` or
