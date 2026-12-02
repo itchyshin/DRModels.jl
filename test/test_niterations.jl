@@ -9,7 +9,7 @@
 # — those already live in each family's own test file.
 using DRModels
 using Test, Random
-import Distributions
+# Distributions rvs are always qualified; a bare `import Distributions` ambiguates family types.
 
 @testset "niterations — iterative fitters report a real count" begin
     Random.seed!(46600)
