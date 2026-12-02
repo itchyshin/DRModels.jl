@@ -27,6 +27,10 @@ and data measured, rather than every package workflow.
 """
 module DRModels
 
+# Own the generic `I` so `LinearAlgebra.I(n)` methods and the formula `I(...)` term
+# can coexist (the engine files import `LinearAlgebra.I` onto this name).
+function I end
+
 # Soft source-level migration aid: users who have already loaded DRModels can
 # qualify the old module name while moving calls to DRModels.  A renamed Julia
 # package cannot keep `using DRM` alive because that resolves the package name
@@ -179,6 +183,7 @@ include("joint_missing_finite.jl") # #563: exact ordinal/categorical finite sums
 include("joint_missing_frontend.jl") # #563: two fixed-effect joint formula routes
 include("joint_missing_bridge.jl") # #563: primitive prepared-array transport
 include("joint_missing_finite_bridge.jl") # #563: ordinal/categorical state transport
+include("i_term.jl")           # `I(expr)` in @formula — after engine files that bind `LinearAlgebra.I`
 
 # Public API — the verified single-fit + scaling engine.
 export AugProblem, make_problem,
@@ -201,7 +206,7 @@ export AugProblem, make_problem,
 
 # Public API — the Gaussian distributional-regression front end.
 export AbstractDrmPrior, drm_priors, drm_prior_normal, drm_prior_student_t, drm_prior_ridge, drm_prior_sd_gamma, drm_prior_residual_sd_gamma, drm_prior_lkj, resolve_priors
-export @formula, poly, bf, drm_formula, drm, Gaussian, Student, SkewNormal, Poisson, NegBinomial2, TruncatedNegBinomial2, TruncatedPoisson, Beta, BetaBinomial, Binomial, Gamma, LogNormal, ZeroOneBeta, Tweedie, CumulativeLogit, cbind, meta_V, relmat, animal, phylo, spatial, temporal, phylo_interaction, offset, sd, sd_phylo, DrmFormula, BivariateDrmFormula, DrmFit,
+export @formula, poly, I, bf, drm_formula, drm, Gaussian, Student, SkewNormal, Poisson, NegBinomial2, TruncatedNegBinomial2, TruncatedPoisson, Beta, BetaBinomial, Binomial, Gamma, LogNormal, ZeroOneBeta, Tweedie, CumulativeLogit, cbind, meta_V, relmat, animal, phylo, spatial, temporal, phylo_interaction, offset, sd, sd_phylo, DrmFormula, BivariateDrmFormula, DrmFit,
        coef, vcov, loglik, loglikelihood, nobs, dof, aic, bic, fixef, re_sd, vc, ranef, sigma, corpairs, rho12, stderror, confint, coeftable, fitted, residuals, predict, predict_parameters, marginal_parameters, prediction_grid, simulate, bootstrap_ci, bootstrap_summary, bootstrap_result, bootstrap_sigma_a, check_drm, family,
        profile_result, profile_curve, parameter_surface, corpairs_data,
        drm_figure, plot_profile, plot_parameter_surface, plot_corpairs,
