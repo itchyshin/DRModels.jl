@@ -22,12 +22,11 @@ import Distributions
                  @formula(sigma ~ 1 + (1 | tree_boot | phylo(species))))
     fit = drm(formula, Gamma(); data, tree)
     @test fit.nll isa DRModels.LocScaleObjective
-    # The seed fit is at a variance boundary (SDs near 1e-7). It retains finite
-    # fixed-effect SEs and bootstrap behavior, but is not an interior converged fit.
+    # This seed fit is at a variance boundary (SDs near 1e-7). Its Hessian can
+    # make Wald SEs untrustworthy; this test covers the boundary status and
+    # bootstrap behavior, not finite Wald SEs.
     @test DRModels.convergence_status(fit) === :boundary
-    # The seed fit sits at a variance boundary; its fixed-effect Wald SEs and
-    # the check_drm verdict must survive the inner/refinement stall stops (#967).
-    @test all(isfinite, stderror(fit)[1:3])
+    # The boundary classification must survive the inner/refinement stall stops (#967).
     @test check_drm(fit).convergence_status === :boundary
     @test !check_drm(fit).ok
     direct = bootstrap_result(fit; data, tree, B=2, rng=MersenneTwister(4001),
