@@ -1084,6 +1084,11 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         :sigma2 => fill(fit_q2.σ_res[2], length(y1)),
         :rho12 => fill(fit_q2.rho12, length(y1)),
     )
+    # q=2 REML only: a non-finite finite-difference probe was stored as 0.
+    # `convergence_status` reads this key and returns `:boundary` (refs #946).
+    if method === :REML && fit_q2.status === :boundary
+        scales[:reml_fd_zero_fill] = [1.0]
+    end
 
     all_blups = reshape(Vector{Float64}(fit_q2.u_hat), 2, prob.N)
     blups = if kind === :phylo

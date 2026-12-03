@@ -1,0 +1,1 @@
+- **q=2 REML finite-difference zero-fill reports `:boundary` (refs #946).** When a probe of the restricted objective is non-finite, that gradient coordinate is still stored as 0 so the line search stays finite, and the fit's `status` (and `convergence_status`) is `:boundary`. The stored 0 is not treated as a real score. The raw optimiser flag `fit.converged` is unchanged.
