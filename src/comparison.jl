@@ -883,7 +883,9 @@ correction to [`aic`](@ref):
 
     AICc = AIC + 2k(k + 1) / (n − k − 1)
 
-with `k = dof(fit)` estimated parameters and `n = nobs(fit)` observations. The
+with `k = dof(fit)` estimated parameters and `n` observations: `nobs(fit)`, or,
+with prior `weights`, the number of rows with weight `> 0` (`nobs` still counts
+every row). The
 correction is always positive, so `aicc(fit) ≥ aic(fit)`, and it converges to
 `aic(fit)` as `n → ∞`. Prefer AICc over AIC when `n / k` is small (a common rule
 of thumb is `n / k < 40`). Like AIC, AICc compares models fit by **ML** on the
@@ -904,7 +906,8 @@ function aicc(fit::DrmFit)
     _va_infocrit_guard(fit, "aicc")
     _sentinel_infocrit_nan(fit, "aicc") && return NaN
     k = dof(fit)
-    n = nobs(fit)
+    w = weights(fit)
+    n = w === nothing ? nobs(fit) : count(>(0), w)
     n - k - 1 > 0 || return Inf
     return aic(fit) + 2 * k * (k + 1) / (n - k - 1)
 end
