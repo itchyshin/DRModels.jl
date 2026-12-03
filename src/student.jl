@@ -574,8 +574,8 @@ end
 _student_fval(x::ForwardDiff.Dual) = _student_fval(ForwardDiff.value(x))
 _student_fval(x::Real) = Float64(x)
 
-# Inner-Newton stopping floors shared by the Student Laplace inner solves. The same two tests are
-# written inline in student_structured.jl and indep_slopes_laplace.jl (same constants).
+# Inner-Newton stopping floors shared by the Student Laplace inner solves (also used by
+# student_structured.jl and indep_slopes_laplace.jl).
 # Newton decrement below what the objective `J0` can resolve: the line search would be decided by
 # rounding, so take the step and stop.
 _newton_decrement_floor(grad, step, J0) = 0.5 * dot(grad, step) <= 1e-13 * (1 + abs(J0))

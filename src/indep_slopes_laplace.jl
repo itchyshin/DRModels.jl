@@ -254,13 +254,13 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
             # is decided by rounding), halves it to nothing and loops to `maxiter`, which
             # reported a failed inner solve at a benign point (Gamma `(1 | g) + (0 + x | g)`
             # wave-10 cell: |step| stalled at 1.4e-8, |grad| at 2.6e-7). Take the step and stop.
-            if 0.5 * dot(grad, step) <= 1e-13 * (1 + abs(J0))
+            if _newton_decrement_floor(grad, step, J0)
                 return b .- step, true
             end
             # Rounding floor: Newton converges in well under 25 iterations; a step that is still
             # at 1e-6 relative after that is stuck at the noise floor of the objective (NB2 with
             # heavy-tailed counts stalls at about 2e-8), not diverging.
-            it > 25 && norm(step) <= 1e-6 * (1 + norm(b)) && return b, true
+            _newton_stall_floor(it, step, b) && return b, true
             α = 1.0; accepted = false
             while α >= 1e-10
                 trial = b .- α .* step

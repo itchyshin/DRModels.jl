@@ -76,8 +76,8 @@ function _fit_student_structured_laplace(fam::Student, y, Xμ, Xσ, Xν, C, labe
             end
             step = ch \ grad
             norm(step) <= tol * (1 + norm(b)) && return b, true
-            0.5 * dot(grad, step) <= 1e-13 * (1 + abs(J0)) && return b .- step, true
-            it > 25 && norm(step) <= 1e-6 * (1 + norm(b)) && return b, true
+            _newton_decrement_floor(grad, step, J0) && return b .- step, true
+            _newton_stall_floor(it, step, b) && return b, true
             α = 1.0; accepted = false
             while α >= 1e-10
                 trial = b .- α .* step
