@@ -3122,6 +3122,15 @@ Model residuals. `type` selects the kind:
   `u_i` is the (randomized, for discrete families) probability-integral
   transform of `y_i`. Univariate only.
 
+  **Marginal default vs drmTMB conditional (#1101, decision 29 Nov 2026).** The
+  default reference distribution integrates ordinary mean random intercepts out
+  (marginal / population-level PIT). drmTMB's `residuals(type = "quantile")`
+  evaluates the conditional distribution at fitted random-effect modes instead,
+  so the two packages differ by design on structured-mean and `(1 | g)` fits
+  even when log-likelihood and coefficients agree. Pass
+  `quantile_reference = :plugin` for the drmTMB-style conditional residual where
+  modes are available; see the *Quantile residuals (PIT)* manual page.
+
 What a correct model implies depends on the route:
 
 - **no random effect**: `F_i` is the fitted distribution, and the `r_i` are

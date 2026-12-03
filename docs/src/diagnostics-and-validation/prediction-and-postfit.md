@@ -148,6 +148,14 @@ rq = residuals(fit; type = :quantile)
     about 6e-6 at z = 7 and 8e-3 at z = 8) and caps |r| at about 8.13.
 
 !!! note "Quantile residuals with a structured mean: DRModels.jl vs drmTMB"
+    **Decision (Shinichi, 29 Nov 2026, [#1101](https://github.com/itchyshin/DRModels.jl/issues/1101) option A):**
+    DRModels.jl keeps **marginal** PIT quantile residuals as the default; drmTMB's
+    `residuals(type = "quantile")` stays **conditional** on fitted modes. The
+    packages are not meant to match number-for-number. Use
+    `quantile_reference = :plugin` when you need the drmTMB-style conditional
+    residual in Julia. The full convention map is on
+    [Quantile residuals (PIT)](quantile-residuals.md).
+
     For a fit whose mean has a `phylo()`, `relmat()` or `animal()` random
     intercept, the two packages do not return the same numbers, although the
     fits agree (same log-likelihood to about 6e-8 on the checked Gaussian
@@ -202,6 +210,7 @@ length(coef(mean_only)) == length(coef(reduced))
 
 ## See also
 
+- [Quantile residuals (PIT)](quantile-residuals.md) — marginal vs conditional conventions ([#1101](https://github.com/itchyshin/DRModels.jl/issues/1101)).
 - [When variance carries signal](../tutorials/location-scale.md) — the model fit here, in depth.
 - [Rosetta (R ↔ Julia)](../rosetta.md) — the verb-by-verb drmTMB mapping.
 - [Model fitting & post-fit reference](../reference/model-fitting-and-postfit.md) — every accessor's docstring.
