@@ -14,7 +14,7 @@ def canon(name):
 
 def load(path):
     d = dict(status=None, msg="", coef=[], par=[], resd=[], val={}, txt={}, loglik=None, runtime=None, converged=None,
-             marginal=None, warn=[], nobs=None)
+             marginal=None, warn=[], nobs=None, phylo_sd_factor=1.0)
     if not os.path.exists(path): return None
     nan = float("nan")
     for l in open(path, errors="replace"):
@@ -31,6 +31,7 @@ def load(path):
             elif k == "runtime": d["runtime"] = float(p[1])
             elif k == "converged": d["converged"] = p[1]
             elif k == "marginal": d["marginal"] = p[1]
+            elif k == "phylo_sd_factor": d["phylo_sd_factor"] = float(p[1])
             elif k == "warn": d["warn"].append(p[1])
             elif k == "nobs": d["nobs"] = float(p[1])
         except Exception: pass
@@ -110,7 +111,7 @@ def j_params(J):
         nm = canon(nm)
         g, _, tok = nm.rpartition(":")
         if blk == "resd":
-            sd = math.exp(e)
+            sd = math.exp(e) * J.get("phylo_sd_factor", 1.0)   # raw -> drmTMB tip-correlation scale (#732)
             k = "sd:sigma:" + nm[:-9] if nm.endswith("_logsigma") else "sd:" + nm
             out[k] = (sd, sd * s)
         elif blk == "sd": out["sdform:" + nm] = (e, s)
@@ -146,7 +147,7 @@ def j_params(J):
                     Lm[i][j] = math.exp(v) if i == j else v
             S = [[sum(Lm[i][k] * Lm[j][k] for k in range(n)) for j in range(n)] for i in range(n)]
             for i in range(n):
-                out["sd:" + ax[i]] = (math.sqrt(S[i][i]), float("nan"))
+                out["sd:" + ax[i]] = (math.sqrt(S[i][i]) * J.get("phylo_sd_factor", 1.0), float("nan"))   # raw -> drmTMB tip-correlation scale
                 for j in range(i):
                     out["cor:%s-%s" % (ax[j], ax[i])] = (S[i][j] / math.sqrt(S[i][i] * S[j][j]), float("nan"))
             continue

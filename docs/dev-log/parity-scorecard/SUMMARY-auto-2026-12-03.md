@@ -1,20 +1,20 @@
 # drmTMB (R) vs DRModels.jl (Julia) parity scorecard, 2026-12-03
 
-Rows: 232.  PASS: 158 (68.1%).  PASS share among rows where both sides ran a comparison (PASS+FAIL): 86.8%.
+Rows: 232.  PASS: 167 (72.0%).  PASS share among rows where both sides ran a comparison (PASS+FAIL): 91.8%.
 
 ## Status counts
 
 | status | rows |
 |---|---|
-| PASS | 158 |
+| PASS | 167 |
 | MISSING_IN_R | 27 |
-| FAIL | 24 |
+| FAIL | 15 |
 | MISSING_IN_JULIA | 14 |
 | REFUSED_BOTH | 4 |
 | NOT_RUN | 3 |
 | ERROR_R | 2 |
 
-Split by row kind: feature/FAIL=5; feature/MISSING_IN_JULIA=11; feature/MISSING_IN_R=21; feature/PASS=57; fit/ERROR_R=2; fit/FAIL=19; fit/MISSING_IN_JULIA=3; fit/MISSING_IN_R=6; fit/NOT_RUN=3; fit/PASS=101; fit/REFUSED_BOTH=4
+Split by row kind: feature/FAIL=5; feature/MISSING_IN_JULIA=11; feature/MISSING_IN_R=21; feature/PASS=57; fit/ERROR_R=2; fit/FAIL=10; fit/MISSING_IN_JULIA=3; fit/MISSING_IN_R=6; fit/NOT_RUN=3; fit/PASS=110; fit/REFUSED_BOTH=4
 
 ## Top 10 red rows by user impact
 (ranked by family/feature commonality x status severity; red = FAIL, ERROR_*, TIMEOUT, MISSING_IN_JULIA)
@@ -24,13 +24,13 @@ Split by row kind: feature/FAIL=5; feature/MISSING_IN_JULIA=11; feature/MISSING_
 | 1 | ft_confint_bootstrap | FAIL | val:lo[3] | 0.609 | drmTMB#1970;drmTMB#1805;drmTMB#1458;drmTMB#1315 | approx comparison tol=approx:0.5 ; bootstrap draws use different RNG; compared loosely ; 1 of 10 quantities beyond tol |
 | 2 | ph_gaussian_reml | FAIL | se:mu:x | 0.00392 | DRModels.jl#1091;drmTMB#555;drmTMB#1740;drmTMB#1282 | julia marginal=LA ; coefficients and REML logLik agree to 1e-9; SEs differ by 0.4% under REML only (ML SEs agree in ph_gaussian): small SE-convention difference |
 | 3 | ft_residuals_quantile_poisson | FAIL | val:m | 1.66 | DRModels.jl#1673;DRModels.jl#1664;DRModels.jl#1101;drmTMB#1833 | approx comparison tol=approx:0.3 ; 1 of 2 quantities beyond tol |
-| 4 | re_poisson_slope_corr | FAIL | se:cor:g | 0.999 | DRModels.jl#1685;drmTMB#1684;drmTMB#1775;drmTMB#1758 | positional-name-map: sd:g):(Intercept:1+x->sd:g:int ; julia marginal=Laplace ; converged R=TRUE Julia=false ; 4 of 13 quantities beyond tol; also se:sd:g:x,se:m |
-| 5 | re_poisson_slope_indep | FAIL | se:sd:g:x | 1 | DRModels.jl#1685;drmTMB#1684;drmTMB#1775;drmTMB#1758 | julia marginal=Laplace ; converged R=FALSE Julia=false ; 2 of 11 quantities beyond tol; also coef:sd:g:x |
-| 6 | re_poisson_sd_z | FAIL | coef:sdform:zg | 0.00531 | DRModels.jl#1685;drmTMB#1783;DRModels.jl#1677 | logLik not compared: R=Laplace vs Julia marginal=LA ; julia marginal=LA ; 6 of 10 quantities beyond tol; also coef:sdform:(Intercept),se:mu:(Intercept),coef:mu: |
-| 7 | ph_poisson | FAIL | coef:sd:species | 0.469 | drmTMB#1282;DRModels.jl#740;DRModels.jl#1685;DRModels.jl#1621 | julia marginal=LA (docs: this route is Laplace despite the LA tag) ; SD scale: R non-Gaussian phylo SD = Julia SD x sqrt(tree height 3.55)=1.88 (observed ratio  |
-| 8 | ph_poisson_sd_z | FAIL | coef:sd_phylo(species):(Intercept)~sd_phylo:(Intercept) | 0.482 | DRModels.jl#1685;drmTMB#1783;drmTMB#1282;DRModels.jl#740 | positional-name-map: sd_phylo(species):(Intercept)->sd_phylo:(Intercept),sd_phylo(species):spz->sd_phylo:spz ; julia marginal=LA (docs: this route is Laplace de |
-| 9 | ph_poisson_slope | FAIL | coef:sd:species:x | 0.921 | DRModels.jl#1685;drmTMB#1684;drmTMB#1305;drmTMB#1302 | julia marginal=LA (docs: this route is Laplace despite the LA tag) ; converged R=FALSE Julia=false ; R warn: NaNs produced ; SD names matched by block (sdtarget |
-| 10 | ph_nbinom2 | FAIL | se:sd:species | 0.469 | drmTMB#1282;DRModels.jl#740;DRModels.jl#1685 | julia marginal=LA (docs: this route is Laplace despite the LA tag) ; SD scale: R non-Gaussian phylo SD = Julia SD x sqrt(tree height 3.55)=1.88 (observed ratio  |
+| 4 | re_poisson_sd_z | FAIL | coef:sdform:zg | 0.00531 | DRModels.jl#1685;drmTMB#1783;DRModels.jl#1677 | logLik not compared: R=Laplace vs Julia marginal=LA ; julia marginal=LA ; 6 of 10 quantities beyond tol; also coef:sdform:(Intercept),se:mu:(Intercept),coef:mu: |
+| 5 | ph_poisson_sd_z | FAIL | coef:sd_phylo(species):(Intercept)~sd_phylo:(Intercept) | 0.482 | DRModels.jl#1685;drmTMB#1783;drmTMB#1282;DRModels.jl#740 | positional-name-map: sd_phylo(species):(Intercept)->sd_phylo:(Intercept),sd_phylo(species):spz->sd_phylo:spz ; julia marginal=LA (docs: this route is Laplace de |
+| 6 | ph_poisson_slope | FAIL | coef:sd:species:x | 0.921 | DRModels.jl#1685;drmTMB#1684;drmTMB#1305;drmTMB#1302 | julia marginal=LA (docs: this route is Laplace despite the LA tag) ; converged R=FALSE Julia=false ; R warn: NaNs produced ; SD names matched by block (sdtarget |
+| 7 | fe_student_ls | FAIL | se:nu:(Intercept) | 1 |  | julia marginal=LA ; converged R=FALSE Julia=false ; nu compared on nu = 2 + exp(eta); both fits non-converged with nu running to infinity (flat likelihood, ridg |
+| 8 | sp_nbinom2 | FAIL | coef:sd:site | 0.935 | DRModels.jl#1685;DRModels.jl#1511 | julia marginal=LA (docs: this route is Laplace despite the LA tag) ; converged R=FALSE Julia=false ; 2 of 9 quantities beyond tol; also se:sd:site |
+| 9 | ft_marginal_parameters | FAIL | val:sigma | 0.0214 | DRModels.jl#1673;DRModels.jl#1582;DRModels.jl#1328;DRModels.jl#1101 | R returns population-averaged parameter table; Julia per-observation: compared via mean over rows ; 1 of 2 quantities beyond tol |
+| 10 | ft_icc | FAIL | val:lower | 0.118 |  | return shape may differ ; 2 of 4 quantities beyond tol; also val:upper |
 
 ## Method
 
