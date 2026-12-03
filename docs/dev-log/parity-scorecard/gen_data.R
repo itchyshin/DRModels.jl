@@ -119,4 +119,12 @@ Aq <- t(chol(Cm)) %*% matrix(rnorm(sp * 4), sp, 4) %*% chol(Sa); ix <- match(ph$
 ph$c1 <- rnorm(nrow(ph), 2 + 0.5 * ph$x + Aq[ix, 1], exp(-0.7 + Aq[ix, 3]))
 ph$c2 <- rnorm(nrow(ph), -1 + 0.3 * ph$x + Aq[ix, 2], exp(-0.5 + Aq[ix, 4]))
 wr(ph, "phylo.csv")
+## ---- slope: Poisson with a TRUE correlated random slope (appended last: own seed, so no other dataset moves) ----
+set.seed(20261204)
+Gs <- 40; ns <- 400
+gs <- sample(sprintf("g%02d", 1:Gs), ns, TRUE); xs <- rnorm(ns); fs <- sample(c("a", "b"), ns, TRUE)
+Ls <- t(chol(matrix(c(0.5^2, 0.4 * 0.5 * 0.4, 0.4 * 0.5 * 0.4, 0.4^2), 2)))
+Us <- t(Ls %*% matrix(rnorm(2 * Gs), 2)); rownames(Us) <- sprintf("g%02d", 1:Gs)
+ypo_s <- rpois(ns, exp(0.5 + 0.3 * xs + 0.4 * (fs == "b") + Us[gs, 1] + Us[gs, 2] * xs))
+wr(data.frame(ypo = ypo_s, x = xs, f = fs, g = gs), "slope.csv")
 cat("data written to", out, "\n")

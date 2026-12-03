@@ -61,6 +61,14 @@ if fit !== nothing && row["kind"] == "fit"
     catch e; swallow("resd", e); end
     try emit("loglik", loglik(fit)) catch e; swallow("logLik", e) end
     try emit("marginal", string(fit.marginal)) catch e; swallow("marginal", e) end
+    # phylo SD scale: non-Gaussian / non-ultrametric phylo routes report the raw branch-length SD
+    # (:covariance); drmTMB reports the tip-correlation SD = raw * sqrt(tree height). Emit the factor
+    # so compare.py puts both sides on drmTMB's scale (documented in `re_sd` `scale = :drmtmb`, #732).
+    try
+        if occursin("phylo(", row["jl_code"]) && fit.phylo_scale === :covariance
+            emit("phylo_sd_factor", sqrt(phylo_tree_height(augmented_phy(tree))))
+        end
+    catch e; swallow("phylo_sd_factor", e); end
     try emit("converged", string(is_converged(fit))) catch e; swallow("converged", e) end
     try emit("nobs", nobs(fit)) catch e; swallow("nobs", e) end
 end

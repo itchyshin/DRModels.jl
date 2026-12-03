@@ -87,8 +87,8 @@ for key, resp, fm, nm in [("student","y","y ~ x + f + (1 | g), sigma ~ 1, nu ~ 1
 fit("re_poisson_zi_int", "poisson(log)", "(1|g) + zi ~ 1", M, "yzip ~ x + f + (1 | g), zi ~ 1", "poisson", rule=L, marginal=True)
 fit("re_nbinom2_zi_int", "nbinom2", "(1|g) + zi ~ 1", M, "yznb ~ x + f + (1 | g), sigma ~ 1, zi ~ 1", "nbinom2", rule=L, marginal=True)
 fit("re_tnb_hu_int", "truncated_nbinom2", "(1|g) + hu ~ 1", M, "yhnb ~ x + f + (1 | g), sigma ~ 1, hu ~ 1", "tnb", rule=L, marginal=True)
-fit("re_poisson_slope_corr", "poisson(log)", "(1 + x | g) correlated", M, "ypo ~ x + f + (1 + x | g)", "poisson", rule=L, marginal=True)
-fit("re_poisson_slope_indep", "poisson(log)", "(1|g) + (0 + x|g)", M, "ypo ~ x + f + (1 | g) + (0 + x | g)", "poisson", rule=L, marginal=True)
+fit("re_poisson_slope_corr", "poisson(log)", "(1 + x | g) correlated", "slope", "ypo ~ x + f + (1 + x | g)", "poisson", rule=L, marginal=True)
+fit("re_poisson_slope_indep", "poisson(log)", "(1|g) + (0 + x|g)", "slope", "ypo ~ x + f + (1 | g) + (0 + x | g)", "poisson", rule=L, marginal=True)
 fit("re_poisson_crossed", "poisson(log)", "(1|g) + (1|h) crossed", M, "ypo ~ x + f + (1 | g) + (1 | h)", "poisson", rule=L, hint="la_laplace")
 fit("re_nbinom2_crossed", "nbinom2", "(1|g) + (1|h) crossed", M, "ynb ~ x + f + (1 | g) + (1 | h), sigma ~ 1", "nbinom2", rule=L, hint="la_laplace")
 fit("re_binomial_crossed", "binomial(logit)", "(1|g) + (1|h) crossed", M, "cbind(ybin, fail) ~ x + f + (1 | g) + (1 | h)", "binomial", rule=L, hint="la_laplace")
@@ -110,8 +110,8 @@ fit("ph_gaussian_reml", "gaussian", "phylo mean REML", P, "y ~ x + phylo(1 | spe
 fit("ph_gaussian_plus_iid", "gaussian", "phylo(1|species) + (1|species)", P, "y ~ x + phylo(1 | species, tree = tree) + (1 | species), sigma ~ 1", "gaussian")
 for key, resp, extra, nm in [("poisson","ypo","","poisson(log)"),("nbinom2","ynb",", sigma ~ 1","nbinom2"),("gamma","ygam",", sigma ~ 1","Gamma(log)"),
         ("beta","ybeta",", sigma ~ 1","beta_family"),("lognormal","yln",", sigma ~ 1","lognormal")]:
-    fit(f"ph_{key}", nm, "phylo(1|species) mean", P, f"{resp} ~ x + phylo(1 | species, tree = tree){extra}", key, rule="Laplace" if key != "lognormal" else "exact", hint=LA, notes="SD scale: R non-Gaussian phylo SD = Julia SD x sqrt(tree height 3.55)=1.88 (observed ratio 1.885); logLik and coefficients identical, so this is a marker-SD scaling convention difference, not a harness artefact (R Gaussian phylo uses the Julia scale)" if key != "lognormal" else "")
-fit("ph_binomial", "binomial(logit)", "phylo(1|species) mean", P, "cbind(ybin, fail) ~ x + phylo(1 | species, tree = tree)", "binomial", rule="Laplace", hint=LA, notes="SD scale: R SD = Julia SD x sqrt(tree height) (see ph_poisson)")
+    fit(f"ph_{key}", nm, "phylo(1|species) mean", P, f"{resp} ~ x + phylo(1 | species, tree = tree){extra}", key, rule="Laplace" if key != "lognormal" else "exact", hint=LA, notes="SD scale: the non-Gaussian phylo route reports the raw branch-length SD (fit.phylo_scale === :covariance); drmTMB reports the tip-correlation SD = raw x sqrt(tree height 3.55) = 1.885 (re_sd scale = :drmtmb, #732). run_row.jl emits the factor and compare.py applies it, so the SD is compared on drmTMB's scale" if key != "lognormal" else "")
+fit("ph_binomial", "binomial(logit)", "phylo(1|species) mean", P, "cbind(ybin, fail) ~ x + phylo(1 | species, tree = tree)", "binomial", rule="Laplace", hint=LA, notes="SD scale: raw Julia SD x sqrt(tree height) = drmTMB SD, applied in compare.py (see ph_poisson)")
 fit("ph_bb", "beta_binomial", "phylo(1|species) (drmTMB refuses structured on bb)", P, "cbind(ybin, fail) ~ x + phylo(1 | species, tree = tree), sigma ~ 1", "bb", rule="Laplace", hint=LA)
 fit("ph_poisson_sd_z", "poisson(log)", "phylo + sd(species,phylogenetic) ~ fb", P, "ypo ~ x + phylo(1 | species, tree = tree), sd(species, level = \"phylogenetic\") ~ spz", "poisson", rule="Laplace", hint=LA,
     jcode='fit = drm(bf(@formula(ypo ~ x + phylo(1 | species)), @formula(sd(species, phylogenetic) ~ spz)), Poisson(); data = d, tree = tree)', notes="log-SD intercept differs by log(sqrt(3.55)) = 0.636 (SD scale convention, see ph_poisson); slope on spz matches")
