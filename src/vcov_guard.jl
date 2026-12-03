@@ -99,7 +99,13 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "")
             "such a fit are not meaningful."))
     end
 
-    ev = eigvals(Symmetric(Hs))
+    # Singularity / conditioning on the unit-diagonal-scaled Hessian (#936): the raw
+    # eigenvalue ratio depends on units of y and X; correlate the Hessian instead.
+    d = sqrt.(abs.(diag(Hs)))
+    d = max.(d, eps(eltype(d)))
+    Dinv = Diagonal(1 ./ d)
+    Hs_unit = Matrix(Symmetric(Dinv * Hs * Dinv))
+    ev = eigvals(Symmetric(Hs_unit))
     scale = maximum(abs, ev)
     # A negative eigenvalue is a saddle or a ridge, not a variance boundary.
     # `minimum(abs, ev)` cannot see it, and `inv` of that matrix has a negative
@@ -113,7 +119,7 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "")
         return fill(NaN, size(Hs))
     end
 
-    if scale == 0 || minimum(abs, ev) <= _VCOV_RTOL * scale
+    if scale == 0 || minimum(ev) <= _VCOV_RTOL * scale
         d = abs.(diag(Hs))
         dmax = maximum(d)
         flat = dmax == 0 ? collect(eachindex(d)) : findall(<=(_VCOV_RTOL * dmax), d)
