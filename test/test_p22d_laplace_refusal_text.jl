@@ -8,7 +8,7 @@ using DRModels
 using Test, Random
 import Distributions
 
-const _P22D_LIST = "Poisson/Binomial/NegBinomial2/Gamma/Beta/Tweedie/Student/LogNormal/SkewNormal/TruncatedNegBinomial2/ZeroOneBeta"
+const _P22D_LIST = "Poisson/Binomial/NegBinomial2/Gamma/Beta/BetaBinomial/Tweedie/Student/LogNormal/SkewNormal/TruncatedNegBinomial2/ZeroOneBeta"
 
 @testset "marginal = :Laplace refusal text lists exactly the accepting families (P22d)" begin
     Random.seed!(1122)
@@ -62,8 +62,15 @@ const _P22D_LIST = "Poisson/Binomial/NegBinomial2/Gamma/Beta/Tweedie/Student/Log
             e isa ArgumentError || rethrow()
             e
         end
-        # Keep the text of a refusal that comes from `_marginal_method` (BetaBinomial).
-        nm == "BetaBinomial" && (refusal = res)
+    end
+    # The shared refusal text comes from `_marginal_method`. BetaBinomial was the last public route that
+    # reached it with `:Laplace`; it takes the opt-in since the `re_bb_int` scorecard fix (#1692), so the
+    # text is exercised directly.
+    refusal = try
+        DRModels._marginal_method(:Laplace)
+        nothing
+    catch e
+        e
     end
 
     # The list in the text is exactly the accepted set.
