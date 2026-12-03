@@ -1,7 +1,8 @@
-# #1221: CumulativeLogit (quasi-)complete separation message (warn only).
+# #1221: CumulativeLogit (quasi-)complete separation matches Binomial
+# (warn + Inf SEs + `:binomial_separation` geometry).
 # #969: Student ν Gaussian-limit boundary flag (warn + `show` note; SE unchanged).
 using DRModels
-using Test, Random, Logging
+using Test, Random, Logging, LinearAlgebra
 
 @testset "#1221 CumulativeLogit separation message" begin
     n = 40
@@ -16,8 +17,37 @@ using Test, Random, Logging
     end |> first
     rec = only(filter(r -> occursin("separation", r.message), logs))
     @test Dict(rec.kwargs)[:flagged_coefficients] == ["x"]
-    # warn only: converged / estimates are NOT changed by this message
     @test f isa DRModels.DrmFit
+    @test f.geometry === :binomial_separation
+    @test !is_converged(f)
+    @test convergence_status(f) === :degenerate
+    @test isinf(stderror(f)[1])
+    @test vcov(f)[1, 1] == Inf
+    ci = confint(f)[1]
+    @test ci.lower == -Inf && ci.upper == Inf
+    chk = with_logger(NullLogger()) do
+        check_drm(f)
+    end
+    @test chk.ok == false
+    @test chk.convergence_status === :degenerate
+
+    # se = false still records the geometry, as Binomial does (#1186)
+    foff = with_logger(NullLogger()) do
+        drm(bf(@formula(y ~ x)), CumulativeLogit(); data = (; y = yo, x), se = false)
+    end
+    @test foff.geometry === :binomial_separation
+    @test foff.uncertainty === :skipped
+    @test !is_converged(foff)
+    @test convergence_status(foff) === :degenerate
+
+    # 2-level separated data is the same contract (no longer a special case)
+    y2 = Float64.(1 .+ (x .> 0))
+    f2 = with_logger(NullLogger()) do
+        drm(bf(@formula(y ~ x)), CumulativeLogit(); data = (; y = y2, x))
+    end
+    @test f2.geometry === :binomial_separation
+    @test !is_converged(f2)
+    @test isinf(stderror(f2)[1])
 
     # a well-identified ordinal fit does not warn
     Random.seed!(11)

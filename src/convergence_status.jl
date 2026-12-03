@@ -142,8 +142,9 @@ the penalized objective for MAP fits and the data objective otherwise.
    relative gradient is unavailable or exceeds `1e-4`.
 3. `:degenerate` when a geometry screen fires: a Poisson or NegBinomial2
    fixed-effect MLE that does not exist (#1109), a fixed-effect-only Binomial
-   fit with (quasi-)complete separation (#1186; drmTMB `binomial_separation`),
-   a Gaussian residual-scale collapse, or an aliased fixed-effect column.
+   or CumulativeLogit fit with (quasi-)complete separation (#1186, #1221;
+   drmTMB `binomial_separation`), a Gaussian residual-scale collapse, or an
+   aliased fixed-effect column.
 4. `:boundary` only when a random-effect SD is below `1e-4`, a residual or
    random-effect correlation has absolute value above `0.98`, or a random-
    effect log SD reaches the sparse-Laplace floor near `-8`, and the fitted
