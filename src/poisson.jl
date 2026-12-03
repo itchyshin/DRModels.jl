@@ -476,10 +476,10 @@ function _drm_poisson_fit(f::DrmFormula, fam::Poisson; data, tree = nothing, K =
         _, Xzi, nmzi = _design(f.response, rhs[:zi], data)
         return _withformula(_fit_poisson_zi(fam, y, Xμ, Xzi, nmμ, nmzi, g_tol; offset = offset_term === nothing ? nothing : off), f)
     end
-    if haskey(rhs, :hu)                                   # hurdle Poisson
-        _, Xhu, nmhu = _design(f.response, rhs[:hu], data)
-        return _withformula(_fit_poisson_hu(fam, y, Xμ, Xhu, nmμ, nmhu, g_tol), f)
-    end
+    haskey(rhs, :hu) &&                                   # #726: match drmTMB, which has no hurdle Poisson
+        error("Poisson() supports `mu` and an optional `zi` part only; " *
+              "unsupported parameter: `hu`. A hurdle Poisson is not available in " *
+              "DRModels.jl or drmTMB (use `zi`, or hurdle `NegBinomial2()`).")
     return _withformula(_fit_poisson(fam, y, Xμ, nmμ, g_tol; offset = off), f)
 end
 
@@ -1508,45 +1508,6 @@ function _fit_poisson_zi(fam::Poisson, y, Xμ, Xzi, nmμ, nmzi, g_tol; offset = 
     names = [:mu => nmμ, :zi => nmzi]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:zi => _logistic.(Xzi * θ̂[(pμ+1):(pμ+pz)]))
-    return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
-        Optim.iterations(res))
-end
-
-# Hurdle Poisson: P(0) = π, P(k>0) = (1-π)·Poisson(k; λ)/(1-e^{-λ}) [zero-truncated],
-# with π = logistic(Xhuᵀβ) the hurdle (zero) probability and λ = exp(Xμᵀβ). All
-# zeros are structural; the positive part is the zero-truncated Poisson.
-function _fit_poisson_hu(fam::Poisson, y, Xμ, Xhu, nmμ, nmhu, g_tol)
-    n = length(y); pμ, ph = size(Xμ, 2), size(Xhu, 2)
-    lf = [_logfactorial(round(Int, yi)) for yi in y]
-    iszero_y = y .== 0
-    w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
-    function nll(θ)
-        βμ = θ[1:pμ]; βh = θ[pμ+1:pμ+ph]
-        ημ = clamp.(Xμ * βμ, -30.0, 30.0); ηh = clamp.(Xhu * βh, -30.0, 30.0)
-        s = zero(eltype(θ))
-        @inbounds for i in 1:n
-            lπ = _log_logistic(ηh[i]); l1mπ = _log1m_logistic(ηh[i])
-            if iszero_y[i]
-                s -= w[i] * (lπ)                                        # log π
-            else
-                λ = exp(ημ[i])
-                lpos = y[i] * ημ[i] - λ - lf[i]                # log Poisson(k; λ)
-                s -= w[i] * (l1mπ + lpos - _log1mexp(-λ))               # − log(1 − e^{-λ})
-            end
-        end
-        return s
-    end
-    pos = y[y.>0]
-    θ0 = zeros(pμ + ph)
-    θ0[1] = log((isempty(pos) ? sum(y) / n : sum(pos) / length(pos)) + eps())   # λ from non-zeros
-    res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
-    blocks = [:mu => 1:pμ, :hu => (pμ+1):(pμ+ph)]
-    names = [:mu => nmμ, :hu => nmhu]
-    means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:hu => _logistic.(Xhu * θ̂[(pμ+1):(pμ+ph)]))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
         Optim.iterations(res))
