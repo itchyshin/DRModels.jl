@@ -39,13 +39,18 @@ nd = (; x = [-1.0, 0.0, 1.0])
 predict(fit, nd)                 # μ̂ at x = -1, 0, 1  (response scale)
 ```
 
-**Factors in `newdata`.** A factor is coded with the levels and contrasts of the
-data the model was fitted to, so `newdata` may hold any subset of the fitted
-levels, in any order, down to a single row. This holds for every family and for
-`predict_parameters`, as in drmTMB, whose `predict()` restores the fitted levels.
-A level the model never saw is an error that names the column, the level and the
-fitted levels (drmTMB: "unknown factor level"); it is never silently coded as the
-reference level.
+**Factors in `newdata`.** Fixed-effect factor columns are coded with the levels
+and contrasts of the data the model was fitted to, so `newdata` may hold any
+subset of the fitted levels, in any order, down to a single row. This holds for
+every family and for `predict_parameters`, as in drmTMB, whose `predict()`
+restores the fitted levels. A fixed-effect level the model never saw is an error
+that names the column, the level and the fitted levels (drmTMB: "unknown factor
+level"); it is never silently coded as the reference level.
+
+**Grouping columns** (the site / group ID in a `(1 | g)` term) are not part of the
+fixed-effect design for population-level `predict`: labels are ignored and an
+unseen site or integer group code is allowed, with every random effect set to
+zero (see [`predict`](@ref) docstring).
 
 ### Standard errors (the delta method)
 
