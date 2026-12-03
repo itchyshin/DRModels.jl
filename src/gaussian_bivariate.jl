@@ -125,6 +125,14 @@ optimiser stops (it ignores `q4_g_tol` near a flat ridge). The default can stop 
 about `1e-3` in log-likelihood short of the optimum on flat q=4 ridges; use
 `q4_f_reltol = 1e-12` to converge tightly, at a higher run time. REML q=4 ignores it.
 
+For a `phylo(1 | p | group)` q=4 ML fit, the optimiser restarts ONCE from its first stop with
+tighter controls (`q4_g_tol = min(q4_g_tol, 1e-5)`, `q4_f_reltol = min(q4_f_reltol, 1e-12)`,
+same `q4_iterations` budget) when that stop is not converged: the optimiser flag is false, or
+the relative gradient is above `1e-4`. The restart is kept only if its log-likelihood is not
+lower. What happened is recorded in `fit.ranef.q4_restart` (`attempted`, `trigger`,
+`first_loglik`, `restart_loglik`, `kept`, ...). It is skipped when the controls you passed
+are already at least that tight.
+
 With matching structured markers on `mu1` and `mu2` only, this routes to the
 q=2 exact-Gaussian point-fit cell, `method = :ML` (default) or `method =
 :REML` (Patterson–Thompson; marginalises `beta_mu1`/`beta_mu2` only — see
@@ -1457,7 +1465,10 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
         r = (θ = θ_reml, β = β_reml, Λ = Matrix(rr.Lambda),
              loglik = rr.reml_loglik, converged = rr.converged)
     else
-        r = fit_q4_sparse_tmb(
+        # One bounded warm restart from the first stop when it is not converged
+        # (flat q=4 ridges stop short at the default controls); recorded in
+        # `ranef.q4_restart`.
+        r = fit_q4_sparse_tmb_restart(
             prob, Q_cond;
             β0 = β0,
             Λ0 = Λ0,
@@ -1572,6 +1583,7 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
         species = species,
         prob = prob,                 # AugProblem — lets profile_sigma_a re-optimise the marginal
         n_newton = q4_n_newton,      # the inner-mode iteration count this fit used
+        q4_restart = hasproperty(r, :restart) ? r.restart : nothing,   # warm-restart record (ML)
     )
     # #509: same Λ-admissibility gate as the structured constructor above.
     q4_converged = r.converged && _q2_lambda_admissible(Matrix{Float64}(r.Λ))
