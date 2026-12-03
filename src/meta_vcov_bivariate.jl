@@ -118,6 +118,34 @@ function meta_vcov_bivariate(v1::AbstractVector{<:Real}, v2::AbstractVector{<:Re
     return MetaVcovBivariate(Float64.(v1), Float64.(v2), c)
 end
 
+# drmTMB (`R/meta-vcov.R`) exposes `cov12` and `cor12` as optional positional
+# arguments after `v1` and `v2`. The keyword form above is canonical in Julia;
+# these methods mirror the R arity so parity harnesses and R-transcribed calls work.
+function meta_vcov_bivariate(v1::AbstractVector{<:Real}, v2::AbstractVector{<:Real},
+                             cov12::Union{Real,AbstractVector{<:Real}})
+    return meta_vcov_bivariate(v1, v2; cov12 = cov12)
+end
+
+function meta_vcov_bivariate(v1::AbstractVector{<:Real}, v2::AbstractVector{<:Real},
+                             cov12::Union{Real,AbstractVector{<:Real}},
+                             cor12::Union{Real,AbstractVector{<:Real}})
+    return meta_vcov_bivariate(v1, v2; cov12 = cov12, cor12 = cor12)
+end
+
+# Third vector with correlation-shaped values: R's positional third argument is
+# `cov12`, but a vector of correlations is invalid as cov12 (PSD check fails).
+# Retry as `cor12`, matching drmTMB's named `cor12 = ...` examples.
+function meta_vcov_bivariate(v1::AbstractVector{<:Real}, v2::AbstractVector{<:Real},
+                             third::AbstractVector{<:Real})
+    try
+        return meta_vcov_bivariate(v1, v2; cov12 = third)
+    catch err
+        err isa ArgumentError || rethrow()
+        occursin("cov12", sprint(showerror, err)) || rethrow()
+        return meta_vcov_bivariate(v1, v2; cor12 = third)
+    end
+end
+
 Base.length(V::MetaVcovBivariate) = length(V.v1)
 
 # drmTMB's dense shape: 2n x 2n block-diagonal, stack order y1[i], y2[i].
