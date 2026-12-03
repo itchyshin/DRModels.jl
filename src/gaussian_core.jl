@@ -1050,7 +1050,70 @@ function _record_factor_levels!(f, data)
         f.schema_cache[][_FACTOR_LEVELS_KEY] = levs
     catch
     end
+    _record_group_levels!(f, data)
     _record_poly_bases!(f, data)
+    return nothing
+end
+
+# Reserved `schema_cache` key: the grouping levels of the fitted ordinary random
+# effects `(lhs | g)`, by column. `predict` uses them to warn about a level it
+# never saw (#1564, #1648); the prediction itself is population-level.
+const _GROUP_LEVELS_KEY = :__group_levels__
+
+# Grouping columns of the ordinary bar terms `(lhs | g)` and `(lhs | p | g)` in
+# `rhs` (structured `phylo()` / `animal()` / ... terms are not covered).
+function _bar_group_columns(rhs)
+    out = Symbol[]
+    walk(t) = if t isa Tuple
+        foreach(walk, t)
+    elseif t isa FunctionTerm && t.f === (|)
+        g = t.args[end]
+        g isa Term && push!(out, g.sym)
+    end
+    walk(rhs)
+    return unique(out)
+end
+
+# Never throws: an unreadable table just records nothing.
+function _record_group_levels!(f, data)
+    try
+        cols = Symbol[]
+        for (_, rhs) in f.forms
+            union!(cols, _bar_group_columns(rhs))
+        end
+        isempty(cols) && return nothing
+        tbl = Tables.columntable(data)
+        levs = Dict{Symbol,Vector{Any}}()
+        for c in cols
+            haskey(tbl, c) || continue
+            col = tbl[c]
+            col isa AbstractVector || continue
+            levs[c] = collect(Any, unique(filter(!_is_missing_cell, col)))
+        end
+        f.schema_cache[][_GROUP_LEVELS_KEY] = levs
+    catch
+    end
+    return nothing
+end
+
+# Warn about grouping levels in `newdata` that the fit never saw. Those rows get
+# the population-level prediction (random effect 0), as every row does.
+function _warn_unseen_group_levels(fit, newdata, who::AbstractString)
+    f = fit.formula
+    hasproperty(f, :schema_cache) || return nothing
+    levs = get(f.schema_cache[], _GROUP_LEVELS_KEY, nothing)
+    levs isa Dict || return nothing
+    for (c, fitted) in levs
+        _has_table_column(newdata, c) || continue
+        col = _table_column(newdata, c)
+        col isa AbstractVector || continue
+        unseen = unique(filter(v -> !_is_missing_cell(v) && !any(l -> isequal(l, v), fitted), col))
+        isempty(unseen) && continue
+        shown = join(string.(first(unseen, 5)), ", ") * (length(unseen) > 5 ? ", ..." : "")
+        @warn "$who: `newdata` grouping column `$c` has level(s) $shown not seen when the " *
+              "model was fitted. Those rows get the population-level prediction " *
+              "(random effect set to 0), as every row does."
+    end
     return nothing
 end
 
@@ -3421,7 +3484,10 @@ defined for CumulativeLogit. `type = :median` is `exp(Xβ̂)` for `LogNormal`
 per response for a bivariate fit. A bivariate `LogNormal` fit follows the same
 rule: `type = :response` is the log-scale `μ`, as in drmTMB.
 Grouping columns in `newdata` are not used, so a group level the model never saw
-is predicted exactly like a fitted one. Univariate returns a vector; bivariate
+is predicted exactly like a fitted one: the population-level prediction (random
+effect 0), not an error. For an ordinary `(lhs | g)` term, `predict` warns that
+`newdata` holds levels of `g` the model never saw (#1564), and names them. A
+fixed-effect factor level the model never saw is still an error. Univariate returns a vector; bivariate
 returns `Dict(:mu1 => …, :mu2 => …)`. In-sample, `predict(fit, data) ≈ fitted(fit; re = :zero)`
 on the fixed-effect and ordinary `(1 | g)` routes of the GLM-type families
 (Gaussian, Poisson, NegBinomial2, Gamma, Beta, Binomial); for the other families
@@ -3511,6 +3577,7 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
     # drmTMB's `predict(type = "response")` for lognormal is the log-scale `mu`
     # (the "response scale" of the location parameter), i.e. the link scale.
     fit.family isa LogNormal && type === :response && (type = :link)
+    _warn_unseen_group_levels(fit, newdata, "predict")
     nd = NamedTuple(pairs(newdata))
     nrows = length(first(values(nd)))
     V = se ? vcov(fit) : nothing
@@ -3853,6 +3920,7 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
             p in (:zoi, :coi) && !haskey(forms, p) && (forms[p] = ConstantTerm(1))
         end
     end
+    _warn_unseen_group_levels(fit, newdata, "predict_parameters")
     nd = NamedTuple(pairs(newdata))
     # Same label-response handling as `predict` (CumulativeLogit univariate fits only).
     fit.family isa CumulativeLogit && f isa DrmFormula &&
