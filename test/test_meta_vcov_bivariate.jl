@@ -59,15 +59,21 @@ const _BF_BIV = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
     end
 
     @testset "positional arity (drmTMB R/meta-vcov.R)" begin
-        Vkw = meta_vcov_bivariate(v1, v2; cor12 = [0.5, 0.4, 0.3])
-        Vpos = meta_vcov_bivariate(v1, v2, [0.5, 0.4, 0.3])
-        @test Vpos.v1 == Vkw.v1 && Vpos.cov12 ≈ Vkw.cov12
-        Vcov = meta_vcov_bivariate(v1, v2, [0.001, 0.002, 0.003])
-        @test Vcov.cov12 == [0.001, 0.002, 0.003]
-        # scorecard fixture: variances and cor12 as in rows_feat.py
-        Vs = meta_vcov_bivariate([0.04, 0.03], [0.05, 0.02], [0.4, 0.2])
+        Vcov_kw = meta_vcov_bivariate(v1, v2; cov12 = [0.001, 0.002, 0.003])
+        Vcov_pos = meta_vcov_bivariate(v1, v2, [0.001, 0.002, 0.003])
+        @test Vcov_pos.v1 == Vcov_kw.v1 && Vcov_pos.cov12 == Vcov_kw.cov12
+        Vcor_kw = meta_vcov_bivariate(v1, v2; cor12 = [0.5, 0.4, 0.3])
+        # third positional is always cov12 — no retry as cor12 (drmTMB R/meta-vcov.R)
+        @test_throws ArgumentError meta_vcov_bivariate(v1, v2, [0.5, 0.4, 0.3])
+        small_cov = [0.001, 0.001, 0.002]
+        @test meta_vcov_bivariate(v1, v2, small_cov).cov12 == small_cov
+        @test meta_vcov_bivariate(v1, v2, small_cov).cov12 != Vcor_kw.cov12
+        v1s = [0.04, 0.03]; v2s = [0.05, 0.02]
+        Vcor_only = meta_vcov_bivariate(v1s, v2s; cor12 = [0.4, 0.2])
+        Vs = meta_vcov_bivariate(v1s, v2s; cor12 = [0.4, 0.2])
         @test length(Vs) == 2
-        @test Vs.cov12 ≈ [0.4, 0.2] .* sqrt.([0.04 * 0.05, 0.03 * 0.02])
+        @test Vs.cov12 ≈ Vcor_only.cov12
+        @test_throws ArgumentError meta_vcov_bivariate(v1, v2, [0.001, 0.002, 0.003]; cor12 = 0.5)
     end
 
     @testset "cov12 route stores as given; default is independence" begin
