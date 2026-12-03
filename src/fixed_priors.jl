@@ -279,6 +279,16 @@ end
 include("prior_table.jl")
 
 """
+    drm_resolve_priors(formula, family, data, priors)
+
+drmTMB-named prior preview (`drmTMB` `R/fixed-priors-workflow.R`, `drm_resolve_priors()`).
+Positional `data` and `priors` mirror the R signature; implementation is
+[`resolve_priors`](@ref) (keyword `data`, `priors`).
+"""
+drm_resolve_priors(formula, family, data, priors) =
+    resolve_priors(formula, family; data = data, priors = priors)
+
+"""
     resolve_priors(formula, family; data, priors)
 
 Preview the exact fitted columns and prior precision without optimizing. The
