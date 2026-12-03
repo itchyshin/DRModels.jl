@@ -11,12 +11,11 @@ Rows: 232.  PASS: 150 (64.7%).  PASS share among rows where both sides ran a com
 | FAIL | 18 |
 | MISSING_IN_JULIA | 14 |
 | EXISTS_ONLY | 14 |
-| REFUSED_BOTH | 3 |
+| REFUSED_BOTH | 4 |
 | NOT_RUN | 3 |
 | ERROR_R | 2 |
-| HARNESS_ERROR | 1 |
 
-Split by row kind: feature/EXISTS_ONLY=13; feature/FAIL=5; feature/MISSING_IN_JULIA=11; feature/MISSING_IN_R=21; feature/PASS=44; fit/ERROR_R=2; fit/EXISTS_ONLY=1; fit/FAIL=13; fit/HARNESS_ERROR=1; fit/MISSING_IN_JULIA=3; fit/MISSING_IN_R=6; fit/NOT_RUN=3; fit/PASS=106; fit/REFUSED_BOTH=3
+Split by row kind: feature/EXISTS_ONLY=13; feature/FAIL=5; feature/MISSING_IN_JULIA=11; feature/MISSING_IN_R=21; feature/PASS=44; fit/ERROR_R=2; fit/EXISTS_ONLY=1; fit/FAIL=13; fit/MISSING_IN_JULIA=3; fit/MISSING_IN_R=6; fit/NOT_RUN=3; fit/PASS=106; fit/REFUSED_BOTH=4
 
 ## Top 10 red rows by user impact
 (ranked by family/feature commonality x status severity; red = FAIL, ERROR_*, HARNESS_ERROR, TIMEOUT, MISSING_IN_JULIA)

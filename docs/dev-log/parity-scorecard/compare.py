@@ -10,6 +10,11 @@ if "--linked" in sys.argv:
 HARNESS = re.compile(r"MethodError|UndefVarError")   # Julia-side call/harness defect, not a stated refusal
 REFUSAL = re.compile(r"(refus|not supported|unsupported|not available|not implemented|not yet|cannot be fit|does not (support|accept)|do(es)? not (yet )?(fit|admit)|is not an exported|could not find function|UndefVarError|no method matching|not accepted|not a valid|no .* method|unused argument|unknown (family|argument)|must be one of|not (an )?admitted|only (available|supported)|is not (currently )?(available|supported)|unrecognized|invalid (family|formula)|not.*recogni[sz]ed|unknown keyword|unsupported keyword|MethodError|not an? (known )?(argument|keyword)|unexpected argument)", re.I)
 
+# Rows where a Julia MethodError is a verified "no such drm route" (not a call-shape defect) and R also refuses by name.
+NO_ROUTE_BOTH = {
+    "fe_categorical": "unordered categorical response has no route in either package: drmTMB categorical() is refused (its supported-family list excludes it) and DRModels.CategoricalLogit() exists only as an impute_model predictor-model marker, with no drm() method.",
+}
+
 def canon(name):
     return name.replace(" & ", ":").replace(": ", "").replace(" ", "")
 
@@ -219,6 +224,10 @@ def compare_row(row, R, J, rcR, rcJ):
         if js == "ERROR": ex += " [Julia call itself errored: " + J["msg"][:150] + "]"
         return fin("MISSING_IN_R", extra=ex)
     if js == "NOCODE": return fin("MISSING_IN_JULIA", extra="no Julia equivalent. " + row.get("notes", ""))
+    if rs == "ERROR" and js == "ERROR" and row["row_id"] in NO_ROUTE_BOTH:
+        # Explicit, audited exception to the MethodError -> HARNESS_ERROR rule: the Julia MethodError was checked by hand
+        # and means `drm` has no such response family (not a wrong call shape), and R refuses the family by name.
+        return fin("REFUSED_BOTH", extra=f"both refuse: {NO_ROUTE_BOTH[row['row_id']]} R: {R['msg'][:120]} || Julia: {J['msg'][:120]}")
     if js == "ERROR" and HARNESS.search(J["msg"]):
         return fin("HARNESS_ERROR", extra=("R also errored. " if rs == "ERROR" else "") +
                    "Julia call raised MethodError/UndefVarError (harness or API-shape defect to triage; not counted as a stated refusal): " + J["msg"][:300])
