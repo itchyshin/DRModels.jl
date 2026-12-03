@@ -94,8 +94,9 @@ using Test, Random, LinearAlgebra
     @test re_sd(fit_em)[:species] > 0
     @test fitted(fit_em) ≈ fitted(fit_def) rtol = 1e-3
     @test length(sigma(fit_em)) == n
-    # EM yields no coefficient vcov → NaNs (documented).
-    @test all(isnan, vcov(fit_em))
+    # #1224: EM computes the ML vcov after its stop (previously all NaN), so a
+    # successful interior EM fit has finite SEs and can be `:converged`.
+    @test all(isfinite, vcov(fit_em))
     @test sprint(show, fit_em) isa String              # show() runs
 end
 

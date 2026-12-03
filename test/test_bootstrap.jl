@@ -134,3 +134,22 @@ using Test, Random, LinearAlgebra
     @test_throws ErrorException DRModels._bootstrap_result(fit0, form, (; y, x), 5,
         0.95, MersenneTwister(4), false, forced_refit; failures = :error)
 end
+
+@testset "EM phylo-mean vcov and status, m = 2 fixture (#1224)" begin
+    Random.seed!(12)
+    G = 16; m = 2
+    phy = random_balanced_tree(G; branch_length = 0.2)
+    species = repeat(1:G, inner = m)
+    x_phy = randn(G * m)
+    u_phy = 0.8 .* (cholesky(Symmetric(DRModels._phylo_correlation(phy))).L * randn(G))
+    y_phy = 0.2 .+ 0.5 .* x_phy .+ u_phy[species] .+ 0.3 .* randn(G * m)
+    form = bf(@formula(y_phy ~ x_phy + phylo(1 | species)), @formula(sigma ~ 1))
+    data = (; y_phy, x_phy, species)
+    fit = drm(form, Gaussian(); data, tree = phy, algorithm = :em, g_tol = 1e-4)
+    @test all(isfinite, fit.vcov)
+    @test DRModels.convergence_status(fit) === :converged
+    @test DRModels.is_converged(fit)
+    # Same marginal as the sparse L-BFGS route: SEs agree to optimiser tolerance.
+    ref = drm(form, Gaussian(); data, tree = phy, algorithm = :sparse_lbfgs, g_tol = 1e-4)
+    @test sqrt.(diag(fit.vcov)) ≈ sqrt.(diag(ref.vcov)) rtol = 5e-3
+end
