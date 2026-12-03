@@ -1,0 +1,1 @@
+| 2026-12-03 | **Student crossed inner-mode floor** (refs #1690) | `test/test_student_crossed_re_nan.jl` + `test/test_student_725.jl` | ✅ green; scorecard logLik −406.76195342254 matched to 1e-11; default marginal stays `:LA` | Shannon |

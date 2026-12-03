@@ -58,6 +58,11 @@ fit_slope_sd = drm(bf(@formula(y ~ x + (0 + x | g)), @formula(sigma ~ 1),
 # Independent random intercept and slope on one factor (#960, as drmTMB fits it; Laplace):
 fit_ind = drm(bf(@formula(y ~ x + (1 | g) + (0 + x | g)), @formula(sigma ~ 1)), Student(); data = dat)
 exp.(coef(fit_ind, :resd))         # SDs of the intercept and slope effects
+
+# Two crossed random intercepts on the mean, integrated by Laplace
+# (the default for this shape). The stored marginal tag stays `:LA`.
+fit_x = drm(bf(@formula(y ~ x + (1 | g) + (1 | h)), @formula(sigma ~ 1), @formula(nu ~ 1)),
+            Student(); data = dat)
 ```
 
 Student-t SD regression currently supports one ordinary mean intercept or one
@@ -640,13 +645,25 @@ function _fit_student_crossed_laplace(fam::Student, y, Xμ, Xσ, Xν, comps, nm�
         for _ in 1:maxiter
             J0, grad, H = joint_terms(b, η0, ησ, ην, invg, invh)
             ch = cholesky(Symmetric(H); check = false)
-            if !issuccess(ch)                     # indefinite: expected-information direction
+            observed_pd = issuccess(ch)
+            if !observed_pd                       # indefinite: expected-information direction
                 ch = cholesky(Symmetric(last(joint_terms(b, η0, ησ, ην, invg, invh; expected = true)));
                               check = false)
                 issuccess(ch) || return b, false  # fail closed: even the expected info is not PD here
             end
             step = ch \ grad
-            norm(step) <= tol * (1 + norm(b)) && return b, true
+            # Step test is the primary stop. On a positive-definite observed Hessian the
+            # gradient can also sit on the float floor: the step norm stalls a little above
+            # `tol*(1+||b||)` while the line search keeps accepting ~1 ulp moves, so the
+            # iteration cap used to fail closed (`nll = 1e18`, outer logLik NaN) on a mode
+            # that was already found. The same absolute gradient floor the line-search
+            # failure path accepts (#827) counts as convergence here, and only when the
+            # observed Hessian is positive definite. An indefinite point with a small
+            # gradient is a saddle, not the Laplace mode.
+            if norm(step) <= tol * (1 + norm(b)) ||
+               (observed_pd && norm(grad, Inf) <= 1e-6 * (1 + n))
+                return b, true
+            end
             α = 1.0; accepted = false
             while α >= 1e-8
                 trial = b .- α .* step
