@@ -294,6 +294,19 @@ def compare_row(row, R, J, rcR, rcJ):
     if ncomp == 0: return fin("EXISTS_ONLY", "exists", "", "no quantities compared (existence only)")
     return fin("PASS", worst[1], worst[0], f"{ncomp} quantities compared")
 
+# KNOWN_GAP (Shinichi, 3 Dec 4:58 PM): rows listed in known_gaps.tsv that come out FAIL are relabelled KNOWN_GAP,
+# with the one-line reason prefixed to the notes. Scorecard label only: no tolerance, driver or package change.
+# A listed row that is not FAIL keeps its own status (so a gap that closes shows up as PASS, not as a stale label).
+def load_known_gaps():
+    f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "known_gaps.tsv")
+    if not os.path.exists(f): return {}
+    return {l.split("\t")[0]: l.rstrip("\n").split("\t", 1)[1] for l in list(open(f))[1:] if "\t" in l}
+KNOWN_GAPS = load_known_gaps()
+def apply_known_gap(rec):
+    if rec["status"] == "FAIL" and rec["row_id"] in KNOWN_GAPS:
+        rec["status"] = "KNOWN_GAP"; rec["notes"] = "KNOWN_GAP: " + KNOWN_GAPS[rec["row_id"]] + (" ; " + rec["notes"] if rec["notes"] else "")
+    return rec
+
 def main():
     rows = list(csv.DictReader(open(rows_f), delimiter="\t", quoting=csv.QUOTE_NONE))
     out = []
@@ -302,6 +315,7 @@ def main():
         R = load(f"{outdir}/{i}.R.tsv"); J = load(f"{outdir}/{i}.J.tsv")
         res = compare_row(r, R, J, rc(f"{outdir}/{i}.R.rc"), rc(f"{outdir}/{i}.J.rc"))
         res["linked"] = linked.get(i, "")
+        apply_known_gap(res)
         out.append(res)
     cols = "pair,row_id,family,feature,r_call,julia_call,status,quantity,max_rel_diff,r_loglik,julia_loglik,rule,linked,notes".split(",")
     with open(out_csv, "w", newline="") as fh:
