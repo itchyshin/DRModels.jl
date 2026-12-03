@@ -624,9 +624,10 @@ gradient there exceeds `1e-4` (the same bar `convergence_status` applies, rule 2
 case matters: on a flat q=4 ridge the relative-objective rule (`f_reltol`) stops the optimiser
 and reports `converged = true` while the gradient is still far from zero, short of the optimum.
 
-When the first stop is not converged and a restart would use strictly tighter controls
-(`g_tol = min(g_tol, 1e-5)`, `f_reltol = min(f_reltol, 1e-12)`), the optimiser is run once
-more from the first solution (fresh L-BFGS memory, same `iterations` budget, same `lc_zero`
+When the first stop is not converged and the caller left `g_tol = 1e-3` and `f_reltol = 1e-7`
+at their defaults (explicit values are never overridden), the optimiser is run once more from
+the first solution with tighter controls (`g_tol = 1e-5`, `f_reltol = 1e-12`; fresh L-BFGS
+memory, same `iterations` budget, same `lc_zero`
 pins). The restart is kept only if its log-likelihood is not lower than the first stop's, so a
 restart can never worsen the fit. There is never a second restart.
 
@@ -663,7 +664,9 @@ function fit_q4_sparse_tmb_restart(prob::AugProblem, Q_cond::SparseMatrixCSC;
               (isfinite(relgrad) && relgrad > 1e-4) ? :relative_gradient : :none
     g2 = min(g_tol, 1e-5)
     f2 = min(f_reltol, 1e-12)
-    tighter = g2 < g_tol || f2 < f_reltol
+    # Only when the caller left both stopping controls at their defaults: an explicit
+    # `f_reltol`/`g_tol` (e.g. a loose one to stop early) is the caller's choice and is kept.
+    tighter = (g_tol == 1e-3 && f_reltol == 1e-7) && (g2 < g_tol || f2 < f_reltol)
     if !(usable && trigger !== :none && tighter)
         return merge(r1, (restart = (attempted = false, trigger = trigger,
                                      first_converged = r1.converged, first_rel_grad = relgrad,

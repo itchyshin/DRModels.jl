@@ -126,12 +126,12 @@ about `1e-3` in log-likelihood short of the optimum on flat q=4 ridges; use
 `q4_f_reltol = 1e-12` to converge tightly, at a higher run time. REML q=4 ignores it.
 
 For a `phylo(1 | p | group)` q=4 ML fit, the optimiser restarts ONCE from its first stop with
-tighter controls (`q4_g_tol = min(q4_g_tol, 1e-5)`, `q4_f_reltol = min(q4_f_reltol, 1e-12)`,
+tighter controls (`q4_g_tol = 1e-5`, `q4_f_reltol = 1e-12`,
 same `q4_iterations` budget) when that stop is not converged: the optimiser flag is false, or
 the relative gradient is above `1e-4`. The restart is kept only if its log-likelihood is not
 lower. What happened is recorded in `fit.ranef.q4_restart` (`attempted`, `trigger`,
 `first_loglik`, `restart_loglik`, `kept`, ...). It is skipped when the controls you passed
-are already at least that tight.
+are not the defaults (an explicit `q4_g_tol` or `q4_f_reltol` is never overridden).
 
 With matching structured markers on `mu1` and `mu2` only, this routes to the
 q=2 exact-Gaussian point-fit cell, `method = :ML` (default) or `method =

@@ -62,7 +62,7 @@ const FORM = bf(mu1 = @formula(y1 ~ x + phylo(1 | species)),
     fit2 = drm(FORM, Gaussian(); data = data, tree = phy, q4_vcov = false, q4_iterations = 6)
     @test loglik(fit2) == loglik(fit)
 
-    # Controls already at least as tight as the restart's: no restart is attempted.
+    # Explicit (non-default) controls are never overridden: no restart is attempted.
     fit_tight = drm(FORM, Gaussian(); data = data, tree = phy, q4_vcov = false,
                     q4_iterations = 6, q4_f_reltol = 1e-12, q4_g_tol = 1e-6)
     rt = fit_tight.ranef.q4_restart
@@ -70,6 +70,10 @@ const FORM = bf(mu1 = @formula(y1 ~ x + phylo(1 | species)),
     @test rt.kept === :first
     @test isnan(rt.restart_loglik)
     @test rt.restart_iterations == -1
+
+    # An explicitly loose tolerance (stop early on purpose) is kept as asked.
+    fit_loose = drm(FORM, Gaussian(); data = data, tree = phy, q4_vcov = false, q4_f_reltol = 1e-1)
+    @test !fit_loose.ranef.q4_restart.attempted
 end
 
 @testset "q4 phylo ML: a flat-ridge stop that Optim calls converged is restarted on the gradient" begin
