@@ -45,20 +45,24 @@ end
 emit("runtime", time() - t0)
 (msg !== nothing) && done("ERROR", msg)
 fit = Main.fit; OUT = Main.OUT
+# A quantity that cannot be extracted is reported as `warn SWALLOWED <qty>: <error>` so compare.py can show it
+# (note, or FAIL when the other side produced the quantity); never dropped silently.
+swallow(q, e) = emit("warn", "SWALLOWED " * q * ": " * cl(first(sprint(showerror, e), 200)))
 if fit !== nothing && row["kind"] == "fit"
     try
         nm = String[]; for (blk, ns) in fit.coefnames, n in ns; push!(nm, string(blk) * ":" * n); end
-        co = coef(fit); se = try stderror(fit) catch; fill(NaN, length(co)) end
+        co = coef(fit)
+        se = try stderror(fit) catch e; swallow("SE", e); fill(NaN, length(co)) end
         for i in eachindex(co); emit("coef", i <= length(nm) ? nm[i] : "p$i", co[i], i <= length(se) ? se[i] : NaN); end
-    catch e; emit("warn", "coef extraction: " * cl(sprint(showerror, e))); end
+    catch e; swallow("coef", e); end
     try
         rs = re_sd(fit)
-        for (k, v) in rs; emit("resd", string(k), join(vec(v), ";")); end
-    catch e; end
-    try emit("loglik", loglik(fit)) catch; end
-    try emit("marginal", string(fit.marginal)) catch; end
-    try emit("converged", string(is_converged(fit))) catch; end
-    try emit("nobs", nobs(fit)) catch; end
+        for (k, v) in rs; emit("resd", string(k), join(v isa Number ? [v] : vec(v), ";")); end
+    catch e; swallow("resd", e); end
+    try emit("loglik", loglik(fit)) catch e; swallow("logLik", e) end
+    try emit("marginal", string(fit.marginal)) catch e; swallow("marginal", e) end
+    try emit("converged", string(is_converged(fit))) catch e; swallow("converged", e) end
+    try emit("nobs", nobs(fit)) catch e; swallow("nobs", e) end
 end
 function emitval(nm, v)
     if v isa AbstractString || v isa Symbol; emit("txt", nm, cl(string(v))); return; end

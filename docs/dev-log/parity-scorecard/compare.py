@@ -7,6 +7,7 @@ if "--linked" in sys.argv:
     for l in open(sys.argv[sys.argv.index("--linked") + 1]):
         p = l.rstrip("\n").split("\t")
         if len(p) >= 2: linked[p[0]] = p[1]
+HARNESS = re.compile(r"MethodError|UndefVarError")   # Julia-side call/harness defect, not a stated refusal
 REFUSAL = re.compile(r"(refus|not supported|unsupported|not available|not implemented|not yet|cannot be fit|does not (support|accept)|do(es)? not (yet )?(fit|admit)|is not an exported|could not find function|UndefVarError|no method matching|not accepted|not a valid|no .* method|unused argument|unknown (family|argument)|must be one of|not (an )?admitted|only (available|supported)|is not (currently )?(available|supported)|unrecognized|invalid (family|formula)|not.*recogni[sz]ed|unknown keyword|unsupported keyword|MethodError|not an? (known )?(argument|keyword)|unexpected argument)", re.I)
 
 def canon(name):
@@ -14,7 +15,7 @@ def canon(name):
 
 def load(path):
     d = dict(status=None, msg="", coef=[], par=[], resd=[], val={}, txt={}, loglik=None, runtime=None, converged=None,
-             marginal=None, warn=[], nobs=None)
+             marginal=None, warn=[], swallowed=[], nobs=None)
     if not os.path.exists(path): return None
     nan = float("nan")
     for l in open(path, errors="replace"):
@@ -31,7 +32,9 @@ def load(path):
             elif k == "runtime": d["runtime"] = float(p[1])
             elif k == "converged": d["converged"] = p[1]
             elif k == "marginal": d["marginal"] = p[1]
-            elif k == "warn": d["warn"].append(p[1])
+            elif k == "warn":
+                if p[1].startswith("SWALLOWED "): d["swallowed"].append(p[1][10:].split(":", 1)[0])
+                else: d["warn"].append(p[1])
             elif k == "nobs": d["nobs"] = float(p[1])
         except Exception: pass
     return d
@@ -157,15 +160,28 @@ def j_params(J):
         if k not in out: out[k] = v
     return out
 
-def match_params(Rp, Jp):
+# Explicit R-name -> Julia-name map for parameters whose canonical keys differ between the languages
+# (R summary row names vs Julia coefficient/block names). Keyed by row_id; names are the canonical keys that
+# r_params()/j_params() produce. Anything not equal and not listed here is reported as a coefset FAIL
+# (R-only / J-only); names are never paired by position.
+_SLOPE_CORR = {"sd:g):(Intercept:1+x": "sd:g:int"}   # R "sd:mu:(1 + x | g):(Intercept)" -> Julia log_sd_intercept
+_PH_SD_Z = {"sd_phylo(species):(Intercept)": "sd_phylo:(Intercept)", "sd_phylo(species):spz": "sd_phylo:spz"}
+NAME_MAP = {
+    "re_gaussian_slope_corr": _SLOPE_CORR, "re_poisson_slope_corr": _SLOPE_CORR, "re_binomial_slope_corr": _SLOPE_CORR,
+    "ph_gaussian_sd_z": _PH_SD_Z, "ph_poisson_sd_z": _PH_SD_Z,
+    "sp_binomial": {"sd:site": "sdform:(Intercept)"},
+}
+
+def match_params(row_id, Rp, Jp):
     notes = []; pairs = []
     for k in Rp:
         if k in Jp: pairs.append((k, Rp[k], Jp[k]))
     ur = [k for k in Rp if k not in Jp]; uj = [k for k in Jp if k not in Rp]
-    if ur and len(ur) == len(uj):
-        for a, b in zip(ur, uj): pairs.append((a + "~" + b, Rp[a], Jp[b]))
-        notes.append("positional-name-map: " + ",".join(f"{a}->{b}" for a, b in zip(ur, uj)))
-        ur, uj = [], []
+    used = []
+    for a, b in NAME_MAP.get(row_id, {}).items():
+        if a in ur and b in uj:
+            pairs.append((a + "~" + b, Rp[a], Jp[b])); ur.remove(a); uj.remove(b); used.append(f"{a}->{b}")
+    if used: notes.append("name-map (explicit): " + ",".join(used))
     for i, (k, (re_, rse), (je, jse)) in enumerate(pairs):
         if k.split("~")[0].startswith("sd:") and "~sdform:" in k:
             pairs[i] = (k, (re_, rse), (math.exp(je), math.exp(je) * jse))
@@ -187,7 +203,7 @@ def compare_row(row, R, J, rcR, rcJ):
     def fin(status, quantity="", mrd="", extra=None):
         base.update(status=status, quantity=quantity, max_rel_diff=("" if mrd == "" else f"{mrd:.3g}"))
         if extra: notes.append(extra)
-        base["notes"] = " ; ".join([n for n in notes if n])[:900]
+        base["notes"] = " ; ".join([n.strip() for n in notes if n and n.strip()])[:900].rstrip()
         return base
     if R is not None and R.get("loglik") is not None: base["r_loglik"] = repr(R["loglik"])
     if J is not None and J.get("loglik") is not None: base["julia_loglik"] = repr(J["loglik"])
@@ -202,6 +218,9 @@ def compare_row(row, R, J, rcR, rcJ):
         if js == "ERROR": ex += " [Julia call itself errored: " + J["msg"][:150] + "]"
         return fin("MISSING_IN_R", extra=ex)
     if js == "NOCODE": return fin("MISSING_IN_JULIA", extra="no Julia equivalent. " + row.get("notes", ""))
+    if js == "ERROR" and HARNESS.search(J["msg"]):
+        return fin("HARNESS_ERROR", extra=("R also errored. " if rs == "ERROR" else "") +
+                   "Julia call raised MethodError/UndefVarError (harness or API-shape defect to triage; not counted as a stated refusal): " + J["msg"][:300])
     if rs == "ERROR" and js == "ERROR":
         rr, jr = bool(REFUSAL.search(R["msg"])), bool(REFUSAL.search(J["msg"]))
         return fin("REFUSED_BOTH" if (rr or jr) else "ERROR_R", extra=f"both errored. R: {R['msg'][:200]} || Julia: {J['msg'][:200]}")
@@ -216,14 +235,15 @@ def compare_row(row, R, J, rcR, rcJ):
         rd = 0.0 if (isnan(a) and isnan(b)) else reldiff(a, b)
         if rd != float("inf") and rd > worst[0]: worst[0], worst[1] = rd, q
     if mode == "exist":
-        notes.append("existence/behaviour only"); return fin("PASS", "exists", 0.0)
-    ncomp = 0
+        notes.append("existence/behaviour only: no values compared"); return fin("EXISTS_ONLY", "exists")
+    ncomp = 0; conv_mismatch = False
     if row["kind"] == "fit":
-        Rp, Jp = r_params(R), j_params(J)
-        pairs, ur, uj, nn = match_params(Rp, Jp); notes.extend(nn)
+        Rp, Jp = r_params(R), j_params(J); nose = []
+        pairs, ur, uj, nn = match_params(row['row_id'], Rp, Jp); notes.extend(nn)
         for k, (re_, rse), (je, jse) in pairs:
             chk("coef:" + k, re_, je); ncomp += 1
             if not (isnan(rse) or isnan(jse)): chk("se:" + k, rse, jse); ncomp += 1
+            else: nose.append(k)
         if ur or uj: fails.append((float("inf"), f"coefset(R-only={ur[:4]};J-only={uj[:4]})"))
         jm = J.get("marginal")
         same = not (row["rule"] == "Laplace" and jm not in (None, "Laplace") and row["hint"] != "la_laplace")
@@ -232,6 +252,16 @@ def compare_row(row, R, J, rcR, rcJ):
             else: notes.append(f"logLik not compared: R=Laplace vs Julia marginal={jm}")
         if jm: notes.append(f"julia marginal={jm}" + (" (docs: this route is Laplace despite the LA tag)" if row["hint"] == "la_laplace" and jm != "Laplace" else ""))
         if R["converged"] == "FALSE" or J["converged"] == "false": notes.append(f"converged R={R['converged']} Julia={J['converged']}")
+        # quantities the drivers could not extract (formerly dropped by bare try/catch): never silent
+        for lang, X, O in (("R", R, J), ("Julia", J, R)):
+            for q in sorted(set(X["swallowed"])):
+                notes.append(f"{lang} driver could not extract {q}")
+                has_other = {"logLik": O["loglik"] is not None, "SE": any(not isnan(e[2]) for e in (O["coef"] + O["par"])),
+                             "converged": O["converged"] is not None}.get(q, False)
+                if has_other: fails.append((float("inf"), f"{lang}-missing:{q}"))
+        if nose and not any(q == "SE" for q in R["swallowed"] + J["swallowed"]): notes.append(f"SE not compared for {len(nose)} param(s) (NaN on one side): " + ",".join(nose[:4]))
+        cm = R["converged"] is not None and J["converged"] is not None and R["converged"].lower() != J["converged"].lower()
+        if cm: conv_mismatch = True
     else:
         ks = sorted(set(R["val"]) & set(J["val"]))
         miss = sorted(set(R["val"]) ^ set(J["val"]))
@@ -246,9 +276,12 @@ def compare_row(row, R, J, rcR, rcJ):
     if row.get("notes"): notes.append(row["notes"])
     if fails:
         fails.sort(key=lambda t: -t[0]); q = fails[0][1]; rd = fails[0][0]
-        if rd == float("inf") and not q.startswith(("coefset", "keyset", "txt")): rd = worst[0]
+        if rd == float("inf") and not q.startswith(("coefset", "keyset", "txt")) and "-missing:" not in q: rd = worst[0]
         return fin("FAIL", q, rd if rd != float("inf") else "",
                    f"{len(fails)} of {ncomp} quantities beyond tol" + ("" if len(fails) < 2 else "; also " + ",".join(f[1] for f in fails[1:4])))
+    if conv_mismatch:
+        return fin("FAIL", "converged", "", f"convergence mismatch R={R['converged']} Julia={J['converged']} although {ncomp} quantities agree within tol")
+    if ncomp == 0: return fin("EXISTS_ONLY", "exists", "", "no quantities compared (existence only)")
     return fin("PASS", worst[1], worst[0], f"{ncomp} quantities compared")
 
 def main():
@@ -262,7 +295,7 @@ def main():
         out.append(res)
     cols = "pair,row_id,family,feature,r_call,julia_call,status,quantity,max_rel_diff,r_loglik,julia_loglik,rule,linked,notes".split(",")
     with open(out_csv, "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=cols); w.writeheader()
+        w = csv.DictWriter(fh, fieldnames=cols, lineterminator="\n"); w.writeheader()
         for o in out: w.writerow(o)
     from collections import Counter
     print(dict(Counter(o["status"] for o in out)))

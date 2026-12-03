@@ -21,15 +21,18 @@ res <- tryCatch({ withCallingHandlers(eval(parse(text = row$r_code)), warning = 
   error = function(e) conditionMessage(e))
 emit("runtime", proc.time()[["elapsed"]] - t0)
 if (!is.null(res)) done("ERROR", res)
+# A quantity that cannot be extracted is reported as `warn SWALLOWED <qty>: <error>` so compare.py can show it.
+tryq <- function(q, expr) tryCatch(expr, error = function(e) emit("warn", cl(paste0("SWALLOWED ", q, ": ", substr(conditionMessage(e), 1, 200)))))
 if (!is.null(fit) && row$kind == "fit") {
-  try({ s <- summary(fit); cf <- s$coefficients
+  s <- NULL
+  tryq("summary", { s <- summary(fit); cf <- s$coefficients
     for (i in seq_len(nrow(cf))) emit("coef", rownames(cf)[i], cf[i, 1], cf[i, 2])
     p <- s$parameters
     if (!is.null(p) && nrow(p)) for (i in seq_len(nrow(p))) if (!grepl("^fitted:", rownames(p)[i])) emit("par", rownames(p)[i], p$estimate[i], p$std_error[i]) })
-  try({ o <- s$ordinal$theta_raw; if (!is.null(o)) for (i in seq_along(o)) emit("par", paste0("theta_raw:", i), o[i], NA) })
-  try(emit("loglik", as.numeric(logLik(fit))))
-  try(emit("converged", as.character(isTRUE(fit$convergence == 0) || isTRUE(is_converged(fit)))))
-  try(emit("nobs", nobs(fit)))
+  tryq("ordinal", { o <- s$ordinal$theta_raw; if (!is.null(o)) for (i in seq_along(o)) emit("par", paste0("theta_raw:", i), o[i], NA) })
+  tryq("logLik", emit("loglik", as.numeric(logLik(fit))))
+  tryq("converged", emit("converged", as.character(isTRUE(fit$convergence == 0) || isTRUE(is_converged(fit)))))
+  tryq("nobs", emit("nobs", nobs(fit)))
 }
 if (!is.null(OUT)) for (nm in names(OUT)) { v <- OUT[[nm]]; if (is.null(v)) next
   if (is.character(v) || is.factor(v)) { emit("txt", nm, cl(as.character(v))); next }
