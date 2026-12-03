@@ -70,6 +70,7 @@ const _P22D_LIST = "Poisson/Binomial/NegBinomial2/Gamma/Beta/BetaBinomial/Tweedi
         DRModels._marginal_method(:Laplace)
         nothing
     catch e
+        e isa InterruptException && rethrow()
         e
     end
 
