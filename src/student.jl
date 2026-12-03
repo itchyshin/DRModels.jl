@@ -647,6 +647,12 @@ function _fit_student_crossed_laplace(fam::Student, y, Xμ, Xσ, Xν, comps, nm�
             end
             step = ch \ grad
             norm(step) <= tol * (1 + norm(b)) && return b, true
+            # Float-floor stall: with heavy-tailed observed weights the Newton step can bottom out
+            # near 1e-9 (gradient ~1e-8) and never cross the strict `tol` above. A Newton step that
+            # small means b is already accurate to ~step^2, so accept it when the gradient is also
+            # tiny; otherwise `ok = false` poisons the outer nll with 1e18 at the very start and the
+            # fit never leaves its start values (scorecard row re_student_crossed).
+            norm(step) <= 1e-8 * (1 + norm(b)) && norm(grad, Inf) <= 1e-6 * (1 + n) && return b, true
             α = 1.0; accepted = false
             while α >= 1e-8
                 trial = b .- α .* step
