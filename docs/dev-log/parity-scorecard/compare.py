@@ -79,6 +79,7 @@ def r_params(R):
     for n, e, s in R["coef"]:
         k = canon(n)
         if k.startswith("sd(") : k = "sdform:" + k.split(":", 1)[1]
+        if k == "nu:(Intercept)": e, s = 2 + math.exp(e), math.exp(e) * s
         out[k] = (e, s)
     acf = [(int(m.group(1)), e) for n, e, s in R["par"] for m in [re.search(r"cor_lag(\d+)$", n)] if m]
     if acf:
@@ -113,6 +114,16 @@ def j_params(J):
             k = "sd:sigma:" + nm[:-9] if nm.endswith("_logsigma") else "sd:" + nm
             out[k] = (sd, sd * s)
         elif blk == "sd": out["sdform:" + nm] = (e, s)
+        elif blk == "nu" and nm == "(Intercept)":
+            out["nu:(Intercept)"] = (2 + math.exp(e), math.exp(e) * s)   # logm2 link: nu = 2 + exp(eta)
+        elif blk.startswith("sdtarget_"):
+            # block-keyed SD target (hex of "group|kind|dpar|term|..."): match by block, not by position
+            try: g_, _k, _d, term_ = bytes.fromhex(blk[9:]).decode().split("|")[:4]
+            except Exception: out[canon(n)] = (e, s); continue
+            out["sd:" + g_ + ("" if term_ == "intercept" else ":" + term_)] = (math.exp(e), math.exp(e) * s)
+        elif blk == "temporal_pac":
+            # Julia stores kappa; R-side PAC = tanh(kappa); delta-method SE = sech^2(kappa) * se_kappa
+            out["temporal_pac:" + nm] = (math.tanh(e), (1 - math.tanh(e) ** 2) * s)
         elif blk.startswith("temporal_") and not nm.startswith("pac"):
             mt = re.match(r"temporal\(1\|(\w+),", nm); k = "temporal_par:" + (mt.group(1) if mt else nm)
             if blk == "temporal_phi": out[k] = (math.tanh(e), (1 - math.tanh(e) ** 2) * s)

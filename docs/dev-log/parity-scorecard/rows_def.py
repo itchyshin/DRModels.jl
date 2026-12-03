@@ -7,7 +7,7 @@ fit("fe_gaussian_interaction", "gaussian", "x*f interaction", M, "y ~ x * f, sig
 fit("fe_gaussian_weights", "gaussian", "prior weights", M, "y ~ x + f", "gaussian", rkw="weights = wts", jkw="weights = d.wts")
 fit("fe_gaussian_reml", "gaussian", "REML", M, "y ~ x + f, sigma ~ z", "gaussian", rkw="REML = TRUE", jkw="method = :REML", rule="exact(REML)")
 fit("fe_gaussian_poly", "gaussian", "poly(x,2) term", M, "y ~ poly(x, 2) + f, sigma ~ z", "gaussian")
-fit("fe_student_ls", "student", "sigma + nu models", M, "y ~ x + f, sigma ~ z, nu ~ 1", "student", rcode=None)
+fit("fe_student_ls", "student", "sigma + nu models", M, "y ~ x + f, sigma ~ z, nu ~ 1", "student", rcode=None, notes="nu compared on nu = 2 + exp(eta); both fits non-converged with nu running to infinity (flat likelihood, ridge: DRModels.jl#937/#969), so nu and its SE are not identifiable")
 fit("fe_student_nu_x", "student", "nu ~ x", M, "y ~ x + f, sigma ~ 1, nu ~ z", "student")
 fit("fe_skewnormal", "skew_normal", "sigma ~ z, nu ~ 1", M, "ysk ~ x + f, sigma ~ z, nu ~ 1", "skew")
 fit("fe_lognormal", "lognormal", "FE + sigma ~ z", M, "yln ~ x + f, sigma ~ z", "lognormal")
@@ -115,7 +115,7 @@ fit("ph_binomial", "binomial(logit)", "phylo(1|species) mean", P, "cbind(ybin, f
 fit("ph_bb", "beta_binomial", "phylo(1|species) (drmTMB refuses structured on bb)", P, "cbind(ybin, fail) ~ x + phylo(1 | species, tree = tree), sigma ~ 1", "bb", rule="Laplace", hint=LA)
 fit("ph_poisson_sd_z", "poisson(log)", "phylo + sd(species,phylogenetic) ~ fb", P, "ypo ~ x + phylo(1 | species, tree = tree), sd(species, level = \"phylogenetic\") ~ spz", "poisson", rule="Laplace", hint=LA,
     jcode='fit = drm(bf(@formula(ypo ~ x + phylo(1 | species)), @formula(sd(species, phylogenetic) ~ spz)), Poisson(); data = d, tree = tree)', notes="log-SD intercept differs by log(sqrt(3.55)) = 0.636 (SD scale convention, see ph_poisson); slope on spz matches")
-fit("ph_poisson_slope", "poisson(log)", "phylo(1 + x | species)", P, "ypo ~ x + phylo(1 + x | species, tree = tree)", "poisson", rule="Laplace", hint=LA)
+fit("ph_poisson_slope", "poisson(log)", "phylo(1 + x | species)", P, "ypo ~ x + phylo(1 + x | species, tree = tree)", "poisson", rule="Laplace", hint=LA, notes="SD names matched by block (sdtarget_<hex> decoded), not by position; slope SD sits on the zero boundary (R 8.9e-6, Julia 7e-7), both non-converged")
 R_ = "relmat"
 fit("rm_gaussian", "gaussian", "relmat(1|id, K)", R_, "y ~ x + relmat(1 | id, K = Kmat), sigma ~ z", "gaussian")
 fit("rm_poisson", "poisson(log)", "relmat(1|id, K)", R_, "ypo ~ x + relmat(1 | id, K = Kmat)", "poisson", rule="Laplace", hint=LA)
@@ -135,7 +135,7 @@ T = "temporal"
 for st in ["ar1", "ou", "homtoep"]:
     tm = "occ" if st != "ou" else "elapsed"
     add(f"tm_{st}", "gaussian", f"temporal(1|id, {st})", T, f'fit <- drmTMB(bf(y ~ treatment + temporal(1 | id, time = {tm}, structure = "{st}"), sigma ~ 1), family = gaussian(), data = d)',
-        f"fit = drm(bf(@formula(y ~ treatment + temporal(1 | id, {tm}, {st})), @formula(sigma ~ 1)), Gaussian(); data = d)", notes=("homtoep: logLik and fixed effects identical; PAC lags 2-5 agree to ~2e-4 but lag 1 differs 3.4% (R cor_lag1 0.315 vs Julia pac_lag1 0.326): parameter-reporting difference, unresolved; R SEs are NA for temporal fits" if st == "homtoep" else "R SEs are NA for temporal fits; only estimates compared"))
+        f"fit = drm(bf(@formula(y ~ treatment + temporal(1 | id, {tm}, {st})), @formula(sigma ~ 1)), Gaussian(); data = d)", notes=("homtoep: Julia temporal_pac stores kappa; harness maps pac = tanh(kappa) (as for AR1 temporal_phi), then all 5 lags agree; R SEs are NA for temporal fits" if st == "homtoep" else "R SEs are NA for temporal fits; only estimates compared"))
 M_ = "meta"
 fit("meta_gaussian", "gaussian", "meta_V(V=vi) known sampling variance", M_, "yi ~ mod + meta_V(V = vi), sigma ~ 1", "gaussian")
 fit("meta_gaussian_sigma_mod", "gaussian", "meta_V + sigma ~ mod (heterogeneity model)", M_, "yi ~ mod + meta_V(V = vi), sigma ~ mod", "gaussian")
