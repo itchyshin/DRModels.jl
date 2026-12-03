@@ -86,6 +86,7 @@ const _P22D_LIST = "Poisson/Binomial/NegBinomial2/Gamma/Beta/BetaBinomial/Tweedi
         drm(bf(@formula(ycnt ~ x + (1 | g))), Poisson(); data = d, marginal = :nonsense)
         nothing
     catch e
+        e isa InterruptException && rethrow()
         e
     end
     @test err2 isa ArgumentError
