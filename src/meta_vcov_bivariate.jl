@@ -46,7 +46,7 @@ struct MetaVcovBivariate
 end
 
 """
-    meta_vcov_bivariate(v1, v2; cov12 = nothing, cor12 = nothing) -> MetaVcovBivariate
+    meta_vcov_bivariate(v1, v2, cov12 = nothing; cor12 = nothing) -> MetaVcovBivariate
 
 Build the known row-paired sampling covariance for a bivariate meta-analysis —
 drmTMB's `meta_vcov_bivariate()`. One entry per study: sampling variances `v1`,
@@ -116,6 +116,13 @@ function meta_vcov_bivariate(v1::AbstractVector{<:Real}, v2::AbstractVector{<:Re
             "($(c[i]) vs $(sqrt(v1[i]*v2[i]))) — not a valid sampling covariance block"))
     end
     return MetaVcovBivariate(Float64.(v1), Float64.(v2), c)
+end
+
+# drmTMB (`R/meta-vcov.R`): `cov12` is the optional third positional argument;
+# `cor12` is keyword-only in Julia (R allows a fourth positional with the same name).
+function meta_vcov_bivariate(v1::AbstractVector{<:Real}, v2::AbstractVector{<:Real},
+                             cov12::Union{Real,AbstractVector{<:Real}}; kwargs...)
+    return meta_vcov_bivariate(v1, v2; cov12 = cov12, kwargs...)
 end
 
 Base.length(V::MetaVcovBivariate) = length(V.v1)
