@@ -193,6 +193,8 @@ Confidence intervals for every coefficient, as a vector of
   non-Gaussian canonical location–scale fit (`(1 | tag | group)` coupled RE),
   where it routes to a constrained L-BFGS nuisance solve with fresh objective
   and gradient acceptance checks on the variance boundary.
+  A Poisson `(1 | g)` `marginal = :VA` fit that stores a callable `nll` uses
+  the same generic profiler; the objective is the negative ELBO (#1246 item 5).
   The endpoint search uses warm-start continuation (each profiled solve starts
   from the previous point's optimum) and a guarded-Newton root-find driven by the
   envelope-theorem slope `∂nll/∂θ_k`, falling back to bisection. This guarded
