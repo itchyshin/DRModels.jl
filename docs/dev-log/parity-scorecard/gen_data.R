@@ -127,4 +127,8 @@ Ls <- t(chol(matrix(c(0.5^2, 0.4 * 0.5 * 0.4, 0.4 * 0.5 * 0.4, 0.4^2), 2)))
 Us <- t(Ls %*% matrix(rnorm(2 * Gs), 2)); rownames(Us) <- sprintf("g%02d", 1:Gs)
 ypo_s <- rpois(ns, exp(0.5 + 0.3 * xs + 0.4 * (fs == "b") + Us[gs, 1] + Us[gs, 2] * xs))
 wr(data.frame(ypo = ypo_s, x = xs, f = fs, g = gs), "slope.csv")
+## ---- uniforms for randomised quantile residuals (appended last: own seed) ----
+## R's randomised quantile residuals draw runif(n) once after set.seed(1); Julia replays these exact uniforms.
+set.seed(1)
+wr(data.frame(u = runif(300)), "unif_seed1.csv")
 cat("data written to", out, "\n")

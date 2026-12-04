@@ -53,12 +53,12 @@ biv("biv_gaussian_sigma_z", "biv_gaussian", "sigma1 ~ z, rho12 ~ x", "mu1 = y1 ~
 biv("biv_gaussian_reml", "biv_gaussian", "REML", "mu1 = y1 ~ x, mu2 = y2 ~ x, sigma1 = ~ 1, sigma2 = ~ 1, rho12 = ~ 1",
     "mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x), sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1)",
     extra_r=", REML = TRUE", extra_j=", method = :REML", rule="exact(REML)")
-biv("biv_lognormal", "biv_lognormal", "rho12 ~ x", "mu1 = l1 ~ x, mu2 = l2 ~ x, sigma1 = ~ 1, sigma2 = ~ 1, rho12 = ~ x",
-    "mu1 = @formula(l1 ~ x), mu2 = @formula(l2 ~ x), sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ x)",
-    famr="biv_lognormal()", famj="LogNormal()")
-biv("biv_student", "biv_student", "rho12 ~ x (nu ~ 1)", "mu1 = t1 ~ x, mu2 = t2 ~ x, sigma1 = ~ 1, sigma2 = ~ 1, nu = ~ 1, rho12 = ~ x",
-    "mu1 = @formula(t1 ~ x), mu2 = @formula(t2 ~ x), sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), nu = @formula(nu ~ 1), rho12 = @formula(rho12 ~ x)",
-    famr="biv_student()", famj="Student()")
+biv("biv_lognormal", "biv_lognormal", "rho12 ~ 1", "mu1 = l1 ~ x, mu2 = l2 ~ x, sigma1 = ~ 1, sigma2 = ~ 1, rho12 = ~ 1",
+    "mu1 = @formula(l1 ~ x), mu2 = @formula(l2 ~ x), sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1)",
+    famr="biv_lognormal()", famj="LogNormal()", notes="intercept-only sigma1/sigma2/rho12 on both sides: drmTMB 0.7.0 allows only that form for biv_lognormal (rho12 ~ x is refused by drmTMB, not compared here)")
+biv("biv_student", "biv_student", "rho12 ~ 1 (nu ~ 1)", "mu1 = t1 ~ x, mu2 = t2 ~ x, sigma1 = ~ 1, sigma2 = ~ 1, nu = ~ 1, rho12 = ~ 1",
+    "mu1 = @formula(t1 ~ x), mu2 = @formula(t2 ~ x), sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), nu = @formula(nu ~ 1), rho12 = @formula(rho12 ~ 1)",
+    famr="biv_student()", famj="Student()", notes="nu not identified (3 Dec re-score): R non-converged, nu runs to the flat ridge (coef -705 on both sides, logLik agree 1e-9) so se:nu differs; same class as fe_student_ls, not labelled KNOWN_GAP (Shinichi decides). intercept-only sigma1/sigma2/nu/rho12 on both sides: drmTMB 0.7.0 allows only that form for biv_student (rho12 ~ x is refused by drmTMB, not compared here)")
 # ---------------- C. ordinary random effects (Laplace vs :Laplace) ----------------
 L = "Laplace"
 fit("re_gaussian_int", "gaussian", "(1|g)", M, "y ~ x + f + (1 | g)", "gaussian", notes="Gaussian marginal is exact")
@@ -95,7 +95,8 @@ fit("re_binomial_crossed", "binomial(logit)", "(1|g) + (1|h) crossed", M, "cbind
 fit("re_binomial_slope_corr", "binomial(logit)", "(1 + x | g) correlated", M, "cbind(ybin, fail) ~ x + f + (1 + x | g)", "binomial", rule=L, marginal=True)
 fit("re_binomial_probit_int", "binomial(probit)", "(1|g) probit", M, "cbind(ybin, fail) ~ x + f + (1 | g)", "binomial", rfam='binomial(link = "probit")', jfam="Binomial(:probit)", rule=L, marginal=True)
 fit("re_gamma_crossed", "Gamma(log)", "(1|g) + (1|h) crossed", M, "ygam ~ x + f + (1 | g) + (1 | h), sigma ~ 1", "gamma", rule=L, hint="la_laplace")
-fit("re_poisson_sd_z", "poisson(log)", "(1|g) + sd(g) ~ zg", M, "ypo ~ x + f + (1 | g), sd(g) ~ zg", "poisson", rule=L)
+fit("re_poisson_sd_z", "poisson(log)", "(1|g) + sd(g) ~ zg", M, "ypo ~ x + f + (1 | g), sd(g) ~ zg", "poisson", rule=L, marginal=True,
+    notes="Julia called with marginal = :Laplace: drmTMB integrates the random intercept by Laplace, and the Julia default is 41-node adaptive quadrature (codex diagnosis 3 Dec: all checks pass once the integration rule matches)")
 fit("re_lognormal_crossed", "lognormal", "(1|g) + (1|h)", M, "yln ~ x + f + (1 | g) + (1 | h), sigma ~ 1", "lognormal", rule="exact")
 fit("re_student_crossed", "student", "(1|g) + (1|h)", M, "y ~ x + f + (1 | g) + (1 | h), sigma ~ 1, nu ~ 1", "student", rule=L, hint="la_laplace")
 fit("re_beta_crossed", "beta_family", "(1|g) + (1|h)", M, "ybeta ~ x + f + (1 | g) + (1 | h), sigma ~ 1", "beta", rule=L, hint="la_laplace")
@@ -114,7 +115,7 @@ for key, resp, extra, nm in [("poisson","ypo","","poisson(log)"),("nbinom2","ynb
 fit("ph_binomial", "binomial(logit)", "phylo(1|species) mean", P, "cbind(ybin, fail) ~ x + phylo(1 | species, tree = tree)", "binomial", rule="Laplace", hint=LA, notes="SD scale: raw Julia SD x sqrt(tree height) = drmTMB SD, applied in compare.py (see ph_poisson)")
 fit("ph_bb", "beta_binomial", "phylo(1|species) (drmTMB refuses structured on bb)", P, "cbind(ybin, fail) ~ x + phylo(1 | species, tree = tree), sigma ~ 1", "bb", rule="Laplace", hint=LA)
 fit("ph_poisson_sd_z", "poisson(log)", "phylo + sd(species,phylogenetic) ~ fb", P, "ypo ~ x + phylo(1 | species, tree = tree), sd(species, level = \"phylogenetic\") ~ spz", "poisson", rule="Laplace", hint=LA,
-    jcode='fit = drm(bf(@formula(ypo ~ x + phylo(1 | species)), @formula(sd(species, phylogenetic) ~ spz)), Poisson(); data = d, tree = tree)', notes="log-SD intercept differs by log(sqrt(3.55)) = 0.636 (SD scale convention, see ph_poisson); slope on spz matches")
+    jcode='fit = drm(bf(@formula(ypo ~ x + phylo(1 | species)), @formula(sd(species, phylogenetic) ~ spz)), Poisson(); data = d, tree = tree)', notes="log-SD intercept compared after the additive log(sqrt(tree height)) shift (SD scale convention, see ph_poisson; compare.py); slope on spz matches; logLik agree to 1e-10. Remaining miss: only se:mu:(Intercept), 1.07e-4 relative, just over the 1e-4 Laplace rule (3 Dec re-score)")
 fit("ph_poisson_slope", "poisson(log)", "phylo(1 + x | species)", P, "ypo ~ x + phylo(1 + x | species, tree = tree)", "poisson", rule="Laplace", hint=LA, notes="SD names matched by block (sdtarget_<hex> decoded), not by position; slope SD sits on the zero boundary (R 8.9e-6, Julia 7e-7), both non-converged")
 R_ = "relmat"
 fit("rm_gaussian", "gaussian", "relmat(1|id, K)", R_, "y ~ x + relmat(1 | id, K = Kmat), sigma ~ z", "gaussian")
@@ -127,7 +128,8 @@ fit("an_poisson", "poisson(log)", "animal(1|id, A)", R_, "ypo ~ x + animal(1 | i
 S = "spatial"
 fit("sp_gaussian", "gaussian", "spatial(1|site, coords)", S, "y ~ x + spatial(1 | site, coords = co), sigma ~ z", "gaussian")
 fit("sp_poisson", "poisson(log)", "spatial(1|site, coords)", S, "ypo ~ x + spatial(1 | site, coords = co)", "poisson", rule="Laplace", hint=LA)
-fit("sp_nbinom2", "nbinom2", "spatial(1|site, coords)", S, "ynb ~ x + spatial(1 | site, coords = co), sigma ~ 1", "nbinom2", rule="Laplace", hint=LA)
+fit("sp_nbinom2", "nbinom2", "spatial(1|site, coords)", S, "ynb ~ x + spatial(1 | site, coords = co), sigma ~ 1", "nbinom2", rule="Laplace", hint=LA,
+    notes="zero-SD boundary fixture (codex 3 Dec, verdict b): the fitted spatial SD sits at the floor (R 1e-5, Julia 1.5e-4), both fits non-converged and the Julia Hessian is singular, so SD and its SE are not identified; logLik agree to 1e-6 and to 1e-12 at a common SD. FAIL kept as observed, not a KNOWN_GAP (DRModels.jl#959)")
 fit("sp_gamma", "Gamma(log)", "spatial(1|site, coords)", S, "ygam ~ x + spatial(1 | site, coords = co), sigma ~ 1", "gamma", rule="Laplace", hint=LA)
 fit("sp_binomial", "binomial(logit)", "spatial(1|site, coords)", S, "cbind(ybin, fail) ~ x + spatial(1 | site, coords = co)", "binomial", rule="Laplace", hint=LA)
 fit("sp_gaussian_reml", "gaussian", "spatial REML", S, "y ~ x + spatial(1 | site, coords = co), sigma ~ 1", "gaussian", rkw="REML = TRUE", jkw="method = :REML", rule="exact(REML)")

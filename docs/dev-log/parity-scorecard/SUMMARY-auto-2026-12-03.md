@@ -1,38 +1,47 @@
 # drmTMB (R) vs DRModels.jl (Julia) parity scorecard, 2026-12-03
 
-Rows: 232.  PASS: 150 (64.7%).  PASS share among rows where both sides ran a comparison (PASS+FAIL): 89.3%.  EXISTS_ONLY rows (14) compare no values and are not counted as PASS.
+Rows: 232.  PASS: 154 (66.4%).  PASS share among rows where both sides ran a comparison (PASS+FAIL): 92.2%.  EXISTS_ONLY rows (14) compare no values and are not counted as PASS.  KNOWN_GAP rows (3) are FAIL rows with a documented cause (see below); they are reported separately and are in neither the PASS nor the FAIL count above.
 
 ## Status counts
 
 | status | rows |
 |---|---|
-| PASS | 150 |
+| PASS | 154 |
 | MISSING_IN_R | 27 |
-| FAIL | 18 |
 | MISSING_IN_JULIA | 14 |
 | EXISTS_ONLY | 14 |
-| REFUSED_BOTH | 3 |
+| FAIL | 13 |
+| REFUSED_BOTH | 4 |
+| KNOWN_GAP | 3 |
 | NOT_RUN | 3 |
-| ERROR_R | 2 |
-| HARNESS_ERROR | 1 |
 
-Split by row kind: feature/EXISTS_ONLY=13; feature/FAIL=5; feature/MISSING_IN_JULIA=11; feature/MISSING_IN_R=21; feature/PASS=44; fit/ERROR_R=2; fit/EXISTS_ONLY=1; fit/FAIL=13; fit/HARNESS_ERROR=1; fit/MISSING_IN_JULIA=3; fit/MISSING_IN_R=6; fit/NOT_RUN=3; fit/PASS=106; fit/REFUSED_BOTH=3
+Split by row kind: feature/EXISTS_ONLY=13; feature/FAIL=3; feature/MISSING_IN_JULIA=11; feature/MISSING_IN_R=21; feature/PASS=46; fit/EXISTS_ONLY=1; fit/FAIL=10; fit/KNOWN_GAP=3; fit/MISSING_IN_JULIA=3; fit/MISSING_IN_R=6; fit/NOT_RUN=3; fit/PASS=108; fit/REFUSED_BOTH=4
 
 ## Top 10 red rows by user impact
 (ranked by family/feature commonality x status severity; red = FAIL, ERROR_*, HARNESS_ERROR, TIMEOUT, MISSING_IN_JULIA)
 
 | # | row_id | status | quantity | max_rel_diff | linked | note |
 |---|---|---|---|---|---|---|
-| 1 | ft_confint_bootstrap | FAIL | val:lo[3] | 0.609 | drmTMB#1970;drmTMB#1805;drmTMB#1458;drmTMB#1315 | approx comparison tol=approx:0.5 ; bootstrap draws use different RNG; compared loosely ; 1 of 10 quantities beyond tol |
+| 1 | ft_confint_bootstrap | FAIL | val:lo[3] | 0.609 | drmTMB#1970;drmTMB#1805;drmTMB#1458;drmTMB#1315 | approx comparison tol=approx:0.5 ; percentile convention (codex 3 Dec, verdict c): drmTMB interpolates Hyndman-Fan type 8, DRModels.jl Statistics.quantile type  |
 | 2 | ph_gaussian_reml | FAIL | se:mu:x | 0.00392 | DRModels.jl#1091;drmTMB#555;drmTMB#1740;drmTMB#1282 | julia marginal=LA ; coefficients and REML logLik agree to 1e-9; SEs differ by 0.4% under REML only (ML SEs agree in ph_gaussian): small SE-convention difference |
-| 3 | ft_residuals_quantile_poisson | FAIL | val:m | 0.73 | DRModels.jl#1673;DRModels.jl#1664;DRModels.jl#1101;drmTMB#1833 | approx comparison tol=approx:0.3 ; 1 of 2 quantities beyond tol |
-| 4 | re_poisson_sd_z | FAIL | coef:sdform:zg | 0.00531 | DRModels.jl#1685;drmTMB#1783;DRModels.jl#1677 | logLik not compared: R=Laplace vs Julia marginal=LA ; julia marginal=LA ; Julia driver could not extract resd ; 6 of 10 quantities beyond tol; also coef:sdform: |
-| 5 | ph_poisson_sd_z | FAIL | coef:sd_phylo(species):(Intercept)~sd_phylo:(Intercept) | 0.482 | DRModels.jl#1685;drmTMB#1783;drmTMB#1282;DRModels.jl#740 | name-map (explicit): sd_phylo(species):(Intercept)->sd_phylo:(Intercept),sd_phylo(species):spz->sd_phylo:spz ; julia marginal=LA (docs: this route is Laplace de |
-| 6 | ph_poisson_slope | FAIL | coef:sd:species:x | 0.921 | DRModels.jl#1685;drmTMB#1684;drmTMB#1305;drmTMB#1302 | julia marginal=LA (docs: this route is Laplace despite the LA tag) ; converged R=FALSE Julia=false ; Julia driver could not extract resd ; SE not compared for 4 |
-| 7 | rm_gaussian_reml | FAIL | converged |  |  | julia marginal=LA ; converged R=TRUE Julia=false ; convergence mismatch R=TRUE Julia=false although 9 quantities agree within tol |
-| 8 | sp_gaussian_reml | FAIL | converged |  |  | julia marginal=LA ; converged R=TRUE Julia=false ; convergence mismatch R=TRUE Julia=false although 9 quantities agree within tol |
-| 9 | meta_gaussian_reml | FAIL | converged |  |  | julia marginal=LA ; converged R=TRUE Julia=false ; convergence mismatch R=TRUE Julia=false although 7 quantities agree within tol |
-| 10 | fe_student_ls | FAIL | se:nu:(Intercept) | 1 |  | julia marginal=LA ; converged R=FALSE Julia=false ; nu compared on nu = 2 + exp(eta); both fits non-converged with nu running to infinity (flat likelihood, ridg |
+| 3 | ph_poisson_sd_z | FAIL | se:mu:(Intercept) | 0.000107 | DRModels.jl#1685;drmTMB#1783;drmTMB#1282;DRModels.jl#740 | name-map (explicit): sd_phylo(species):(Intercept)->sd_phylo:(Intercept),sd_phylo(species):spz->sd_phylo:spz ; julia marginal=LA (docs: this route is Laplace de |
+| 4 | rm_gaussian_reml | FAIL | converged |  |  | julia marginal=LA ; converged R=TRUE Julia=false ; convergence mismatch R=TRUE Julia=false although 9 quantities agree within tol |
+| 5 | sp_gaussian_reml | FAIL | converged |  |  | julia marginal=LA ; converged R=TRUE Julia=false ; convergence mismatch R=TRUE Julia=false although 9 quantities agree within tol |
+| 6 | meta_gaussian_reml | FAIL | converged |  |  | julia marginal=LA ; converged R=TRUE Julia=false ; convergence mismatch R=TRUE Julia=false although 7 quantities agree within tol |
+| 7 | sp_nbinom2 | FAIL | coef:sd:site | 0.935 | DRModels.jl#1685;DRModels.jl#1511 | julia marginal=LA (docs: this route is Laplace despite the LA tag) ; converged R=FALSE Julia=false ; zero-SD boundary fixture (codex 3 Dec, verdict b): the fitt |
+| 8 | ft_icc | FAIL | val:lower | 0.118 |  | return shape may differ ; 2 of 4 quantities beyond tol; also val:upper |
+| 9 | ft_repeatability | FAIL | val:lower | 0.118 |  | return shape may differ ; 2 of 4 quantities beyond tol; also val:upper |
+| 10 | ft_fitted_distribution | MISSING_IN_JULIA |  |  | drmTMB#1938;drmTMB#1784;DRModels.jl#1409;DRModels.jl#1381 | no Julia equivalent. no Julia counterpart exported (R adequacy/distribution outputs) |
+
+## KNOWN_GAP rows
+
+Known, accepted gaps (Shinichi, 3 Dec 4:58 PM): not chased further, not red, not counted as FAIL. The row, its worst quantity and its numbers stay in the CSV. If a listed row stops failing it reverts to its own status.
+
+| row_id | quantity | max_rel_diff | reason |
+|---|---|---|---|
+| fe_student_ls | se:nu:(Intercept) | 1 | flat nu: nu runs to infinity in both non-converged fits (flat likelihood ridge), so nu and its SE are not identified (DRModels.jl#937/#969) |
+| ph_lognormal | se:sd:species | 0.000703 | SE rtol: only se:sd:species differs (7.0e-4 relative); coefficients and logLik agree to 1e-9 or better |
+| ph_poisson_slope | coef:sd:species:x | 0.921 | boundary: the slope SD sits on the zero boundary (R 8.9e-6, Julia 7e-7), both fits non-converged |
 
 ## Method
 
@@ -41,7 +50,7 @@ Split by row kind: feature/EXISTS_ONLY=13; feature/FAIL=5; feature/MISSING_IN_JU
 - Coefficients and SEs are compared at |a-b| <= 1e-6 + 1e-4*max(|a|,|b|). Random-effect SDs are compared on the SD scale (Julia log-SD transformed, SE by delta method). Correlated-slope blocks: R sd/cor vs Julia Cholesky/atanh parameters converted.
 - logLik is compared only under the same integration rule: Laplace rows use `marginal = :Laplace` in DRModels.jl where accepted. Crossed/structured non-Gaussian routes carry the tag `:LA` but are documented as Laplace; they are compared and flagged in notes (see DRModels.jl#1677 for the `:LA` naming issue).
 - Feature rows (predict, simulate, confint, bootstrap, residuals, plots, ...) compare numeric outputs when comparable; simulation and bootstrap rows use loose tolerances (different RNGs); plot/summary/print rows are existence/behaviour only.
-- Status is MISSING_IN_JULIA / MISSING_IN_R when one side refuses by name (error message matches a refusal pattern) or has no counterpart; ERROR_* for other crashes; REFUSED_BOTH when both error. A Julia MethodError/UndefVarError is HARNESS_ERROR (call-shape or harness defect to triage), never MISSING_IN_JULIA. EXISTS_ONLY = the row only checks that the feature runs/exists; no value is compared, so it is not a PASS.
+- Status is MISSING_IN_JULIA / MISSING_IN_R when one side refuses by name (error message matches a refusal pattern) or has no counterpart; ERROR_* for other crashes; REFUSED_BOTH when both error. A Julia MethodError/UndefVarError is HARNESS_ERROR (call-shape or harness defect to triage), never MISSING_IN_JULIA. EXISTS_ONLY = the row only checks that the feature runs/exists; no value is compared, so it is not a PASS. KNOWN_GAP = a FAIL row listed with a one-line reason in `known_gaps.tsv` (see README.md); `compare.py` relabels it, nothing else changes.
 - Parameter names are paired exactly or through the explicit per-row `NAME_MAP` in `compare.py`; unmatched names are a `coefset` FAIL, never paired by position. Quantities the drivers cannot extract (logLik, SE, converged, ...) are recorded as `SWALLOWED` warnings: a note, or FAIL when the other language produced the quantity. A converged/non-converged disagreement between R and Julia is a FAIL on `converged` even when the numbers agree.
 - `linked` = keyword-matched candidate OPEN issues/PRs in itchyshin/DRModels.jl and itchyshin/drmTMB (`link.py`); these are candidates, not verified matches. Nothing was filed or commented.
 

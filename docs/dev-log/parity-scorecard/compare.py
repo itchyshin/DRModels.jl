@@ -112,7 +112,7 @@ def r_params(R):
             out["temporal_par:" + re.match(r"decay:temporal:temporal\(1\|(\w+),", n.replace(" ", "")).group(1)] = (e, s)
     return out
 
-def j_params(J):
+def j_params(J, family=""):
     out = {}; Lc = {}; tmp = {}
     for n, e, s in J["coef"]:
         blk, _, nm = n.partition(":")
@@ -123,6 +123,12 @@ def j_params(J):
             k = "sd:sigma:" + nm[:-9] if nm.endswith("_logsigma") else "sd:" + nm
             out[k] = (sd, sd * s)
         elif blk == "sd": out["sdform:" + nm] = (e, s)
+        elif blk == "sd_phylo" and nm == "(Intercept)" and family != "gaussian":
+            # log-SD intercept of an `sd(species, phylogenetic) ~ z` model: the raw -> drmTMB tip-correlation scale
+            # factor (#732, as for the plain phylo SDs above) is a multiplicative SD factor, i.e. additive on the log scale.
+            # 1.0 (no shift) when the route already reports the drmTMB scale. The slope coefficients are unaffected.
+            # Gaussian is excluded: its sd-formula intercept already matches drmTMB without a shift (ph_gaussian_sd_z, 4 Dec re-score).
+            out[canon(n)] = (e + math.log(J.get("phylo_sd_factor", 1.0)), s)
         elif blk == "nu" and nm == "(Intercept)":
             out["nu:(Intercept)"] = (2 + math.exp(e), math.exp(e) * s)   # logm2 link: nu = 2 + exp(eta)
         elif blk.startswith("sdtarget_"):
@@ -248,7 +254,7 @@ def compare_row(row, R, J, rcR, rcJ):
         notes.append("existence/behaviour only: no values compared"); return fin("EXISTS_ONLY", "exists")
     ncomp = 0; conv_mismatch = False
     if row["kind"] == "fit":
-        Rp, Jp = r_params(R), j_params(J); nose = []
+        Rp, Jp = r_params(R), j_params(J, row["family"]); nose = []
         pairs, ur, uj, nn = match_params(row['row_id'], Rp, Jp); notes.extend(nn)
         for k, (re_, rse), (je, jse) in pairs:
             chk("coef:" + k, re_, je); ncomp += 1
