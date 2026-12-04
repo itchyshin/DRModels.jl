@@ -123,6 +123,12 @@ exp(coef(fit, :sigma)[2])      # grassland / forest residual-SD ratio (true valu
 
 Calling `coef(fit)` with no parameter concatenates every block into one vector
 (μ first, then σ) — the raw parameter vector the optimiser returns.
+`coefnames(fit)` labels that vector in the same order (StatsAPI; the drmTMB
+analogue is `names(coef(fit))`):
+
+```@example getstarted
+coefnames(fit)
+```
 
 ## Read the model fit
 
