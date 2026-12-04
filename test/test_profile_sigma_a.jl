@@ -30,11 +30,13 @@ using DRModels, Test, Random, LinearAlgebra
               sigma2 = @formula(sigma2 ~ 1 + phylo(1 | species)),
               rho12 = @formula(rho12 ~ 1))
     fit = drm(form, Gaussian(); data = dat, tree = phy)
-    # The profile lower endpoint may be zero even when the fitted SD is not
-    # at an active boundary. This fit misses the relative-gradient tolerance,
-    # so its status remains not_converged while profile inference is usable.
-    @test DRModels.convergence_status(fit) === :not_converged
-    @test DRModels._relative_objective_gradient(fit) >
+    # The default q4 fit restarts L-BFGS once from a non-converged first stop
+    # (warm restart, fit_q4_sparse_tmb_restart). The restarted optimum is inside
+    # the relative-gradient tolerance and sits on the deliberate sigma2 collapse,
+    # so the status is :boundary (it used to be :not_converged before the
+    # restart). Profile inference is usable either way.
+    @test DRModels.convergence_status(fit) === :boundary
+    @test DRModels._relative_objective_gradient(fit) <=
           DRModels._TWIN_RELATIVE_GRADIENT_TOLERANCE
     @test haskey(fit.ranef, :prob)              # the fit stashes the problem for profiling
 

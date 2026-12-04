@@ -195,9 +195,14 @@ end
     default = fitq(Dict())
     tight = fitq(Dict(:q4_f_reltol => 1e-12))
     loose = fitq(Dict(:q4_f_reltol => 1e-1))
-    # A tight tolerance reproduces the default optimum; a very loose one stops the optimiser
+    # A user-set q4_f_reltol disables the warm restart, which only runs when
+    # q4_g_tol and q4_f_reltol are both at their defaults. The default fit is
+    # therefore the restarted (better) optimum: it is at least as good as the
+    # tight single-pass fit and within a small margin of it (-57.8628 vs
+    # -57.8681 at this seed). A very loose tolerance stops the optimiser
     # measurably earlier, which proves the key reaches `fit_q4_sparse_tmb`.
-    @test tight["loglik"] ≈ default["loglik"] atol = 1e-6
+    @test default["loglik"] >= tight["loglik"] - 1e-6
+    @test default["loglik"] - tight["loglik"] < 0.05
     @test loose["loglik"] < default["loglik"] - 1.0
 end
 
