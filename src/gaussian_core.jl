@@ -2947,6 +2947,9 @@ end
 # default refuses instead of returning the population values.
 function _fitted_nonunivariate(fit::DrmFit, re::Symbol)
     if re === :conditional && _fit_mean_has_random_term(fit)
+        # Bivariate ordinary `(1 | p | g)`: `fit.means` is fixed effects only; the BLUPs sit in
+        # `ranef`, so the conditional value is X b + u_g (drmTMB's `fitted()` and `residuals()`).
+        _is_biv_ordinary_re_fit(fit) && return _biv_ordinary_re_fitted(fit)
         throw(ArgumentError(_fitted_no_modes_message(fit, :fitted)))
     end
     return fit.means
