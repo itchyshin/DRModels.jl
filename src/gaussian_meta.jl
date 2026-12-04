@@ -73,7 +73,8 @@ function _fit_meta_gaussian(fam::Gaussian, y, Xμ, Xσ, vv, nmμ, nmσ, g_tol; r
     means = Dict(:mu => Xμ * θ̂[1:pμ])
     obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => sqrt.(vv .+ exp.(2 .* (Xσ * θ̂[(pμ+1):(pμ+pσ)]))))  # √(v + σ²)
-    fit = _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll)
+    fit = _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales),
+                   reml ? _reml_fit_nll(nll_reml, nll) : nll)
     return reml ? _withreml(fit, -nll_reml(θ̂), -nll(θ̂)) : fit
 end
 
@@ -235,6 +236,6 @@ function _fit_meta_gaussian_re(fam::Gaussian, y, Xμ, Xσ, vv, comps, nmμ, nmσ
     # x/f/g criteria can report a flat-but-unfinished run as converged).
     converged = drm_optim_converged(res)
     fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged,
-        means, obs, scales), nll), blup)
+        means, obs, scales), reml ? _reml_fit_nll(nll_reml, nll) : nll), blup)
     return reml ? _withreml(fit, -nll_reml(θ̂), -nll(θ̂)) : fit
 end
