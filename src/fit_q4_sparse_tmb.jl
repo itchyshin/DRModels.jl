@@ -628,8 +628,9 @@ When the first stop is not converged and the caller left `g_tol = 1e-3` and `f_r
 at their defaults (explicit values are never overridden), the optimiser is run once more from
 the first solution with tighter controls (`g_tol = 1e-5`, `f_reltol = 1e-12`; fresh L-BFGS
 memory, same `iterations` budget, same `lc_zero`
-pins). The restart is kept only if its log-likelihood is not lower than the first stop's, so a
-restart can never worsen the fit. There is never a second restart.
+pins). The restart is kept only if its log-likelihood is not lower than the first stop's, the
+restarted optimiser converged, and its Lambda passes `_q2_lambda_admissible` (cond < 1e12);
+otherwise the first stop is returned unchanged, so a restart can never worsen the fit. There is never a second restart.
 
 The result is the kept fit's named tuple plus `restart`, a named tuple recording what
 happened: `attempted`, `trigger` (`:optimiser`, `:relative_gradient` or `:none`),
@@ -682,7 +683,10 @@ function fit_q4_sparse_tmb_restart(prob::AugProblem, Q_cond::SparseMatrixCSC;
          e isa LinearAlgebra.SingularException || e isa ArgumentError) || rethrow(e)
         nothing
     end
-    ok = r2 !== nothing && isfinite(r2.loglik) && r2.loglik >= r1.loglik
+    # Kept only when it is no worse, converged, AND its Lambda is admissible
+    # (cond < 1e12): a restart that runs onto a singular ridge must not replace a first stop.
+    ok = r2 !== nothing && isfinite(r2.loglik) && r2.loglik >= r1.loglik &&
+         r2.converged && _q2_lambda_admissible(Matrix{Float64}(r2.Λ))
     kept = ok ? r2 : r1
     return merge(kept, (restart = (attempted = true, trigger = trigger,
                                    first_converged = r1.converged, first_rel_grad = relgrad,

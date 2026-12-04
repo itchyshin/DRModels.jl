@@ -158,7 +158,9 @@ using LinearAlgebra
     # "rejected by the convergence contract" expectation no longer holds on this
     # route. Pin the new post-restart outcome instead: the gradient is within
     # tolerance, vcov is still skipped, and the status is the one the restarted
-    # optimum earns (degenerate / boundary / not_converged by optimiser flag).
+    # optimum earns (degenerate / boundary). Where the restart lands on a singular
+    # Lambda (bl = 0.3) it is NOT kept, the first stop stands, and the old
+    # "rejected by the convergence contract" expectation still applies.
     function _assert_q4_after_warm_restart(fit, expected_status, expected_converged)
         @test fit.converged === expected_converged
         @test isfinite(fit.nll(fit.theta))
@@ -170,7 +172,7 @@ using LinearAlgebra
     end
 
     @testset "q=4 phylo: identical to Gaussian(log y) across THREE tree heights" begin
-        for (bl, seed, expected_status, expected_converged) in
+        for (bl, seed, expected_status, restart_kept) in
                 ((0.125, 47101, :degenerate,    true),
                  (0.3,   47102, :not_converged, false),
                  (0.75,  47103, :boundary,      true))
@@ -182,8 +184,12 @@ using LinearAlgebra
             gfit = drm(form_q4, Gaussian();  data = (; y1 = log.(dat.y1), y2 = log.(dat.y2),
                                                        x = dat.x, species = dat.species),
                        tree = phy, q4_vcov = false)
-            _assert_q4_after_warm_restart(fit, expected_status, expected_converged)
-            _assert_q4_after_warm_restart(gfit, expected_status, expected_converged)
+            @test (fit.ranef.q4_restart.kept === :restart) == restart_kept
+            @test (gfit.ranef.q4_restart.kept === :restart) == restart_kept
+            for f in (fit, gfit)
+                restart_kept ? _assert_q4_after_warm_restart(f, expected_status, true) :
+                               _assert_q4_rejected_by_convergence_contract(f, expected_status)
+            end
             # Same theta, same group-level Sigma_a — the scale trap would show up
             # here as a height-dependent MISMATCH between the two, not a mismatch
             # to the simulation truth (which is a separate, noisier question).
