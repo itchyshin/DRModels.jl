@@ -102,6 +102,12 @@ function _twin_re_sd_below_boundary(fit::DrmFit)
             fit.theta[r[j]] < _TWIN_LOG_RE_SD_BOUNDARY && return true
         end
     end
+    # The bivariate `(1 | p | g)` routes keep the 2 x 2 group covariance in `fit.ranef.Sigma_g`, outside
+    # the blocks `re_sd` reads. drmTMB lists the two group SDs in `sdpars`, so they count here too.
+    if fit.ranef isa NamedTuple && haskey(fit.ranef, :Sigma_g)
+        sg = sqrt.(max.(diag(Matrix{Float64}(fit.ranef.Sigma_g)), 0.0))
+        any(s -> isfinite(s) && s < _TWIN_RE_SD_BOUNDARY, sg) && return true
+    end
     return any(kv -> !(first(kv) in direct_keys) &&
                      isfinite(last(kv)) && last(kv) < _TWIN_RE_SD_BOUNDARY, pairs(d))
 end
@@ -144,7 +150,8 @@ the penalized objective for MAP fits and the data objective otherwise.
    fixed-effect MLE that does not exist (#1109), a fixed-effect-only Binomial
    fit with (quasi-)complete separation (#1186; drmTMB `binomial_separation`),
    a Gaussian residual-scale collapse, or an aliased fixed-effect column.
-4. `:boundary` only when a random-effect SD is below `1e-4`, a residual or
+4. `:boundary` only when a random-effect SD (or a group SD of the bivariate
+   `(1 | p | g)` routes) is below `1e-4`, a residual or
    random-effect correlation has absolute value above `0.98`, or a random-
    effect log SD reaches the sparse-Laplace floor near `-8`, and the fitted
    objective is stationary. At a true active optimizer bound, stationarity uses
