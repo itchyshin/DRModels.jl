@@ -1,7 +1,8 @@
 # A `missing` / NaN in a random-effect grouping column must not be silently
-# pooled into one extra level (#1112). drmTMB drops those rows; DRModels.jl
-# refuses with an ArgumentError naming the grouping column (the guided
-# complete-case route is `drm_listwise`).
+# pooled into one extra level (#1112, gap-map #1497). drmTMB drops those rows;
+# DRModels.jl refuses with an ArgumentError naming the grouping column (the
+# guided complete-case route is `drm_listwise`). Gap-map `gna` coverage lives in
+# `test_gap_v2_crashes.jl` (do not duplicate it here).
 
 using DRModels
 using Test
