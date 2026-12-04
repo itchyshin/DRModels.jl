@@ -127,7 +127,7 @@ dense per-group likelihood (own route, file `gaussian_bivariate_re.jl`): `mu1`
 and `mu2` may have different fixed-effect designs, and `sigma1`, `sigma2`, `rho12`
 may have covariates. The group covariance is `fit.ranef.Sigma_g` and its
 log-Cholesky coefficients are the `Sigma_g:L11/L21/L22` entries of the
-`:phylocov` block. `tree`, `K`, `A`, `coords`, and `spatial_range` are refused on
+`:groupcov` block. `tree`, `K`, `A`, `coords`, and `spatial_range` are refused on
 this route. `fit.means` holds `X b` only (the population level, `fitted(fit; re = :zero)`);
 `fitted(fit)` and `residuals(fit)` are conditional on the fitted group effects, as drmTMB's
 are (the two columns mu1, mu2 are returned as `Dict(:mu1 => ..., :mu2 => ...)`), and
@@ -138,7 +138,7 @@ unless another start converged with a log-likelihood higher by more than 1e-6.
 This is not a global search. `bootstrap_*` refits use the same three starts.
 `simulate(fit; data)` and `bootstrap_*` draw fresh group effects from
 `Sigma_g` and need the complete fitting `data` (no rows dropped). Random effects
-on `sigma1`/`sigma2`, `weights`, `V`, and incomplete response rows
+on `sigma1`/`sigma2`, `weights`, `V`, `priors`, and incomplete response rows
 (`miss_control(response = "include")`) are refused.
 
 `q4_f_reltol` (default `1e-7`) is the relative objective change at which the q=4 ML
@@ -397,6 +397,9 @@ function _resolve_priors_native(f::BivariateDrmFormula, fam::Gaussian; data, pri
     all(p -> p.dpar in (:mu1, :mu2), filter(_is_coefficient_prior, specs)) ||
         throw(ArgumentError("bivariate fixed-effect priors are supported only for mu1 and mu2 coefficients"))
     rhs = Dict(f.forms)
+    _, ordinary_re = _extract_ordinary_biv_re(rhs)
+    ordinary_re === nothing || throw(ArgumentError(
+        "drm: `priors` is not supported with the bivariate ordinary `(1 | p | g)` random-effect route."))
     fixed, marker = _bivariate_q4_marker(rhs)
     marker === nothing || throw(ArgumentError("bivariate prior tables are not supported with structured or phylogenetic effects"))
     d = _biv_residual_designs(f, rhs, data)
@@ -899,8 +902,8 @@ function _split_bivariate_q4_rhs(rhs, param::Symbol)
     for t in terms
         if t isa FunctionTerm && t.f === (|)
             throw(ArgumentError("bivariate q=4 structured fits support only `phylo`/`relmat`/`animal`/`spatial(1 | group)` markers, not ordinary random effects " *
-                "(`(1 | g)` or `(1 | p | g)` on `$param`). A bivariate Gaussian with ordinary correlated random effects is not supported in DRModels.jl; " *
-                "drmTMB fits it (`drmTMB(bf(mu1 = y1 ~ x + (1|p|g), mu2 = y2 ~ x + (1|p|g), ...), family = biv_gaussian())`)."))
+                "(`(1 | g)` or `(1 | p | g)` on `$param`). For an ordinary bivariate Gaussian fit in DRModels.jl, " *
+                "use the same labelled intercept `(1 | p | g)` in `mu1` and `mu2` only. drmTMB supports ordinary random effects beyond this form."))
         elseif t isa FunctionTerm && t.f === meta_V
             error("bivariate q=4 structured fits do not support `meta_V` markers")
         elseif t isa FunctionTerm && (t.f === relmat || t.f === animal || t.f === phylo || t.f === spatial)

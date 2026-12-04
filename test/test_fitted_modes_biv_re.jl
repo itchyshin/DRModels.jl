@@ -115,6 +115,9 @@ end
             fit = _bm_quiet(() -> f(d))
             r = ref[id]
             n = nobs(fit)
+            θ_before = copy(fit.theta)
+            ll_before = fit.loglik
+            V_before = copy(fit.vcov)
             @test abs(fit.loglik - r.ll) < 1e-5                          # the same optimum as drmTMB (rho = x1 cell: 1.0e-6)
             cond = fitted(fit)
             pop = fitted(fit; re = :zero)
@@ -139,6 +142,9 @@ end
             @test res[:mu1] ≈ fit.obs[:mu1] .- cond[:mu1] && res[:mu2] ≈ fit.obs[:mu2] .- cond[:mu2]
             rz = residuals(fit; re = :zero)
             @test rz[:mu1] ≈ fit.obs[:mu1] .- pop[:mu1] && rz[:mu2] ≈ fit.obs[:mu2] .- pop[:mu2]
+            @test isequal(fit.theta, θ_before)
+            @test isequal(fit.loglik, ll_before)
+            @test isequal(fit.vcov, V_before)
         end
     end
 end
@@ -155,35 +161,36 @@ end
     @test maximum(abs.(fitted(fm)[:mu2] .- fitted(fc)[:mu2])) < 1e-8
 end
 
-@testset "the stored fit is unchanged by the record: theta, logLik, vcov (modes14)" begin
-    d = _bm_data()
-    cells = Dict(_BM_CELLS)
-    tag = VERSION >= v"1.13" && VERSION < v"1.14" ? "113" : VERSION >= v"1.10" && VERSION < v"1.11" ? "110" : nothing
-    if tag === nothing
-        @test_skip false
-    else
-        # Values captured with the commit before this change (e15638900), Julia 1.13.3 and 1.10.12, Totoro.
-        # The exact `==` comparison is only meaningful on the capturing machine (DRM_BITIDENTICAL_CHECK=1);
-        # elsewhere theta and vcov are checked to 1e-6 and logLik to 1e-8.
-        exact = get(ENV, "DRM_BITIDENTICAL_CHECK", "") == "1"
-        checked = String[]
-        for ln in filter(!isempty, readlines(joinpath(_BM_DIR, "modes14_prechange_biv_$tag.txt")))
-            p = split(ln, '\t')
-            id = String(p[1])
-            fit = _bm_quiet(() -> cells[id](d))
-            θ0 = eval(Meta.parse(p[2])); ll0 = eval(Meta.parse(p[3])); V0 = eval(Meta.parse(p[4]))
-            if exact
-                @test fit.theta == θ0
-                @test fit.loglik == ll0
-                @test Matrix(fit.vcov) == V0
-            else
-                @test maximum(abs.(fit.theta .- θ0)) < 1e-6
-                @test abs(fit.loglik - ll0) < 1e-8
-                @test maximum(abs.(Matrix(fit.vcov) .- V0)) < 1e-6 * max(1.0, maximum(abs.(V0)))
+let tag = VERSION >= v"1.13" && VERSION < v"1.14" ? "113" : VERSION >= v"1.10" && VERSION < v"1.11" ? "110" : nothing
+    # The stored-fit checks above run on every Julia version. These historical
+    # reference files were captured on only the two Julia versions named here.
+    if tag !== nothing
+        @testset "pre-change theta, logLik and vcov (modes14)" begin
+            d = _bm_data()
+            cells = Dict(_BM_CELLS)
+            # Values captured with the commit before this change (e15638900), Julia 1.13.3 and 1.10.12, Totoro.
+            # The exact `==` comparison is only meaningful on the capturing machine (DRM_BITIDENTICAL_CHECK=1);
+            # elsewhere theta and vcov are checked to 1e-6 and logLik to 1e-8.
+            exact = get(ENV, "DRM_BITIDENTICAL_CHECK", "") == "1"
+            checked = String[]
+            for ln in filter(!isempty, readlines(joinpath(_BM_DIR, "modes14_prechange_biv_$tag.txt")))
+                p = split(ln, '\t')
+                id = String(p[1])
+                fit = _bm_quiet(() -> cells[id](d))
+                θ0 = eval(Meta.parse(p[2])); ll0 = eval(Meta.parse(p[3])); V0 = eval(Meta.parse(p[4]))
+                if exact
+                    @test fit.theta == θ0
+                    @test fit.loglik == ll0
+                    @test Matrix(fit.vcov) == V0
+                else
+                    @test maximum(abs.(fit.theta .- θ0)) < 1e-6
+                    @test abs(fit.loglik - ll0) < 1e-8
+                    @test maximum(abs.(Matrix(fit.vcov) .- V0)) < 1e-6 * max(1.0, maximum(abs.(V0)))
+                end
+                push!(checked, id)
             end
-            push!(checked, id)
+            @test sort(checked) == sort(collect(keys(cells)))
         end
-        @test sort(checked) == sort(collect(keys(cells)))
     end
 end
 

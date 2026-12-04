@@ -40,11 +40,24 @@ using Random
         msg = err === nothing ? "" : sprint(showerror, err)
         @test occursin("drmTMB", msg)
         @test occursin("bivariate q=4", msg)      # existing wording kept
+        @test occursin("in `mu1` and `mu2` only", msg)
     end
 
     @testset "ordinary (1 | p | g) on mu1 and mu2 now fits" begin
         fit = drm(f_re, Gaussian(); data = data)
         @test isfinite(DRModels.loglik(fit))
+    end
+
+    @testset "ordinary pair refuses unsupported priors" begin
+        priors = drm_priors(drm_prior_lkj(dpar = :rho12, eta = 2.0))
+        err = try
+            drm(f_re, Gaussian(); data, priors)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test err !== nothing && occursin("`priors` is not supported", sprint(showerror, err))
     end
 
     @testset "marginal= on the bivariate method is an ArgumentError" begin

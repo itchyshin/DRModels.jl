@@ -41,6 +41,29 @@ using StableRNGs, Statistics
         dbal = _bre_data("interior_bal.csv")
         fit = drm(_BRE_F0, Gaussian(); data = dbal)
 
+        @testset "balanced ML at the scorecard tolerance" begin
+            cell = "int_bal_ml"
+            within_scorecard(a, b) = abs(a - b) <= 1e-6 + 1e-4 * max(abs(a), abs(b))
+            @test within_scorecard(fit.loglik, _bre_one(cell, "logLik")[2])
+            fixed = _bre_rows(cell, "beta_")
+            for (i, (_, estimate, se)) in enumerate(fixed)
+                @test within_scorecard(fit.theta[i], estimate)
+                @test within_scorecard(sqrt(fit.vcov[i, i]), se)
+            end
+
+            group_indices = (length(fixed) + 1):length(fit.theta)
+            group_summary = _bre_summ(fit.theta[group_indices])
+            groups = vcat(_bre_rows(cell, "sd_mu_re"), [_bre_one(cell, "rho_mu_re")])
+            natural = [exp(group_summary[1]), exp(group_summary[2]), group_summary[3]]
+            jacobian = Diagonal([natural[1], natural[2], 1.0]) *
+                ForwardDiff.jacobian(_bre_summ, fit.theta[group_indices])
+            group_vcov = jacobian * fit.vcov[group_indices, group_indices] * jacobian'
+            for (i, (_, estimate, se)) in enumerate(groups)
+                @test within_scorecard(natural[i], estimate)
+                @test within_scorecard(sqrt(group_vcov[i, i]), se)
+            end
+        end
+
         @testset "naming: Sigma_g in code, names and ranef" begin
             @test haskey(fit.ranef, :Sigma_g)
             @test !haskey(fit.ranef, :Sigma_a)
