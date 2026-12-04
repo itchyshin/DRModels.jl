@@ -379,6 +379,13 @@ _withformula(fit::DrmFit, f) = DrmFit(fit.family, fit.blocks, fit.coefnames, fit
     fit.estim_method, fit.reml_loglik, fit.ml_loglik, fit.marginal, fit.phylo_penalty, fit.penalty, fit.iterations, fit.phylo_scale,
     fit.uncertainty, fit.geometry)
 
+# REML fits that store the ML objective in `fit.nll` make the stationarity gate of
+# `convergence_status` differentiate the wrong function at the REML optimum (#1706).
+# Keep both roles: calling the wrapper gives the ML objective (profile / inference),
+# `.objective` and `.gradient!` give the restricted objective that was optimised.
+_reml_fit_nll(nll_reml, nll_ml) =
+    _FitObjectiveGradient(nll_reml, (g, θ) -> ForwardDiff.gradient!(g, nll_reml, θ), nll_ml)
+
 # Attach the (negative) log-likelihood closure so profile intervals can re-optimise
 # the nuisance parameters at each fixed value. nll(θ) must accept the full θ vector.
 _withnll(fit::DrmFit, nll, nllgrad = nothing) = DrmFit(fit.family, fit.blocks, fit.coefnames, fit.theta,
