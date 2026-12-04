@@ -613,3 +613,86 @@ function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;
         g_calls = Optim.g_calls(res),
     )
 end
+
+"""
+    fit_q4_sparse_tmb_restart(prob, Q_cond; β0, Λ0, g_tol, f_reltol, iterations, n_newton, lc_zero)
+
+[`fit_q4_sparse_tmb`](@ref) plus ONE bounded warm restart.
+
+The first stop is "not converged" when the optimiser flag is false OR the relative
+gradient there exceeds `1e-4` (the same bar `convergence_status` applies, rule 2). The second
+case matters: on a flat q=4 ridge the relative-objective rule (`f_reltol`) stops the optimiser
+and reports `converged = true` while the gradient is still far from zero, short of the optimum.
+
+When the first stop is not converged and the caller left `g_tol = 1e-3` and `f_reltol = 1e-7`
+at their defaults (explicit values are never overridden), the optimiser is run once more from
+the first solution with tighter controls (`g_tol = 1e-5`, `f_reltol = 1e-12`; fresh L-BFGS
+memory, same `iterations` budget, same `lc_zero`
+pins). The restart is kept only if its log-likelihood is not lower than the first stop's, the
+restarted optimiser converged, and its Lambda passes `_q2_lambda_admissible` (cond < 1e12);
+otherwise the first stop is returned unchanged, so a restart can never worsen the fit. There is never a second restart.
+
+The result is the kept fit's named tuple plus `restart`, a named tuple recording what
+happened: `attempted`, `trigger` (`:optimiser`, `:relative_gradient` or `:none`),
+`first_converged`, `first_rel_grad`, `first_loglik`, `first_iterations`, `restart_loglik`,
+`restart_iterations`, `restart_converged` (`NaN`, `-1`, `false` when no restart ran) and
+`kept` (`:first` or `:restart`).
+"""
+function fit_q4_sparse_tmb_restart(prob::AugProblem, Q_cond::SparseMatrixCSC;
+                                   β0, Λ0, g_tol::Float64 = 1e-3,
+                                   f_reltol::Float64 = 1e-7, iterations::Int = 200,
+                                   n_newton::Int = 40,
+                                   lc_zero::AbstractVector{<:Integer} = Int[])
+    r1 = fit_q4_sparse_tmb(prob, Q_cond; β0 = β0, Λ0 = Λ0, g_tol = g_tol,
+                           f_reltol = f_reltol, iterations = iterations,
+                           n_newton = n_newton, lc_zero = lc_zero)
+    usable = isfinite(r1.loglik) && all(isfinite, r1.θ)
+    relgrad = NaN
+    if usable
+        try
+            _, g, _, _ = marginal_and_exact_grad(prob, Q_cond, Vector{Float64}(r1.θ);
+                                                 n_newton = n_newton)
+            k1, k2, ks1, ks2, kr = beta_widths(prob)
+            o6 = k1 + k2 + ks1 + ks2 + kr
+            isempty(lc_zero) || (g[o6 .+ Int.(lc_zero)] .= 0.0)   # pinned: not free coordinates
+            relgrad = maximum(abs.(g) .* max.(1.0, abs.(r1.θ))) / max(1.0, abs(r1.nll))
+        catch e
+            (e isa DomainError || e isa LinearAlgebra.PosDefException ||
+             e isa LinearAlgebra.SingularException || e isa ArgumentError) || rethrow(e)
+        end
+    end
+    trigger = !r1.converged ? :optimiser :
+              (isfinite(relgrad) && relgrad > 1e-4) ? :relative_gradient : :none
+    g2 = min(g_tol, 1e-5)
+    f2 = min(f_reltol, 1e-12)
+    # Only when the caller left both stopping controls at their defaults: an explicit
+    # `f_reltol`/`g_tol` (e.g. a loose one to stop early) is the caller's choice and is kept.
+    tighter = (g_tol == 1e-3 && f_reltol == 1e-7) && (g2 < g_tol || f2 < f_reltol)
+    if !(usable && trigger !== :none && tighter)
+        return merge(r1, (restart = (attempted = false, trigger = trigger,
+                                     first_converged = r1.converged, first_rel_grad = relgrad,
+                                     first_loglik = r1.loglik, first_iterations = r1.iterations,
+                                     restart_loglik = NaN, restart_iterations = -1,
+                                     restart_converged = false, kept = :first),))
+    end
+    r2 = try
+        fit_q4_sparse_tmb(prob, Q_cond; θ0 = r1.θ, g_tol = g2, f_reltol = f2,
+                          iterations = iterations, n_newton = n_newton, lc_zero = lc_zero)
+    catch e
+        (e isa DomainError || e isa LinearAlgebra.PosDefException ||
+         e isa LinearAlgebra.SingularException || e isa ArgumentError) || rethrow(e)
+        nothing
+    end
+    # Kept only when it is no worse, converged, AND its Lambda is admissible
+    # (cond < 1e12): a restart that runs onto a singular ridge must not replace a first stop.
+    ok = r2 !== nothing && isfinite(r2.loglik) && r2.loglik >= r1.loglik &&
+         r2.converged && _q2_lambda_admissible(Matrix{Float64}(r2.Λ))
+    kept = ok ? r2 : r1
+    return merge(kept, (restart = (attempted = true, trigger = trigger,
+                                   first_converged = r1.converged, first_rel_grad = relgrad,
+                                   first_loglik = r1.loglik, first_iterations = r1.iterations,
+                                   restart_loglik = r2 === nothing ? NaN : r2.loglik,
+                                   restart_iterations = r2 === nothing ? -1 : r2.iterations,
+                                   restart_converged = r2 === nothing ? false : r2.converged,
+                                   kept = ok ? :restart : :first),))
+end

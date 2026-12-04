@@ -280,7 +280,7 @@ public formula route are **tested**.
 | `relmat`, `animal`, and fixed-range `spatial` structured providers | **Tested**; spatial range is fixed (default: median positive pairwise distance with a 1e-6 ridge, drmTMB's native kernel; `spatial_range` overrides it) |
 | `vc(fit)`, `ranef(fit)`, and `coevolution_cor` summaries | **Tested**; `fit.ranef.Sigma_a` is ordered `mu1, mu2, sigma1, sigma2` |
 | Fixed-effect covariance and Wald standard errors (`q4_vcov=true`) | **Tested** |
-| `q4_f_reltol` (default `1e-7`) | The relative objective change at which the q=4 ML optimiser stops. The default can end up to about `1e-3` in log-likelihood short of the optimum on flat q=4 ridges; `q4_f_reltol = 1e-12` converges tightly at a higher run time. REML q=4 ignores it. The R bridge forwards it. |
+| `q4_f_reltol` (default `1e-7`) | The relative objective change at which the q=4 ML optimiser stops. The default can end up to about `1e-3` in log-likelihood short of the optimum on flat q=4 ridges; `q4_f_reltol = 1e-12` converges tightly at a higher run time. REML q=4 ignores it. A phylo q=4 ML fit whose first stop is not converged (flag false, or relative gradient above `1e-4`) is restarted once from that stop with tighter controls; see `fit.ranef.q4_restart`. The R bridge forwards it. |
 | Bootstrap intervals for coevolution correlations | **Tested for tree-based phylogeny**; non-tree structured providers return point summaries only |
 
 ## Structured q=2 bivariate Gaussian (mu1/mu2 only)
