@@ -1,0 +1,50 @@
+# Parity scorecard decisions (DRModels.jl vs drmTMB)
+
+## D1. ph_gaussian_reml: plug-in REML standard errors are kept by design (3 Dec 2026, 3 PM)
+
+Decision (Shinichi, relayed 3 Dec 3 PM): DRModels.jl keeps the plug-in REML standard errors. No default is changed.
+
+Evidence in the scorecard row `ph_gaussian_reml`: the coefficients and the REML logLik agree to 1e-9. The standard errors differ by 0.25 to 0.4% (worst `se:mu:x`, max_rel_diff 0.00392). The ML version of the same model (`ph_gaussian`) has agreeing SEs, so the gap comes only from how the two packages compute SEs under REML.
+
+Status: the row stays FAIL. It is a known, accepted convention difference, not a harness artefact and not a hidden bug. The tolerance is not loosened and the row is not reclassified.
+
+## D2. Codex row diagnoses of 3 Dec 2026 and what the harness changed (4 Dec 2026, claim lead-1204)
+
+No package code, tolerance, default or golden changed. Final statuses are in `scorecard-2026-12-03.csv` (regenerated at this commit); before/after is in the PR #1689 body. Diagnoses are Codex's (out dirs `codex-parity-1203/out/<row>/`).
+
+| row | before | verdict | harness change | remaining (rec), needs Shinichi |
+|---|---|---|---|---|
+| `re_poisson_sd_z` | FAIL | (b) harness picked Julia's default 41-node adaptive quadrature for a Laplace row | Julia called with `marginal = :Laplace` | none |
+| `ft_marginal_parameters` | FAIL | accessor shape differs by design: drmTMB reduces over observations, Julia returns per-observation values; R sigma is the root mean square | Julia summary now `sqrt(mean(sigma .^ 2))`, same summary on both sides | whether Julia should offer a population-averaged `marginal_parameters` as a separate API |
+| `ft_residuals_quantile_poisson` | FAIL | (c) intentional reference difference: drmTMB conditional (plug-in) CDF, Julia default marginal CDF (DRModels.jl#1101) | Julia called with `quantile_reference = :plugin` and R's own `runif` uniforms replayed (`gen_data.R` writes `data/unif_seed1.csv`; `ReplayUniforms` in `run_row.jl`) | none (Julia default stays, per #1101) |
+| `ph_poisson_sd_z` | FAIL | Codex skipped: resolved by the sqrt(tree height) scale fix | `compare.py` applies the same factor, additively on the log scale, to the `sd_phylo` intercept of non-Gaussian rows only (Gaussian already agrees unshifted: `ph_gaussian_sd_z` stays PASS) | one residual miss in the re-score: `se:mu:(Intercept)` 1.07e-4 relative against the 1e-4 Laplace rule; logLik agree to 1e-10. Left as observed, no tolerance change |
+| `biv_lognormal`, `biv_student` | ERROR_R | drmTMB 0.7.0 accepts only intercept-only sigma/rho (and nu) for these families | both sides now intercept-only | `biv_lognormal` now PASS. `biv_student` FAIL: nu is not identified (R non-converged, nu on the flat ridge on both sides, logLik agree to 1e-9), only `se:nu` differs; same class as the `fe_student_ls` KNOWN_GAP, not labelled one here (Shinichi decides) |
+| `sp_nbinom2` | FAIL | (b) fixture artefact at the zero-SD boundary: spatial SD at the floor (R 1e-5, Julia 1.5e-4), both fits non-converged, Julia Hessian singular. logLik agree to 1e-12 at a common SD (R: 8.8e-7 at Julia's floor) | row note only; FAIL kept as observed; NOT a KNOWN_GAP | add a separate interior-SD spatial fixture under the same tolerances (follow-up); clamp/convergence reporting policy stays with DRModels.jl#959 |
+| `ft_confint_bootstrap` | FAIL | (c) percentile convention: drmTMB Hyndman-Fan type 8, Julia `Statistics.quantile` default type 7 (`src/inference.jl`, `_bootstrap_summary_rows`) | row note only. A shared-response, same-percentile check is not possible in the harness: `bootstrap_ci` takes no responses and no percentile type, and a package change is out of scope | (rec) adopt type 8 in Julia after a package-wide review of bootstrap callers; then verify with shared simulated responses (Codex: both-type-8 on shared draws agrees to 6.5e-12) |
+
+## D3. Rows that do not apply to DRModels.jl (4 Dec 2026)
+
+`str_twolevel_gaussian` is GLLVM-only; `fam_delta_beta` and `ext_update` are GLLVM-only. They have no DRM row and are n/a here, not gaps.
+
+## D4. ft_icc and ft_repeatability: HOLD (4 Dec 2026)
+
+Both stay FAIL and are not touched in this PR. The decision on the confidence-interval centre convention is HELD for Shinichi; no harness, tolerance or package change until he decides.
+
+Re-score (Totoro, full 232 rows, 4 Dec 2026): PASS 150 -> 154, FAIL 15 -> 13, ERROR_R 2 -> 0, KNOWN_GAP 3 unchanged; PASS among PASS+FAIL 90.9% -> 92.2%.
+
+## D5. bx_biv_phylo_q4 recorded as KNOWN_GAP (Shinichi, 4 Dec 2026, 7:38 PM; lane decisions-1204n)
+
+Decision (Shinichi 4 Dec: flat-ridge residual 4.87e-4, accepted): `bx_biv_phylo_q4` is a KNOWN_GAP. The tolerance stays 1e-4 and #1709 (q4 warm restart) is accepted as the fix. Implemented as one line in `known_gaps.tsv`; no tolerance, driver or package change. The row relabels only while it is FAIL.
+
+Caveat, measured: #1709 is an open draft on main and is not in this branch (not merged here by design). The re-score on this tree, without #1709, gives max_rel_diff 0.0948 (`coef:cor:mu2-sigma2`), not the 4.87e-4 quoted in the decision (taken from an earlier lane note, not re-measured here). The label is accurate to the decision; the number is only valid once #1709 lands. Not checked: whether R or Julia is closer to the true optimum along the flat direction.
+
+## D6. Extend the #1649 floor to #1689 (Shinichi 4 Dec 7:38 PM: extend #1649 floor to #1689)
+
+The floor approved on 3 Dec for GLLVModels.jl #1649 (`compare.py`, commit b0145dc9a) is applied here exactly in kind, scorecard only:
+
+1. Absolute floor: non-logLik quantities with max(|a|,|b|) < 0.05 get an absolute tolerance of at least 1e-4. It is a `max` with the row's own atol, so `approx:` and `abs:` rows are never tightened. logLik is unchanged.
+2. Documented skip: `nu:(Intercept)` (the df, 2 + exp(eta)) above 1e3 on either side is not compared, and the skip is written in the row notes. DRM has no `d.df.*` key; `nu:(Intercept)` is the analogue. The SE of nu is still compared (as in #1649, where the SE stayed compared).
+
+Re-score (Totoro, full 232 rows, 4 Dec 2026): PASS 157 -> 159, FAIL 13 -> 12, KNOWN_GAP 3 -> 2. Changes: `fe_student_ls` and `ph_poisson_slope` KNOWN_GAP -> PASS (the floor now passes them; a stale label correctly drops); `bx_biv_phylo_q4` FAIL -> KNOWN_GAP (D5). `biv_student` stays FAIL (convergence mismatch R=FALSE, Julia=true, plus the SE of nu); the nu skip did not change that. Note for review: `fe_student_ls`'s KNOWN_GAP reason said nu and its SE are not identified; with the floor it is PASS, so that reason is now unused (row stays listed in `known_gaps.tsv`, harmless; remove it if you prefer).
+
+Harness note: the three embedded-Julia bridge rows (`bx_bridge_engine_julia_gaussian`, `bx_bridge_engine_julia_xfam`, `bx_prepared_joint_numeric`) segfault under parallel xargs without `LD_PRELOAD=<julia>/lib/julia/libunwind.so.8`; they were re-run with it and PASS.
