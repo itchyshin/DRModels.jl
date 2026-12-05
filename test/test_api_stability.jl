@@ -43,7 +43,7 @@ const API_STABLE = [
     "DRMControl", "gradient", "hessian",
     # inference
     "bootstrap_ci", "bootstrap_summary", "bootstrap_result",
-    "bootstrap_sigma_a", "check_drm",
+    "bootstrap_sigma_a", "check_drm", "drm_provenance",
     "profile_result", "profile_curve", "profile_targets", "profile_sigma_a",
     "parameter_surface", "corpairs_data",
     "lrtest", "anova", "chibar_pvalue", "lrt_boundary", "bias_correct",
