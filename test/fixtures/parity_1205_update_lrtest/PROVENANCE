@@ -1,0 +1,10 @@
+# parity_1205_update_lrtest PROVENANCE
+# generated: 2026-12-05T11:51:07Z UTC
+# R 4.3.3
+# drmTMB 0.9.0
+# TMB 1.9.25
+# drmTMB git itchyshin/drmTMB @ 8d950ba76517d6edf189fdf96404626fcf546e21 (0.9.0)
+# DRModels.jl git HEAD at generation: ffe6b6f33d7076e07797a1c5d5d850d9572fd11d
+# data: main.csv from docs/dev-log/parity-scorecard/gen_data.R seed 20261203
+# OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1; TMB::openmp(1) before fits
+# command: Rscript make_reference.R
