@@ -48,3 +48,13 @@ The floor approved on 3 Dec for GLLVModels.jl #1649 (`compare.py`, commit b0145d
 Re-score (Totoro, full 232 rows, 4 Dec 2026): PASS 157 -> 159, FAIL 13 -> 12, KNOWN_GAP 3 -> 2. Changes: `fe_student_ls` and `ph_poisson_slope` KNOWN_GAP -> PASS (the floor now passes them; a stale label correctly drops); `bx_biv_phylo_q4` FAIL -> KNOWN_GAP (D5). `biv_student` stays FAIL (convergence mismatch R=FALSE, Julia=true, plus the SE of nu); the nu skip did not change that. Note for review: `fe_student_ls`'s KNOWN_GAP reason said nu and its SE are not identified; with the floor it is PASS, so that reason is now unused (row stays listed in `known_gaps.tsv`, harmless; remove it if you prefer).
 
 Harness note: the three embedded-Julia bridge rows (`bx_bridge_engine_julia_gaussian`, `bx_bridge_engine_julia_xfam`, `bx_prepared_joint_numeric`) segfault under parallel xargs without `LD_PRELOAD=<julia>/lib/julia/libunwind.so.8`; they were re-run with it and PASS.
+
+## D7. Re-score of 5 Dec 2026: #1714 and #1715 evidence folded in, #1707 checked (lane drm-red-1205d)
+
+Scorecard only. No package code, tolerance, default or golden changed; no status changed.
+
+1. `ft_confint_bootstrap` and `sp_nbinom2`: row notes now cite Cursor's draft PRs. #1714 pins the percentile convention on drmTMB's own 40 draws (type 8 matches drmTMB to 2e-15; Julia's type 7 is off by up to 0.575). #1715 adds an interior-SD spatial NB2 fixture that passes under the same tolerances (worst `coef:sd:site` 5.05e-7). Both rows stay FAIL here. The open questions (adopt type 8; whether the interior fixture covers `sp_nbinom2`) are on Shinichi's card, Q-D7.
+2. `rm_gaussian_reml`, `sp_gaussian_reml`, `meta_gaussian_reml`: re-run on Totoro with the Julia side at draft #1707 (`1e68a5a0a`) and the canonical data (`main.csv` SHA-256 `0753572d...dd69`). All three PASS: worst max_rel_diff 3.15e-7 (`rm`, `se:sigma:(Intercept)`), REML logLik equal, `converged` true on both sides. This branch does not contain #1707, so the three rows stay FAIL in this CSV until #1707 lands.
+3. `ph_gaussian_reml` (D1): the SE gap was measured. Julia reports the plug-in `(X'V^-1 X)^-1` SEs (0.3577424, 0.0679575). drmTMB adds the `J Sth J'` term for the uncertainty in the variance parameters, which equals the full joint (beta, theta) inverse (0.3586276, 0.0682247); reproduced to 1e-8. D1 stands.
+
+Full re-score (Totoro, 232 rows, head 45c69da2d plus these notes): PASS 159, FAIL 12, KNOWN_GAP 2, MISSING_IN_R 27, MISSING_IN_JULIA 14, EXISTS_ONLY 14, REFUSED_BOTH 4. Same counts as 4 Dec; every number in the CSV reproduced exactly. With #1707 the count would be PASS 162, FAIL 9.
