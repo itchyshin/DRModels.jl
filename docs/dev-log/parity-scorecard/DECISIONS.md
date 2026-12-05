@@ -31,3 +31,9 @@ No package code, tolerance, default or golden changed. Final statuses are in `sc
 Both stay FAIL and are not touched in this PR. The decision on the confidence-interval centre convention is HELD for Shinichi; no harness, tolerance or package change until he decides.
 
 Re-score (Totoro, full 232 rows, 4 Dec 2026): PASS 150 -> 154, FAIL 15 -> 13, ERROR_R 2 -> 0, KNOWN_GAP 3 unchanged; PASS among PASS+FAIL 90.9% -> 92.2%.
+
+## D5. Three behaviour-only rows converted to numeric drivers (4 Dec 2026, lane red-1204n)
+
+`ft_profile_curve`, `ft_profile_targets` and `ft_corpairs` were EXISTS_ONLY. They now compare values; harness change only, no package code, tolerance (default rtol 1e-4) or expectation changed. Totoro run, same data and seeds: all three PASS (`ft_profile_curve`: profile CI of mu slope x, max rel diff 4.3e-6; `ft_profile_targets`: 5 estimates, 1.5e-10; `ft_corpairs`: n, mean, min, max of rho12, 4.8e-7). Julia `corpairs` returns the per-observation vector while R returns a summary row, so Julia is summarised (mean, min, max) in the row code.
+
+Fresh 4 Dec re-score at #1689 head c13e469c9 (Totoro, no LD_PRELOAD): PASS 154; the 3 bridge rows show NOT_RUN rc=139 only because the embedded-JuliaCall driver needs LD_PRELOAD=<julia>/lib/julia/libunwind.so.8; they PASS with it (157 at the head commit). Every other non-PASS row is excluded (held, documented, or fixed in an open draft PR).
