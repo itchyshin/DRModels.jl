@@ -13,6 +13,7 @@ using Printf: @sprintf
 import DRModels: drm_figure
 
 function _infer_kind(d::NamedTuple)
+    hasproperty(d, :kind) && d.kind in (:worm, :qq, :centile) && return d.kind
     hasproperty(d, :deviance) && hasproperty(d, :cutoff) && hasproperty(d, :estimate) &&
         return :profile
     hasproperty(d, :z) && hasproperty(d, :k1) && hasproperty(d, :k2) &&
@@ -20,7 +21,7 @@ function _infer_kind(d::NamedTuple)
     hasproperty(d, :rho) && hasproperty(d, :constant) && return :corpairs
     throw(ArgumentError(
         "drm_figure: cannot infer the figure kind from this data; pass " *
-        "`kind = :profile | :parameter_surface | :corpairs`",
+        "`kind = :profile | :parameter_surface | :corpairs | :worm | :qq | :centile`",
     ))
 end
 
@@ -28,8 +29,12 @@ function drm_figure(data::NamedTuple; kind::Symbol=_infer_kind(data), kwargs...)
     kind === :profile && return _profile(data; kwargs...)
     kind === :parameter_surface && return _parameter_surface(data; kwargs...)
     kind === :corpairs && return _corpairs(data; kwargs...)
+    kind === :worm && return _qq_like(data, :worm; kwargs...)
+    kind === :qq && return _qq_like(data, :qq; kwargs...)
+    kind === :centile && return _centile(data; kwargs...)
     throw(ArgumentError(
-        "drm_figure: unknown kind :$kind (supported: :profile, :parameter_surface, :corpairs)",
+        "drm_figure: unknown kind :$kind (supported: :profile, :parameter_surface, " *
+        ":corpairs, :worm, :qq, :centile)",
     ))
 end
 
@@ -213,6 +218,77 @@ function _corpairs(
         hlines!(ax, [0.0]; color=(:gray, 0.4), linestyle=:dash)
         ylims!(ax, -1.05, 1.05)
     end
+    return fig
+end
+
+# ── :worm / :qq — randomized quantile residuals (drmTMB worm_plot / qq_plot) ────
+# Confidence-Eye envelope styling: pale ribbon + darker outline across the nsim
+# realizations; hollow points for realization 1; dotted reference line.
+function _qq_like(d::NamedTuple, kind::Symbol; kwargs...)
+    worm = kind === :worm
+    yall = Float64.(worm ? d.deviation : d.sample)
+    primary = d.sim .== 1
+    x = Float64.(d.theoretical[primary])
+    y = yall[primary]
+    fig = Figure(; size=(720, 480))
+    ax = Axis(
+        fig[1, 1];
+        title=worm ? "Worm plot of randomized quantile residuals" :
+              "Normal QQ plot of randomized quantile residuals",
+        subtitle=worm ?
+            "Fixed-effect adequacy: flat = no detectable departure from N(0,1); a bend flags mis-specification." :
+            "Fixed-effect adequacy: on the line = no detectable departure from N(0,1).",
+        xlabel="Theoretical N(0,1) quantile",
+        ylabel=worm ? "Deviation (ordered residual - theoretical quantile)" :
+               "Randomized quantile residual",
+    )
+    if maximum(d.sim) > 1
+        ranks = sort(unique(d.rank))
+        ex = [Float64(d.theoretical[findfirst(==(r), d.rank)]) for r in ranks]
+        lo = [minimum(yall[d.rank .== r]) for r in ranks]
+        hi = [maximum(yall[d.rank .== r]) for r in ranks]
+        band!(ax, ex, lo, hi; color=(:gray75, 0.35))
+        lines!(ax, ex, lo; color=:gray45, linewidth=0.8)
+        lines!(ax, ex, hi; color=:gray45, linewidth=0.8)
+    end
+    if worm
+        hlines!(ax, [0.0]; color=:gray55, linestyle=:dot)
+    else
+        ablines!(ax, 0.0, 1.0; color=:gray55, linestyle=:dot)
+    end
+    scatter!(ax, x, y; marker=:circle, color=:white, strokecolor="#0072B2",
+             strokewidth=1.2, markersize=8)
+    if worm && length(x) >= 4
+        # Cubic least-squares trend (drmTMB: geom_smooth(lm, y ~ poly(x, 3))).
+        X = hcat(ones(length(x)), x, x .^ 2, x .^ 3)
+        b = X \ y
+        xs = range(minimum(x), maximum(x); length=200)
+        lines!(ax, xs, [b[1] + b[2] * t + b[3] * t^2 + b[4] * t^3 for t in xs];
+               color="#D55E00", linewidth=1.5)
+    end
+    return fig
+end
+
+# ── :centile — model-conditional centile curves (drmTMB centile_chart) ──────────
+function _centile(d::NamedTuple; kwargs...)
+    ref = d.reference
+    caption = isempty(keys(ref)) ? "No other covariates in the model." :
+        "Other covariates held at reference values: " *
+        join(["$k = $(v isa Real ? @sprintf("%.3g", v) : string(v))" for (k, v) in pairs(ref)], ", ") * "."
+    fig = Figure(; size=(720, 480))
+    ax = Axis(
+        fig[1, 1];
+        title="Model-conditional centile chart",
+        subtitle="Plug-in centiles at θ̂, not a population reference standard. " * caption,
+        xlabel=string(d.covariate),
+        ylabel="Fitted response quantile",
+    )
+    for p in sort(unique(d.prob))
+        idx = d.prob .== p
+        lines!(ax, Float64.(d.x[idx]), Float64.(d.value[idx]); linewidth=1.5,
+               label=@sprintf("%g%%", 100p))
+    end
+    axislegend(ax, "Centile"; position=:lt)
     return fig
 end
 

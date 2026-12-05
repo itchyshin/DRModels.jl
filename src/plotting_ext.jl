@@ -59,3 +59,38 @@ Thin drmTMB-named alias: [`corpairs_data`](@ref) then [`drm_figure`](@ref)
 function plot_corpairs(fit; kwargs...)
     return drm_figure(corpairs_data(fit); kind=:corpairs, kwargs...)
 end
+
+"""
+    worm_plot(fit; seed = nothing, nsim = 1, response = nothing, kwargs...)
+
+drmTMB-named worm plot (detrended QQ plot) of randomized quantile residuals:
+[`worm_data`](@ref) then [`drm_figure`](@ref) (`kind = :worm`). Hollow points,
+dotted zero line, cubic trend; a pale envelope across realizations when `nsim > 1`.
+Requires Makie + AlgebraOfGraphics (via `DRModelsMakieExt`).
+"""
+function worm_plot(fit; seed=nothing, nsim::Integer=1, response=nothing, kwargs...)
+    return drm_figure(worm_data(fit; seed, nsim, response); kind=:worm, kwargs...)
+end
+
+"""
+    qq_plot(fit; seed = nothing, nsim = 1, response = nothing, kwargs...)
+
+drmTMB-named normal QQ plot of randomized quantile residuals: [`qq_data`](@ref) then
+[`drm_figure`](@ref) (`kind = :qq`). Requires Makie + AlgebraOfGraphics.
+"""
+function qq_plot(fit; seed=nothing, nsim::Integer=1, response=nothing, kwargs...)
+    return drm_figure(qq_data(fit; seed, nsim, response); kind=:qq, kwargs...)
+end
+
+"""
+    centile_chart(fit, data; covariate, prob = [0.03, 0.15, 0.5, 0.85, 0.97],
+                  dpar = nothing, n = 100, kwargs...)
+
+drmTMB-named model-conditional centile chart: [`centile_data`](@ref) then
+[`drm_figure`](@ref) (`kind = :centile`). `data` is the fitted data (a DRModels fit
+does not store it). Requires Makie + AlgebraOfGraphics.
+"""
+function centile_chart(fit, data; covariate, prob=[0.03, 0.15, 0.5, 0.85, 0.97],
+                       dpar=nothing, n::Integer=100, kwargs...)
+    return drm_figure(centile_data(fit, data; covariate, prob, dpar, n); kind=:centile, kwargs...)
+end
