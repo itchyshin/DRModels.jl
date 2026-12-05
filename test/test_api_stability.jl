@@ -52,6 +52,7 @@ const API_STABLE = [
     "structured_effects", "gaussian_locscale_phylo_sds",
     # figures
     "drm_figure", "plot_profile", "plot_parameter_surface", "plot_corpairs",
+    "worm_data", "qq_data", "centile_data", "worm_plot", "qq_plot", "centile_chart",
 ]
 
 const API_EXPERIMENTAL = [
