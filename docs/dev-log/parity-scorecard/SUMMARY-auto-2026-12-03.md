@@ -1,20 +1,20 @@
 # drmTMB (R) vs DRModels.jl (Julia) parity scorecard, 2026-12-03
 
-Rows: 232.  PASS: 157 (67.7%).  PASS share among rows where both sides ran a comparison (PASS+FAIL): 92.4%.  EXISTS_ONLY rows (14) compare no values and are not counted as PASS.  KNOWN_GAP rows (3) are FAIL rows with a documented cause (see below); they are reported separately and are in neither the PASS nor the FAIL count above.
+Rows: 232.  PASS: 159 (68.5%).  PASS share among rows where both sides ran a comparison (PASS+FAIL): 93.0%.  EXISTS_ONLY rows (14) compare no values and are not counted as PASS.  KNOWN_GAP rows (2) are FAIL rows with a documented cause (see below); they are reported separately and are in neither the PASS nor the FAIL count above.
 
 ## Status counts
 
 | status | rows |
 |---|---|
-| PASS | 157 |
+| PASS | 159 |
 | MISSING_IN_R | 27 |
 | MISSING_IN_JULIA | 14 |
 | EXISTS_ONLY | 14 |
-| FAIL | 13 |
+| FAIL | 12 |
 | REFUSED_BOTH | 4 |
-| KNOWN_GAP | 3 |
+| KNOWN_GAP | 2 |
 
-Split by row kind: feature/EXISTS_ONLY=13; feature/FAIL=3; feature/MISSING_IN_JULIA=11; feature/MISSING_IN_R=21; feature/PASS=46; fit/EXISTS_ONLY=1; fit/FAIL=10; fit/KNOWN_GAP=3; fit/MISSING_IN_JULIA=3; fit/MISSING_IN_R=6; fit/PASS=111; fit/REFUSED_BOTH=4
+Split by row kind: feature/EXISTS_ONLY=13; feature/FAIL=3; feature/MISSING_IN_JULIA=11; feature/MISSING_IN_R=21; feature/PASS=46; fit/EXISTS_ONLY=1; fit/FAIL=9; fit/KNOWN_GAP=2; fit/MISSING_IN_JULIA=3; fit/MISSING_IN_R=6; fit/PASS=113; fit/REFUSED_BOTH=4
 
 ## Top 10 red rows by user impact
 (ranked by family/feature commonality x status severity; red = FAIL, ERROR_*, HARNESS_ERROR, TIMEOUT, MISSING_IN_JULIA)
@@ -38,9 +38,8 @@ Known, accepted gaps (Shinichi, 3 Dec 4:58 PM): not chased further, not red, not
 
 | row_id | quantity | max_rel_diff | reason |
 |---|---|---|---|
-| fe_student_ls | se:nu:(Intercept) | 1 | flat nu: nu runs to infinity in both non-converged fits (flat likelihood ridge), so nu and its SE are not identified (DRModels.jl#937/#969) |
 | ph_lognormal | se:sd:species | 0.000703 | SE rtol: only se:sd:species differs (7.0e-4 relative); coefficients and logLik agree to 1e-9 or better |
-| ph_poisson_slope | coef:sd:species:x | 0.921 | boundary: the slope SD sits on the zero boundary (R 8.9e-6, Julia 7e-7), both fits non-converged |
+| bx_biv_phylo_q4 | coef:cor:mu2-sigma2 | 0.0948 | flat-ridge residual: Shinichi 4 Dec: flat-ridge residual 4.87e-4, accepted (that figure is with #1709's q4 warm restart, which is not in this branch; this re-score on the #1689 tree without #1709 shows max_rel_diff 0.0948 on cor:mu2-sigma2); tol 1e-4 kept; Julia logLik >= R per earlier lane note |
 
 ## Method
 

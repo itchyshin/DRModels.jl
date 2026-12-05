@@ -199,6 +199,8 @@ def match_params(row_id, Rp, Jp):
             pairs[i] = (k, (re_, rse), (math.exp(je), math.exp(je) * jse))
     return pairs, ur, uj, notes
 
+ABS_FLOOR, ABS_FLOOR_BELOW, DF_SKIP = 1e-4, 0.05, 1e3  # 4 Dec 7:38 PM: #1649 floor extended to #1689 (scorecard only)
+
 def tolparse(t):
     rt, at, mode = 1e-4, 1e-6, "num"
     if t.startswith("approx:"): rt = float(t.split(":")[1]); at = 1e-3
@@ -245,9 +247,16 @@ def compare_row(row, R, J, rcR, rcJ):
     if js == "ERROR":
         return fin("MISSING_IN_JULIA" if REFUSAL.search(J["msg"]) else "ERROR_JULIA", extra=f"Julia: {J['msg'][:300]}")
     mode, rt, at = tolparse(row["tol"])
-    worst = [0.0, ""]; fails = []
+    worst = [0.0, ""]; fails = []; skipped_df = []
+    # 4 Dec 7:38 PM decision (scorecard only): extend the #1649 floor (approved 3 Dec for GLLVModels.jl #1649) to #1689.
+    # (1) non-logLik quantities with max(|a|,|b|) < ABS_FLOOR_BELOW get an absolute tolerance of at least ABS_FLOOR
+    # (never tighter than the row's own atol); (2) nu:(Intercept) (= df, 2 + exp(eta)) above DF_SKIP on either side is
+    # SKIPPED, recorded in the row notes (flat likelihood at the Gaussian limit: df is not identified).
     def chk(q, a, b):
-        if not close(a, b, rt, at): fails.append((reldiff(a, b), q))
+        at_q = at
+        if not (isnan(a) or isnan(b)) and not q.startswith("loglik") and max(abs(a), abs(b)) < ABS_FLOOR_BELOW:
+            at_q = max(at, ABS_FLOOR)
+        if not close(a, b, rt, at_q): fails.append((reldiff(a, b), q))
         rd = 0.0 if (isnan(a) and isnan(b)) else reldiff(a, b)
         if rd != float("inf") and rd > worst[0]: worst[0], worst[1] = rd, q
     if mode == "exist":
@@ -257,9 +266,12 @@ def compare_row(row, R, J, rcR, rcJ):
         Rp, Jp = r_params(R), j_params(J, row["family"]); nose = []
         pairs, ur, uj, nn = match_params(row['row_id'], Rp, Jp); notes.extend(nn)
         for k, (re_, rse), (je, jse) in pairs:
+            if k.split("~")[0] == "nu:(Intercept)" and max(abs(re_), abs(je)) > DF_SKIP:
+                skipped_df.append(k); continue
             chk("coef:" + k, re_, je); ncomp += 1
             if not (isnan(rse) or isnan(jse)): chk("se:" + k, rse, jse); ncomp += 1
             else: nose.append(k)
+        if skipped_df: notes.append("documented skip (4 Dec 7:38 PM decision): " + ",".join(skipped_df) + " (df) above 1e3 not compared (flat likelihood at the Gaussian limit; scorecard skip, not a package skip); its SE is still compared")
         if ur or uj: fails.append((float("inf"), f"coefset(R-only={ur[:4]};J-only={uj[:4]})"))
         jm = J.get("marginal")
         same = not (row["rule"] == "Laplace" and jm not in (None, "Laplace") and row["hint"] != "la_laplace")

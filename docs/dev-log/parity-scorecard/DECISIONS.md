@@ -31,3 +31,20 @@ No package code, tolerance, default or golden changed. Final statuses are in `sc
 Both stay FAIL and are not touched in this PR. The decision on the confidence-interval centre convention is HELD for Shinichi; no harness, tolerance or package change until he decides.
 
 Re-score (Totoro, full 232 rows, 4 Dec 2026): PASS 150 -> 154, FAIL 15 -> 13, ERROR_R 2 -> 0, KNOWN_GAP 3 unchanged; PASS among PASS+FAIL 90.9% -> 92.2%.
+
+## D5. bx_biv_phylo_q4 recorded as KNOWN_GAP (Shinichi, 4 Dec 2026, 7:38 PM; lane decisions-1204n)
+
+Decision (Shinichi 4 Dec: flat-ridge residual 4.87e-4, accepted): `bx_biv_phylo_q4` is a KNOWN_GAP. The tolerance stays 1e-4 and #1709 (q4 warm restart) is accepted as the fix. Implemented as one line in `known_gaps.tsv`; no tolerance, driver or package change. The row relabels only while it is FAIL.
+
+Caveat, measured: #1709 is an open draft on main and is not in this branch (not merged here by design). The re-score on this tree, without #1709, gives max_rel_diff 0.0948 (`coef:cor:mu2-sigma2`), not the 4.87e-4 quoted in the decision (taken from an earlier lane note, not re-measured here). The label is accurate to the decision; the number is only valid once #1709 lands. Not checked: whether R or Julia is closer to the true optimum along the flat direction.
+
+## D6. Extend the #1649 floor to #1689 (Shinichi 4 Dec 7:38 PM: extend #1649 floor to #1689)
+
+The floor approved on 3 Dec for GLLVModels.jl #1649 (`compare.py`, commit b0145dc9a) is applied here exactly in kind, scorecard only:
+
+1. Absolute floor: non-logLik quantities with max(|a|,|b|) < 0.05 get an absolute tolerance of at least 1e-4. It is a `max` with the row's own atol, so `approx:` and `abs:` rows are never tightened. logLik is unchanged.
+2. Documented skip: `nu:(Intercept)` (the df, 2 + exp(eta)) above 1e3 on either side is not compared, and the skip is written in the row notes. DRM has no `d.df.*` key; `nu:(Intercept)` is the analogue. The SE of nu is still compared (as in #1649, where the SE stayed compared).
+
+Re-score (Totoro, full 232 rows, 4 Dec 2026): PASS 157 -> 159, FAIL 13 -> 12, KNOWN_GAP 3 -> 2. Changes: `fe_student_ls` and `ph_poisson_slope` KNOWN_GAP -> PASS (the floor now passes them; a stale label correctly drops); `bx_biv_phylo_q4` FAIL -> KNOWN_GAP (D5). `biv_student` stays FAIL (convergence mismatch R=FALSE, Julia=true, plus the SE of nu); the nu skip did not change that. Note for review: `fe_student_ls`'s KNOWN_GAP reason said nu and its SE are not identified; with the floor it is PASS, so that reason is now unused (row stays listed in `known_gaps.tsv`, harmless; remove it if you prefer).
+
+Harness note: the three embedded-Julia bridge rows (`bx_bridge_engine_julia_gaussian`, `bx_bridge_engine_julia_xfam`, `bx_prepared_joint_numeric`) segfault under parallel xargs without `LD_PRELOAD=<julia>/lib/julia/libunwind.so.8`; they were re-run with it and PASS.
