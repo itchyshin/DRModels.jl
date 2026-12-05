@@ -32,7 +32,7 @@ F("ft_fixef", "gaussian", "fixef(fit) / coef(fit)", G, "OUT <- list(mu = fixef(f
 F("ft_sigma", "gaussian", "sigma(fit) per-observation", G, "OUT <- list(s = sigma(fit)[1:5], m = mean(sigma(fit)))", "OUT = (s = sigma(fit)[1:5], m = mean(sigma(fit)))")
 F("ft_nobs_missing_response", "gaussian", "nobs with NA responses dropped", (FG_R, FG_J), "OUT <- list(v = nobs(fit))", "OUT = (v = nobs(fit),)", data="missresp")
 F("ft_weights", "gaussian", "weights(fit)", (FG_R.replace("data = d", "data = d, weights = d$wts"), FG_J.replace("data = d", "data = d, weights = d.wts")), "OUT <- list(w = weights(fit)[1:5])", "OUT = (w = weights(fit)[1:5],)")
-F("ft_family", "gaussian", "family(fit)", G, "OUT <- list(f = class(fit$family)[1])", "OUT = (f = string(family(fit)),)", tol="exist")
+F("ft_family", "gaussian", "family(fit)", G, "OUT <- list(f = fit$family$family)", "OUT = (f = lowercase(replace(string(family(fit)), \"()\" => \"\")),)", notes="value: family name (R fit$family$family, Julia string(family(fit)) lowercased without the constructor parentheses)")
 # --- intervals / inference
 F("ft_confint_wald", "gaussian", "confint(method='wald')", G, "ci <- as.matrix(confint(fit, method = 'wald')); ci <- ci[grepl('(mu|sigma):', rownames(ci)), , drop = FALSE]; OUT <- list(lo = ci[, 1], hi = ci[, 2])",
   "ci = confint(fit; method = :wald); OUT = (lo = [c.lower for c in ci], hi = [c.upper for c in ci])")
@@ -52,7 +52,7 @@ F("ft_lrt_boundary", "gaussian", "lrt_boundary(full, reduced)", RE,
   "f0 <- drmTMB(bf(y ~ x + f), family = gaussian(), data = d); b <- lrt_boundary(fit, f0, q = 1L); OUT <- list(stat = b$statistic, p = b$pvalue, naive = b$pvalue_naive)",
   "f0 = drm(bf(@formula(y ~ x + f)), Gaussian(); data = d); b = lrt_boundary(fit, f0; q = 1); OUT = (stat = b.statistic, p = b.pvalue, naive = b.pvalue_naive)")
 F("ft_converged", "gaussian", "is_converged / convergence_status", G, "OUT <- list(c = as.numeric(is_converged(fit)), s = convergence_status(fit))", "OUT = (c = Float64(is_converged(fit)), s = string(convergence_status(fit)))")
-F("ft_check_drm", "gaussian", "check_drm(fit)", G, "ck <- check_drm(fit); OUT <- list(ok = as.numeric(isTRUE(ck$ok)))", "ck = check_drm(fit); OUT = (ok = Float64(ck.ok),)", tol="exist")
+F("ft_check_drm", "gaussian", "check_drm(fit)", G, "ck <- check_drm(fit); OUT <- list(ok = as.numeric(isTRUE(attr(ck, 'ok'))), converged = as.numeric(ck$value[ck$check == 'convergence_status'] == 'converged'))", "ck = check_drm(fit); OUT = (ok = Float64(ck.ok), converged = Float64(ck.convergence_status === :converged))", notes="value: overall ok flag and converged status. R check_drm() returns a data frame with the flag in attr(, 'ok'); the old driver read ck$ok (NULL), which the existence-only rule hid")
 F("ft_bias_correct", "gaussian", "bias_correct (Julia delta method on a transform)", G, "", "bc = bias_correct(fit, th -> th[2]); OUT = (estimate = bc.estimate, se = bc.se)", rcode="", notes="Julia-only (R has no bias_correct)")
 # --- prediction
 NDR = "nd$f <- factor(nd$f, levels = levels(d$f)); "
@@ -81,7 +81,7 @@ F("ft_re_sd", "gaussian", "RE sd extraction (summary vs re_sd)", RE, "OUT <- lis
 F("ft_icc", "gaussian", "icc(fit)", RE, "i <- icc(fit); OUT <- list(estimate = i$estimate, se = i$se, lower = i$lower, upper = i$upper)", "i = icc(fit); OUT = (estimate = i.estimate, se = i.se, lower = i.ci.lower, upper = i.ci.upper)", notes="return shape may differ")
 F("ft_repeatability", "gaussian", "repeatability(fit)", RE, "i <- repeatability(fit); OUT <- list(estimate = i$estimate, se = i$se, lower = i$lower, upper = i$upper)", "i = repeatability(fit); OUT = (estimate = i.estimate, se = i.se, lower = i.ci.lower, upper = i.ci.upper)", notes="return shape may differ")
 F("ft_heritability", "gaussian", "heritability(animal model)", (FA_R, FA_J), "i <- heritability(fit); OUT <- list(estimate = i$estimate, se = i$se)", "i = heritability(fit); OUT = (estimate = i.estimate, se = i.se)", data="relmat")
-F("ft_structured_effects", "gaussian", "structured_effects(fit)", (FPH_R, FPH_J), "se <- structured_effects(fit); OUT <- list(n = nrow(se))", "se = structured_effects(fit); OUT = (n = length(se),)", data="phylo", tol="exist")
+F("ft_structured_effects", "gaussian", "structured_effects(fit)", (FPH_R, FPH_J), "se <- structured_effects(fit); OUT <- list(n = nrow(se), dpar = as.character(se$dpars), kind = as.character(se$marker), grouping = as.character(se$grouping_variable))", "se = structured_effects(fit); OUT = (n = length(se), dpar = join(string.(getfield.(se, :dpar)), \" | \"), kind = join(string.(getfield.(se, :kind)), \" | \"), grouping = join(string.(getfield.(se, :grouping)), \" | \"))", data="phylo", notes="value: number of structured terms and their dpar, kind and grouping labels; R returns a wider provenance table, Julia only these three fields")
 # --- bivariate accessors
 F("ft_rho12", "biv_gaussian", "rho12(fit)", BV, "r <- rho12(fit); OUT <- list(v = as.numeric(unlist(r))[1:5])", "r = rho12(fit); OUT = (v = vec(collect(r))[1:5],)", data="biv")
 F("ft_corpairs", "biv_gaussian", "corpairs(fit)", BV, "cp <- corpairs(fit); OUT <- list(n = cp$n_values, est = cp$estimate, mn = cp$min, mx = cp$max)", "cp = corpairs(fit); OUT = (n = length(cp), est = mean(cp), mn = minimum(cp), mx = maximum(cp))", data="biv", notes="numeric: R summarises the per-observation rho12 (n, mean, min, max); Julia returns the per-observation vector, summarised the same way here")
@@ -99,12 +99,12 @@ F("ft_update", "gaussian", "update(fit, ...)", G, "f2 <- update(fit, formula = b
 F("ft_objective_at", "gaussian", "objective_at(fit, at)", G, "cf <- summary(fit)$coefficients; at <- setNames(as.list(cf[, 1]), paste0('fixef:', rownames(cf))); OUT <- list(v = objective_at(fit, at = at))", "", jcode="", notes="no Julia objective_at for univariate fits (reml_objective_at is q4-only)")
 F("ft_gradient_hessian", "gaussian", "gradient/hessian of nll at optimum", G, "OUT <- list(g = 0)", "OUT = (g = maximum(abs.(gradient(fit))),)", tol="abs:1e-3", notes="Julia gradient(fit)/hessian(fit) accessors; R via obj$gr")
 F("ft_drm_provenance", "gaussian", "drm_provenance()", G, "o <- drm_provenance(); OUT <- list(ok = 1)", "", tol="exist", jcode="")
-F("ft_convergence_info", "gaussian", "convergence_info(fit) / control_info", G, "o <- convergence_info(fit); OUT <- list(ok = 1)", "o = control_info(fit); OUT = (ok = 1.0,)", tol="exist")
+F("ft_convergence_info", "gaussian", "convergence_info(fit) / control_info", G, "o <- convergence_info(fit); OUT <- list(converged = as.numeric(o$converged), pd = as.numeric(o$pd_hessian), status = o$convergence_status)", "ck = check_drm(fit); OUT = (converged = Float64(ck.converged), pd = Float64(ck.vcov_posdef), status = string(convergence_status(fit)))", notes="value: converged flag, positive-definite Hessian flag, status label. Julia has no convergence_info(); control_info(fit) returns nothing for this fit, so the same facts come from check_drm(fit) and convergence_status(fit)")
 F("ft_make_mesh", "gaussian", "make_mesh(coords)", G, "m <- make_mesh(co, kappa = 1); OUT <- list(ok = 1)", "", tol="exist", jcode="", notes="no Julia counterpart (INLA-style mesh)")
 F("ft_drm_resolve_priors", "gaussian", "drm_resolve_priors", G, "OUT <- list(ok = 1)", "OUT = (ok = 1.0,)", tol="exist", jcode="", rcode="OUT <- list(ok = 1)")
 F("ft_associate_pairs", "gaussian", "associate_pairs(fit1, fit2)", G,
-  "f2 <- drmTMB(bf(ybin01 ~ x), family = binomial(), data = d); a <- associate_pairs(fit, f2, kernel = latent_normal(), association = ~ 1); OUT <- list(ok = 1)",
-  "f2 = drm(bf(@formula(ybin01 ~ x)), Binomial(); data = d); a = associate_pairs(fit, f2; kernel = latent_normal()); OUT = (ok = 1.0,)", tol="exist")
+  "f2 <- drmTMB(bf(ybin01 ~ x), family = binomial(), data = d); a <- associate_pairs(fit, f2, kernel = latent_normal(), association = ~ 1); OUT <- list(alpha = a$alpha, eta = a$eta, ll = a$logLik)",
+  "f2 = drm(bf(@formula(ybin01 ~ x)), Binomial(); data = d); a = associate_pairs(fit, f2; kernel = latent_normal()); OUT = (alpha = only(a.coefficients), eta = a.eta, ll = a.loglik)", notes="value: latent-normal association alpha, eta and pair logLik (Gaussian x Bernoulli, intercept-only association)")
 F("ft_coevolution", "gaussian", "coevolution_cor/vc/summary", G, "OUT <- list(ok = 1)", "", tol="exist", jcode="", rcode="OUT <- list(ok = 1)", notes="needs a q2/q4 coevolution fit; see ph_* rows for the underlying route")
 # --- Julia-only exports (R has no counterpart)
 for nm, jc, why in [

@@ -37,3 +37,17 @@ Re-score (Totoro, full 232 rows, 4 Dec 2026): PASS 150 -> 154, FAIL 15 -> 13, ER
 `ft_profile_curve`, `ft_profile_targets` and `ft_corpairs` were EXISTS_ONLY. They now compare values; harness change only, no package code, tolerance (default rtol 1e-4) or expectation changed. Totoro run, same data and seeds: all three PASS (`ft_profile_curve`: profile CI of mu slope x, max rel diff 4.3e-6; `ft_profile_targets`: 5 estimates, 1.5e-10; `ft_corpairs`: n, mean, min, max of rho12, 4.8e-7). Julia `corpairs` returns the per-observation vector while R returns a summary row, so Julia is summarised (mean, min, max) in the row code.
 
 Fresh 4 Dec re-score at #1689 head c13e469c9 (Totoro, no LD_PRELOAD): PASS 154; the 3 bridge rows show NOT_RUN rc=139 only because the embedded-JuliaCall driver needs LD_PRELOAD=<julia>/lib/julia/libunwind.so.8; they PASS with it (157 at the head commit). Every other non-PASS row is excluded (held, documented, or fixed in an open draft PR).
+
+## D6. Five more behaviour-only rows given values (4 Dec 2026, lane red-1204n, batch 2)
+
+Harness change only (`rows_feat.py`); no package code, tolerance (default rtol 1e-4) or expectation changed. Totoro, same data and seeds as the scorecard:
+
+- `ft_check_drm`: PASS. Compares the overall ok flag and the converged status (both 1). The old R driver read `ck$ok`, which is NULL because `check_drm()` returns a data frame with the flag in `attr(ck, "ok")`; the existence-only rule had hidden that driver bug.
+- `ft_convergence_info`: PASS. Compares converged, positive-definite Hessian and the status label. Julia has no `convergence_info()`, and `control_info(fit)` returns `nothing` for this fit, so the Julia side now reads `check_drm(fit)` and `convergence_status(fit)`.
+- `ft_associate_pairs`: PASS. Latent-normal association alpha, eta and pair logLik (Gaussian x Bernoulli); max rel diff 1.0e-7.
+- `ft_structured_effects`: PASS. Number of structured terms (1) plus their dpar, kind and grouping labels (`mu`, `phylo`, `species`, all equal).
+- `ft_family`: still EXISTS_ONLY, although the family name now matches (`gaussian` on both sides). `compare.py` turns a differing `txt` field into a FAIL but does not count a matching one as a compared quantity, so a text-only row cannot reach PASS.
+
+Not converted: `bx_coevolution_summary`. It is built on the q4 fit that Shinichi marked KNOWN_GAP on 4 Dec, and `bx_coevolution_cor` and `bx_coevolution_vc` already compare the q4 numbers. `ft_print` and `ft_summary` are text output only.
+
+Question for Shinichi (Q-D6): should `compare.py` count a matching `txt` field as a compared quantity, so that text-only rows such as `ft_family` can PASS? (rec) Yes: count it, because a mismatch already fails the row, so counting matches makes the rule symmetric. This would change the PASS count by one (`ft_family`), so it is a scoring-rule change and is left for you to decide; it is not in this PR.
