@@ -1,0 +1,50 @@
+Generated numeric outputs only. drmTMB source was not copied into this repository.
+
+Scorecard data
+  Generator: docs/dev-log/parity-scorecard/gen_data.R on
+  DRModels.jl branch claude/parity-scorecard-1202,
+  commit 45c69da2da2190913d841ac37da3d7a3a238399e
+  (2026-12-04 19:53 -0600).
+  Seed 20261203. data.csv is columns y, x, f, g of that generator's
+  main.csv (n = 300). A fresh run of make_reference.R on this machine
+  reproduced those four columns byte-for-byte against gen_data.R.
+  sha256 data.csv: 2e992f9241a94d48dfea7bdd4bc3263c830e617f880aa5efe78c3b038af846e2
+  sha256 reference.csv: 153cee46a814b049768d565f6db8edca1ac6baa9136543307195bb0f2d3987b3
+
+Command
+  OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 LC_ALL=C Rscript make_reference.R
+  TMB::openmp(1) after library(drmTMB) and before any fit.
+  library(ape) runs before set.seed, as in gen_data.R. ape is not used
+  to build main.csv; it is loaded so the RNG stream matches.
+
+Versions
+  R 4.3.3 (2024-02-29)
+  drmTMB 0.9.0
+  drmTMB git 8d950ba76517d6edf189fdf96404626fcf546e21
+    (origin/main, 2026-12-01, Merge pull request #2011)
+  TMB 1.9.25
+  ape 5.8.1
+
+Models (all family = gaussian(), sigma ~ 1)
+  int_ml:   y ~ x + f + (1 | g), REML = FALSE, estimator ML
+  int_reml: y ~ x + f + (1 | g), REML = TRUE,  estimator REML
+  slope_ml: y ~ x + (1 + x | g), REML = FALSE
+
+Slope boundary
+  On this seed the correlated-slope fit is interior: SD intercept
+  0.44105590098650288, SD slope 0.16521922014152718, correlation
+  -0.19175612519010984, pdHess TRUE on all three fits. slope.csv
+  was not substituted.
+
+What the numbers are
+  sd:* rows are fit$sdpars on the SD scale, checked equal to the
+  matching summary(fit)$parameters estimate (tolerance 1e-12).
+  cor:g is fit$corpars$mu[["cor((Intercept),x | g)"]], same check.
+  vc:* is the covariance those SDs and that correlation imply
+  (diagonal sd^2, off-diagonal cor * sd_intercept * sd_slope).
+  coef:* are the stored fixed-effect coefficients. R names the
+  treatment contrast of f "fb"; the file stores Julia's name "f: b"
+  for the same number. loglik is as.numeric(logLik(fit)).
+  label:estimator is fit$estimator ("ML" or "REML").
+  label:REML is "TRUE" or "FALSE" from fit$REML.
+  Convergence is not recorded. ml_loglik and reml_loglik are not recorded.
