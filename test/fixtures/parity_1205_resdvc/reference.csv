@@ -1,0 +1,25 @@
+model,key,value
+int_ml,label:estimator,ML
+int_ml,label:REML,FALSE
+int_ml,loglik,-415.46066430035751
+int_ml,coef:mu:(Intercept),0.60068554565934629
+int_ml,coef:mu:x,0.45766673782369022
+int_ml,coef:mu:f: b,0.28362016043868099
+int_ml,coef:sigma:(Intercept),-0.088378687216701834
+int_ml,sd:g,0.43781669088296321
+int_ml,vc:g:1:1,0.19168345481570817
+int_reml,label:estimator,REML
+int_reml,label:REML,TRUE
+int_reml,loglik,-420.1176207404809
+int_reml,coef:mu:(Intercept),0.60064999320407175
+int_reml,coef:mu:x,0.45812273847108048
+int_reml,coef:mu:f: b,0.28348736320874451
+int_reml,coef:sigma:(Intercept),-0.08489043534614106
+slope_ml,loglik,-418.14268556028776
+slope_ml,sd:g_intercept,0.44105590098650288
+slope_ml,sd:g_slope,0.16521922014152718
+slope_ml,cor:g,-0.19175612519010984
+slope_ml,vc:g:1:1,0.19453030779501584
+slope_ml,vc:g:1:2,-0.013973443724152781
+slope_ml,vc:g:2:1,-0.013973443724152781
+slope_ml,vc:g:2:2,0.027297390704174421
