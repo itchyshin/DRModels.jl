@@ -3596,7 +3596,30 @@ function _fit_structured_gaussian_sparse_lbfgs(
             end
             return val
         end
-        Hv = _finite_hessian(fv, vhat; h = _fd_hessian_step(n))
+        # ML: central differences of the EXACT profile gradient (envelope theorem: β is
+        # profiled exactly, so `_loconly_profile_fg`'s gradient is d(profiled nll)/dv).
+        # Value-based second differences at `_fd_hessian_step(n)` lose ~1e-3 relative on a
+        # small log σ_phylo (scorecard row ph_lognormal: phylo SD 0.028, SD SE 7e-4 off
+        # drmTMB's AD Hessian; the gradient path matches it to ~1e-6). REML keeps the
+        # value-based restricted-objective path; so does any stencil point where the
+        # profile fails or the gradient is non-finite.
+        Hv = nothing
+        if !reml
+            prof_ok = Ref(true)
+            gv! = function (g, v)
+                _, gr, βv, _ = _loconly_profile_fg(prob, v[1], v[2])
+                βv === nothing && (prof_ok[] = false)
+                g .= gr
+                if penalty !== nothing && βv !== nothing
+                    _phylo_pen_apply_single!(g, penalty, v, 2)
+                end
+                return g
+            end
+            Hg = _finite_hessian_from_gradient(gv!, vhat; require_pd = false,
+                                               context = "sparse phylo-mean variance block")
+            (prof_ok[] && all(isfinite, Hg)) && (Hv = Hg)
+        end
+        Hv === nothing && (Hv = _finite_hessian(fv, vhat; h = _fd_hessian_step(n)))
         Vvv = _vcov_from_fd_hessian(Hv; context = "sparse phylo-mean variance block")
         V[(pμ + 1):(pμ + 2), (pμ + 1):(pμ + 2)] .= Vvv
         # #978: orthogonality holds in EXPECTATION only. The joint observed
