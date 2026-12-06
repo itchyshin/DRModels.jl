@@ -3602,7 +3602,7 @@ function _fit_structured_gaussian_sparse_lbfgs(
         # small log σ_phylo (scorecard row ph_lognormal: phylo SD 0.028, SD SE 7e-4 off
         # drmTMB's AD Hessian; the gradient path matches it to ~1e-6). REML keeps the
         # value-based restricted-objective path; so does any stencil point where the
-        # profile fails or the gradient is non-finite.
+        # profile fails, a non-finite gradient, or a gradient Hessian that is not PD.
         Hv = nothing
         if !reml
             prof_ok = Ref(true)
@@ -3617,7 +3617,9 @@ function _fit_structured_gaussian_sparse_lbfgs(
             end
             Hg = _finite_hessian_from_gradient(gv!, vhat; require_pd = false,
                                                context = "sparse phylo-mean variance block")
-            (prof_ok[] && all(isfinite, Hg)) && (Hv = Hg)
+            # Not positive definite (e.g. a non-identified variance split, #697): keep the
+            # value-based path, whose vcov guard reports that case as before.
+            (prof_ok[] && all(isfinite, Hg) && isposdef(Symmetric(Hg))) && (Hv = Hg)
         end
         Hv === nothing && (Hv = _finite_hessian(fv, vhat; h = _fd_hessian_step(n)))
         Vvv = _vcov_from_fd_hessian(Hv; context = "sparse phylo-mean variance block")
