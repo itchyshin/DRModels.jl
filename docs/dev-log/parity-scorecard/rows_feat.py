@@ -191,3 +191,29 @@ feat("ft_fitted_pearson_beta", "beta", "fitted(fit) and residuals(type = pearson
     "fit <- drmTMB(bf(ybeta ~ x + f, sigma ~ z), family = beta_family(), data = d); OUT <- list(fv = as.numeric(fitted(fit))[1:6], rp = as.numeric(residuals(fit, type = 'pearson'))[1:6])",
     "fit = drm(bf(@formula(ybeta ~ x + f), @formula(sigma ~ z)), Beta(); data = d); OUT = (fv = fitted(fit)[1:6], rp = residuals(fit; type = :pearson)[1:6])",
     notes="same fit as fe_beta_ls; compares the first six fitted means and Pearson residuals")
+
+# --- parity-ext2-1206 (6 Dec PM): AIC, BIC and logLik df on families with extra parameters (ft_AIC is Gaussian, ft_aic_nbinom2 NB2)
+feat("ft_aic_df_student", "student", "AIC, BIC and logLik df on the fe_student_ls fit", "main",
+    "fit <- drmTMB(bf(y ~ x + f, sigma ~ z, nu ~ 1), family = student(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(y ~ x + f), @formula(sigma ~ z), @formula(nu ~ 1)), Student(); data = d); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as fe_student_ls; the parameter count (df) is what AIC and BIC add to the logLik")
+feat("ft_aic_df_tweedie", "tweedie", "AIC, BIC and logLik df on the fe_tweedie fit", "main",
+    "fit <- drmTMB(bf(ytw ~ x + f, sigma ~ 1, nu ~ 1), family = tweedie(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(ytw ~ x + f), @formula(sigma ~ 1), @formula(nu ~ 1)), Tweedie(); data = d); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as fe_tweedie; the parameter count (df) is what AIC and BIC add to the logLik")
+feat("ft_aic_df_tnbinom2_hu", "tnbinom2", "AIC, BIC and logLik df on the fe_tnbinom2_hu fit", "main",
+    "fit <- drmTMB(bf(yhnb ~ x + f, sigma ~ 1, hu ~ z), family = truncated_nbinom2(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(yhnb ~ x + f), @formula(sigma ~ 1), @formula(hu ~ z)), TruncatedNegBinomial2(); data = d); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as fe_tnbinom2_hu; the parameter count (df) is what AIC and BIC add to the logLik")
+feat("ft_aic_df_zob", "zob", "AIC, BIC and logLik df on the fe_zob fit", "main",
+    "fit <- drmTMB(bf(yzob ~ x + f, sigma ~ 1, zoi ~ 1, coi ~ 1), family = zero_one_beta(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(yzob ~ x + f), @formula(sigma ~ 1), @formula(zoi ~ 1), @formula(coi ~ 1)), ZeroOneBeta(); data = d); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as fe_zob; the parameter count (df) is what AIC and BIC add to the logLik")
+feat("ft_aic_df_betabinomial", "betabinomial", "AIC, BIC and logLik df on the fe_betabinomial fit", "main",
+    "fit <- drmTMB(bf(cbind(ybb, failbb) ~ x + f, sigma ~ 1), family = beta_binomial(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(cbind(ybb, failbb) ~ x + f), @formula(sigma ~ 1)), BetaBinomial(); data = d); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as fe_betabinomial; the parameter count (df) is what AIC and BIC add to the logLik")
+feat("ft_aic_df_cumlogit", "cumlogit", "AIC, BIC and logLik df on the fe_cumlogit fit", "main",
+    "fit <- drmTMB(bf(yord ~ x + f), family = cumulative_logit(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(yord ~ x + f)), CumulativeLogit(); data = d); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as fe_cumlogit; the parameter count (df) is what AIC and BIC add to the logLik")
