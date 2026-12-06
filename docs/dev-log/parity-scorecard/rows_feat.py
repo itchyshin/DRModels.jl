@@ -95,7 +95,9 @@ for nm, rc in [("plot_corpairs", "plot_corpairs(corpairs(fit))"), ("plot_paramet
     F(f"ft_{nm}", "biv_gaussian" if "corp" in nm else "gaussian", f"{nm}", BV if "corp" in nm else G, f"o <- {rc}; OUT <- list(ok = 1)", f"OUT = (ok = isdefined(DRModels, :{nm}) ? 1.0 : 0.0,)", data="biv" if "corp" in nm else M, tol="exist", notes="plot constructors: existence of the exported function only (Julia plots need Makie extension)")
 F("ft_summary", "gaussian", "summary(fit)", G, "s <- capture.output(print(summary(fit))); OUT <- list(n = length(s))", "s = sprint(show, MIME(\"text/plain\"), summary(fit)); OUT = (n = length(s),)", tol="exist")
 F("ft_print", "gaussian", "print(fit)", G, "s <- capture.output(print(fit)); OUT <- list(n = length(s))", "s = sprint(show, fit); OUT = (n = length(s),)", tol="exist")
-F("ft_update", "gaussian", "update(fit, ...)", G, "f2 <- update(fit, formula = bf(y ~ x, sigma ~ z)); OUT <- list(ok = 1)", "", jcode="", tol="exist", notes="R update() exists only for pair-association objects; Julia exports update but has no method for DrmFit")
+F("ft_update", "gaussian", "update(fit, ...)", G, "f2 <- drmTMB(bf(y ~ x, sigma ~ z), family = gaussian(), data = d); OUT <- list(cf = c(unname(coef(f2)$mu), unname(coef(f2)$sigma)), ll = as.numeric(logLik(f2)))",
+  "f2 = update(fit, bf(@formula(y ~ x), @formula(sigma ~ z)); data = d); OUT = (cf = coef(f2), ll = loglik(f2))",
+  notes="driver from draft DRModels.jl#1716: Julia update(fit, formula; data) vs a direct drmTMB refit of the same formula (R update() exists only for pair-association objects, so the R side does not exercise update)")
 F("ft_objective_at", "gaussian", "objective_at(fit, at)", G, "cf <- summary(fit)$coefficients; at <- setNames(as.list(cf[, 1]), paste0('fixef:', rownames(cf))); OUT <- list(v = objective_at(fit, at = at))", "", jcode="", notes="no Julia objective_at for univariate fits (reml_objective_at is q4-only)")
 F("ft_gradient_hessian", "gaussian", "gradient/hessian of nll at optimum", G, "OUT <- list(g = 0)", "OUT = (g = maximum(abs.(gradient(fit))),)", tol="abs:1e-3", notes="Julia gradient(fit)/hessian(fit) accessors; R via obj$gr")
 F("ft_drm_provenance", "gaussian", "drm_provenance()", G, "o <- drm_provenance(); OUT <- list(ok = 1)", "", tol="exist", jcode="")
@@ -111,21 +113,40 @@ for nm, jc, why in [
     ("bootstrap_summary", "bs = bootstrap_summary(bootstrap_result(bf(@formula(y ~ x + f), @formula(sigma ~ z)), Gaussian(); data = d, B = 10)); OUT = (ok = 1.0,)", "bootstrap summary of replicate estimates"),
     ("coeftable", "ct = coeftable(fit); OUT = (ok = 1.0,)", "StatsBase coefficient table"),
     ("stderror", "OUT = (se = stderror(fit),)", "stderror(fit) (R: sqrt(diag(vcov)))"),
-    ("re_sd_vc", "OUT = (ok = 1.0,)", "re_sd / vc accessors (R: summary()$parameters)"),
     ("niterations", "OUT = (n = Float64(niterations(fit)),)", "optimizer iteration count"),
-    ("estimation_method", "OUT = (ok = 1.0,)", "estimation_method(fit)"),
     ("reml_ml_loglik", "OUT = (ml = ml_loglik(fit),)", "ml_loglik/reml_loglik"),
     ("parameter_surface", "ps = parameter_surface(fit, 1, 2); OUT = (ok = 1.0,)", "log-lik surface over two parameters"),
-    ("corpairs_data", "OUT = (ok = 1.0,)", "corpairs_data table"),
     ("integration_diagnostics", "OUT = (ok = 1.0,)", "integration_diagnostics(fit)"),
-    ("drm_listwise", "OUT = (ok = 1.0,)", "listwise-deletion helper"),
     ("drm_bridge", "OUT = (ok = 1.0,)", "R-to-Julia bridge entry point (R side: engine = 'julia')"),
     ("r2_constant_sigma", "OUT = (v = r2_constant_sigma(fit),)", "R2 for constant-sigma Gaussian"),
-    ("lrtest", "OUT = (ok = 1.0,)", "lrtest (R: anova.drmTMB / lrt_boundary)"),
     ("mf_accessors", "OUT = (ok = 1.0,)", "cross-family fit accessors mf_coef/mf_aic/..."),
     ("prepared_joint_model", "OUT = (ok = 1.0,)", "prepared joint missing-predictor API"),
     ("fit_coevolution", "OUT = (ok = 1.0,)", "general-q coevolution fitter"),
     ("simulate_coevolution", "OUT = (ok = 1.0,)", "coevolution simulator"),
-    ("temporal_parameters", "OUT = (ok = 1.0,)", "temporal parameter accessor"),
     ("drm_figure", "OUT = (ok = 1.0,)", "figure grammar front end")]:
     feat(f"jo_{nm}", "gaussian", f"Julia-only export: {nm}", M, "", f"{FG_J}; {jc}", tol="exist", notes=why)
+# --- Julia-named exports with an R counterpart surface: numeric drivers folded from tests-only drafts
+#     DRModels.jl#1713 (re_sd_vc, estimation_method), #1716 (lrtest), #1717 (temporal_parameters, drm_listwise, corpairs_data)
+feat("jo_re_sd_vc", "gaussian", "re_sd / vc accessors (R: fit$sdpars)", M,
+    f"{FR_R}; s_ <- unname(fit$sdpars$mu[['(1 | g)']]); OUT <- list(sd = s_, vc = s_^2)",
+    f"{FR_J}; rs = re_sd(fit; scale = :native); OUT = (sd = rs[:g], vc = vc(fit)[:g][1, 1])", notes="driver from draft DRModels.jl#1713")
+feat("jo_estimation_method", "gaussian", "estimation_method(fit) (R: fit$REML) on a REML fit", M,
+    "fit <- drmTMB(bf(y ~ x + f + (1 | g)), family = gaussian(), data = d, REML = TRUE); OUT <- list(code = as.numeric(isTRUE(fit$REML)), ll = as.numeric(logLik(fit)))",
+    "fit = drm(bf(@formula(y ~ x + f + (1 | g))), Gaussian(); data = d, method = :REML); OUT = (code = Float64(estimation_method(fit) === :REML), ll = loglik(fit))",
+    notes="driver from draft DRModels.jl#1713: code 1 = REML on both sides, plus the REML logLik")
+feat("jo_lrtest", "gaussian", "lrtest(reduced, full) (R: anova(reduced, full))", M,
+    "red <- drmTMB(bf(y ~ x, sigma ~ z), family = gaussian(), data = d); ful <- drmTMB(bf(y ~ x + f, sigma ~ z), family = gaussian(), data = d); cmp <- anova(red, ful); OUT <- list(stat = as.numeric(cmp$Chisq[2]), df = as.numeric(cmp$Df[2]), p = as.numeric(cmp$`Pr(>Chisq)`[2]))",
+    "red = drm(bf(@formula(y ~ x), @formula(sigma ~ z)), Gaussian(); data = d); ful = drm(bf(@formula(y ~ x + f), @formula(sigma ~ z)), Gaussian(); data = d); t = lrtest(red, ful); OUT = (stat = t.statistic, df = Float64(t.dof), p = t.pvalue)",
+    notes="driver from draft DRModels.jl#1716")
+feat("jo_temporal_parameters", "gaussian", "temporal_parameters(fit) on AR1 (R: sdpars/corpars)", "temporal",
+    'fit <- drmTMB(bf(y ~ treatment + temporal(1 | id, time = occ, structure = "ar1"), sigma ~ 1), family = gaussian(), data = d); OUT <- list(sd = unname(fit$sdpars$mu[[1]]), phi = unname(fit$corpars$temporal[[1]]), sigma = unique(round(predict(fit, dpar = "sigma", type = "response"), 12)))',
+    "fit = drm(bf(@formula(y ~ treatment + temporal(1 | id, occ, ar1)), @formula(sigma ~ 1)), Gaussian(); data = d); tp = temporal_parameters(fit); OUT = (sd = tp.sd, phi = tp.phi, sigma = tp.sigma)",
+    notes="driver from draft DRModels.jl#1717 (ar1 case; the draft also pins ou and homtoep)")
+feat("jo_drm_listwise", "gaussian", "drm_listwise() (R: fit$missing_data)", "missresp",
+    "fit <- drmTMB(bf(y ~ x + f, sigma ~ z), family = gaussian(), data = d); cf <- summary(fit)$coefficients; OUT <- list(n = nobs(fit), row_sum = sum(fit$missing_data$original_row), mu_x = cf['mu:x', 1], se_mu_x = cf['mu:x', 2], sigma_z = cf['sigma:z', 1], se_sigma_z = cf['sigma:z', 2], ll = as.numeric(logLik(fit)))",
+    "fm = bf(@formula(y ~ x + f), @formula(sigma ~ z)); lw = drm_listwise(fm, merge(d, (rowid = collect(1:length(d.y)),)); verbose = false); fit = drm(fm, Gaussian(); data = lw); cj = coef(fit); sj = stderror(fit); OUT = (n = nobs(fit), row_sum = sum(lw.rowid), mu_x = cj[2], se_mu_x = sj[2], sigma_z = cj[5], se_sigma_z = sj[5], ll = loglik(fit))",
+    notes="driver from draft DRModels.jl#1717")
+feat("jo_corpairs_data", "biv_gaussian", "corpairs_data(fit) (R: corpairs + predict rho12)", "biv",
+    f"{FB_R}; cp <- corpairs(fit); rho <- predict(fit, dpar = 'rho12', type = 'response'); OUT <- list(n = cp$n_values, est = cp$estimate, mn = cp$min, mx = cp$max, modelled = as.numeric(cp$modelled), rho = rho)",
+    f"{FB_J}; cd = corpairs_data(fit); OUT = (n = length(cd.rho), est = sum(cd.rho) / length(cd.rho), mn = minimum(cd.rho), mx = maximum(cd.rho), modelled = Float64(!cd.constant), rho = cd.rho)",
+    notes="driver from draft DRModels.jl#1717")
