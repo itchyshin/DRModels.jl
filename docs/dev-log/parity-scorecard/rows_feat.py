@@ -217,3 +217,37 @@ feat("ft_aic_df_cumlogit", "cumlogit", "AIC, BIC and logLik df on the fe_cumlogi
     "fit <- drmTMB(bf(yord ~ x + f), family = cumulative_logit(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
     "fit = drm(bf(@formula(yord ~ x + f)), CumulativeLogit(); data = d); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
     notes="same fit as fe_cumlogit; the parameter count (df) is what AIC and BIC add to the logLik")
+
+# --- parity-ext2-1206 (6 Dec PM): AIC, BIC and logLik df on random-effect / structured fits (ft_aic_poisson_re was the only one)
+feat("ft_aic_df_re_gaussian_slope_corr", "gaussian", "AIC, BIC and logLik df on the re_gaussian_slope_corr fit", "main",
+    "fit <- drmTMB(bf(y ~ x + f + (1 + x | g)), family = gaussian(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(y ~ x + f + (1 + x | g))), Gaussian(); data = d); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as re_gaussian_slope_corr; the parameter count (df) includes the random-effect variance/correlation parameters")
+feat("ft_aic_df_re_beta_int", "beta", "AIC, BIC and logLik df on the re_beta_int fit", "main",
+    "fit <- drmTMB(bf(ybeta ~ x + f + (1 | g), sigma ~ 1), family = beta_family(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(ybeta ~ x + f + (1 | g)), @formula(sigma ~ 1)), Beta(); data = d, marginal = :Laplace); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as re_beta_int; the parameter count (df) includes the random-effect variance/correlation parameters")
+feat("ft_aic_df_re_ord_int", "cumulative_logit", "AIC, BIC and logLik df on the re_ord_int fit", "main",
+    "fit <- drmTMB(bf(yord ~ x + f + (1 | g)), family = cumulative_logit(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(yord ~ x + f + (1 | g))), CumulativeLogit(); data = d, marginal = :Laplace); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as re_ord_int; the parameter count (df) includes the random-effect variance/correlation parameters")
+feat("ft_aic_df_re_nbinom2_zi_int", "nbinom2", "AIC, BIC and logLik df on the re_nbinom2_zi_int fit", "main",
+    "fit <- drmTMB(bf(yznb ~ x + f + (1 | g), sigma ~ 1, zi ~ 1), family = nbinom2(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(yznb ~ x + f + (1 | g)), @formula(sigma ~ 1), @formula(zi ~ 1)), NegBinomial2(); data = d, marginal = :Laplace); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as re_nbinom2_zi_int; the parameter count (df) includes the random-effect variance/correlation parameters")
+feat("ft_aic_df_re_gamma_crossed", "Gamma(log)", "AIC, BIC and logLik df on the re_gamma_crossed fit", "main",
+    "fit <- drmTMB(bf(ygam ~ x + f + (1 | g) + (1 | h), sigma ~ 1), family = Gamma(link = \"log\"), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(ygam ~ x + f + (1 | g) + (1 | h)), @formula(sigma ~ 1)), Gamma(); data = d); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as re_gamma_crossed; the parameter count (df) includes the random-effect variance/correlation parameters")
+feat("ft_aic_df_ph_gaussian", "gaussian", "AIC, BIC and logLik df on the ph_gaussian fit", "phylo",
+    "fit <- drmTMB(bf(y ~ x + phylo(1 | species, tree = tree), sigma ~ 1), family = gaussian(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ 1)), Gaussian(); data = d, tree = tree); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as ph_gaussian; the parameter count (df) includes the random-effect variance/correlation parameters")
+feat("ft_aic_df_sp_gaussian", "gaussian", "AIC, BIC and logLik df on the sp_gaussian fit", "spatial",
+    "fit <- drmTMB(bf(y ~ x + spatial(1 | site, coords = co), sigma ~ z), family = gaussian(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(y ~ x + spatial(1 | site)), @formula(sigma ~ z)), Gaussian(); data = d, coords = coords); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as sp_gaussian; the parameter count (df) includes the random-effect variance/correlation parameters")
+feat("ft_aic_df_tm_ar1", "gaussian", "AIC, BIC and logLik df on the tm_ar1 fit", "temporal",
+    "fit <- drmTMB(bf(y ~ treatment + temporal(1 | id, time = occ, structure = \"ar1\"), sigma ~ 1), family = gaussian(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
+    "fit = drm(bf(@formula(y ~ treatment + temporal(1 | id, occ, ar1)), @formula(sigma ~ 1)), Gaussian(); data = d); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
+    notes="same fit as tm_ar1; the parameter count (df) includes the random-effect variance/correlation parameters")
