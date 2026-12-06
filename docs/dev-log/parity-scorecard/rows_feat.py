@@ -251,3 +251,21 @@ feat("ft_aic_df_tm_ar1", "gaussian", "AIC, BIC and logLik df on the tm_ar1 fit",
     "fit <- drmTMB(bf(y ~ treatment + temporal(1 | id, time = occ, structure = \"ar1\"), sigma ~ 1), family = gaussian(), data = d); OUT <- list(aic = AIC(fit), bic = BIC(fit), df = attr(logLik(fit), 'df'))",
     "fit = drm(bf(@formula(y ~ treatment + temporal(1 | id, occ, ar1)), @formula(sigma ~ 1)), Gaussian(); data = d); OUT = (aic = aic(fit), bic = bic(fit), df = dof(fit))",
     notes="same fit as tm_ar1; the parameter count (df) includes the random-effect variance/correlation parameters")
+
+# --- parity-ext2-1206 (6 Dec PM): fitted + response residuals on four more FE fits (Julia refuses Pearson residuals for these families by design)
+feat("ft_fitted_resid_fe_binomial_logit", "binomial(logit)", "fitted(fit) and residuals(type = response) on the fe_binomial_logit fit", "main",
+    "fit <- drmTMB(bf(cbind(ybin, fail) ~ x + f), family = binomial(), data = d); OUT <- list(fv = as.numeric(fitted(fit))[1:6], rr = as.numeric(residuals(fit, type = 'response'))[1:6])",
+    "fit = drm(bf(@formula(cbind(ybin, fail) ~ x + f)), Binomial(); data = d); OUT = (fv = fitted(fit)[1:6], rr = residuals(fit; type = :response)[1:6])",
+    notes="same fit as fe_binomial_logit; compares the first six fitted means and response residuals (Julia refuses Pearson residuals for this family: drmTMB defines them differently)")
+feat("ft_fitted_resid_fe_betabinomial", "beta_binomial", "fitted(fit) and residuals(type = response) on the fe_betabinomial fit", "main",
+    "fit <- drmTMB(bf(cbind(ybb, failbb) ~ x + f, sigma ~ 1), family = beta_binomial(), data = d); OUT <- list(fv = as.numeric(fitted(fit))[1:6], rr = as.numeric(residuals(fit, type = 'response'))[1:6])",
+    "fit = drm(bf(@formula(cbind(ybb, failbb) ~ x + f), @formula(sigma ~ 1)), BetaBinomial(); data = d); OUT = (fv = fitted(fit)[1:6], rr = residuals(fit; type = :response)[1:6])",
+    notes="same fit as fe_betabinomial; compares the first six fitted means and response residuals (Julia refuses Pearson residuals for this family: drmTMB defines them differently)")
+feat("ft_fitted_resid_fe_tweedie", "tweedie", "fitted(fit) and residuals(type = response) on the fe_tweedie fit", "main",
+    "fit <- drmTMB(bf(ytw ~ x + f, sigma ~ 1, nu ~ 1), family = tweedie(), data = d); OUT <- list(fv = as.numeric(fitted(fit))[1:6], rr = as.numeric(residuals(fit, type = 'response'))[1:6])",
+    "fit = drm(bf(@formula(ytw ~ x + f), @formula(sigma ~ 1), @formula(nu ~ 1)), Tweedie(); data = d); OUT = (fv = fitted(fit)[1:6], rr = residuals(fit; type = :response)[1:6])",
+    notes="same fit as fe_tweedie; compares the first six fitted means and response residuals (Julia refuses Pearson residuals for this family: drmTMB defines them differently)")
+feat("ft_fitted_resid_fe_student_ls", "student", "fitted(fit) and residuals(type = response) on the fe_student_ls fit", "main",
+    "fit <- drmTMB(bf(y ~ x + f, sigma ~ z, nu ~ 1), family = student(), data = d); OUT <- list(fv = as.numeric(fitted(fit))[1:6], rr = as.numeric(residuals(fit, type = 'response'))[1:6])",
+    "fit = drm(bf(@formula(y ~ x + f), @formula(sigma ~ z), @formula(nu ~ 1)), Student(); data = d); OUT = (fv = fitted(fit)[1:6], rr = residuals(fit; type = :response)[1:6])",
+    notes="same fit as fe_student_ls; compares the first six fitted means and response residuals (Julia refuses Pearson residuals for this family: drmTMB defines them differently)")
