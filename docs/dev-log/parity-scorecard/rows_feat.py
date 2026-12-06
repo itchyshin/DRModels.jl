@@ -87,14 +87,19 @@ F("ft_rho12", "biv_gaussian", "rho12(fit)", BV, "r <- rho12(fit); OUT <- list(v 
 F("ft_corpairs", "biv_gaussian", "corpairs(fit)", BV, "cp <- corpairs(fit); OUT <- list(n = nrow(cp), est = cp$estimate[1])", "cp = corpairs(fit); OUT = (n = length(cp),)", data="biv", tol="exist")
 F("ft_sigma_biv", "biv_gaussian", "sigma(fit) bivariate", BV, "s <- sigma(fit); OUT <- list(s1 = mean(s[[1]]), s2 = mean(s[[2]]))", "s = sigma(fit); OUT = (s1 = mean(s[:sigma1]), s2 = mean(s[:sigma2]))", data="biv")
 F("ft_predict_biv", "biv_gaussian", "predict bivariate", BV, "nd$f <- NULL; p <- predict(fit, newdata = nd); OUT <- list(p = as.numeric(unlist(p))[1:4])", "p = predict(fit, nd); OUT = (p = p[:mu1],)", data="biv", notes="return shape may differ")
-F("ft_meta_vcov_bivariate", "gaussian", "meta_vcov_bivariate(...)", G, "V <- meta_vcov_bivariate(v1 = c(.04, .03), v2 = c(.05, .02), cor12 = c(.4, .2)); OUT <- list(n = length(V))", "V = meta_vcov_bivariate([.04, .03], [.05, .02]; cor12 = [.4, .2]); OUT = (n = 1.0,)", tol="exist", notes="constructor existence (shape not compared)")
+F("ft_meta_vcov_bivariate", "gaussian", "meta_vcov_bivariate(...)", G, "V <- meta_vcov_bivariate(v1 = c(.04, .03), v2 = c(.05, .02), cor12 = c(.4, .2)); OUT <- list(v1 = V[cbind(c(1, 3), c(1, 3))], v2 = V[cbind(c(2, 4), c(2, 4))], cov12 = V[cbind(c(1, 3), c(2, 4))])", "V = meta_vcov_bivariate([.04, .03], [.05, .02]; cor12 = [.4, .2]); OUT = (v1 = V.v1, v2 = V.v2, cov12 = V.cov12)", notes="R returns the 4x4 block-diagonal sampling matrix, Julia a MetaVcovBivariate(v1, v2, cov12); compared per study: the diagonal entries and the within-study covariance (lane drm-build-1206)")
 # --- diagnostics / plots (behaviour)
 for nm, rc in [("worm_plot", "worm_plot(fit)"), ("qq_plot", "qq_plot(fit)"), ("centile_chart", "centile_chart(fit, covariate = 'x')"), ("fitted_distribution", "fitted_distribution(fit)"), ("exceedance", "exceedance(fit, threshold = 1)")]:
     F(f"ft_{nm}", "gaussian", f"{nm}(fit)", G, f"o <- {rc}; OUT <- list(ok = 1)", "", tol="exist", jcode="", notes="no Julia counterpart exported (R adequacy/distribution outputs)")
-for nm, rc in [("plot_corpairs", "plot_corpairs(corpairs(fit))"), ("plot_parameter_surface", "plot_parameter_surface(data.frame(dpar = 'mu', type = 'response', estimate = c(1, 2), conf.low = c(.5, 1.5), conf.high = c(1.5, 2.5), conf.status = 'wald', interval_source = 'wald', x = c(0, 1)), x = 'x')")]:
+F("ft_plot_corpairs", "biv_gaussian", "plot_corpairs", BV, "pd <- plot_corpairs(corpairs(fit))$data; OUT <- list(n = pd$n_values, est = pd$estimate, mn = pd$min, mx = pd$max)",
+  "isdefined(DRModels, :plot_corpairs) || error(\"plot_corpairs not exported\"); cd = corpairs_data(fit); OUT = (n = length(cd.rho), est = sum(cd.rho) / length(cd.rho), mn = minimum(cd.rho), mx = maximum(cd.rho))", data="biv",
+  notes="plot input data compared, not the rendered figure: R plot_corpairs()$data (one residual rho12 row) vs Julia corpairs_data(fit), the object plot_corpairs hands to drm_figure (rendering needs the Makie extension); plot_corpairs must be exported (lane drm-build-1206)")
+for nm, rc in [("plot_parameter_surface", "plot_parameter_surface(data.frame(dpar = 'mu', type = 'response', estimate = c(1, 2), conf.low = c(.5, 1.5), conf.high = c(1.5, 2.5), conf.status = 'wald', interval_source = 'wald', x = c(0, 1)), x = 'x')")]:
     F(f"ft_{nm}", "biv_gaussian" if "corp" in nm else "gaussian", f"{nm}", BV if "corp" in nm else G, f"o <- {rc}; OUT <- list(ok = 1)", f"OUT = (ok = isdefined(DRModels, :{nm}) ? 1.0 : 0.0,)", data="biv" if "corp" in nm else M, tol="exist", notes="plot constructors: existence of the exported function only (Julia plots need Makie extension)")
-F("ft_summary", "gaussian", "summary(fit)", G, "s <- capture.output(print(summary(fit))); OUT <- list(n = length(s))", "s = sprint(show, MIME(\"text/plain\"), summary(fit)); OUT = (n = length(s),)", tol="exist")
-F("ft_print", "gaussian", "print(fit)", G, "s <- capture.output(print(fit)); OUT <- list(n = length(s))", "s = sprint(show, fit); OUT = (n = length(s),)", tol="exist")
+F("ft_summary", "gaussian", "summary(fit) coefficient table", G, "cf <- summary(fit)$coefficients; OUT <- list(est = unname(cf[, 1]), se = unname(cf[, 2]))", "s = summary(fit); OUT = (est = s.cols[1], se = s.cols[2])", notes="estimate and SE columns of the summary coefficient table (R summary()$coefficients, Julia summary(fit) == coeftable); same row order mu then sigma (lane drm-build-1206)")
+F("ft_print", "gaussian", "print(fit): printed nobs and logLik", G, "s <- c(capture.output(print(fit)), capture.output(print(fit), type = 'message')); OUT <- list(n = as.numeric(sub('^observations: ', '', grep('^observations:', s, value = TRUE))), ll = as.numeric(sub('^logLik: ', '', grep('^logLik:', s, value = TRUE))))",
+  "s = sprint(show, MIME(\"text/plain\"), fit); t = split(first(filter(l -> occursin(\"nobs =\", l), collect(eachline(IOBuffer(s)))))); OUT = (n = parse(Float64, t[3]), ll = round(parse(Float64, t[6]); sigdigits = 4))",
+  notes="numbers read back from the printed text: R print() shows observations and logLik to 4 significant digits (drmTMB writes it to the message stream, so both streams are captured); Julia text/plain show prints nobs and logLik to 4 decimals, re-rounded here to R's 4 significant digits (lane drm-build-1206)")
 F("ft_update", "gaussian", "update(fit, ...)", G, "f2 <- drmTMB(bf(y ~ x, sigma ~ z), family = gaussian(), data = d); OUT <- list(cf = c(unname(coef(f2)$mu), unname(coef(f2)$sigma)), ll = as.numeric(logLik(f2)))",
   "f2 = update(fit, bf(@formula(y ~ x), @formula(sigma ~ z)); data = d); OUT = (cf = coef(f2), ll = loglik(f2))",
   notes="driver from draft DRModels.jl#1716: Julia update(fit, formula; data) vs a direct drmTMB refit of the same formula (R update() exists only for pair-association objects, so the R side does not exercise update)")
@@ -111,10 +116,7 @@ F("ft_coevolution", "gaussian", "coevolution_cor/vc/summary", G, "OUT <- list(ok
 # --- Julia-only exports (R has no counterpart)
 for nm, jc, why in [
     ("bootstrap_summary", "bs = bootstrap_summary(bootstrap_result(bf(@formula(y ~ x + f), @formula(sigma ~ z)), Gaussian(); data = d, B = 10)); OUT = (ok = 1.0,)", "bootstrap summary of replicate estimates"),
-    ("coeftable", "ct = coeftable(fit); OUT = (ok = 1.0,)", "StatsBase coefficient table"),
-    ("stderror", "OUT = (se = stderror(fit),)", "stderror(fit) (R: sqrt(diag(vcov)))"),
     ("niterations", "OUT = (n = Float64(niterations(fit)),)", "optimizer iteration count"),
-    ("reml_ml_loglik", "OUT = (ml = ml_loglik(fit),)", "ml_loglik/reml_loglik"),
     ("parameter_surface", "ps = parameter_surface(fit, 1, 2); OUT = (ok = 1.0,)", "log-lik surface over two parameters"),
     ("integration_diagnostics", "OUT = (ok = 1.0,)", "integration_diagnostics(fit)"),
     ("drm_bridge", "OUT = (ok = 1.0,)", "R-to-Julia bridge entry point (R side: engine = 'julia')"),
@@ -150,3 +152,15 @@ feat("jo_corpairs_data", "biv_gaussian", "corpairs_data(fit) (R: corpairs + pred
     f"{FB_R}; cp <- corpairs(fit); rho <- predict(fit, dpar = 'rho12', type = 'response'); OUT <- list(n = cp$n_values, est = cp$estimate, mn = cp$min, mx = cp$max, modelled = as.numeric(cp$modelled), rho = rho)",
     f"{FB_J}; cd = corpairs_data(fit); OUT = (n = length(cd.rho), est = sum(cd.rho) / length(cd.rho), mn = minimum(cd.rho), mx = maximum(cd.rho), modelled = Float64(!cd.constant), rho = cd.rho)",
     notes="driver from draft DRModels.jl#1717")
+# --- drmTMB draft #2022 native-R pins folded as drivers (lane drm-build-1206; #2022 itself untouched)
+_CF_R = "cf <- summary(fit)$coefficients; se_ <- unname(sqrt(diag(vcov(fit)))[rownames(cf)])"
+feat("jo_coeftable", "gaussian", "coeftable(fit) (R: coef, sqrt(diag(vcov)), Wald z/p, confint)", M,
+    f"{FG_R}; {_CF_R}; z_ <- cf[, 1] / se_; ci <- confint(fit); k_ <- match(paste0('fixef:', rownames(cf)), ci$parm); OUT <- list(est = unname(cf[, 1]), se = se_, z = unname(z_), p = unname(2 * pnorm(abs(z_), lower.tail = FALSE)), lo = ci$lower[k_], hi = ci$upper[k_])",
+    f"{FG_J}; ct = coeftable(fit); OUT = (est = ct.cols[1], se = ct.cols[2], z = ct.cols[3], p = ct.cols[4], lo = ct.cols[5], hi = ct.cols[6])",
+    notes="driver from draft drmTMB#2022 (codex-api-1205): the six coeftable columns against R coef, sqrt(diag(vcov)), derived normal z and two-sided p, and confint() Wald 95% bounds on the link scale")
+feat("jo_stderror", "gaussian", "stderror(fit) (R: sqrt(diag(vcov)))", M,
+    f"{FG_R}; {_CF_R}; OUT <- list(se = se_)", f"{FG_J}; OUT = (se = stderror(fit),)",
+    notes="driver from draft drmTMB#2022 (codex-api-1205)")
+feat("jo_reml_ml_loglik", "gaussian", "ml_loglik(fit) on an ML fit (R: logLik, REML = FALSE)", M,
+    f"{FG_R}; OUT <- list(ml = as.numeric(logLik(fit)), reml = as.numeric(isTRUE(fit$REML)))", f"{FG_J}; OUT = (ml = ml_loglik(fit), reml = Float64(estimation_method(fit) === :REML))",
+    notes="driver from draft drmTMB#2022 (codex-api-1205): ML part only. ml_loglik on a REML fit (ML evaluated at REML estimates) has no drmTMB counterpart and is not compared; the REML logLik itself is jo_estimation_method")
