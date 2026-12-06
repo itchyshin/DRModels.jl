@@ -173,3 +173,21 @@ feat("ft_phylo_penalty_sweep", "gaussian", "drm_phylo_penalty_sweep(cor_sd = 0.2
     "tree$edge.length <- tree$edge.length / max(ape::node.depth.edgelength(tree)); sw <- drm_phylo_penalty_sweep(bf(y ~ x + phylo(1 | species, tree = tree), sigma ~ phylo(1 | species, tree = tree)), data = d, family = gaussian(), cor_sd = c(0.25, 0.5, 1)); OUT <- list(ll = sw$summary$logLik, conv = as.numeric(sw$summary$convergence == 0))",
     "h = DRModels.phylo_tree_height(DRModels.augmented_phy(tree)); tree = replace(tree, r\":([0-9.eE+-]+)\" => s -> \":\" * string(parse(Float64, s[2:end]) / h)); sw = drm_phylo_penalty_sweep(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ phylo(1 | species))), Gaussian(); data = d, tree = tree, cor_sd = [0.25, 0.5, 1.0]); OUT = (ll = [r.loglik for r in sw.summary], conv = [Float64(r.converged) for r in sw.summary])",
     notes="coupled mu/sigma phylo model with the default drm_phylo_penalty(sd_u = 1, sd_alpha = 0.05); the tree is rescaled to height 1 on BOTH sides, because Julia applies the penalty on the branch lengths as supplied while drmTMB uses the correlation (unit-height) scale; on the raw fixture tree (height 3.55) the two objectives differ (logLik gap ~5e-4 rel). Compares penalised-fit logLik and convergence at each cor_sd")
+
+# --- parity-ext2-1206 (6 Dec PM): fitted values and Pearson residuals on non-Gaussian FE fits (ft_fitted / ft_residuals_pearson are Gaussian only)
+feat("ft_fitted_pearson_poisson", "poisson", "fitted(fit) and residuals(type = pearson) on the fe_poisson fit", "main",
+    "fit <- drmTMB(bf(ypo ~ x + f), family = poisson(), data = d); OUT <- list(fv = as.numeric(fitted(fit))[1:6], rp = as.numeric(residuals(fit, type = 'pearson'))[1:6])",
+    "fit = drm(bf(@formula(ypo ~ x + f)), Poisson(); data = d); OUT = (fv = fitted(fit)[1:6], rp = residuals(fit; type = :pearson)[1:6])",
+    notes="same fit as fe_poisson; compares the first six fitted means and Pearson residuals")
+feat("ft_fitted_pearson_nbinom2", "nbinom2", "fitted(fit) and residuals(type = pearson) on the fe_nbinom2_ls fit", "main",
+    "fit <- drmTMB(bf(ynb ~ x + f, sigma ~ z), family = nbinom2(), data = d); OUT <- list(fv = as.numeric(fitted(fit))[1:6], rp = as.numeric(residuals(fit, type = 'pearson'))[1:6])",
+    "fit = drm(bf(@formula(ynb ~ x + f), @formula(sigma ~ z)), NegBinomial2(); data = d); OUT = (fv = fitted(fit)[1:6], rp = residuals(fit; type = :pearson)[1:6])",
+    notes="same fit as fe_nbinom2_ls; compares the first six fitted means and Pearson residuals")
+feat("ft_fitted_pearson_gamma", "gamma", "fitted(fit) and residuals(type = pearson) on the fe_gamma_ls fit", "main",
+    "fit <- drmTMB(bf(ygam ~ x + f, sigma ~ z), family = Gamma(link = \"log\"), data = d); OUT <- list(fv = as.numeric(fitted(fit))[1:6], rp = as.numeric(residuals(fit, type = 'pearson'))[1:6])",
+    "fit = drm(bf(@formula(ygam ~ x + f), @formula(sigma ~ z)), Gamma(); data = d); OUT = (fv = fitted(fit)[1:6], rp = residuals(fit; type = :pearson)[1:6])",
+    notes="same fit as fe_gamma_ls; compares the first six fitted means and Pearson residuals")
+feat("ft_fitted_pearson_beta", "beta", "fitted(fit) and residuals(type = pearson) on the fe_beta_ls fit", "main",
+    "fit <- drmTMB(bf(ybeta ~ x + f, sigma ~ z), family = beta_family(), data = d); OUT <- list(fv = as.numeric(fitted(fit))[1:6], rp = as.numeric(residuals(fit, type = 'pearson'))[1:6])",
+    "fit = drm(bf(@formula(ybeta ~ x + f), @formula(sigma ~ z)), Beta(); data = d); OUT = (fv = fitted(fit)[1:6], rp = residuals(fit; type = :pearson)[1:6])",
+    notes="same fit as fe_beta_ls; compares the first six fitted means and Pearson residuals")
