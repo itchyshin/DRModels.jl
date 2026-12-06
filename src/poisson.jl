@@ -994,6 +994,54 @@ function _poisson_phylo_sd_laplace(y, Xmu, Zobs, leaf_node, Q, logdetQ,
     return total - 0.5 * logdetQ + 0.5 * logdet(ch), b, true
 end
 
+# Value and exact gradient of the SD-regression Laplace objective above (#1073 SE
+# path; scorecard row ph_poisson_sd_z, DRModels.jl#1689). With loading
+# l_i = w_i exp(z_i'α), η_i = η0_i + l_i b[leaf_i] and H = Q + diag(Σ l_i² μ_i), the
+# gradient is the partial at fixed b̂ minus (∂g/∂θ)' H⁻¹ t, where g is the inner
+# gradient and t_l = ½ (H⁻¹)_ll Σ_{i∈l} l_i³ μ_i is the b-derivative of ½ logdet H.
+# The value-based `_finite_hessian` at h = 1e-4 left SEs 1e-4 (relative) from
+# drmTMB on a 120-row tree; differencing this gradient matches to ~1e-7.
+function _poisson_phylo_sd_laplace_fg(y, Xmu, Zobs, leaf_node, Q, logdetQ, theta;
+                                      offset = zeros(length(y)),
+                                      weight = ones(length(y)), tol::Real = 1e-12)
+    pmu, psd, q = size(Xmu, 2), size(Zobs, 2), size(Q, 1)
+    beta = theta[1:pmu]
+    alpha = theta[pmu+1:end]
+    b, ch, ok = _poisson_phylo_sd_mode(y, Xmu, Zobs, leaf_node, Q, beta, alpha;
+                                        offset, weight, b0 = zeros(q), tol = tol,
+                                        maxiter = _SE_MODE_MAXITER)
+    ok || return 1e18, fill(NaN, length(theta)), b, false
+    loading = Float64.(weight) .* exp.(Zobs * alpha)
+    eta0 = Xmu * beta .+ offset
+    mu = exp.(eta0 .+ loading .* b[leaf_node])
+    total = 0.5 * dot(b, Q * b)
+    @inbounds for i in eachindex(y)
+        eta = eta0[i] + loading[i] * b[leaf_node[i]]
+        total += mu[i] - y[i] * eta + _logfactorial(round(Int, y[i]))
+    end
+    value = total - 0.5 * logdetQ + 0.5 * logdet(ch)
+    hd = ch isa SparseArrays.CHOLMOD.Factor ? diag(takahashi_selinv(ch)) : diag(inv(ch))
+    g = zeros(pmu + psd)
+    t = zeros(q)
+    C = zeros(q, pmu + psd)
+    @inbounds for i in eachindex(y)
+        li, l, m = leaf_node[i], loading[i], mu[i]
+        r, lb, half = m - y[i], l * b[li], 0.5 * hd[li] * l^2 * m
+        t[li] += half * l
+        for k in 1:pmu
+            g[k] += Xmu[i, k] * (r + half)
+            C[li, k] += l * m * Xmu[i, k]
+        end
+        for k in 1:psd
+            z = Zobs[i, k]
+            g[pmu+k] += z * (r * lb + half * (2 + lb))
+            C[li, pmu+k] += l * z * (r + m * lb)
+        end
+    end
+    g .-= C' * (ch \ t)
+    return value, g, b, true
+end
+
 function _fit_poisson_phylo_sd_laplace(fam, y, Xmu, Zobs, labels, tree,
                                        nmmu, nmsd, grp, g_tol;
                                        se::Bool = true, maxiter::Int = 250,
@@ -1085,7 +1133,11 @@ function _fit_poisson_structured_sd_laplace(fam, y, Xmu, Zobs, leaf_node, Q,
     gfinal = zeros(length(theta_hat)); grad!(gfinal, theta_hat)
     converged = _laplace_outer_converged(res, nll_hat, gfinal, theta_hat, n, g_tol)
     V = se ? _vcov_from_fd_hessian(
-        _finite_hessian(nll, theta_hat; h = _fd_hessian_step(n));
+        _finite_hessian_from_gradient(
+            _se_grad((theta, tol) -> _poisson_phylo_sd_laplace_fg(
+                y, Xmu, Zobs, leaf_node, Q, logdetQ, theta;
+                offset = off, weight, tol)),
+            theta_hat; require_pd = false, context);
         context = context) :
         fill(NaN, length(theta_hat), length(theta_hat))
     blocks = Pair{Symbol,UnitRange{Int}}[
