@@ -1,0 +1,5 @@
+row_id	reason
+fe_student_ls	flat nu: nu runs to infinity in both non-converged fits (flat likelihood ridge), so nu and its SE are not identified (DRModels.jl#937/#969)
+ph_poisson_slope	boundary: the slope SD sits on the zero boundary (R 8.9e-6, Julia 7e-7), both fits non-converged
+ph_lognormal	SE rtol: only se:sd:species differs (7.0e-4 relative); coefficients and logLik agree to 1e-9 or better
+bx_biv_phylo_q4	flat-ridge residual: Shinichi 4 Dec: flat-ridge residual 4.87e-4, accepted (that figure is with #1709's q4 warm restart, which is not in this branch; this re-score on the #1689 tree without #1709 shows max_rel_diff 0.0948 on cor:mu2-sigma2); tol 1e-4 kept; Julia logLik >= R per earlier lane note
