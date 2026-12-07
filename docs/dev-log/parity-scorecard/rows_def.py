@@ -163,3 +163,5 @@ fit("opt_penalty_phylo", "gaussian", "drm_phylo_penalty", P, "y ~ x + phylo(1 | 
 exec(open(os.path.join(HERE, "rows_feat.py")).read())
 
 exec(open(os.path.join(HERE, "rows_gap.py")).read())
+
+exec(open(os.path.join(HERE, "rows_fix2.py")).read())

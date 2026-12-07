@@ -131,4 +131,20 @@ wr(data.frame(ypo = ypo_s, x = xs, f = fs, g = gs), "slope.csv")
 ## R's randomised quantile residuals draw runif(n) once after set.seed(1); Julia replays these exact uniforms.
 set.seed(1)
 wr(data.frame(u = runif(300)), "unif_seed1.csv")
+## ---- main2: second fixture with unbalanced groups (appended last: own seed, so no other dataset moves) ----
+set.seed(20261207)
+n2 <- 240; G2 <- 12; pg <- (1:G2)^1.5 / sum((1:G2)^1.5)
+g2 <- sprintf("k%02d", sample(1:G2, n2, TRUE, prob = pg))
+x2 <- rnorm(n2, 0.2, 1.2); z2 <- rnorm(n2); f2 <- sample(c("a", "b"), n2, TRUE, prob = c(0.7, 0.3)); fb2 <- as.numeric(f2 == "b")
+u2 <- setNames(rnorm(G2, 0, 0.6), sprintf("k%02d", 1:G2)); s2 <- setNames(rnorm(G2, 0, 0.25), sprintf("k%02d", 1:G2))
+eta2 <- -0.2 + 0.4 * x2 - 0.5 * fb2 + u2[g2] + s2[g2] * x2
+mu2c <- exp(0.8 + 0.3 * x2 - 0.4 * fb2 + u2[g2]); p2 <- plg(0.3 - 0.5 * x2 + 0.6 * fb2 + u2[g2]); tr2 <- sample(5:15, n2, TRUE)
+yb2 <- rbinom(n2, tr2, p2); pbeta2 <- plg(-0.3 + 0.4 * x2 + 0.2 * fb2 + u2[g2])
+main2 <- data.frame(y = rnorm(n2, eta2, exp(-0.1 + 0.25 * z2)), x = x2, z = z2, f = f2, g = g2,
+  yln = exp(0.2 + 0.3 * eta2 + exp(-0.8 + 0.2 * z2) * rnorm(n2)),
+  ygam = rgamma(n2, shape = 1 / 0.6^2, scale = exp(0.5 + 0.3 * eta2) * 0.6^2),
+  ypo = rpois(n2, mu2c), ynb = rnbinom(n2, mu = mu2c, size = 1.5), ybin = yb2, fail = tr2 - yb2,
+  ybeta = pmin(pmax(rbeta(n2, pbeta2 * 12, (1 - pbeta2) * 12), 1e-4), 1 - 1e-4),
+  yord = as.integer(cut(0.7 * x2 - 0.3 * fb2 + u2[g2] + rlogis(n2), c(-Inf, -1.2, 0, 1, Inf))))
+wr(main2, "main2.csv")
 cat("data written to", out, "\n")

@@ -1,0 +1,47 @@
+# ---------------- G. second fixtures for single-dataset PASS rows (lane night-drm-1206n, 7 Dec 2026) ----------------
+# Same call shapes as rows A/C, on a second fixture: (1) offset(off) on `main` (the column existed, no row used it);
+# (2) prior weights on more families; (3) `main2`, a second dataset with its own seed and unbalanced groups (gen_data.R, last block).
+for rid, fam, feat_, fm, key in [
+        ("fe_gaussian_offset", "gaussian", "offset(off), sigma ~ z", "y ~ x + f + offset(off), sigma ~ z", "gaussian"),
+        ("fe_poisson_offset", "poisson(log)", "offset(off)", "ypo ~ x + f + offset(off)", "poisson"),
+        ("fe_nbinom2_offset", "nbinom2", "offset(off), sigma ~ z", "ynb ~ x + f + offset(off), sigma ~ z", "nbinom2"),
+        ("fe_gamma_offset", "Gamma(log)", "offset(off)", "ygam ~ x + f + offset(off)", "gamma"),
+        ("fe_binomial_offset", "binomial(logit)", "offset(off) on the logit scale", "cbind(ybin, fail) ~ x + f + offset(off)", "binomial"),
+        ("fe_beta_offset", "beta_family", "offset(off) on the logit scale", "ybeta ~ x + f + offset(off), sigma ~ 1", "beta"),
+        ("fe_lognormal_offset", "lognormal", "offset(off), sigma ~ z", "yln ~ x + f + offset(off), sigma ~ z", "lognormal")]:
+    fit(rid, fam, feat_, M, fm, key, notes="second fixture: offset column off (coefficient fixed at 1) on the main data")
+fit("re_poisson_int_offset", "poisson(log)", "(1|g) + offset(off)", M, "ypo ~ x + f + offset(off) + (1 | g)", "poisson", rule="Laplace", marginal=True,
+    notes="second fixture of re_poisson_int: offset column off")
+fit("fe_nbinom2_weights", "nbinom2", "prior weights", M, "ynb ~ x + f, sigma ~ z", "nbinom2", rkw="weights = wts", jkw="weights = d.wts", notes="second fixture of the prior-weight rows")
+fit("fe_gamma_weights", "Gamma(log)", "prior weights", M, "ygam ~ x + f, sigma ~ z", "gamma", rkw="weights = wts", jkw="weights = d.wts", notes="second fixture of the prior-weight rows")
+fit("re_gaussian_int_weights", "gaussian", "(1|g) with prior weights", M, "y ~ x + f + (1 | g)", "gaussian", rkw="weights = wts", jkw="weights = d.wts", notes="second fixture of the prior-weight rows, with a random intercept")
+M2 = "main2"
+N2 = "second dataset main2 (seed 20261207, n = 240, 12 unbalanced groups of 2 to 43 rows) for the row of the same name without _s2"
+for rid, fam, feat_, fm, key in [
+        ("fe_gaussian_ls_s2", "gaussian", "location-scale sigma ~ z", "y ~ x + f, sigma ~ z", "gaussian"),
+        ("fe_lognormal_s2", "lognormal", "FE + sigma ~ z", "yln ~ x + f, sigma ~ z", "lognormal"),
+        ("fe_gamma_ls_s2", "Gamma(log)", "sigma ~ z", "ygam ~ x + f, sigma ~ z", "gamma"),
+        ("fe_poisson_s2", "poisson(log)", "FE", "ypo ~ x + f", "poisson"),
+        ("fe_nbinom2_ls_s2", "nbinom2", "sigma ~ z", "ynb ~ x + f, sigma ~ z", "nbinom2"),
+        ("fe_binomial_logit_s2", "binomial(logit)", "cbind(succ, fail)", "cbind(ybin, fail) ~ x + f", "binomial"),
+        ("fe_beta_ls_s2", "beta_family", "sigma ~ z", "ybeta ~ x + f, sigma ~ z", "beta"),
+        ("fe_cumlogit_s2", "cumulative_logit", "ordinal 4 levels", "yord ~ x + f", "ord"),
+        ("re_gaussian_int_s2", "gaussian", "(1|g)", "y ~ x + f + (1 | g)", "gaussian"),
+        ("re_gaussian_int_ls_s2", "gaussian", "(1|g), sigma ~ z", "y ~ x + f + (1 | g), sigma ~ z", "gaussian"),
+        ("re_gaussian_slope_corr_s2", "gaussian", "(1 + x | g) correlated", "y ~ x + f + (1 + x | g)", "gaussian")]:
+    fit(rid, fam, feat_, M2, fm, key, notes=N2)
+for rid, fam, fm, key in [
+        ("re_poisson_int_s2", "poisson", "ypo ~ x + f + (1 | g)", "poisson"),
+        ("re_nbinom2_int_s2", "nbinom2", "ynb ~ x + f + (1 | g), sigma ~ 1", "nbinom2"),
+        ("re_binomial_int_s2", "binomial(logit)", "cbind(ybin, fail) ~ x + f + (1 | g)", "binomial"),
+        ("re_gamma_int_s2", "Gamma(log)", "ygam ~ x + f + (1 | g), sigma ~ 1", "gamma"),
+        ("re_ord_int_s2", "cumulative_logit", "yord ~ x + f + (1 | g)", "ord")]:
+    fit(rid, fam, "(1|g)", M2, fm, key, rule="Laplace", marginal=True, notes=N2)
+
+# Post-fit feature rows repeated on main2: the same R and Julia calls as the named row, on the second dataset.
+_byid = {r["row_id"]: r for r in ROWS}
+for _rid in ["ft_deviance", "ft_vcov", "ft_confint_wald", "ft_predict_response", "ft_predict_sigma", "ft_residuals_pearson",
+             "ft_residuals_quantile", "ft_fitted_re", "ft_ranef", "ft_re_sd", "ft_predict_poisson_re", "ft_fitted_poisson_re",
+             "ft_predict_nbinom2_mean", "ft_confint_profile_nbinom2"]:
+    _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data=M2, notes=N2 + ("; " + _r["notes"] if _r["notes"] else ""))
+    ROWS.append(_r)

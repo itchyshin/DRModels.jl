@@ -179,7 +179,7 @@ def j_params(J, family=""):
 _SLOPE_CORR = {"sd:g):(Intercept:1+x": "sd:g:int"}   # R "sd:mu:(1 + x | g):(Intercept)" -> Julia log_sd_intercept
 _PH_SD_Z = {"sd_phylo(species):(Intercept)": "sd_phylo:(Intercept)", "sd_phylo(species):spz": "sd_phylo:spz"}
 NAME_MAP = {
-    "re_gaussian_slope_corr": _SLOPE_CORR, "re_poisson_slope_corr": _SLOPE_CORR, "re_binomial_slope_corr": _SLOPE_CORR,
+    "re_gaussian_slope_corr": _SLOPE_CORR, "re_gaussian_slope_corr_s2": _SLOPE_CORR, "re_poisson_slope_corr": _SLOPE_CORR, "re_binomial_slope_corr": _SLOPE_CORR,
     "ph_gaussian_sd_z": _PH_SD_Z, "ph_poisson_sd_z": _PH_SD_Z,
     "sp_binomial": {"sd:site": "sdform:(Intercept)"},
 }
