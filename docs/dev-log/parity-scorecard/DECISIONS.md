@@ -116,3 +116,12 @@ No package code, tolerance, default or golden changed.
 4. One FAIL: `sp_poisson_s2`, `coef:mu:(Intercept)` relative 2.5e-4 (absolute 3.2e-5 against an SE of 0.72). The drmTMB logLik is 1e-9 higher and does not move under `rel.tol = 1e-14`, so DRModels.jl stops short along a flat direction. Kept as observed; the Julia side is being checked for the missing-polish pattern fixed for cumulative logit in DRModels.jl#1720.
 5. Not added: `sp_nbinom2` (card Q-D7, draft #1715 holds its interior-SD fixture), `ph_lognormal` (KNOWN_GAP, #1719), `ph_bb` (R refuses), and the REML structured rows (open FAIL rows).
 6. Counts (339 rows): PASS 257 -> 278, FAIL 13 -> 14.
+
+## D14. Second fixtures, batches 5 and 6: options, inference, slope, temporal, meta-analysis and missing data (7 Dec 2026, lane night-drm-1206n)
+
+No package code, tolerance, default or golden changed.
+
+1. Batch 5, on `main2`: `opt_priors_normal_fe_s2`, `opt_priors_ridge_s2`, `opt_priors_sd_gamma_s2`, `opt_control_start_s2`, `ft_confint_profile_s2`, `ft_lrt_anova_s2`, `ft_lrt_boundary_s2`. All PASS.
+2. Batch 6, new datasets (`gen_data.R`, last block, own seed 20261210; older data byte-identical): `slope_s2` (30 groups, true slope SD 0.35, intercept-slope correlation -0.3), `temporal_t2` (36 ids x 7 occasions, AR(1) 0.4, elapsed = 1.5 x occ), `meta_m2` (k = 80, 15 groups with a true group effect), `miss_m2` (n = 200, x correlated with z, 50 x missing), `missresp_m2` (the `main2` y, x, z, f with 35 responses missing).
+3. 17 rows on them, the same R and Julia calls as the named rows: `re_poisson_slope_{corr, indep}_s2`, `tm_{ar1, ou, homtoep}_s2`, `ft_aic_df_tm_ar1_s2`, `jo_temporal_parameters_s2`, `meta_gaussian{, _sigma_mod, _re}_s2`, `opt_mi_gaussian_s2`, `ft_imputed_s2`, `bx_prepared_joint_numeric_s2` (JuliaCall bridge, run with `LD_PRELOAD` and `DRM_JL_REPO` as before), `opt_missing_response_{include, drop}_s2`, `ft_nobs_missing_response_s2`, `jo_drm_listwise_s2`. All PASS.
+4. Counts (363 rows): PASS 278 -> 302, FAIL 14.

@@ -83,3 +83,24 @@ for _d, _ids in [("phylo_t2", ["ph_gaussian", "ph_gaussian_ls", "ph_gaussian_sd_
     for _rid in _ids:
         _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data=_d, notes=_S4[_d] + "; same R and Julia calls as " + _rid)
         ROWS.append(_r)
+
+# Batch 5 (7 Dec): option and inference rows repeated on main2 (same R and Julia calls).
+_byid = {r["row_id"]: r for r in ROWS}
+for _rid in ["opt_priors_normal_fe", "opt_priors_ridge", "opt_priors_sd_gamma", "opt_control_start", "ft_confint_profile", "ft_lrt_anova", "ft_lrt_boundary"]:
+    _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data=M2, notes=N2 + ("; " + _r["notes"] if _r["notes"] else ""))
+    ROWS.append(_r)
+
+# Batch 6 (7 Dec): second slope, temporal, meta-analysis and missing-data fixtures (gen_data.R last block, seed 20261210).
+_S6 = {"slope_s2": "second dataset slope_s2 (seed 20261210): 30 groups, 360 rows, true slope SD 0.35, intercept-slope correlation -0.3",
+       "temporal_t2": "second dataset temporal_t2 (seed 20261210): 36 ids x 7 occasions, AR(1) 0.4, elapsed = 1.5 x occ, unbalanced treatment",
+       "meta_m2": "second dataset meta_m2 (seed 20261210): k = 80, vi in 0.01 to 0.3, 15 groups with a true group effect",
+       "miss_m2": "second dataset miss_m2 (seed 20261210): n = 200, x correlated with z, 50 x missing",
+       "missresp_m2": "second dataset missresp_m2 (seed 20261210): main2's y, x, z, f with 35 responses missing"}
+for _d, _ids in [("slope_s2", ["re_poisson_slope_corr", "re_poisson_slope_indep"]),
+                 ("temporal_t2", ["tm_ar1", "tm_ou", "tm_homtoep", "ft_aic_df_tm_ar1", "jo_temporal_parameters"]),
+                 ("meta_m2", ["meta_gaussian", "meta_gaussian_sigma_mod", "meta_gaussian_re"]),
+                 ("miss_m2", ["opt_mi_gaussian", "ft_imputed", "bx_prepared_joint_numeric"]),
+                 ("missresp_m2", ["opt_missing_response_include", "opt_missing_response_drop", "ft_nobs_missing_response", "jo_drm_listwise"])]:
+    for _rid in _ids:
+        _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data=_d, notes=_S6[_d] + "; same R and Julia calls as " + _rid + ("; " + _r["notes"] if _r["notes"] else ""))
+        ROWS.append(_r)

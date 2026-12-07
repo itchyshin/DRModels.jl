@@ -197,4 +197,23 @@ sp2d <- data.frame(site, x = xs2, z = zs2, y = rnorm(nss2, -0.1 + 0.5 * xs2 + rs
   ypo = rpois(nss2, exp(0.4 + 0.3 * xs2 + rs2)), ygam = rgamma(nss2, shape = 3, scale = exp(0.3 + 0.3 * xs2 + rs2) / 3))
 sp2d$ybin <- rbinom(nss2, 10, plg(-0.1 + 0.4 * xs2 + rs2)); sp2d$fail <- 10L - sp2d$ybin
 wr(sp2d, "spatial_c2.csv")
+## ---- slope_s2 / temporal_t2 / meta_m2 / miss_m2 / missresp_m2: second fixtures (batch 6, 7 Dec; appended last with its own seed) ----
+set.seed(20261210)
+Gs2 <- 30; ns2s <- 360
+gs2 <- sample(sprintf("g%02d", 1:Gs2), ns2s, TRUE); xs2s <- rnorm(ns2s, 0.1, 1.1); fs2 <- sample(c("a", "b"), ns2s, TRUE, prob = c(0.6, 0.4))
+Ls2 <- t(chol(matrix(c(0.6^2, -0.3 * 0.6 * 0.35, -0.3 * 0.6 * 0.35, 0.35^2), 2)))
+Us2 <- t(Ls2 %*% matrix(rnorm(2 * Gs2), 2)); rownames(Us2) <- sprintf("g%02d", 1:Gs2)
+wr(data.frame(ypo = rpois(ns2s, exp(0.3 + 0.4 * xs2s - 0.3 * (fs2 == "b") + Us2[gs2, 1] + Us2[gs2, 2] * xs2s)), x = xs2s, f = fs2, g = gs2), "slope_s2.csv")
+ni2t <- 36; nt2 <- 7; rho2t <- 0.4
+tp2 <- do.call(rbind, lapply(1:ni2t, function(i) { e <- as.numeric(arima.sim(list(ar = rho2t), nt2, sd = sqrt(1 - rho2t^2) * 0.8))
+  data.frame(id = sprintf("u%02d", i), occ = 1:nt2, elapsed = (1:nt2) * 1.5, x = rnorm(nt2), eps = e) }))
+tp2$treatment <- rep(sample(c("c", "t"), ni2t, TRUE, prob = c(0.4, 0.6)), each = nt2)
+tp2$y <- -0.2 + 0.4 * (tp2$treatment == "t") + 0.3 * tp2$x + tp2$eps + rnorm(nrow(tp2), 0, 0.4)
+tp2$eps <- NULL; wr(tp2, "temporal_t2.csv")
+k2 <- 80; mod2 <- rnorm(k2, 0.2, 1.1); vi2 <- round(runif(k2, 0.01, 0.3), 4); grp2 <- sample(sprintf("h%02d", 1:15), k2, TRUE); ug2 <- setNames(rnorm(15, 0, 0.25), sprintf("h%02d", 1:15))
+yi2 <- -0.1 + 0.4 * mod2 + ug2[grp2] + rnorm(k2, 0, exp(-1.2 + 0.25 * mod2)) + rnorm(k2, 0, sqrt(vi2))
+wr(data.frame(yi = yi2, vi = vi2, mod = mod2, study = sprintf("sv%02d", 1:k2), grp = grp2), "meta_m2.csv")
+nm2 <- 200; zm2 <- rnorm(nm2); xm2 <- 0.5 * zm2 + rnorm(nm2, 0.2, 0.9); ym2 <- -0.2 + 0.5 * xm2 - 0.3 * zm2 + rnorm(nm2, 0, 0.7)
+xm2[sample(nm2, 50)] <- NA; wr(data.frame(y = ym2, x = xm2, z = zm2), "miss_m2.csv")
+mr2 <- main2[, c("y", "x", "z", "f")]; mr2$y[sample(nrow(mr2), 35)] <- NA; wr(mr2, "missresp_m2.csv")
 cat("data written to", out, "\n")
