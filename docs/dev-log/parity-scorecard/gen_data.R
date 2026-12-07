@@ -146,5 +146,14 @@ main2 <- data.frame(y = rnorm(n2, eta2, exp(-0.1 + 0.25 * z2)), x = x2, z = z2, 
   ypo = rpois(n2, mu2c), ynb = rnbinom(n2, mu = mu2c, size = 1.5), ybin = yb2, fail = tr2 - yb2,
   ybeta = pmin(pmax(rbeta(n2, pbeta2 * 12, (1 - pbeta2) * 12), 1e-4), 1 - 1e-4),
   yord = as.integer(cut(0.7 * x2 - 0.3 * fb2 + u2[g2] + rlogis(n2), c(-Inf, -1.2, 0, 1, Inf))))
+## extra main2 columns, drawn after the columns above so those stay identical (batch 2, 7 Dec)
+h2 <- sprintf("m%d", sample(1:6, n2, TRUE, prob = c(0.35, 0.25, 0.15, 0.1, 0.1, 0.05))); uh2 <- setNames(rnorm(6, 0, 0.4), sprintf("m%d", 1:6))
+main2$h <- h2; main2$zg <- as.numeric(tapply(z2, g2, mean)[g2])
+main2$yc <- rnorm(n2, eta2 + uh2[h2], exp(-0.1 + 0.25 * z2))
+main2$ypoc <- rpois(n2, mu2c * exp(uh2[h2]))
+main2$ytw <- rtw(exp(0.3 * eta2 + 0.4), 1.2, 1.6)
+u2z <- runif(n2); main2$yzob <- ifelse(u2z < 0.1, 0, ifelse(u2z > 0.94, 1, main2$ybeta))
+bb2 <- rbinom(n2, tr2, rbeta(n2, p2 * 5, (1 - p2) * 5)); main2$ybb <- bb2; main2$failbb <- tr2 - bb2
+bc2 <- rbinom(n2, tr2, plg(qlogis(p2) + uh2[h2])); main2$ybinc <- bc2; main2$failc <- tr2 - bc2
 wr(main2, "main2.csv")
 cat("data written to", out, "\n")

@@ -45,3 +45,21 @@ for _rid in ["ft_deviance", "ft_vcov", "ft_confint_wald", "ft_predict_response",
              "ft_predict_nbinom2_mean", "ft_confint_profile_nbinom2"]:
     _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data=M2, notes=N2 + ("; " + _r["notes"] if _r["notes"] else ""))
     ROWS.append(_r)
+
+# Batch 2 (7 Dec): families and crossed terms on main2's extra columns.
+for rid, fam, feat_, fm, key in [
+        ("fe_tweedie_s2", "tweedie", "sigma ~ 1, nu ~ 1", "ytw ~ x + f, sigma ~ 1, nu ~ 1", "tweedie"),
+        ("fe_zob_s2", "zero_one_beta", "zoi ~ 1, coi ~ 1", "yzob ~ x + f, sigma ~ 1, zoi ~ 1, coi ~ 1", "zob"),
+        ("fe_betabinomial_ls_s2", "beta_binomial", "sigma ~ z", "cbind(ybb, failbb) ~ x + f, sigma ~ z", "bb"),
+        ("re_gaussian_crossed_s2", "gaussian", "(1|g) + (1|h) crossed", "yc ~ x + f + (1 | g) + (1 | h)", "gaussian"),
+        ("re_lognormal_crossed_s2", "lognormal", "(1|g) + (1|h)", "yln ~ x + f + (1 | g) + (1 | h), sigma ~ 1", "lognormal")]:
+    fit(rid, fam, feat_, M2, fm, key, notes=N2)
+for rid, fam, fm, key in [
+        ("re_beta_int_s2", "beta", "ybeta ~ x + f + (1 | g), sigma ~ 1", "beta"),
+        ("re_lognormal_int_s2", "lognormal", "yln ~ x + f + (1 | g), sigma ~ 1", "lognormal"),
+        ("re_tweedie_int_s2", "tweedie", "ytw ~ x + f + (1 | g), sigma ~ 1, nu ~ 1", "tweedie"),
+        ("re_zob_int_s2", "zero_one_beta", "yzob ~ x + f + (1 | g), sigma ~ 1, zoi ~ 1, coi ~ 1", "zob")]:
+    fit(rid, fam, "(1|g)", M2, fm, key, rule="Laplace", marginal=True, notes=N2)
+fit("re_poisson_crossed_s2", "poisson(log)", "(1|g) + (1|h) crossed", M2, "ypoc ~ x + f + (1 | g) + (1 | h)", "poisson", rule="Laplace", hint="la_laplace", notes=N2)
+fit("re_binomial_crossed_s2", "binomial(logit)", "(1|g) + (1|h) crossed", M2, "cbind(ybinc, failc) ~ x + f + (1 | g) + (1 | h)", "binomial", rule="Laplace", hint="la_laplace", notes=N2 + "; response ybinc carries both the g and the h effect")
+fit("re_poisson_sd_z_s2", "poisson(log)", "(1|g) + sd(g) ~ zg", M2, "ypo ~ x + f + (1 | g), sd(g) ~ zg", "poisson", rule="Laplace", marginal=True, notes=N2 + "; zg = group mean of z")
