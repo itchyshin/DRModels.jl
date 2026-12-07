@@ -65,6 +65,7 @@ using DelimitedFiles: readdlm
 
 const FIXTURE = joinpath(@__DIR__, "parity", "fixtures", "cumlogit-mu-ranef")
 const FIXTURE_SLOPE = joinpath(@__DIR__, "parity", "fixtures", "cumlogit-mu-slope-ranef")
+const FIXTURE_POLISH = joinpath(@__DIR__, "parity", "fixtures", "cumlogit-mu-ranef-polish")
 
 function _load(dir)
     raw, header = readdlm(joinpath(dir, "data.csv"), ','; header = true)
@@ -144,6 +145,24 @@ end
             bf(@formula(y ~ x + (1 | id)), @formula(sd(other) ~ 1)),
             CumulativeLogit(); data = merge(data, (; other = data.id)))
     end
+end
+
+# Second (1 | g) fixture: the parity scorecard's `re_ord_int_s2` row (main2 data, seed 20261207;
+# n = 240, 12 unbalanced groups of 2 to 43 rows). drmTMB 0.7.0 on these data (TMB Laplace):
+# mu:x 0.505678901349344, mu:fb -0.305352492953781, cutpoint increments -1.09852815093583,
+# 0.176440641932913, -0.0653236955300743, sd(g) 0.147095266204811, logLik -319.743921840917,
+# converged. Before `_optimize_cumulative_re`, L-BFGS stopped on its objective-change test at
+# |g|_inf = 4.3e-8 > g_tol = 1e-8, so the fit reported converged = false at that same optimum.
+@testset "CumulativeLogit (1 | g), unbalanced groups: converged at drmTMB's optimum" begin
+    raw, _ = readdlm(joinpath(FIXTURE_POLISH, "data.csv"), ','; header = true)
+    d = (g = string.(raw[:, 1]), x = Float64[parse(Float64, string(v)) for v in raw[:, 2]],
+         f = string.(raw[:, 3]), y = Float64[parse(Float64, string(v)) for v in raw[:, 4]])
+    fit = drm(bf(@formula(y ~ x + f + (1 | g))), CumulativeLogit(); data = d, marginal = :Laplace)
+    @test is_converged(fit)
+    @test loglik(fit) ≈ -319.743921840917 atol = 1e-6
+    @test coef(fit)[1:5] ≈ [0.505678901349344, -0.305352492953781, -1.09852815093583,
+                             0.176440641932913, -0.0653236955300743] atol = 1e-6
+    @test re_sd(fit)[:g] ≈ 0.147095266204811 rtol = 1e-5
 end
 
 end # module
