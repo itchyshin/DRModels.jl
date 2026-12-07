@@ -63,3 +63,10 @@ for rid, fam, fm, key in [
 fit("re_poisson_crossed_s2", "poisson(log)", "(1|g) + (1|h) crossed", M2, "ypoc ~ x + f + (1 | g) + (1 | h)", "poisson", rule="Laplace", hint="la_laplace", notes=N2)
 fit("re_binomial_crossed_s2", "binomial(logit)", "(1|g) + (1|h) crossed", M2, "cbind(ybinc, failc) ~ x + f + (1 | g) + (1 | h)", "binomial", rule="Laplace", hint="la_laplace", notes=N2 + "; response ybinc carries both the g and the h effect")
 fit("re_poisson_sd_z_s2", "poisson(log)", "(1|g) + sd(g) ~ zg", M2, "ypo ~ x + f + (1 | g), sd(g) ~ zg", "poisson", rule="Laplace", marginal=True, notes=N2 + "; zg = group mean of z")
+
+# Batch 3 (7 Dec): the same calls on biv2 (new seed, n = 220).
+NB2_ = "second dataset biv2 (seed 20261208, n = 220, rho12 falling in x) for the row of the same name without _s2"
+_byid = {r["row_id"]: r for r in ROWS}
+for _rid, _d, _n in [(k, "biv2", NB2_) for k in ["biv_gaussian_const", "biv_gaussian_rho_x", "biv_gaussian_sigma_z", "biv_gaussian_reml", "biv_lognormal", "ft_rho12", "ft_sigma_biv", "ft_predict_biv"]]:
+    _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data=_d, notes=_n + ("; " + _r["notes"] if _r["notes"] else ""))
+    ROWS.append(_r)

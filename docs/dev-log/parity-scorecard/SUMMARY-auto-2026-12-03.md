@@ -1,12 +1,12 @@
 # drmTMB (R) vs DRModels.jl (Julia) parity scorecard, 2026-12-03
 
-Rows: 309.  PASS: 249 (80.6%).  PASS share among rows where both sides ran a comparison (PASS+FAIL): 95.0%.  EXISTS_ONLY rows (10) compare no values and are not counted as PASS.  KNOWN_GAP rows (2) are FAIL rows with a documented cause (see below); they are reported separately and are in neither the PASS nor the FAIL count above.
+Rows: 317.  PASS: 257 (81.1%).  PASS share among rows where both sides ran a comparison (PASS+FAIL): 95.2%.  EXISTS_ONLY rows (10) compare no values and are not counted as PASS.  KNOWN_GAP rows (2) are FAIL rows with a documented cause (see below); they are reported separately and are in neither the PASS nor the FAIL count above.
 
 ## Status counts
 
 | status | rows |
 |---|---|
-| PASS | 249 |
+| PASS | 257 |
 | MISSING_IN_R | 18 |
 | FAIL | 13 |
 | MISSING_IN_JULIA | 13 |
@@ -14,7 +14,7 @@ Rows: 309.  PASS: 249 (80.6%).  PASS share among rows where both sides ran a com
 | REFUSED_BOTH | 4 |
 | KNOWN_GAP | 2 |
 
-Split by row kind: feature/EXISTS_ONLY=9; feature/FAIL=3; feature/MISSING_IN_JULIA=10; feature/MISSING_IN_R=12; feature/PASS=98; fit/EXISTS_ONLY=1; fit/FAIL=10; fit/KNOWN_GAP=2; fit/MISSING_IN_JULIA=3; fit/MISSING_IN_R=6; fit/PASS=151; fit/REFUSED_BOTH=4
+Split by row kind: feature/EXISTS_ONLY=9; feature/FAIL=3; feature/MISSING_IN_JULIA=10; feature/MISSING_IN_R=12; feature/PASS=101; fit/EXISTS_ONLY=1; fit/FAIL=10; fit/KNOWN_GAP=2; fit/MISSING_IN_JULIA=3; fit/MISSING_IN_R=6; fit/PASS=156; fit/REFUSED_BOTH=4
 
 ## Top 10 red rows by user impact
 (ranked by family/feature commonality x status severity; red = FAIL, ERROR_*, HARNESS_ERROR, TIMEOUT, MISSING_IN_JULIA)

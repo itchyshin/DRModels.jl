@@ -156,4 +156,11 @@ u2z <- runif(n2); main2$yzob <- ifelse(u2z < 0.1, 0, ifelse(u2z > 0.94, 1, main2
 bb2 <- rbinom(n2, tr2, rbeta(n2, p2 * 5, (1 - p2) * 5)); main2$ybb <- bb2; main2$failbb <- tr2 - bb2
 bc2 <- rbinom(n2, tr2, plg(qlogis(p2) + uh2[h2])); main2$ybinc <- bc2; main2$failc <- tr2 - bc2
 wr(main2, "main2.csv")
+## ---- biv2: second bivariate fixture (batch 3; appended last with its own seed, so no other dataset moves) ----
+set.seed(20261208)
+## biv2: n = 220, rho12 falling in x, different scales
+nb2 <- 220; xb2 <- rnorm(nb2, 0.3); zb2 <- rnorm(nb2); rho2 <- tanh(-0.3 - 0.5 * xb2)
+e12 <- rnorm(nb2); e22 <- rho2 * e12 + sqrt(1 - rho2^2) * rnorm(nb2)
+y12 <- -0.2 + 0.4 * xb2 + exp(0.1 + 0.25 * zb2) * e12; y22 <- 0.6 - 0.3 * xb2 + exp(-0.6) * e22
+wr(data.frame(y1 = y12, y2 = y22, x = xb2, z = zb2, l1 = exp(0.3 * y12), l2 = exp(0.3 * y22)), "biv2.csv")
 cat("data written to", out, "\n")

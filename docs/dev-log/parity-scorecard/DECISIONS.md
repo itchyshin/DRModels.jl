@@ -96,3 +96,12 @@ No package code, tolerance, default or golden changed.
 1. `main2` gets extra columns, drawn after its D10 columns so those stay identical (checked: the D10 columns of the new `main2.csv` equal the old file exactly, and every `_s2` row from D10 re-scores to the same numbers): a second crossed factor `h` (6 levels of 19 to 82 rows), `zg` (group mean of z), `yc` and `ypoc` (Gaussian and Poisson responses carrying both g and h effects), `ytw`, `yzob`, `ybb`/`failbb`, and `ybinc`/`failc` (binomial with g and h). Every other dataset is unchanged (`main.csv` SHA-256 `0753572d...`).
 2. 12 new rows, all PASS: `fe_tweedie_s2`, `fe_zob_s2`, `fe_betabinomial_ls_s2`, `re_gaussian_crossed_s2`, `re_lognormal_crossed_s2`, `re_poisson_crossed_s2`, `re_binomial_crossed_s2`, `re_beta_int_s2`, `re_lognormal_int_s2`, `re_tweedie_int_s2`, `re_zob_int_s2`, `re_poisson_sd_z_s2` (worst 1.4e-6). A first version of `re_binomial_crossed_s2` used `ybin`, which has no h effect: sd(h) went to the zero boundary and neither fit converged, a fixture fault rather than a parity gap, so the row now uses `ybinc`.
 3. Counts (309 rows): PASS 237 -> 249, FAIL 13 (only `re_ord_int_s2` is new since D9; PASS with draft #1720).
+
+## D12. Second fixtures, batch 3: biv2 (7 Dec 2026, lane night-drm-1206n)
+
+No package code, tolerance, default or golden changed.
+
+1. New dataset `biv2` (`gen_data.R`, last block, own seed 20261208): n = 220, rho12 falling in x (the `biv` data has it rising), different means and scales. Every other dataset is byte-identical.
+2. 8 new rows, all PASS: `biv_gaussian_const_s2`, `biv_gaussian_rho_x_s2`, `biv_gaussian_sigma_z_s2`, `biv_gaussian_reml_s2`, `biv_lognormal_s2`, `ft_rho12_s2`, `ft_sigma_biv_s2`, `ft_predict_biv_s2` (worst 4.4e-6, `ft_rho12_s2`).
+3. Not added: a second phylogeny fixture. A first try used the same tree, a new seed and 1 to 6 rows per species. Both drmTMB and DRModels.jl failed to converge on most `ph_*` rows, and with the species SD raised from 0.5 to 1.0, drmTMB estimated the Gaussian species SD at 0.10. The species effect is weakly identified on this tree at that sample size, so the data say nothing about parity. A useful second phylogeny fixture probably needs a second tree, which needs a `tree2.nwk` read in both drivers. That is left for a later batch.
+4. Counts (317 rows): PASS 249 -> 257, FAIL 13.
