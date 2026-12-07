@@ -104,3 +104,36 @@ for _d, _ids in [("slope_s2", ["re_poisson_slope_corr", "re_poisson_slope_indep"
     for _rid in _ids:
         _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data=_d, notes=_S6[_d] + "; same R and Julia calls as " + _rid + ("; " + _r["notes"] if _r["notes"] else ""))
         ROWS.append(_r)
+
+# Batch 7 (7 Dec): more single-fixture PASS rows on `main`, repeated on main2 (same R and Julia calls).
+_byid = {r["row_id"]: r for r in ROWS}
+for _rid in ["fe_gaussian_const", "fe_gaussian_sigma_multi", "fe_gaussian_interaction", "fe_gaussian_reml", "fe_gaussian_poly", "fe_student_ls", "fe_student_nu_x",
+             "fe_gamma_const", "fe_nbinom2_const", "fe_beta_const", "fe_zob_zoi_z", "fe_binomial_probit", "fe_binomial_cloglog", "fe_betabinomial",
+             "re_gaussian_slope_indep", "re_gaussian_reml", "re_gaussian_sigma_re", "re_student_int", 
+             "re_binomial_probit_int", "re_beta_crossed", 
+             "ft_logLik", "ft_AIC", "ft_BIC", "ft_aicc", "ft_nobs", "ft_df_residual", "ft_aic_poisson_re", "ft_aic_nbinom2", "ft_fixef", "ft_sigma",
+             "ft_chibar_pvalue", "ft_converged", "ft_predict_link", "ft_predict_parameters", "ft_marginal_parameters", "ft_prediction_grid", "ft_fitted",
+             "ft_residuals_response", "ft_residuals_quantile_poisson", "ft_simulate", "ft_simulate_poisson_re", "ft_simulate_nbinom2", "ft_summary", "ft_print",
+             "ft_update", "ft_gradient_hessian", "jo_re_sd_vc", "jo_estimation_method", "jo_lrtest", "jo_coeftable", "jo_stderror", "jo_reml_ml_loglik",
+             "ft_fitted_pearson_poisson", "ft_fitted_pearson_nbinom2", "ft_fitted_pearson_gamma", "ft_fitted_pearson_beta", "ft_aic_df_student",
+             "ft_aic_df_tweedie", "ft_aic_df_zob", "ft_aic_df_betabinomial", "ft_aic_df_cumlogit", "ft_aic_df_re_gaussian_slope_corr", "ft_aic_df_re_beta_int",
+             "ft_aic_df_re_ord_int", "ft_fitted_resid_fe_binomial_logit", "ft_fitted_resid_fe_betabinomial",
+             "ft_fitted_resid_fe_tweedie", "ft_fitted_resid_fe_student_ls", "bx_bridge_engine_julia_gaussian", "bx_bridge_engine_julia_xfam"]:
+    _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data=M2, notes=N2 + ("; " + _r["notes"] if _r["notes"] else ""))
+    ROWS.append(_r)
+
+# Batch 8 (7 Dec): rows that need columns main2 lacks, on main2b = main2 plus weights, offset, skew-normal,
+# zero-inflated, truncated, hurdle and 0/1 columns (gen_data.R last block, seed 20261211; main2.csv unchanged).
+NB8 = "second dataset main2b (main2 plus wts, off, ysk, yzip, yznb, ytnb, yhnb, ybin01; seed 20261211) for the row of the same name without _s2"
+for _rid in ["fe_gaussian_weights", "fe_skewnormal", "fe_poisson_zi_const", "fe_poisson_zi_z", "fe_poisson_weights", "fe_nbinom2_zi", "fe_tnbinom2",
+             "fe_tnbinom2_hu", "fe_binomial_01", "re_skew_int", "re_tnb_int", "re_poisson_zi_int", "re_nbinom2_zi_int", "re_tnb_hu_int", "ft_weights",
+             "ft_aic_df_tnbinom2_hu", "ft_aic_df_re_nbinom2_zi_int", "fe_gaussian_offset", "fe_poisson_offset", "fe_nbinom2_offset", "fe_gamma_offset",
+             "fe_binomial_offset", "fe_beta_offset", "fe_lognormal_offset", "re_poisson_int_offset", "fe_nbinom2_weights", "fe_gamma_weights", "re_gaussian_int_weights"]:
+    _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data="main2b", notes=NB8 + ("; " + _r["notes"] if _r["notes"] else ""))
+    ROWS.append(_r)
+
+# Batch 8c: crossed rows on main2c (main2 with ynb, ygam, ybb redrawn to carry the h effect; on main2 itself sd:h sits at zero).
+NC8 = "second dataset main2c (main2 with ynb, ygam, ybb redrawn with the crossed h effect; seed 20261211) for the row of the same name without _s2"
+for _rid in ["re_nbinom2_crossed", "re_gamma_crossed", "re_bb_crossed", "ft_aic_df_re_gamma_crossed"]:
+    _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data="main2c", notes=NC8 + ("; " + _r["notes"] if _r["notes"] else ""))
+    ROWS.append(_r)

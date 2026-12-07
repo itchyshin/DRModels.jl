@@ -216,4 +216,24 @@ wr(data.frame(yi = yi2, vi = vi2, mod = mod2, study = sprintf("sv%02d", 1:k2), g
 nm2 <- 200; zm2 <- rnorm(nm2); xm2 <- 0.5 * zm2 + rnorm(nm2, 0.2, 0.9); ym2 <- -0.2 + 0.5 * xm2 - 0.3 * zm2 + rnorm(nm2, 0, 0.7)
 xm2[sample(nm2, 50)] <- NA; wr(data.frame(y = ym2, x = xm2, z = zm2), "miss_m2.csv")
 mr2 <- main2[, c("y", "x", "z", "f")]; mr2$y[sample(nrow(mr2), 35)] <- NA; wr(mr2, "missresp_m2.csv")
+## ---- main2b: main2 plus the columns main2 lacks (batch 8, 7 Dec; appended last with its own seed, main2.csv itself unchanged) ----
+set.seed(20261211)
+stopifnot(length(eta2) == nrow(main2), length(mu2c) == nrow(main2), length(p2) == nrow(main2))
+main2b <- main2
+trb <- main2$ybin + main2$fail
+main2b$wts <- round(runif(n2, 0.4, 2.5), 3); main2b$off <- round(runif(n2, -0.4, 0.4), 3)
+d0b <- rnorm(n2); d1b <- rnorm(n2); main2b$ysk <- eta2 + exp(-0.1) * (-0.6 * abs(d0b) + sqrt(1 - 0.36) * d1b)
+main2b$yzip <- ifelse(runif(n2) < plg(-0.8 + 0.6 * z2), 0L, main2$ypo)
+main2b$yznb <- ifelse(runif(n2) < plg(-0.8 + 0.6 * z2), 0L, main2$ynb)
+rtrb <- function(mu, size) sapply(mu, function(m) { repeat { v <- if (is.null(size)) rpois(1, m) else rnbinom(1, mu = m, size = size); if (v > 0) return(v) } })
+main2b$ytnb <- rtrb(mu2c, 1.5)
+main2b$yhnb <- ifelse(runif(n2) < plg(-0.3 + 0.6 * z2), 0L, main2b$ytnb)
+main2b$ybin01 <- rbinom(n2, 1, p2)
+wr(main2b, "main2b.csv")
+## main2c: main2 with ynb, ygam, ybb/failbb redrawn to carry the crossed h effect (main2's versions have none), for the crossed rows
+main2c <- main2
+main2c$ynb <- rnbinom(n2, mu = mu2c * exp(uh2[h2]), size = 1.5)
+main2c$ygam <- rgamma(n2, shape = 1 / 0.6^2, scale = exp(0.5 + 0.3 * x2 - 0.2 * fb2 + u2[g2] + uh2[h2]) * 0.6^2)
+pc2 <- plg(qlogis(p2) + uh2[h2]); bbc <- rbinom(n2, trb, rbeta(n2, pc2 * 5, (1 - pc2) * 5)); main2c$ybb <- bbc; main2c$failbb <- trb - bbc
+wr(main2c, "main2c.csv")
 cat("data written to", out, "\n")

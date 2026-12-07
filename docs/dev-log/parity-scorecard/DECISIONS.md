@@ -125,3 +125,14 @@ No package code, tolerance, default or golden changed.
 2. Batch 6, new datasets (`gen_data.R`, last block, own seed 20261210; older data byte-identical): `slope_s2` (30 groups, true slope SD 0.35, intercept-slope correlation -0.3), `temporal_t2` (36 ids x 7 occasions, AR(1) 0.4, elapsed = 1.5 x occ), `meta_m2` (k = 80, 15 groups with a true group effect), `miss_m2` (n = 200, x correlated with z, 50 x missing), `missresp_m2` (the `main2` y, x, z, f with 35 responses missing).
 3. 17 rows on them, the same R and Julia calls as the named rows: `re_poisson_slope_{corr, indep}_s2`, `tm_{ar1, ou, homtoep}_s2`, `ft_aic_df_tm_ar1_s2`, `jo_temporal_parameters_s2`, `meta_gaussian{, _sigma_mod, _re}_s2`, `opt_mi_gaussian_s2`, `ft_imputed_s2`, `bx_prepared_joint_numeric_s2` (JuliaCall bridge, run with `LD_PRELOAD` and `DRM_JL_REPO` as before), `opt_missing_response_{include, drop}_s2`, `ft_nobs_missing_response_s2`, `jo_drm_listwise_s2`. All PASS.
 4. Counts (363 rows): PASS 278 -> 302, FAIL 14.
+
+## D15. Second fixtures, batches 7 and 8: the remaining single-fixture PASS rows on `main` (7 Dec 2026, lane night-drm-1206n)
+
+No package code, tolerance, default or golden changed.
+
+1. Batch 7: 70 PASS rows on `main` repeated on `main2` with the same R and Julia calls (fixed-effect families and links, random-effect variants, post-fit features, `jo_*` accessors, AIC/df rows, and the two JuliaCall bridge rows, run with `LD_PRELOAD` and `DRM_JL_REPO` as before). All PASS.
+2. Batch 8: new datasets (`gen_data.R`, last block, own seed 20261211; `main2.csv` and every older file byte-identical). `main2b` = `main2` plus `wts`, `off`, `ysk`, `yzip`, `yznb`, `ytnb`, `yhnb`, `ybin01`, for 28 rows that need those columns (weights, offsets, skew-normal, zero-inflated, truncated, hurdle, 0/1 binomial). `main2c` = `main2` with `ynb`, `ygam`, `ybb` redrawn to carry the crossed `h` effect, for 4 crossed rows. All 32 PASS.
+3. Not added (fixture faults on `main2`, not parity findings): `re_gaussian_sd_z_s2` (drmTMB non-converged with 12 groups for the SD regression; estimates agree), `re_binomial_slope_corr_s2` (the `main2` binomial response has no random slope, so the correlation sits at -1 on both sides; estimates agree, only the convergence flag differs), and the crossed NB2, Gamma and beta-binomial rows on `main2` itself (no `h` effect in those responses, `sd:h` at zero; moved to `main2c`).
+4. Finding, no action: on that `main2` boundary fixture (no `h` effect), the DRModels.jl Gamma crossed route ended 0.20 log-likelihood units below drmTMB (-303.035 vs -302.838), both flagged non-converged. With a real `h` effect (`main2c`) the two agree to 1e-12.
+5. `compare.py` NAME_MAP gained `re_binomial_slope_corr_s2` (kept although the row is not added, so a later fixture can use it).
+6. Counts (465 rows): PASS 302 -> 404, FAIL 14.
