@@ -105,3 +105,14 @@ No package code, tolerance, default or golden changed.
 2. 8 new rows, all PASS: `biv_gaussian_const_s2`, `biv_gaussian_rho_x_s2`, `biv_gaussian_sigma_z_s2`, `biv_gaussian_reml_s2`, `biv_lognormal_s2`, `ft_rho12_s2`, `ft_sigma_biv_s2`, `ft_predict_biv_s2` (worst 4.4e-6, `ft_rho12_s2`).
 3. Not added: a second phylogeny fixture. A first try used the same tree, a new seed and 1 to 6 rows per species. Both drmTMB and DRModels.jl failed to converge on most `ph_*` rows, and with the species SD raised from 0.5 to 1.0, drmTMB estimated the Gaussian species SD at 0.10. The species effect is weakly identified on this tree at that sample size, so the data say nothing about parity. A useful second phylogeny fixture probably needs a second tree, which needs a `tree2.nwk` read in both drivers. That is left for a later batch.
 4. Counts (317 rows): PASS 249 -> 257, FAIL 13.
+
+## D13. Second fixtures, batch 4: own tree, relatedness matrix and coordinates (7 Dec 2026, lane night-drm-1206n)
+
+No package code, tolerance, default or golden changed.
+
+1. Harness: `run_row.R` and `run_row.jl` now load `<data>.nwk`, `<data>.K.csv` and `<data>.coords.csv` when a dataset ships them, in place of the shared `tree.nwk`, `K.csv` and `coords.csv`. No older dataset has such a file, so every older row runs exactly as before (rows.tsv: the 317 older lines are unchanged; all 63 earlier `_s2` rows were re-run under the new drivers with unchanged status).
+2. New datasets (`gen_data.R`, last block, own seed 20261209; older data byte-identical): `phylo_t2` (own 60-tip coalescent tree, 4 rows per species, phylo SD 0.8, plus an iid species effect in `y`), `relmat_k2` (own 40 x 40 relatedness matrix, 5 rows per id), `spatial_c2` (own 50 sites on a 20 x 15 square, 4 rows per site).
+3. 22 new rows, the same R and Julia calls as the named rows: `ph_{gaussian, gaussian_ls, gaussian_sd_z, gaussian_plus_iid, poisson, nbinom2, gamma, beta, binomial}_s2`, `ft_aic_df_ph_gaussian_s2`, `rm_{gaussian, poisson, nbinom2, gamma}_s2`, `an_{gaussian, poisson}_s2`, `ft_heritability_s2`, `sp_{gaussian, poisson, gamma, binomial}_s2`, `ft_aic_df_sp_gaussian_s2`. 21 PASS. `compare.py` NAME_MAP gained the `_s2` twins of three existing explicit entries (`ph_gaussian_sd_z`, `sp_binomial`, and `re_poisson_slope_corr` for a later batch).
+4. One FAIL: `sp_poisson_s2`, `coef:mu:(Intercept)` relative 2.5e-4 (absolute 3.2e-5 against an SE of 0.72). The drmTMB logLik is 1e-9 higher and does not move under `rel.tol = 1e-14`, so DRModels.jl stops short along a flat direction. Kept as observed; the Julia side is being checked for the missing-polish pattern fixed for cumulative logit in DRModels.jl#1720.
+5. Not added: `sp_nbinom2` (card Q-D7, draft #1715 holds its interior-SD fixture), `ph_lognormal` (KNOWN_GAP, #1719), `ph_bb` (R refuses), and the REML structured rows (open FAIL rows).
+6. Counts (339 rows): PASS 257 -> 278, FAIL 13 -> 14.

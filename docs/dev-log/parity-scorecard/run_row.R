@@ -14,6 +14,11 @@ d <- if (nzchar(row$data) && row$data != "none") rd(paste0(row$data, ".csv")) el
 nd <- rd("newdata.csv"); tree <- read.tree(file.path(datadir, "tree.nwk"))
 Kmat <- as.matrix(read.csv(file.path(datadir, "K.csv"), row.names = 1)); A <- Kmat
 cc <- rd("coords.csv"); co <- as.matrix(cc[, c("lon", "lat")]); rownames(co) <- as.character(cc$site)
+# A dataset may ship its own tree / K / coords (<data>.nwk, <data>.K.csv, <data>.coords.csv); rows on it use that file.
+dsf <- function(ext) file.path(datadir, paste0(row$data, ext))
+if (file.exists(dsf(".nwk"))) tree <- read.tree(dsf(".nwk"))
+if (file.exists(dsf(".K.csv"))) { Kmat <- as.matrix(read.csv(dsf(".K.csv"), row.names = 1)); A <- Kmat }
+if (file.exists(dsf(".coords.csv"))) { cc <- read.csv(dsf(".coords.csv"), stringsAsFactors = TRUE); co <- as.matrix(cc[, c("lon", "lat")]); rownames(co) <- as.character(cc$site) }
 OUT <- NULL; fit <- NULL
 vnum <- function(x) suppressWarnings(as.numeric(x))
 t0 <- proc.time()[["elapsed"]]

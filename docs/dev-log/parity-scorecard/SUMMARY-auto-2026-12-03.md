@@ -1,20 +1,20 @@
 # drmTMB (R) vs DRModels.jl (Julia) parity scorecard, 2026-12-03
 
-Rows: 317.  PASS: 257 (81.1%).  PASS share among rows where both sides ran a comparison (PASS+FAIL): 95.2%.  EXISTS_ONLY rows (10) compare no values and are not counted as PASS.  KNOWN_GAP rows (2) are FAIL rows with a documented cause (see below); they are reported separately and are in neither the PASS nor the FAIL count above.
+Rows: 339.  PASS: 278 (82.0%).  PASS share among rows where both sides ran a comparison (PASS+FAIL): 95.2%.  EXISTS_ONLY rows (10) compare no values and are not counted as PASS.  KNOWN_GAP rows (2) are FAIL rows with a documented cause (see below); they are reported separately and are in neither the PASS nor the FAIL count above.
 
 ## Status counts
 
 | status | rows |
 |---|---|
-| PASS | 257 |
+| PASS | 278 |
 | MISSING_IN_R | 18 |
-| FAIL | 13 |
+| FAIL | 14 |
 | MISSING_IN_JULIA | 13 |
 | EXISTS_ONLY | 10 |
 | REFUSED_BOTH | 4 |
 | KNOWN_GAP | 2 |
 
-Split by row kind: feature/EXISTS_ONLY=9; feature/FAIL=3; feature/MISSING_IN_JULIA=10; feature/MISSING_IN_R=12; feature/PASS=101; fit/EXISTS_ONLY=1; fit/FAIL=10; fit/KNOWN_GAP=2; fit/MISSING_IN_JULIA=3; fit/MISSING_IN_R=6; fit/PASS=156; fit/REFUSED_BOTH=4
+Split by row kind: feature/EXISTS_ONLY=9; feature/FAIL=3; feature/MISSING_IN_JULIA=10; feature/MISSING_IN_R=12; feature/PASS=104; fit/EXISTS_ONLY=1; fit/FAIL=11; fit/KNOWN_GAP=2; fit/MISSING_IN_JULIA=3; fit/MISSING_IN_R=6; fit/PASS=174; fit/REFUSED_BOTH=4
 
 ## Top 10 red rows by user impact
 (ranked by family/feature commonality x status severity; red = FAIL, ERROR_*, HARNESS_ERROR, TIMEOUT, MISSING_IN_JULIA)
@@ -27,10 +27,10 @@ Split by row kind: feature/EXISTS_ONLY=9; feature/FAIL=3; feature/MISSING_IN_JUL
 | 4 | rm_gaussian_reml | FAIL | converged |  |  | julia marginal=LA ; converged R=TRUE Julia=false ; convergence mismatch R=TRUE Julia=false although 9 quantities agree within tol |
 | 5 | sp_gaussian_reml | FAIL | converged |  |  | julia marginal=LA ; converged R=TRUE Julia=false ; convergence mismatch R=TRUE Julia=false although 9 quantities agree within tol |
 | 6 | meta_gaussian_reml | FAIL | converged |  |  | julia marginal=LA ; converged R=TRUE Julia=false ; convergence mismatch R=TRUE Julia=false although 7 quantities agree within tol |
-| 7 | sp_nbinom2 | FAIL | coef:sd:site | 0.935 | DRModels.jl#1685;DRModels.jl#1511 | julia marginal=LA (docs: this route is Laplace despite the LA tag) ; converged R=FALSE Julia=false ; zero-SD boundary fixture (codex 3 Dec, verdict b): the fitt |
-| 8 | ft_icc | FAIL | val:lower | 0.118 |  | return shape may differ ; 2 of 4 quantities beyond tol; also val:upper |
-| 9 | ft_repeatability | FAIL | val:lower | 0.118 |  | return shape may differ ; 2 of 4 quantities beyond tol; also val:upper |
-| 10 | ft_fitted_distribution | MISSING_IN_JULIA |  |  | drmTMB#1938;drmTMB#1784;DRModels.jl#1409;DRModels.jl#1381 | no Julia equivalent. no Julia counterpart exported (R adequacy/distribution outputs) |
+| 7 | sp_poisson_s2 | FAIL | coef:mu:(Intercept) | 0.000254 |  | julia marginal=LA (docs: this route is Laplace despite the LA tag) ; second dataset spatial_c2 (seed 20261209): its own 50 sites on a 20 x 15 square (spatial_c2 |
+| 8 | sp_nbinom2 | FAIL | coef:sd:site | 0.935 | DRModels.jl#1685;DRModels.jl#1511 | julia marginal=LA (docs: this route is Laplace despite the LA tag) ; converged R=FALSE Julia=false ; zero-SD boundary fixture (codex 3 Dec, verdict b): the fitt |
+| 9 | ft_icc | FAIL | val:lower | 0.118 |  | return shape may differ ; 2 of 4 quantities beyond tol; also val:upper |
+| 10 | ft_repeatability | FAIL | val:lower | 0.118 |  | return shape may differ ; 2 of 4 quantities beyond tol; also val:upper |
 
 ## KNOWN_GAP rows
 

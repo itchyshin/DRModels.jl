@@ -70,3 +70,16 @@ _byid = {r["row_id"]: r for r in ROWS}
 for _rid, _d, _n in [(k, "biv2", NB2_) for k in ["biv_gaussian_const", "biv_gaussian_rho_x", "biv_gaussian_sigma_z", "biv_gaussian_reml", "biv_lognormal", "ft_rho12", "ft_sigma_biv", "ft_predict_biv"]]:
     _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data=_d, notes=_n + ("; " + _r["notes"] if _r["notes"] else ""))
     ROWS.append(_r)
+
+# Batch 4 (7 Dec): the same calls on second structured fixtures, each with its own tree / K / coords
+# (gen_data.R last block, seed 20261209; run_row.R/.jl load <data>.nwk, <data>.K.csv, <data>.coords.csv for rows on that dataset).
+_byid = {r["row_id"]: r for r in ROWS}
+_S4 = {"phylo_t2": "second dataset phylo_t2 (seed 20261209): its own 60-tip coalescent tree phylo_t2.nwk, 4 rows per species, phylo SD 0.8",
+       "relmat_k2": "second dataset relmat_k2 (seed 20261209): its own 40 x 40 relatedness matrix relmat_k2.K.csv, 5 rows per id, SD 0.8",
+       "spatial_c2": "second dataset spatial_c2 (seed 20261209): its own 50 sites on a 20 x 15 square (spatial_c2.coords.csv), 4 rows per site, SD 0.8"}
+for _d, _ids in [("phylo_t2", ["ph_gaussian", "ph_gaussian_ls", "ph_gaussian_sd_z", "ph_gaussian_plus_iid", "ph_poisson", "ph_nbinom2", "ph_gamma", "ph_beta", "ph_binomial", "ft_aic_df_ph_gaussian"]),
+                 ("relmat_k2", ["rm_gaussian", "rm_poisson", "rm_nbinom2", "rm_gamma", "an_gaussian", "an_poisson", "ft_heritability"]),
+                 ("spatial_c2", ["sp_gaussian", "sp_poisson", "sp_gamma", "sp_binomial", "ft_aic_df_sp_gaussian"])]:
+    for _rid in _ids:
+        _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data=_d, notes=_S4[_d] + "; same R and Julia calls as " + _rid)
+        ROWS.append(_r)

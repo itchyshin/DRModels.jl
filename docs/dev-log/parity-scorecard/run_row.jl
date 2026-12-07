@@ -34,6 +34,13 @@ tree = strip(read(joinpath(datadir, "tree.nwk"), String))
 Kl = readlines(joinpath(datadir, "K.csv")); Kmat = Matrix{Float64}(reduce(hcat, [parse.(Float64, split(l, ',')[2:end]) for l in Kl[2:end]])')
 A = Kmat
 cl_ = readlines(joinpath(datadir, "coords.csv")); coords = Matrix{Float64}(reduce(hcat, [parse.(Float64, split(l, ',')[2:3]) for l in cl_[2:end]])')
+# A dataset may ship its own tree / K / coords (<data>.nwk, <data>.K.csv, <data>.coords.csv); rows on it use that file.
+dsf(ext) = joinpath(datadir, row["data"] * ext)
+isfile(dsf(".nwk")) && (tree = strip(read(dsf(".nwk"), String)))
+if isfile(dsf(".K.csv"))
+    Kl = readlines(dsf(".K.csv")); Kmat = Matrix{Float64}(reduce(hcat, [parse.(Float64, split(l, ',')[2:end]) for l in Kl[2:end]])'); A = Kmat
+end
+isfile(dsf(".coords.csv")) && (cl_ = readlines(dsf(".coords.csv")); coords = Matrix{Float64}(reduce(hcat, [parse.(Float64, split(l, ',')[2:3]) for l in cl_[2:end]])'))
 # Replays R's `set.seed(1); runif(n)` stream (data/unif_seed1.csv) so randomised quantile residuals share their uniforms.
 struct ReplayUniforms <: Random.AbstractRNG
     values::Vector{Float64}

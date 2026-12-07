@@ -163,4 +163,38 @@ nb2 <- 220; xb2 <- rnorm(nb2, 0.3); zb2 <- rnorm(nb2); rho2 <- tanh(-0.3 - 0.5 *
 e12 <- rnorm(nb2); e22 <- rho2 * e12 + sqrt(1 - rho2^2) * rnorm(nb2)
 y12 <- -0.2 + 0.4 * xb2 + exp(0.1 + 0.25 * zb2) * e12; y22 <- 0.6 - 0.3 * xb2 + exp(-0.6) * e22
 wr(data.frame(y1 = y12, y2 = y22, x = xb2, z = zb2, l1 = exp(0.3 * y12), l2 = exp(0.3 * y22)), "biv2.csv")
+## ---- phylo_t2 / relmat_k2 / spatial_c2: second structured fixtures (batch 4, 7 Dec; appended last with its own seed) ----
+## Each has its own tree / K / coords file named after the dataset (<data>.nwk, <data>.K.csv, <data>.coords.csv);
+## run_row.R and run_row.jl load that file for rows on this dataset instead of the shared tree.nwk / K.csv / coords.csv.
+set.seed(20261209)
+sp2 <- 60; tr2 <- rcoal(sp2); tr2$tip.label <- sprintf("t%02d", 1:sp2)
+write.tree(tr2, file.path(out, "phylo_t2.nwk"))
+up2 <- as.numeric(MASS::mvrnorm(1, rep(0, sp2), 0.8^2 * vcv(tr2, corr = TRUE))); names(up2) <- tr2$tip.label
+ui2 <- setNames(rnorm(sp2, 0, 0.4), tr2$tip.label)
+species <- rep(tr2$tip.label, each = 4); np2 <- length(species); xp2 <- rnorm(np2, 0.1, 1.1); zp2 <- rnorm(np2); rp2 <- up2[species]
+ph2 <- data.frame(species, x = xp2, z = zp2,
+  y = rnorm(np2, -0.2 + 0.6 * xp2 + rp2 + ui2[species], exp(-0.2 + 0.3 * zp2)),
+  ypo = rpois(np2, exp(0.3 + 0.4 * xp2 + rp2)), ynb = rnbinom(np2, mu = exp(0.6 + 0.2 * xp2 + rp2), size = 3),
+  ygam = rgamma(np2, shape = 3, scale = exp(0.2 + 0.4 * xp2 + rp2) / 3),
+  ybeta = { p <- plg(-0.3 + 0.5 * xp2 + rp2); pmin(pmax(rbeta(np2, p * 10, (1 - p) * 10), 1e-4), 1 - 1e-4) })
+ph2$ybin <- rbinom(np2, 10, plg(0.2 - 0.5 * xp2 + rp2)); ph2$fail <- 10L - ph2$ybin
+ph2$spz <- as.numeric(as.integer(sub("t", "", ph2$species)) %% 3 == 0)
+wr(ph2, "phylo_t2.csv")
+ni2 <- 40; W2 <- matrix(rnorm(ni2 * 8), ni2); K2 <- cov2cor(tcrossprod(W2) / 8 + diag(0.4, ni2))
+ids2 <- sprintf("j%02d", 1:ni2); dimnames(K2) <- list(ids2, ids2)
+write.csv(K2, file.path(out, "relmat_k2.K.csv"), quote = FALSE)
+ur2 <- as.numeric(MASS::mvrnorm(1, rep(0, ni2), 0.8^2 * K2)); names(ur2) <- ids2
+idr2 <- rep(ids2, each = 5); nr2 <- length(idr2); xr2 <- rnorm(nr2, -0.2, 1.1); zr2 <- rnorm(nr2); rr2 <- ur2[idr2]
+wr(data.frame(id = idr2, x = xr2, z = zr2, y = rnorm(nr2, 0.5 - 0.4 * xr2 + rr2, exp(-0.1 + 0.3 * zr2)),
+  ypo = rpois(nr2, exp(0.2 + 0.4 * xr2 + rr2)), ynb = rnbinom(nr2, mu = exp(0.7 + 0.2 * xr2 + rr2), size = 3),
+  ygam = rgamma(nr2, shape = 3, scale = exp(0.3 - 0.3 * xr2 + rr2) / 3)), "relmat_k2.csv")
+ns2 <- 50; co2 <- cbind(lon = runif(ns2, 0, 20), lat = runif(ns2, 0, 15)); sites2 <- sprintf("q%02d", 1:ns2)
+wr(data.frame(site = sites2, co2), "spatial_c2.coords.csv")
+Ds2 <- as.matrix(dist(co2)); Ks2 <- exp(-Ds2 / (0.7 * median(Ds2[Ds2 > 0]))) + 1e-6 * diag(ns2)
+us2 <- as.numeric(MASS::mvrnorm(1, rep(0, ns2), 0.8^2 * Ks2)); names(us2) <- sites2
+site <- rep(sites2, each = 4); nss2 <- length(site); xs2 <- rnorm(nss2, 0.2, 1.1); zs2 <- rnorm(nss2); rs2 <- us2[site]
+sp2d <- data.frame(site, x = xs2, z = zs2, y = rnorm(nss2, -0.1 + 0.5 * xs2 + rs2, exp(-0.2 + 0.3 * zs2)),
+  ypo = rpois(nss2, exp(0.4 + 0.3 * xs2 + rs2)), ygam = rgamma(nss2, shape = 3, scale = exp(0.3 + 0.3 * xs2 + rs2) / 3))
+sp2d$ybin <- rbinom(nss2, 10, plg(-0.1 + 0.4 * xs2 + rs2)); sp2d$fail <- 10L - sp2d$ybin
+wr(sp2d, "spatial_c2.csv")
 cat("data written to", out, "\n")
