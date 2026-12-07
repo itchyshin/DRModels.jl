@@ -982,10 +982,17 @@ function _fit_poisson_general_laplace(fam::Poisson, y, Xμ, Q, leaf_node, nmμ, 
             # Polish with the analytic gradient: a finite-difference gradient of this flat
             # objective can fall under g_tol at the BackTracking stop and end the polish at
             # iteration 0 (sp_poisson_s2: analytic |g| 6e-5 there, intercept 2.5e-4 off).
+            # Keep it only if it does not raise the objective. On a zero-SD boundary fixture
+            # (test_bootstrap_*_structured, branch_length = 0.2) its first L-BFGS step runs
+            # log SD far into the flat region and ends at a higher nll; there, fall back to
+            # the earlier finite-difference polish, so boundary fits behave as before.
             θp = Optim.minimizer(res_fast)
             odp = Optim.OnceDifferentiable(nll, grad!, θp)
-            Optim.optimize(odp, θp, Optim.LBFGS(),
-                           Optim.Options(g_tol = g_tol, iterations = polish_iterations))
+            rp = Optim.optimize(odp, θp, Optim.LBFGS(),
+                                Optim.Options(g_tol = g_tol, iterations = polish_iterations))
+            Optim.minimum(rp) <= Optim.minimum(res_fast) ? rp :
+                Optim.optimize(nll, θp, Optim.LBFGS(),
+                               Optim.Options(g_tol = g_tol, iterations = polish_iterations))
         catch
             res_fast
         end
