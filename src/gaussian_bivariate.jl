@@ -986,12 +986,12 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     else
         0.0
     end
-    fit_q2 = if method === :REML
+    fit_from(Λstart) = if method === :REML
         fit_coevolution_q2_reml(
             prob,
             Q_cond;
             β0 = β0,
-            Λ0 = Matrix(Symmetric([0.25 0.02; 0.02 0.25])),
+            Λ0 = Λstart,
             σ0 = [std(r1) + eps(), std(r2) + eps()],
             rho0 = ρ0,
             g_tol = g_tol,
@@ -1002,12 +1002,27 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             prob,
             Q_cond;
             β0 = β0,
-            Λ0 = Matrix(Symmetric([0.25 0.02; 0.02 0.25])),
+            Λ0 = Λstart,
             σ0 = [std(r1) + eps(), std(r2) + eps()],
             rho0 = ρ0,
             g_tol = g_tol,
             iterations = 300,
         )
+    end
+    fit_q2 = fit_from(Matrix(Symmetric([0.25 0.02; 0.02 0.25])))
+    # Second start on the rank-1 boundary (Cholesky L22 near zero, structured
+    # correlation near +-1, sign taken from the first fit). The q2 likelihood can
+    # be multimodal: on the phylo_t2b scorecard fixture the default start lands
+    # in an interior optimum 1.13 logLik below drmTMB's boundary optimum, which
+    # this start reaches. The second fit is kept only if its objective (ML or
+    # REML, whichever the route maximises) is strictly higher and it is not less
+    # converged, so the result is never worse than the default start alone.
+    s = fit_q2.Λ[1, 2] < 0 ? -1.0 : 1.0
+    Lr = [0.5 0.0; 0.5s 0.005]
+    fit_r1 = fit_from(Matrix(Symmetric(Lr * Lr')))
+    if isfinite(fit_r1.loglik) && fit_r1.loglik > fit_q2.loglik &&
+       (fit_r1.converged || !fit_q2.converged)
+        fit_q2 = fit_r1
     end
 
     k = size(X1, 2)
