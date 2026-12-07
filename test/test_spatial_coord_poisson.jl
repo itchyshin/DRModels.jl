@@ -61,3 +61,24 @@ end
     @test loglik(fit_c) ≈ loglik(fit_K) atol = 1e-6
     @test coef(fit_c, :mu) ≈ coef(fit_K, :mu) atol = 1e-4
 end
+
+# Parity-scorecard row `sp_poisson_s2` (200 rows, 50 sites; columns site, x, ypo; coords.csv gives
+# site, lon, lat in site order). drmTMB: intercept -0.126841594421, x 0.390104815863, SD 1.18069649,
+# logLik -315.694943976586 (unmoved at rel.tol 1e-14). The outer BackTracking L-BFGS stopped on a
+# flat direction (analytic |g| 6e-5); the finite-difference polish then read |g| < g_tol at once and
+# did nothing, leaving the intercept 2.5e-4 (relative) away. The polish now uses the analytic gradient.
+@testset "Poisson spatial(1|site, coords): reaches drmTMB along the flat intercept direction" begin
+    dir = joinpath(@__DIR__, "parity", "fixtures", "spatial-poisson-polish")
+    rows = [split(l, ",") for l in readlines(joinpath(dir, "data.csv"))[2:end]]
+    d = (site = String[r[1] for r in rows], x = [parse(Float64, r[2]) for r in rows],
+         ypo = [parse(Float64, r[3]) for r in rows])
+    cr = [split(l, ",") for l in readlines(joinpath(dir, "coords.csv"))[2:end]]
+    coords = Matrix{Float64}(reduce(hcat, [parse.(Float64, r[2:3]) for r in cr])')
+    fit = drm(bf(@formula(ypo ~ x + spatial(1 | site))), Poisson(); data = d, coords = coords,
+              ids = String[r[1] for r in cr], se = false)
+    @test is_converged(fit)
+    @test loglik(fit) ≈ -315.694943976586 atol = 1e-8
+    @test coef(fit)[1] ≈ -0.126841594421 rtol = 1e-5
+    @test coef(fit)[2] ≈ 0.390104815863 rtol = 1e-5
+    @test exp(coef(fit)[3]) ≈ 1.18069649 rtol = 1e-5
+end

@@ -979,7 +979,12 @@ function _fit_poisson_general_laplace(fam::Poisson, y, Xμ, Q, leaf_node, nmμ, 
     res_fast = Optim.optimize(od, θ0, method, Optim.Options(g_tol = g_tol, iterations = 250))
     res = if polish_iterations > 0
         try
-            Optim.optimize(nll, Optim.minimizer(res_fast), Optim.LBFGS(),
+            # Polish with the analytic gradient: a finite-difference gradient of this flat
+            # objective can fall under g_tol at the BackTracking stop and end the polish at
+            # iteration 0 (sp_poisson_s2: analytic |g| 6e-5 there, intercept 2.5e-4 off).
+            θp = Optim.minimizer(res_fast)
+            odp = Optim.OnceDifferentiable(nll, grad!, θp)
+            Optim.optimize(odp, θp, Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
         catch
             res_fast
