@@ -809,6 +809,7 @@ function _design(response::Symbol, rhs, data; schema_cache = nothing, schema_key
     # before it builds a design. One that still reaches here was not held at
     # coefficient 1 (for example `x * offset(z)`), so refuse it rather than
     # estimate it as an ordinary column.
+    _check_r_colon_interactions(rhs, response)
     _has_offset_term(rhs) &&
         throw(ArgumentError("drm: `offset(...)` in `$(response) ~ $(rhs)` cannot be held " *
             "fixed at coefficient 1 on this route, so it is refused rather than estimated as " *
