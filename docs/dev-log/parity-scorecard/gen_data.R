@@ -236,4 +236,18 @@ main2c$ynb <- rnbinom(n2, mu = mu2c * exp(uh2[h2]), size = 1.5)
 main2c$ygam <- rgamma(n2, shape = 1 / 0.6^2, scale = exp(0.5 + 0.3 * x2 - 0.2 * fb2 + u2[g2] + uh2[h2]) * 0.6^2)
 pc2 <- plg(qlogis(p2) + uh2[h2]); bbc <- rbinom(n2, trb, rbeta(n2, pc2 * 5, (1 - pc2) * 5)); main2c$ybb <- bbc; main2c$failbb <- trb - bbc
 wr(main2c, "main2c.csv")
+## ---- phylo_t2b / main3: second fixtures for the last single-fixture rows (batch 9, 7 Dec; appended last with its own seed) ----
+set.seed(20261212)
+## phylo_t2b: phylo_t2 plus a second response y2 that shares a correlated phylogenetic effect (same tree, written under this dataset's name)
+write.tree(tr2, file.path(out, "phylo_t2b.nwk"))
+a2b <- as.numeric(MASS::mvrnorm(1, rep(0, sp2), vcv(tr2, corr = TRUE))); names(a2b) <- tr2$tip.label
+ph2b <- ph2; ph2b$y2 <- rnorm(np2, 0.4 - 0.3 * xp2 + 0.6 * up2[ph2$species] + 0.8 * a2b[ph2$species], 0.5)
+wr(ph2b, "phylo_t2b.csv")
+## main3: 30 balanced-ish groups, a true random slope in the binomial response, and a group SD that rises with the group covariate zg
+n3 <- 450; G3 <- 30; g3 <- sprintf("r%02d", sample(1:G3, n3, TRUE)); x3 <- rnorm(n3); z3 <- rnorm(n3); f3 <- sample(c("a", "b"), n3, TRUE); fb3 <- as.numeric(f3 == "b")
+zg3 <- setNames(rnorm(G3), sprintf("r%02d", 1:G3)); ua3 <- rnorm(G3, 0, exp(-0.6 + 0.4 * zg3)); names(ua3) <- names(zg3)
+L3 <- t(chol(matrix(c(0.6^2, 0.4 * 0.6 * 0.4, 0.4 * 0.6 * 0.4, 0.4^2), 2))); U3 <- t(L3 %*% matrix(rnorm(2 * G3), 2)); rownames(U3) <- names(zg3)
+tr3 <- sample(6:16, n3, TRUE); yb3 <- rbinom(n3, tr3, plg(-0.1 + 0.5 * x3 + 0.4 * fb3 + U3[g3, 1] + U3[g3, 2] * x3))
+wr(data.frame(y = rnorm(n3, 0.2 + 0.5 * x3 - 0.3 * fb3 + ua3[g3], exp(-0.2 + 0.25 * z3)), x = x3, z = z3, f = f3, g = g3, zg = as.numeric(zg3[g3]),
+  ybin = yb3, fail = tr3 - yb3), "main3.csv")
 cat("data written to", out, "\n")

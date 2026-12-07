@@ -137,3 +137,13 @@ NC8 = "second dataset main2c (main2 with ynb, ygam, ybb redrawn with the crossed
 for _rid in ["re_nbinom2_crossed", "re_gamma_crossed", "re_bb_crossed", "ft_aic_df_re_gamma_crossed"]:
     _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data="main2c", notes=NC8 + ("; " + _r["notes"] if _r["notes"] else ""))
     ROWS.append(_r)
+
+# Batch 9 (7 Dec): the last single-fixture PASS rows. phylo_t2 / phylo_t2b (own tree), biv2, and main3 (seed 20261212).
+_byid = {r["row_id"]: r for r in ROWS}
+_S9 = {"phylo_t2": _S4["phylo_t2"], "biv2": NB2_,
+       "phylo_t2b": "second dataset phylo_t2b (phylo_t2 plus y2 with a correlated phylogenetic effect; same tree as phylo_t2; seed 20261212)",
+       "main3": "second dataset main3 (seed 20261212): 30 groups, n = 450, a true correlated random slope in ybin and a group SD rising with zg"}
+for _rid, _d in [("opt_penalty_phylo", "phylo_t2"), ("ft_phylo_penalty_sweep", "phylo_t2"), ("ft_plot_corpairs", "biv2"), ("jo_corpairs_data", "biv2"),
+                 ("bx_biv_phylo_q2", "phylo_t2b"), ("re_gaussian_sd_z", "main3"), ("re_binomial_slope_corr", "main3")]:
+    _r = dict(_byid[_rid]); _r.update(row_id=_rid + "_s2", data=_d, notes=_S9[_d] + "; same R and Julia calls as " + _rid + ("; " + _r["notes"] if _r["notes"] else ""))
+    ROWS.append(_r)

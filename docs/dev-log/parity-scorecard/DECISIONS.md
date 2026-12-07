@@ -136,3 +136,13 @@ No package code, tolerance, default or golden changed.
 4. Finding, no action: on that `main2` boundary fixture (no `h` effect), the DRModels.jl Gamma crossed route ended 0.20 log-likelihood units below drmTMB (-303.035 vs -302.838), both flagged non-converged. With a real `h` effect (`main2c`) the two agree to 1e-12.
 5. `compare.py` NAME_MAP gained `re_binomial_slope_corr_s2` (kept although the row is not added, so a later fixture can use it).
 6. Counts (465 rows): PASS 302 -> 404, FAIL 14.
+
+## D16. Second fixtures, batch 9: the last single-fixture PASS rows (7 Dec 2026, lane night-drm-1206n)
+
+No package code, tolerance, default or golden changed.
+
+1. New datasets (`gen_data.R`, last block, own seed 20261212; older data byte-identical): `phylo_t2b` (`phylo_t2` plus `y2`, which shares a correlated phylogenetic effect; same tree, written as `phylo_t2b.nwk`) and `main3` (30 groups, n = 450, a true correlated random slope in `ybin`, and a group SD that rises with the group covariate `zg`).
+2. 7 rows, the same R and Julia calls as the named rows: `opt_penalty_phylo_s2`, `ft_phylo_penalty_sweep_s2` (phylo_t2), `ft_plot_corpairs_s2`, `jo_corpairs_data_s2` (biv2), `re_gaussian_sd_z_s2`, `re_binomial_slope_corr_s2` (main3; these two were dropped from `main2` in D15 as fixture faults) and `bx_biv_phylo_q2_s2` (phylo_t2b). 6 PASS.
+3. One FAIL, kept as observed: `bx_biv_phylo_q2_s2`. drmTMB reaches logLik -519.626 at the boundary (phylo correlation 0.999999, mu2 phylo SD 0.046); DRModels.jl reports converged at an interior point with logLik -520.754, 1.13 units lower (mu2 intercept -0.278 vs -0.245, sigma2 intercept -0.659 vs -0.625). The first draw of `y2` (weaker mu2 signal) gave agreement to 1.2e-5 in logLik, both near the same boundary, so the log-likelihood definitions agree; this draw separates the two optimisers. Not diagnosed. The open question is whether the Julia q2 objective at the drmTMB optimum is lower than at its own end point, in which case the Julia optimiser misses a boundary optimum. Question on the card.
+4. Not added: `ph_poisson_slope` (its base row passes with the slope SD on the zero boundary), `bx_coevolution_vc` (q4 family, card-held), `ft_meta_vcov_bivariate` (takes no data).
+5. Counts (472 rows): PASS 404 -> 410, FAIL 14 -> 15.
