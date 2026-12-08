@@ -165,4 +165,25 @@ end
     @test re_sd(fit)[:g] ≈ 0.147095266204811 rtol = 1e-5
 end
 
+# `_optimize_cumulative_re` returns the first L-BFGS call untouched when it meets `g_tol`, so a fit
+# that already converged is bit-for-bit what the plain call gave (PR #1720). The objective-call
+# count would rise if a polish ran, so equal counts show it did not.
+@testset "_optimize_cumulative_re: a run that met g_tol is returned unchanged, no polish" begin
+    Optim = DRModels.Optim
+    f(x) = (1 - x[1])^2 + 100 * (x[2] - x[1]^2)^2
+    θ0 = [-1.2, 1.0]
+    ncalls = Ref(0)
+    counted(x) = (ncalls[] += 1; f(x))
+    plain = Optim.optimize(counted, θ0, Optim.LBFGS(), Optim.Options(g_tol = 1e-6); autodiff = :forward)
+    n_plain = ncalls[]
+    ncalls[] = 0
+    res, iters = DRModels._optimize_cumulative_re(counted, θ0, 1e-6)
+    @test DRModels.drm_optim_converged(plain)
+    @test DRModels.drm_optim_converged(res)
+    @test Optim.minimizer(res) == Optim.minimizer(plain)
+    @test Optim.minimum(res) == Optim.minimum(plain)
+    @test iters == Optim.iterations(plain)
+    @test ncalls[] == n_plain
+end
+
 end # module
