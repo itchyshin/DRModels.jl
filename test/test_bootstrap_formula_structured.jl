@@ -172,3 +172,28 @@ import Distributions
         @test xr.lower < xr.estimate < xr.upper
     end
 end
+
+# PR #1721: the structured Poisson sparse-Laplace polish uses the analytic gradient, but keeps it
+# only when it does not raise the objective; otherwise it falls back to the finite-difference
+# polish (main's behaviour). This is the zero-SD boundary fixture (seed 20260930, branch_length
+# 0.2) of the multi-tree-height testset above. There the analytic polish's first L-BFGS step runs
+# log SD from the -8.34 stop to the -13.82 clamp, so a fit that keeps it ends at log SD -13.8155.
+# The fallback keeps log SD at -8.3402 (identical to main). Without the guard this fails.
+@testset "Poisson phylo zero-SD boundary: analytic polish falls back, log SD stays off the clamp" begin
+    seed = 20260930
+    drng = StableRNG(seed)
+    p = 16
+    m = 4
+    phy = random_balanced_tree(p; branch_length = 0.2)
+    species = repeat(1:p, inner = m)
+    n = length(species)
+    x = randn(drng, n)
+    u = cholesky(Symmetric(sigma_phy_dense(phy; σ²_phy = 0.45^2))).L * randn(drng, p)
+    λ = exp.(0.15 .+ 0.35 .* x .+ u[species])
+    y = Float64.([rand(drng, Distributions.Poisson(λi)) for λi in λ])
+    fit = drm(bf(@formula(y ~ x + phylo(1 | species))), Poisson();
+              data = (; y, x, species), tree = phy, se = false)
+    @test loglik(fit) ≈ -92.4109966901616 atol = 1e-8
+    # The clamp is log SD = -13.8155; the guarded fit stops at -8.3402.
+    @test -9 < coef(fit)[3] < -8
+end
