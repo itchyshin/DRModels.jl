@@ -68,8 +68,8 @@ end
     _or_check(fit, ref)
     # an offset is not an estimated column
     @test !any(occursin("offset", n) for (_, v) in fit.coefnames for n in v)
-    # hurdle + offset stays refused; ZIP + offset + a random effect is refused below
-    @test_throws ErrorException drm(bf(@formula(y_zip ~ x1 + offset(off)), @formula(hu ~ x2)), Poisson(); data = _OR_D)
+    # hurdle Poisson is refused outright (#726); ZIP + offset + a random effect is refused below
+    @test_throws ArgumentError drm(bf(@formula(y_zip ~ x1 + offset(off)), @formula(hu ~ x2)), Poisson(); data = _OR_D)
     g = repeat(string.("g", 1:10), inner = 16)
     dg = merge(_OR_D, (; g))
     @test_throws ErrorException drm(bf(@formula(y_zip ~ x1 + offset(off) + (1 | g)), @formula(zi ~ x2)), Poisson(); data = dg)
