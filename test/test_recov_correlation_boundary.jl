@@ -3,14 +3,14 @@
 # R/check.R). Before this rule such a fit read `:converged` (or `:degenerate`) because `vc` refuses
 # SD-regression fits and the `:recov` coordinate was never inspected.
 using DRModels, Test, Random, DelimitedFiles
-import Distributions as D
+import Distributions
 
 @testset "recov correlation at +-1: synthetic Poisson (1 + x | g), Laplace" begin
     rng = MersenneTwister(20261129)
     G, n = 80, 15
     g = repeat(["g$i" for i in 1:G], inner = n); x = randn(rng, G * n)
     u = repeat(randn(rng, G), inner = n)             # slope RE = 0.8 * intercept RE: rho = 1
-    y = Float64[rand(rng, D.Poisson(exp(0.3 + 0.2 * x[i] + u[i] * (1 + 0.8 * x[i])))) for i in 1:G * n]
+    y = Float64[rand(rng, Distributions.Poisson(exp(0.3 + 0.2 * x[i] + u[i] * (1 + 0.8 * x[i])))) for i in 1:G * n]
     fit = drm(bf(@formula(y ~ x + (1 + x | g))), DRModels.Poisson();
               data = (; y, x, g), marginal = :Laplace)
     @test fit.coefnames[end] == (:recov => ["g:atanh_rho"])
