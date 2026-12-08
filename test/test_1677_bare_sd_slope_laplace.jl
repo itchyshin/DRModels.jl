@@ -89,3 +89,25 @@ end
     @test loglik(bare) ≈ loglik(named) atol = 1e-8
     @test coef(bare, :mu) ≈ coef(named, :mu) atol = 1e-8
 end
+
+# Edges of the shared bare-target binding `_sd_target_binds`: the cases where a bare or
+# named `sd()` target must NOT bind (refused, never silently attached to another term).
+@testset "#1677 bare `sd(g) ~ …` binding edges still refuse" begin
+    d = _sim_beta_1677(1677)
+    nore = r"names a coefficient that is not a random-effect term"
+    bfit(fm) = drm(fm, DRModels.Beta(); data = d, marginal = :Laplace, se = false)
+    # two slope-only terms on one grouping: a bare target is ambiguous, so it binds to neither
+    @test_throws nore bfit(bf(@formula(y ~ x + z + (0 + x | g) + (0 + z | g)), @formula(sd(g) ~ x_g)))
+    # a named coefficient with no term on a slope-only grouping, including the intercept
+    @test_throws nore bfit(bf(@formula(y ~ x + (0 + x | g)), @formula(sd(g, coef(z)) ~ x_g)))
+    @test_throws nore bfit(bf(@formula(y ~ x + (0 + x | g)), @formula(sd(g, coef(intercept)) ~ x_g)))
+    # a target on a grouping that carries no random-effect term
+    @test_throws nore bfit(bf(@formula(y ~ x + (0 + x | g)), @formula(sd(zz) ~ x_g)))
+
+    # Gaussian crossed route: the same two refusals
+    dg = _sim_gauss_1677(1678)
+    ctl = DRMControl(se = false)
+    gfit(fm) = drm(fm, Gaussian(); data = dg, control = ctl)
+    @test_throws nore gfit(bf(@formula(y ~ x + (1 | g) + (0 + x | h) + (0 + z_h | h)), @formula(sd(h) ~ z_h)))
+    @test_throws nore gfit(bf(@formula(y ~ x + (1 | g) + (0 + x | h)), @formula(sd(h, coef(intercept)) ~ z_h)))
+end
