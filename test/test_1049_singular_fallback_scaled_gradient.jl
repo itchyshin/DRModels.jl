@@ -21,3 +21,14 @@ using DRModels, Test, LinearAlgebra
     # The negative-eigenvalue saddle rejection is unchanged.
     @test !DRModels._unitfree_converged([1.0 0.0; 0.0 -1.0], [0.0, 0.0])
 end
+
+@testset "#1049 singular fallback with a non-positive diagonal keeps the raw gradient" begin
+    # A zero diagonal entry means no correlation scaling (gs == g); H = diag(1, 0) is singular,
+    # so the fallback judges the raw gradient against the 1e-3 bar, in both directions.
+    Hz = [1.0 0.0; 0.0 0.0]
+    @test DRModels._unitfree_converged(Hz, [1e-6, 1e-6])
+    @test !DRModels._unitfree_converged(Hz, [1e-2, 1e-2])
+    # Unscaled, so a large rescaling of H does not change the verdict on the same raw g.
+    @test DRModels._unitfree_converged(1e6 .* Hz, [1e-6, 1e-6])
+    @test !DRModels._unitfree_converged(1e6 .* Hz, [1e-2, 1e-2])
+end
