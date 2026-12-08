@@ -111,6 +111,30 @@ function _twin_rho12_values(fit::DrmFit)
     return r isa AbstractVector ? collect(Float64, r) : Float64[]
 end
 
+# A `:recov` block that holds one `g:atanh_rho` coordinate (the Poisson / NegBinomial2 / Binomial
+# q = 2 labelled routes, including SD-regression and spatial fits that `vc` refuses). The
+# correlation the likelihood used is `_Q2_RHO_BOUND * tanh(theta)`. Returns `(name, rho)` pairs;
+# the cut-off is the same 0.98 as every other correlation (drmTMB `rho_boundary`, R/check.R).
+function _twin_recov_correlations(fit)
+    out = Tuple{String,Float64}[]
+    for (p, r) in fit.blocks
+        p === :recov || continue
+        i = findfirst(cn -> cn[1] === :recov, fit.coefnames)
+        i === nothing && continue
+        nms = fit.coefnames[i][2]
+        (length(nms) == 1 && length(r) == 1 && endswith(nms[1], ":atanh_rho")) || continue
+        push!(out, (nms[1], _Q2_RHO_BOUND * tanh(fit.theta[first(r)])))
+    end
+    return out
+end
+
+# `(name, kind)` for each coordinate the `:boundary` rule reads as sitting on its boundary.
+# Only the `:recov` correlation coordinate is reported here (kind `:rho`, drmTMB's term).
+function _twin_boundary_params(fit::DrmFit)
+    return [(string("recov:", nm), :rho) for (nm, r) in _twin_recov_correlations(fit)
+            if isfinite(r) && abs(r) > _TWIN_RHO12_BOUNDARY]
+end
+
 function _twin_re_correlation_values(fit::DrmFit)
     covariances = try
         vc(fit)
@@ -388,7 +412,8 @@ function convergence_status(fit::DrmFit)
         !isempty(active_bounds.lower) || !isempty(active_bounds.upper) ||
         _twin_re_sd_below_boundary(fit) ||
         any(r -> isfinite(r) && abs(r) > _TWIN_RHO12_BOUNDARY,
-            vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit)))
+            vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit),
+                 last.(_twin_recov_correlations(fit))))
     penalized = fit.estim_method === :MAP
     constraints = at_boundary ? _boundary_constraint_indices(fit) : nothing
     gradient = at_boundary ? _map_objective_gradient(fit) : nothing
