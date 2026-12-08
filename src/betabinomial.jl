@@ -61,6 +61,14 @@ distributional parameter. The mean formula must be fixed-effect only, and the
 SD predictors must be constant within groups. This models between-group
 variation in log overdispersion separately from variation in the logit mean.
 
+`marginal = :Laplace` is accepted for exactly one ordinary mean random intercept
+`(1 | g)` with a fixed-effect `sigma` formula. It runs the one-node adaptive
+quadrature, which is the Laplace approximation drmTMB (TMB) fits, and tags the fit
+`fit.marginal === :Laplace`. Every other shape (no random effect, `(1 + x | g)`,
+crossed terms, structured markers, `meta_V`, an offset, a random effect on `sigma`,
+or `sd()` regression) is refused with an `ArgumentError`. The default `marginal = :LA`
+route is unchanged.
+
 ```julia
 fit = drm(bf(@formula(cbind(successes, failures) ~ x), @formula(sigma ~ 1)), BetaBinomial(); data = dat)
 fit = drm(bf(@formula(cbind(successes, failures) ~ x + (1 | g) + (1 | h)), @formula(sigma ~ 1)), BetaBinomial(); data = dat)

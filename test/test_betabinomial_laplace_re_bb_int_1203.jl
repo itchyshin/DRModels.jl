@@ -30,3 +30,45 @@ using DRModels, Test
     @test_throws ArgumentError drm(bf(@formula(cbind(ybb, failbb) ~ x + (1 + x | g)), @formula(sigma ~ 1)),
                                    BetaBinomial(); data = d, marginal = :Laplace)
 end
+
+# Refusal paths of the new opt-in: every shape other than one ordinary mean `(1 | g)` keeps refusing under
+# `marginal = :Laplace` (never rerouted to the quadrature route), and the other `marginal` values behave as before.
+@testset "BetaBinomial marginal = :Laplace: other shapes and values still refuse" begin
+    lines = readlines(joinpath(@__DIR__, "fixtures", "betabinomial_laplace_re_bb_int_1203.csv"))
+    rows = [split(l, ',') for l in lines[2:end]]
+    x = [parse(Float64, r[3]) for r in rows]
+    d = (ybb = [parse(Int, r[1]) for r in rows], failbb = [parse(Int, r[2]) for r in rows],
+         x = x, z = x .^ 2 .- 1, vi = fill(0.05, length(x)), g = String[r[5] for r in rows])
+    refused(fm; kw...) = try
+        drm(fm, BetaBinomial(); data = d, kw...)
+        nothing
+    catch e
+        e isa InterruptException && rethrow()
+        e
+    end
+    s1 = @formula(sigma ~ 1)
+    shapes = (
+        "no random effect" => bf(@formula(cbind(ybb, failbb) ~ x), s1),
+        "slope-only (0 + x | g)" => bf(@formula(cbind(ybb, failbb) ~ x + (0 + x | g)), s1),
+        "offset" => bf(@formula(cbind(ybb, failbb) ~ x + offset(z) + (1 | g)), s1),
+        "random effect on sigma" => bf(@formula(cbind(ybb, failbb) ~ x + (1 | g)), @formula(sigma ~ 1 + (1 | g))),
+        "meta_V" => bf(@formula(cbind(ybb, failbb) ~ x + (1 | g) + meta_V(vi)), s1))
+    for (nm, fm) in shapes
+        e = refused(fm; marginal = :Laplace)
+        @test e isa ArgumentError
+        e isa ArgumentError && @test occursin("marginal = :Laplace is not available for BetaBinomial()", e.msg)
+    end
+    # sd() regression on the intercept keeps its own `:LA`-only refusal
+    e = refused(bf(@formula(cbind(ybb, failbb) ~ x + (1 | g)), s1, @formula(sd(g) ~ x)); marginal = :Laplace)
+    @test e isa ArgumentError && occursin("supports `marginal = :LA` only", e.msg)
+    # other marginal values: :AGHQ on a single (1 | g) and an unknown symbol are refused as before
+    one = bf(@formula(cbind(ybb, failbb) ~ x + (1 | g)), s1)
+    e = refused(one; marginal = :AGHQ)
+    @test e isa ArgumentError && occursin("marginal = :AGHQ is not available for BetaBinomial()", e.msg)
+    e = refused(one; marginal = :nonsense)
+    @test e isa ArgumentError && occursin("unknown marginal method `:nonsense`", e.msg)
+    # a fixed-effect sigma formula is accepted on the one-intercept shape and tagged :Laplace
+    fz = drm(bf(@formula(cbind(ybb, failbb) ~ x + (1 | g)), @formula(sigma ~ z)), BetaBinomial(); data = d, marginal = :Laplace)
+    @test fz.converged
+    @test fz.marginal === :Laplace
+end
