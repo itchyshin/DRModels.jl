@@ -144,3 +144,29 @@ end
         end
     end
 end
+
+@testset "#1659: Tweedie relmat sd() design refuses a level carried only by groups without observed responses" begin
+    rng = Random.MersenneTwister(7)
+    G = 12; m = 6
+    gl = ["g$(i)" for i in 1:G]
+    gi = repeat(1:G, inner = m)
+    group = gl[gi]
+    f = repeat(["a", "b", "gone"], 4)[gi]
+    x = rand(rng, G * m) .* 2 .- 1
+    y = Vector{Union{Missing,Float64}}(abs.(randn(rng, G * m)) .* (rand(rng, G * m) .> 0.3))
+    y[f .== "gone"] .= missing
+    K = 0.4 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
+    form = bf(@formula(y ~ x + relmat(1 | group)), @formula(sigma ~ 1), @formula(nu ~ 1),
+              @formula(sd(group, relmat) ~ f))
+    err = redirect_stderr(devnull) do
+        try
+            drm(form, Tweedie(); data = (; y, x, group, f), K, g_tol = 1e-5)
+            nothing
+        catch e
+            e
+        end
+    end
+    @test err isa ArgumentError
+    @test occursin("f: gone", sprint(showerror, err))
+    @test occursin("occur only in groups with no observed responses", sprint(showerror, err))
+end
