@@ -54,3 +54,30 @@ end
     se = sqrt.(diag(vcov(fit)))
     @test maximum(abs.(se ./ se_r .- 1)) < 1e-5
 end
+
+# The shared structured-SD route (animal SD regression, covariance SD, animal random
+# slope) also differences this gradient for its SEs, with row offsets, non-unit
+# weights and a one-column SD design. The first testset above uses none of those.
+@testset "Poisson structured SD: exact Laplace gradient with offset, weights, one-column SD design" begin
+    data, tree = _poisson_phylo_sd_parity_data()
+    y = data.ypo
+    n = length(y)
+    Xmu = hcat(ones(n), data.x)
+    Q, leaf_node, _ = DRModels._poisson_phylo_setup(tree, data.species)
+    logdetQ = logdet(cholesky(Symmetric(Q)))
+    offset = 0.3 .* sin.(1:n)
+    weight = 0.6 .+ 0.8 .* (mod.(1:n, 3) ./ 2)
+    for (Zobs, theta) in ((hcat(ones(n), data.spz), [0.6, 0.15, -0.9, -0.1]),
+                          (ones(n, 1), [0.6, 0.15, -0.9]))
+        value, g, _, ok = DRModels._poisson_phylo_sd_laplace_fg(
+            y, Xmu, Zobs, leaf_node, Q, logdetQ, theta; offset, weight)
+        @test ok
+        f(t) = first(DRModels._poisson_phylo_sd_laplace(
+            y, Xmu, Zobs, leaf_node, Q, logdetQ, t; offset, weight, b0 = zeros(size(Q, 1))))
+        @test value ≈ f(theta) atol = 1e-9
+        h = 1e-5
+        k = length(theta)
+        gfd = [(f(theta .+ h .* (1:k .== j)) - f(theta .- h .* (1:k .== j))) / (2h) for j in 1:k]
+        @test maximum(abs.(g .- gfd)) < 1e-5 * max(1.0, maximum(abs.(g)))
+    end
+end
