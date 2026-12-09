@@ -9,11 +9,16 @@
 # define a function of its own. A second `I` owned by DRModels would clash with
 # LinearAlgebra's export in any session that loads both (`I` then resolves to
 # neither), and would replace the identity operator that the engine files use as
-# a value (`Matrix{Float64}(I, n, n)`, `2.0 * I`). `@formula` records the callee
-# by type, so the term is recognised as `FunctionTerm{typeof(LinearAlgebra.I)}`.
+# a value (`Matrix{Float64}(I, n, n)`, `2.0 * I`).
+#
+# `@formula` records the callee, so `I(x^2)` arrives as a `FunctionTerm` whose
+# function is `LinearAlgebra.I`. `bf` re-tags those terms with the package-owned
+# marker `_i_asis` (`_i_mark` below), and the schema method dispatches on the
+# marker. Dispatching on `LinearAlgebra.I` directly would be type piracy: a
+# StatsModels function extended for a LinearAlgebra type.
 
 using LinearAlgebra: I
-using StatsModels: AbstractTerm, FunctionTerm, ConstantTerm, Term
+using StatsModels: AbstractTerm, FunctionTerm, ConstantTerm, Term, InteractionTerm
 import StatsModels: apply_schema, modelcols, width, terms, termvars, Schema
 import StatsAPI: coefnames
 const _I_OPS = Set((+, -, *, /, ^))
@@ -48,7 +53,24 @@ function _i_label(exorig::AbstractString)
     return "I(" * inner * ")"
 end
 
-function _i_check_args(t::FunctionTerm{typeof(I)})
+# Package-owned stand-in for `I` inside a formula; never meant to be called.
+_i_asis(args...) = throw(ArgumentError(
+    "`I(...)` is a formula term: write it inside a formula passed to `bf`, " *
+    "e.g. `bf(@formula(y ~ x + I(x^2)), @formula(sigma ~ 1))`."))
+
+# Re-tag every `I(...)` call in a formula right-hand side, at any depth
+# (`x & I(z^2)`, `(1 + I(x^2) | g)`). Anything else is returned as is.
+_i_mark(t) = t
+_i_mark(t::Tuple) = map(_i_mark, t)
+_i_mark(t::InteractionTerm) = InteractionTerm(map(_i_mark, t.terms))
+function _i_mark(t::FunctionTerm)
+    t.f === I && return FunctionTerm(_i_asis, t.args, t.exorig)
+    args = map(_i_mark, t.args)
+    return all(i -> args[i] === t.args[i], eachindex(args)) ? t : FunctionTerm(t.f, args, t.exorig)
+end
+_i_mark_forms!(forms) = map!(p -> first(p) => _i_mark(last(p)), forms, forms)
+
+function _i_check_args(t::FunctionTerm{typeof(_i_asis)})
     length(t.args) == 1 ||
         throw(ArgumentError("I(...): `$(t.exorig)` is not supported. " *
             "Write `I(expr)` with exactly one arithmetic expression, e.g. `I(x^2)`."))
@@ -74,7 +96,7 @@ end
 
 termvars(t::ITerm) = unique!(_i_termvars(t.inner))
 
-function apply_schema(t::FunctionTerm{typeof(I)}, ::Schema, ::Type)
+function apply_schema(t::FunctionTerm{typeof(_i_asis)}, ::Schema, ::Type)
     inner = _i_check_args(t)
     return ITerm(inner, _i_label(string(t.exorig)))
 end
