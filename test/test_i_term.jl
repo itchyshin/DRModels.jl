@@ -1,5 +1,5 @@
 # test_i_term.jl -- native `I(...)` in `@formula` matches the R bridge design (#1625).
-using DRModels, Test, Random, StatsModels, StatsAPI
+using DRModels, Test, Random, StatsModels, StatsAPI, LinearAlgebra
 
 @testset "I(...) formula term (#1625)" begin
   @testset "design columns (closed form)" begin
@@ -34,5 +34,24 @@ using DRModels, Test, Random, StatsModels, StatsAPI
     d = (; x = collect(1.0:4.0), y = zeros(4))
     @test_throws ArgumentError drm(bf(@formula(y ~ I(log(x))), @formula(sigma ~ 1)), Gaussian(); data = d,
                                    control = DRMControl(se = false))
+  end
+
+  @testset "`I` is LinearAlgebra.I: no export clash, identity operator intact" begin
+    @test DRModels.I === LinearAlgebra.I
+    # A session that loads both packages must still resolve `I` (two different
+    # exported bindings would leave it undefined).
+    both = Module()
+    Core.eval(both, :(using DRModels, LinearAlgebra))
+    @test Core.eval(both, :I) === LinearAlgebra.I
+    @test Core.eval(both, :(Matrix{Float64}(I, 2, 2))) == [1.0 0.0; 0.0 1.0]
+    @test Core.eval(both, :(2.0 * I)) === LinearAlgebra.UniformScaling(2.0)
+    # `using DRModels` alone is enough for `I(...)` in a formula.
+    only_drm = Module()
+    Core.eval(only_drm, :(using DRModels))
+    f = Core.eval(only_drm, :(@formula(y ~ x + I(x^2))))
+    d = (; x = collect(1.0:4.0), y = zeros(4))
+    rhs = apply_schema(f.rhs, schema(f.rhs, d), StatisticalModel)
+    @test String.(coefnames(rhs))[end] == "I(x^2)"
+    @test vec(reduce(hcat, modelcols(rhs, d))[:, end]) ≈ d.x .^ 2
   end
 end

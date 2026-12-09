@@ -2,35 +2,33 @@
 #
 # R's `I(...)` and the R bridge evaluate a restricted arithmetic grammar over data
 # columns. Native `@formula(y ~ I(x^2))` used to fail with `UndefVarError: I`
-# before DRModels saw the model (or hit `LinearAlgebra.I` if LinearAlgebra was
-# loaded). `I` is exported like `poly`: one expression, operators `+ - * / ^` only.
+# before DRModels saw the model, or with a `MethodError` on `LinearAlgebra.I` if
+# LinearAlgebra was loaded.
+#
+# `I` here IS `LinearAlgebra.I`: DRModels re-exports that one binding and does not
+# define a function of its own. A second `I` owned by DRModels would clash with
+# LinearAlgebra's export in any session that loads both (`I` then resolves to
+# neither), and would replace the identity operator that the engine files use as
+# a value (`Matrix{Float64}(I, n, n)`, `2.0 * I`). `@formula` records the callee
+# by type, so the term is recognised as `FunctionTerm{typeof(LinearAlgebra.I)}`.
 
-using LinearAlgebra
+using LinearAlgebra: I
 using StatsModels: AbstractTerm, FunctionTerm, ConstantTerm, Term
 import StatsModels: apply_schema, modelcols, width, terms, termvars, Schema
 import StatsAPI: coefnames
 const _I_OPS = Set((+, -, *, /, ^))
 
 """
-    I(expr)
+    ITerm
 
-R's `I(...)` wrapper for use inside a `@formula`, e.g. `@formula(y ~ x + I(x^2))`.
-The expression is evaluated as restricted arithmetic (`+ - * / ^`) over numeric data
-columns and numeric literals — never arbitrary Julia code. Coefficient names mirror the
-formula spelling (e.g. `I(x^2)`). Call `I` only inside a formula; a direct call throws.
+The schema-applied form of R's `I(expr)` wrapper inside a `@formula`, e.g.
+`@formula(y ~ x + I(x^2))`. The expression is evaluated as restricted arithmetic
+(`+ - * / ^`) over numeric data columns and numeric literals, never as arbitrary
+Julia code. Coefficient names mirror the formula spelling (e.g. `I(x^2)`).
 
-`I(n::Integer)` still returns the `n×n` identity operator (`LinearAlgebra.I`) for engine
-code inside this package.
-
-Needs `using DRModels` so `@formula` resolves `I` to this term.
+`I` is `LinearAlgebra.I`, which `using DRModels` brings into scope, so the same
+name is still the identity operator outside a formula.
 """
-function I(n::Integer)
-    return LinearAlgebra.I(n)
-end
-I(args...; kwargs...) = throw(ArgumentError(
-    "`I` is a formula term, not a function: write it inside a formula, " *
-    "e.g. `@formula(y ~ x + I(x^2))`. For an identity matrix, call `I(n::Integer)`."))
-
 struct ITerm <: AbstractTerm
     inner::Any
     label::String
