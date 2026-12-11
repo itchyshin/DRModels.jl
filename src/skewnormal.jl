@@ -454,14 +454,19 @@ function _skew_normal_nu_wald_rule(ν::AbstractVector, θν::AbstractVector, Vν
     νf = filter(isfinite, ν)
     min_abs = isempty(νf) ? NaN : minimum(abs, νf)
     max_abs = isempty(νf) ? NaN : maximum(abs, νf)
-    all_below = !isempty(νf) && max_abs < cut
+    # "every fitted |ν̂ᵢ| < cut" must hold for ALL rows: a non-finite slant is not evidence of
+    # being near 0, so it cannot be dropped to make the remaining rows look all-below.
+    all_below = !isempty(νf) && length(νf) == length(ν) && max_abs < cut
     df = length(θν)
     stat = NaN
     if df > 0 && size(Vν) == (df, df) && all(isfinite, θν) && all(isfinite, Vν)
         stat = try
-            float(θν' * (Symmetric(Matrix{Float64}(Vν)) \ θν))
+            # A Wald statistic needs a positive-definite covariance; an indefinite or
+            # singular block (cholesky throws) gives no valid test, not a rejection.
+            C = cholesky(Symmetric(Matrix{Float64}(Vν)))
+            float(θν' * (C \ θν))
         catch
-            NaN                     # singular nu-block covariance: no Wald statistic
+            NaN                     # non-PD / singular nu-block covariance: no Wald statistic
         end
     end
     pval = (isfinite(stat) && stat >= 0) ? Distributions.ccdf(Distributions.Chisq(df), stat) : NaN
@@ -493,7 +498,7 @@ function _skew_normal_nu_wald_message(r)
         push!(why, isfinite(r.wald_pvalue) ?
             "a $(round(Int, 100 * r.level))% Wald test does not reject ν = 0 " *
             "(χ²($(r.wald_df)) = $(round(r.wald_stat; digits = 3)), p = $(round(r.wald_pvalue; digits = 3)))" :
-            "a Wald test of ν = 0 could not be formed (non-finite or singular `nu` covariance)")
+            "a Wald test of ν = 0 could not be formed (non-finite, singular or indefinite `nu` covariance)")
     end
     return "SkewNormal slant ν̂ is near 0 (" * join(why, "; and ") * "): the information " *
         "matrix is singular at ν = 0 (the model collapses to the Gaussian), so the Wald SE / " *

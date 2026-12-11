@@ -192,6 +192,20 @@ end
     # a Wald statistic that cannot be formed cannot reject -> warn
     @test rule([0.8], [0.8], fill(NaN, 1, 1)).near_zero
     @test rule([0.8, 0.8], [0.8, 0.8], [1.0 1.0; 1.0 1.0]).near_zero   # singular
+    # a non-finite slant is not evidence of being near 0: [0.1, Inf] is NOT "all below" (#1475)
+    r = rule([0.1, Inf], [0.3], fill(0.001, 1, 1))
+    @test !r.all_below && r.wald_rejects && !r.near_zero
+    r = rule([0.1, NaN], [0.3], fill(0.001, 1, 1))
+    @test !r.all_below && !r.near_zero
+    # an indefinite covariance block gives no valid Wald test (it must not reject): the
+    # old symmetric solve gave W = 63.99 for diag(0.01, -1) and suppressed the warning
+    r = rule([0.8, 0.8], [0.8, 0.1], [0.01 0.0; 0.0 -1.0])
+    @test !r.wald_rejects && isnan(r.wald_stat) && r.near_zero
+    @test occursin("could not be formed",
+        DRModels._skew_normal_nu_wald_message(r))
+    # joint test distinguishes from separate tests: each |z| = 1.9 < 1.96 but χ²(2) = 7.22
+    r = rule([1.0, 1.0], [0.19, 0.19], [0.01 0.0; 0.0 0.01])
+    @test r.wald_df == 2 && r.wald_rejects && !r.near_zero
     # the warning names the arm that fired
     @test occursin("every fitted |ν̂| < 0.5",
         DRModels._skew_normal_nu_wald_message(rule([0.1], [0.3], fill(0.001, 1, 1))))
