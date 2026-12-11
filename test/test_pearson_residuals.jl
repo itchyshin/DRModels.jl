@@ -135,7 +135,7 @@ end
     fixed = ("fixed-effect fits only", "type = :quantile")
     cases = [
         ("zero inflation", () -> drm(bf(@formula(yz ~ x), @formula(zi ~ 1)), DRModels.Poisson(); data = d)),
-        ("hurdle", () -> drm(bf(@formula(yz ~ x), @formula(hu ~ 1)), DRModels.Poisson(); data = d)),
+        ("hurdle", () -> drm(bf(@formula(yz ~ x), @formula(sigma ~ 1), @formula(hu ~ 1)), NegBinomial2(); data = d)),
         ("scale random effect", () -> drm(bf(@formula(yc ~ x), @formula(sigma ~ 1 + (1 | g))), DRModels.Gaussian(); data = d)),
         ("meta_V with a random effect", () -> drm(bf(@formula(yc ~ x + meta_V(v) + (1 | g)), @formula(sigma ~ 1)), DRModels.Gaussian(); data = d)),
         ("mean random effect", () -> drm(bf(@formula(yc ~ x + (1 | g))), DRModels.Gaussian(); data = d)),
