@@ -217,10 +217,13 @@ _logit12(η) = 1 + 1 / (1 + exp(-η))            # (1,2) link for the power p
                       "intercepts `(1 | g) + (1 | h)` or independent intercepts and slopes " *
                       "`(1 | g) + (0 + x | g)`; a correlated `(1 + x | g)` must be the only " *
                       "random-effect term")
-            size(Xσ, 2) == 1 ||
+            # The crossed fitter takes no `sigma` / `nu` design: it fits one constant each. A
+            # one-column design that is not the intercept (`sigma ~ 0 + z`) is a regression,
+            # so the column values are checked, not only the column count.
+            _tweedie_intercept_only(Xσ) ||
                 error("Tweedie() crossed/multiple random intercepts currently require a " *
                       "constant `sigma` formula")
-            size(Xν, 2) == 1 ||
+            _tweedie_intercept_only(Xν) ||
                 error("Tweedie() crossed/multiple random intercepts currently require a " *
                       "constant `nu` formula")
             comps = map(re) do r
@@ -1214,6 +1217,9 @@ function _flag_tweedie_power_bound(fit::DrmFit, p̂::Real)
     end
     return _withgeometry(fit, :power_at_bound)
 end
+
+# A design is intercept-only when it is a single column of ones.
+_tweedie_intercept_only(X) = size(X, 2) == 1 && all(isone, X)
 
 function _fit_tweedie_crossed_laplace(fam::Tweedie, y, Xμ, comps, nmμ, nmσ, nmν, g_tol)
     length(comps) == 2 || error("_fit_tweedie_crossed_laplace requires two random-intercept components")
