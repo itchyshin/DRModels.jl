@@ -51,6 +51,10 @@
 # reference implementation on either side of the port to mirror. The residual
 # (fixed-effects-only) route below is unaffected and stays parity-verified.
 
+# The bivariate control gate uses the same fixed-effect formula check for both densities.
+_ctl_weights_latent_ok(f::BivariateDrmFormula, ::Student) =
+    _ctl_weights_latent_ok(f, Gaussian())
+
 """
     drm(f::BivariateDrmFormula, ::Student; data, g_tol = 1e-8, method = :ML)
 
@@ -65,6 +69,10 @@ parameters (log link) — not standard deviations; for `ν > 2` the marginal
 
 `nu` is shared across both responses by construction, and **zero `rho12` does
 not mean independent margins** at finite `ν`.
+
+Supply `weights` with one prior weight per input row. Each weight multiplies the
+row's log likelihood, including its marginal likelihood when only one response
+is observed. Rows with zero weight contribute nothing to the likelihood.
 
 ## Structured markers (`phylo`/`relmat`/`animal`/`spatial`) — NOT implemented
 
@@ -113,6 +121,7 @@ f = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
        nu = @formula(nu ~ 1), rho12 = @formula(rho12 ~ 1))
 fit = drm(f, Student(); data = dat)
 2 + exp(coef(fit, :nu)[1])   # estimated shared degrees of freedom
+weighted_fit = drm(f, Student(); data = dat, weights = dat.w)  # dat.w holds prior weights
 ```
 """
 @drm_entry function drm(f::BivariateDrmFormula, fam::Student; data, g_tol::Real = 1e-8,
@@ -161,6 +170,15 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     count(obs1 .& obs2) > 0 ||
         throw(ArgumentError("drm: at least one row must observe both bivariate Student-t " *
             "responses to estimate rho12"))
+    pw = _ctl_weights_or_nothing(n)
+    if pw !== nothing
+        positive = pw .> 0
+        obs1 .&= positive
+        obs2 .&= positive
+        any(obs1 .& obs2) ||
+            throw(ArgumentError("drm: at least one positive-weight row must observe both " *
+                "bivariate Student-t responses to estimate rho12"))
+    end
 
     # Parameter order mirrors drmTMB's dpar order for `biv_student()`:
     # mu1, mu2, sigma1, sigma2, NU, rho12 — nu before rho12.
@@ -176,8 +194,8 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
         ην = Xν * bν; ηr = Xr * br
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            ν = 2 + exp(ην[i])                 # logm2 link ⇒ ν > 2, finite variance
             if obs1[i] && obs2[i]
+                ν = 2 + exp(ην[i])             # logm2 link ⇒ ν > 2, finite variance
                 ρ = RHO_GUARD * tanh(ηr[i])
                 om = 1 - ρ * ρ
                 z1 = (y1[i] - η1[i]) * exp(-ls1[i])
@@ -195,8 +213,9 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
                 # was off by ~36 nats, so the bivariate loglik silently diverged from
                 # the correct bivariate-Normal limit. Reproduced and fixed on branch
                 # claude/twin-gap-bivstudent (test/test_bivariate_student_large_nu.jl).
-                s += log(2π) + ls1[i] + ls2[i] + 0.5 * log(om) +
-                     ((ν + 2) / 2) * log1p(d2 / ν)
+                c = log(2π) + ls1[i] + ls2[i] + 0.5 * log(om) +
+                    ((ν + 2) / 2) * log1p(d2 / ν)
+                s += pw === nothing ? c : pw[i] * c
             elseif obs1[i]
                 # A margin of a bivariate-t is a univariate t with the SAME ν. This
                 # loggamma((ν+1)/2) − loggamma(ν/2) is NOT an exact-recursion case
@@ -205,10 +224,12 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
                 # evaluator `_student_logpdf_std` from student.jl instead of
                 # re-deriving it by hand.
                 z1 = (y1[i] - η1[i]) * exp(-ls1[i])
-                s += -_student_logpdf_std(z1, ην[i]) + ls1[i]
+                c = -_student_logpdf_std(z1, ην[i]) + ls1[i]
+                s += pw === nothing ? c : pw[i] * c
             elseif obs2[i]
                 z2 = (y2[i] - η2[i]) * exp(-ls2[i])
-                s += -_student_logpdf_std(z2, ην[i]) + ls2[i]
+                c = -_student_logpdf_std(z2, ην[i]) + ls2[i]
+                s += pw === nothing ? c : pw[i] * c
             end
         end
         return s
