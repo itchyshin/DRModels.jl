@@ -304,6 +304,7 @@ function drm_phylo_penalty_sweep(f, fam; data,
             push!(summary, (cor_sd = Float64(s), converged = fit.converged, vcov_posdef = pd,
                             loglik = loglik(fit), cor = ρ, error = nothing))
         catch e
+            e isa InterruptException && rethrow()
             fits[key] = e
             push!(summary, (cor_sd = Float64(s), converged = false, vcov_posdef = false,
                             loglik = NaN, cor = NaN, error = sprint(showerror, e)))

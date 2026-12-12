@@ -329,7 +329,7 @@ function prepared_joint_initial(model::PreparedFiniteJointModel)
     if !isempty(complete)
         X = reduce(vcat, [reshape(@view(model.X_mu_state[i, model.x[i], :]), 1, :) for i in complete])
         response = Float64[model.y[i] for i in complete]
-        beta = try X \ response catch; zeros(size(X, 2)) end
+        beta = try X \ response catch _e; _e isa InterruptException && rethrow(); zeros(size(X, 2)) end
         theta[ranges.beta] .= beta
         residual = response - X * beta
         sd = length(residual) > 1 ? std(residual) : 1.0

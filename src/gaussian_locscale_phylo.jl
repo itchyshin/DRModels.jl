@@ -1638,7 +1638,8 @@ function _glsp_fit(fam::Gaussian, y, Xμ, Xψ, gidx, G, Q,
                     chH = cholesky(Symmetric(H); check = false)
                     issuccess(chH) ? Matrix(inv(chH)) : fill(NaN, size(H))
                 end
-            catch
+            catch _e
+                _e isa InterruptException && rethrow()
                 fill(NaN, length(θ̂), length(θ̂))
             end
         else
@@ -1762,7 +1763,8 @@ function _glsp_fit(fam::Gaussian, y, Xμ, Xψ, gidx, G, Q,
                     chH = cholesky(Symmetric(H); check = false)
                     issuccess(chH) ? Matrix(inv(chH)) : fill(NaN, size(H))
                 end
-            catch
+            catch _e
+                _e isa InterruptException && rethrow()
                 fill(NaN, length(θ̂), length(θ̂))
             end
         else
@@ -1920,7 +1922,8 @@ function _glsp_fit(fam::Gaussian, y, Xμ, Xψ, gidx, G, Q,
                 # Under ML the ML observed information is the correct Wald curvature.
                 chH = cholesky(Symmetric(H); check = false)
                 issuccess(chH) ? Matrix(inv(chH)) : fill(NaN, size(H))
-            catch
+            catch _e
+                _e isa InterruptException && rethrow()
                 fill(NaN, length(θ̂), length(θ̂))
             end
         else

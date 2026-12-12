@@ -530,7 +530,8 @@ function _chol_factorize(H::SparseMatrixCSC, ridge::Real, chol_ref::CholPatternC
         cholesky!(chol_ref.factor, Symmetric(Hf); check = false)
         CHOL_FACTORIZATIONS[] += 1
         return chol_ref.factor
-    catch
+    catch _e
+        _e isa InterruptException && rethrow()
         CHOL_REUSE_FALLBACKS[] += 1
         ch = cholesky(Symmetric(Hf); check = false)
         CHOL_FACTORIZATIONS[] += 1
