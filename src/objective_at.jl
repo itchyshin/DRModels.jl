@@ -9,8 +9,9 @@
 Unpenalized negative log-likelihood of a fitted model at `at`, without
 refitting. `at` is a dictionary or named collection of public labels to
 values, for example `Dict("fixef:mu:(Intercept)" => 0.2, "fixef:mu:x" => 0.5)`.
-Labels that are omitted keep the fitted value. The returned number uses the
-same convention as `-loglik(fit)`, so the fitted point satisfies
+Labels that are omitted keep the fitted value. An empty override therefore
+evaluates that objective at the unchanged fitted point. The returned number
+uses the same convention as `-loglik(fit)`, so the fitted point satisfies
 `objective_at(fit, at = <fitted labels>) == -loglik(fit)` for a fit that
 stored its objective.
 
@@ -39,7 +40,7 @@ end
 
 function _objective_at(fit::DrmFit, at)
     specs = _objective_at_pairs(at)
-    isempty(specs) && throw(ArgumentError("objective_at: `at` is empty"))
+    # No labels means every coefficient keeps its fitted value.
     θ = copy(fit.theta)
     for (label, value) in specs
         θ[_fixef_label_index(fit, String(label))] = Float64(value)

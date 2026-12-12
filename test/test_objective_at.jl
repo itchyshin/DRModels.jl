@@ -44,4 +44,22 @@ end
     theta_before = copy(fit.theta)
     objective_at(fit, moved)
     @test fit.theta == theta_before
+    # An empty override omits every label, so each keeps its fitted value.
+    # That is the unpenalized NLL at the unchanged fitted point.
+    @testset "empty override evaluates the fitted unpenalized NLL" begin
+        fitted_nll = -loglik(fit)
+        for at in (
+            Dict{String,Float64}(),
+            NamedTuple(),
+            Pair{String,Float64}[],
+        )
+            @test objective_at(fit, at) ≈ fitted_nll atol = 1e-8
+            @test objective_at(fit; at) ≈ objective_at(fit, own) atol = 1e-8
+        end
+        held = copy(fit.theta)
+        @test begin
+            objective_at(fit, Dict{String,Float64}())
+            fit.theta == held
+        end
+    end
 end
