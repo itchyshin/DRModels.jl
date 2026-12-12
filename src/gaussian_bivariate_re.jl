@@ -210,18 +210,28 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     ml_from(logdetS, yVy, c, H, β) = const_2pi + 0.5 * (logdetS + yVy - 2 * dot(β, c) + dot(β, H * β))
     function nll_full(θ)
         pf = pieces(θ[(pβ+1):end])
+        bc = θ[1:pβ] .- β0                                  # beta - beta0, the coefficients of the centred Y
         isfinite(pf[1]) || return convert(eltype(θ), 1e18)   # rejected trial: the one rejection value
         # The weighted residual sum of squares can not be negative. At a trial with a huge, nearly
         # singular row precision the cancellation in `yVy - 2 b'c + b'H b` loses every digit and can
         # return a large negative number, which would look like a far better fit. Reject it (flat 1e18).
-        pf[2] - 2 * dot(θ[1:pβ], pf[3]) + dot(θ[1:pβ], pf[4] * θ[1:pβ]) < 0 && return convert(eltype(θ), 1e18)
-        v = ml_from(pf[1], pf[2], pf[3], pf[4], θ[1:pβ])
+        pf[2] - 2 * dot(bc, pf[3]) + dot(bc, pf[4] * bc) < 0 && return convert(eltype(θ), 1e18)
+        v = ml_from(pf[1], pf[2], pf[3], pf[4], bc)
         # Every rejected trial returns the same finite 1e18. Mixing 1e18 with `Inf` made the Hager-Zhang
         # line search throw `AssertionError: isfinite(phi_c) ...` (seed 7080, ML: trial 2 was 1e18, trial 3 `Inf`).
         return isfinite(v) ? v : oftype(v, 1e18)     # non-finite trial: reject, do not throw
     end
 
     β1 = X1 \ Vector{Float64}(y1); β2 = X2 \ Vector{Float64}(y2)
+    # Centre the responses on the seed fit: Y becomes Y - X beta0 and the objective below works with
+    # beta - beta0. The likelihood is the same function of beta (the arguments of `nll_full` and the
+    # reported coefficients are unchanged), but the quadratic form y'S^-1 y - 2 b'c + b'Hb no longer
+    # cancels catastrophically when the responses sit far from zero (a common shift of 1e7 destroyed it).
+    β0 = vcat(β1, β2)
+    for i in 1:n
+        Y[i, 1] -= dot(X1[i, :], β1)
+        Y[i, 2] -= dot(X2[i, :], β2)
+    end
     φ0 = zeros(pφ0 + 3)
     φ0[offs[3]-pβ+1] = _seed_ls(y1 - X1 * β1, y1)
     φ0[offs[4]-pβ+1] = _seed_ls(y2 - X2 * β2, y2)
@@ -244,7 +254,7 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
             Optim.optimize(nll_reml, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
         end
         φ̂ = Optim.minimizer(res)
-        pc = pieces(φ̂); β̂ = pc[4] \ pc[3]
+        pc = pieces(φ̂); β̂ = pc[4] \ pc[3] .+ β0             # GLS on the centred Y, back to beta
         Vφ = _vcov_from_hessian(ForwardDiff.hessian(nll_reml, φ̂);
                                 context = "bivariate Gaussian ordinary random-effect REML (variance parameters)")
         Gm = ForwardDiff.jacobian(φ -> (q = pieces(φ); q[4] \ q[3]), φ̂)
@@ -279,7 +289,7 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
         for i in rows
             e1 = exp(-ls1[i]); e2 = exp(-ls2[i]); om = 1 - ρv[i]^2
             Si = [e1*e1 -ρv[i]*e1*e2; -ρv[i]*e1*e2 e2*e2] ./ om
-            A += Si; sy += Si * (Y[i, :] - Xi[i] * θb)
+            A += Si; sy += Si * (Y[i, :] - Xi[i] * (θb - β0))   # Y is centred on beta0
         end
         U[:, k] = L * (inv(Symmetric(I + L' * A * L)) * (L' * sy))
     end
