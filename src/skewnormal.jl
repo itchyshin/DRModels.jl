@@ -465,7 +465,8 @@ function _skew_normal_nu_wald_rule(ν::AbstractVector, θν::AbstractVector, Vν
             # singular block (cholesky throws) gives no valid test, not a rejection.
             C = cholesky(Symmetric(Matrix{Float64}(Vν)))
             float(θν' * (C \ θν))
-        catch
+        catch e
+            e isa InterruptException && rethrow()
             NaN                     # non-PD / singular nu-block covariance: no Wald statistic
         end
     end
