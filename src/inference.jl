@@ -1336,9 +1336,10 @@ function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u
         thi = t_floor
     end
     evalhi = heval(thi)
-    if !evalhi.ok
-        return at_sd_floor(thi) ? boundary_arm(evalhi.nuisance) : failed_arm(evalhi.nuisance)
-    end
+    # A failed evaluation is a failed arm wherever it happens. At the floor too:
+    # the boundary is reported only when an accepted evaluation there is still
+    # below the LR threshold (the checks further down).
+    evalhi.ok || return failed_arm(evalhi.nuisance)
     hhi = evalhi.h
     hprev = hhi
     nonmonotone = false
@@ -1352,10 +1353,7 @@ function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u
         end
         thi = tnext
         evalhi = heval(thi)
-        if !evalhi.ok
-            return at_sd_floor(thi) ? boundary_arm(evalhi.nuisance, 0, iters, nonmonotone) :
-                failed_arm(evalhi.nuisance, 0, iters, nonmonotone)
-        end
+        evalhi.ok || return failed_arm(evalhi.nuisance, 0, iters, nonmonotone)
         hhi = evalhi.h
         hhi < hprev - 1e-12 && (nonmonotone = true)
         hprev = hhi
@@ -1563,12 +1561,15 @@ function _profile_row_result(
     return row, stats
 end
 
-# #1117: a log-SD lower arm that hit the floor (or failed there) is the
-# SD-scale boundary 0. Report [0, exp(u)] so confint neither throws nor
-# returns (-Inf, Inf). Interior (both-finite) resd rows stay on log σ_b.
+# #1117: a log-SD lower arm that reached the floor with the profile still inside
+# the LR set is the SD-scale boundary 0. Report [0, exp(u)] so confint neither
+# throws nor returns (-Inf, Inf). Interior (both-finite) resd rows stay on log σ_b.
+# A FAILED lower arm also carries `lo == -Inf`, but it is not a boundary: no
+# accepted profile evaluation placed the floor inside the LR set. It keeps its
+# failure status (and `confint` refuses it) instead of being reported as 0.
 function _rewrite_log_sd_boundary_ci(job, log_est, lo, hi, lstats, rstats)
     _is_log_sd_profile_param(job.param) || return nothing
-    lower_boundary = (lo == -Inf) && (lstats.unbounded || lstats.endpoint_failed)
+    lower_boundary = (lo == -Inf) && lstats.unbounded && !lstats.endpoint_failed
     lower_boundary || return nothing
     sd_est = log_est <= _PROFILE_SD_LOG_FLOOR ? 0.0 : exp(log_est)
     upper_ok = isfinite(hi) && !rstats.endpoint_failed && !rstats.unbounded
