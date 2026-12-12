@@ -82,3 +82,32 @@ end
     @test coef(fit)[2] ≈ 0.390104815863 rtol = 1e-5
     @test exp(coef(fit)[3]) ≈ 1.18069649 rtol = 1e-5
 end
+
+# PR #1721 (11 Dec audit): the analytic polish and its finite-difference fallback shared one
+# `try`, so an analytic polish that threw returned the first stop without the fallback (on main
+# the finite-difference polish always ran). `_poisson_laplace_polish` keeps the two apart.
+@testset "_poisson_laplace_polish: a throwing analytic polish still gets the finite-difference polish" begin
+    Optim = DRModels.Optim
+    a = [1.0, -2.0]
+    nll(θ) = sum(abs2, θ .- a) + 0.1 * sum(abs2, θ)^2
+    good!(G, θ) = (G .= 2 .* (θ .- a) .+ 0.4 .* sum(abs2, θ) .* θ; G)
+    bad!(G, θ) = throw(AssertionError("isfinite(phi_c) && isfinite(dphi_c)"))
+    # A first stop well short of the minimum (one iteration from the origin).
+    res_fast = Optim.optimize(nll, zeros(2), Optim.LBFGS(), Optim.Options(iterations = 1))
+    fd = Optim.optimize(nll, Optim.minimizer(res_fast), Optim.LBFGS(),
+                        Optim.Options(g_tol = 1e-8, iterations = 15))
+    @test Optim.minimum(fd) < Optim.minimum(res_fast) - 0.1
+    thrown = DRModels._poisson_laplace_polish(nll, bad!, res_fast, 1e-8, 15)
+    @test thrown !== res_fast
+    @test Optim.minimizer(thrown) == Optim.minimizer(fd)          # the fallback ran
+    kept = DRModels._poisson_laplace_polish(nll, good!, res_fast, 1e-8, 15)
+    @test Optim.minimum(kept) <= Optim.minimum(res_fast)
+    @test Optim.minimizer(kept) ≈ Optim.minimizer(fd) atol = 1e-6
+    # An analytic polish that ends higher is dropped for the finite-difference one, as before.
+    uphill!(G, θ) = (good!(G, θ); G .*= -1; G)
+    back = DRModels._poisson_laplace_polish(nll, uphill!, res_fast, 1e-8, 15)
+    @test Optim.minimum(back) <= Optim.minimum(res_fast)
+    # Both passes throw: the first stop is returned.
+    brittle(θ) = throw(DomainError(θ, "inner solve"))
+    @test DRModels._poisson_laplace_polish(brittle, bad!, res_fast, 1e-8, 15) === res_fast
+end
