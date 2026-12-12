@@ -385,10 +385,16 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     # beta - beta0. The likelihood is the same function of beta (the arguments of `nll_full` and the
     # reported coefficients are unchanged), but the quadratic form y'S^-1 y - 2 b'c + b'Hb no longer
     # cancels catastrophically when the responses sit far from zero (a common shift of 1e7 destroyed it).
-    copyto!(β0, vcat(β1, β2))
-    for i in 1:n
-        obs1[i] && (Y[i, 1] -= dot(X1[i, :], β1))
-        obs2[i] && (Y[i, 2] -= dot(X2[i, :], β2))
+    # Only done when a response is more than 100 residual SDs from zero: there the cancellation costs digits,
+    # and for ordinary data it would only change rounding (and with it the endpoint of a flat ridge).
+    rms(r) = sqrt(sum(abs2, r) / max(length(r), 1))
+    if maximum(abs, y1o) > 100 * max(rms(y1o - X1o * β1), eps()) ||
+       maximum(abs, y2o) > 100 * max(rms(y2o - X2o * β2), eps())
+        copyto!(β0, vcat(β1, β2))
+        for i in 1:n
+            obs1[i] && (Y[i, 1] -= dot(X1[i, :], β1))
+            obs2[i] && (Y[i, 2] -= dot(X2[i, :], β2))
+        end
     end
     φ0 = zeros(pφ0 + 3)
     φ0[offs[3]-pβ+1] = _seed_ls(y1o - X1o * β1, y1o)
