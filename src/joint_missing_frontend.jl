@@ -56,6 +56,10 @@ struct JointImputeModel{F,L}
     formula::FormulaTerm
     family::F
     levels::L
+    # A predictor formula never passes through `bf`, so its `I(expr)` terms are
+    # tagged here (i_term.jl); a formula without `I(...)` is stored as given.
+    JointImputeModel(formula::FormulaTerm, family::F, levels::L) where {F,L} =
+        new{F,L}(_i_mark(formula), family, levels)
 end
 
 # Source compatibility for callers that constructed the original two-field

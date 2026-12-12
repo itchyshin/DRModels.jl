@@ -18,7 +18,7 @@
 # StatsModels function extended for a LinearAlgebra type.
 
 using LinearAlgebra: I
-using StatsModels: AbstractTerm, FunctionTerm, ConstantTerm, Term, InteractionTerm
+using StatsModels: AbstractTerm, FunctionTerm, FormulaTerm, ConstantTerm, Term, InteractionTerm
 import StatsModels: apply_schema, modelcols, width, terms, termvars, Schema
 import StatsAPI: coefnames
 const _I_OPS = Set((+, -, *, /, ^))
@@ -67,6 +67,11 @@ function _i_mark(t::FunctionTerm)
     t.f === I && return FunctionTerm(_i_asis, t.args, t.exorig)
     args = map(_i_mark, t.args)
     return all(i -> args[i] === t.args[i], eachindex(args)) ? t : FunctionTerm(t.f, args, t.exorig)
+end
+# A whole formula: only the right-hand side can hold `I(...)`.
+function _i_mark(t::FormulaTerm)
+    rhs = _i_mark(t.rhs)
+    return rhs === t.rhs ? t : FormulaTerm(t.lhs, rhs)
 end
 _i_mark_forms!(forms) = map!(p -> first(p) => _i_mark(last(p)), forms, forms)
 

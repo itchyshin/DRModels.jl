@@ -68,4 +68,35 @@ using DRModels, Test, Random, StatsModels, StatsAPI, LinearAlgebra
     g = @formula(y ~ x + log(z))
     @test bf(g, @formula(sigma ~ 1)).forms[1][2] === g.rhs
   end
+
+  # A predictor formula in `impute = (x = @formula(...),)` never passes through `bf`. Its
+  # `I(...)` used to stay `LinearAlgebra.I` and the fit stopped with a `MethodError`
+  # (`nameof(::UniformScaling)`, or `I(::Float64)` when the columns were built).
+  @testset "`I(...)` in an `impute` predictor formula (not built by `bf`)" begin
+    n = 32
+    z = collect(range(-1.2, 1.2; length = n))
+    xfull = 0.15 .+ 0.65 .* z .+ 0.2 .* z .^ 2 .+ 0.15 .* sin.(1:n)
+    y = 0.3 .+ 0.4 .* z .+ 0.7 .* xfull .+ 0.18 .* cos.(1:n)
+    x = Union{Missing,Float64}[i in (8, 18, 24) ? missing : xfull[i] for i in 1:n]
+    d = (; y, x, z, z2 = z .^ 2)
+    form = bf(@formula(y ~ z + mi(x)), @formula(sigma ~ 1))
+    ctl = miss_control(response = "include", predictor = "model")
+    jfit(imp) = drm(form, Gaussian(); data = d, impute = imp, missing = ctl, g_tol = 1e-8)
+    ref = jfit((x = @formula(x ~ z + z2),))            # the same design, squared column by hand
+    for imp in ((x = @formula(x ~ z + I(z^2)),),
+                (x = impute_model(@formula(x ~ z + I(z^2))),),
+                (x = DRModels.JointImputeModel(@formula(x ~ z + I(z^2)), Gaussian()),))
+      fit = jfit(imp)
+      @test coef(fit, :mi_x) ≈ coef(ref, :mi_x) rtol = 1e-10
+      @test coef(fit, :mu) ≈ coef(ref, :mu) rtol = 1e-10
+      @test loglik(fit) ≈ loglik(ref) rtol = 1e-12
+    end
+    # The stored predictor formula builds the squared column; one without `I(...)` is kept as given.
+    f = impute_model(@formula(x ~ z + I(z^2))).formula
+    rhs = apply_schema(f.rhs, schema(f.rhs, d), StatisticalModel)
+    @test String.(coefnames(rhs))[end] == "I(z^2)"
+    @test vec(reduce(hcat, modelcols(rhs, d))[:, end]) ≈ z .^ 2
+    g = @formula(x ~ z + log(z2))
+    @test impute_model(g).formula === g
+  end
 end
