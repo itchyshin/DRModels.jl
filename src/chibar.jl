@@ -16,14 +16,21 @@
 #   * q = 2 — two INDEPENDENT boundary parameters: χ̄² = 0.25·χ²(0) + 0.5·χ²(1)
 #     + 0.25·χ²(2), so p = 0.5·P(χ²₁ > stat) + 0.25·P(χ²₂ > stat).
 #
+# `chibar_pvalue` is that r = 0 mixture. `lrt_boundary` may also be given
+# r = dof(full) − dof(reduced) − q regular (interior) restrictions alongside the
+# q boundary ones. Self & Liang / Stram & Lee then shift the same weights onto
+# χ²(r + k) for k = 0…q, and the naive reference is χ²(r + q), not χ²(q).
+# Using the r = 0 tails when r > 0 is anti-conservative.
+#
 # Assumptions (documented per `chibar_pvalue` / `lrt_boundary`):
 #   - The tested parameters lie on the boundary (variances ≥ 0 tested at 0).
 #   - For q = 2 the two boundary parameters are mutually INDEPENDENT (zero
 #     information correlation), which gives the clean 0.25/0.5/0.25 weights. With
 #     correlated components the weights depend on the information matrix and this
 #     simple mixture is only approximate.
-#   - All OTHER parameters are interior (regularity away from the boundary), so a
-#     standard Laplace/asymptotic expansion holds for them.
+#   - Unrestricted nuisance parameters are interior (regularity away from the
+#     boundary). Extra restrictions that are not boundary variances are the
+#     regular degrees of freedom r above, not more boundary components.
 #   - ML fits (REML log-likelihoods are not comparable across mean structures —
 #     same caveat as `lrtest`).
 #
@@ -94,30 +101,53 @@ function chibar_pvalue(stat::Real, q::Integer = 1)
     end
 end
 
+# Same binomial weights as `chibar_pvalue`, on χ²(r + k) for k = 0…q.
+# `r = 0` stays in `chibar_pvalue` so the χ²(0) atom is not built as `Chisq(0)`.
+function _chibar_shifted_pvalue(stat::Real, q::Integer, r::Integer)
+    r > 0 || return chibar_pvalue(stat, q)
+    q == 1 || q == 2 || return chibar_pvalue(stat, q)
+    s = max(float(stat), 0.0)
+    if q == 1
+        return 0.5 * ccdf(Chisq(r), s) + 0.5 * ccdf(Chisq(r + 1), s)
+    else
+        return 0.25 * ccdf(Chisq(r), s) +
+               0.5 * ccdf(Chisq(r + 1), s) +
+               0.25 * ccdf(Chisq(r + 2), s)
+    end
+end
+
 """
     lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1) -> NamedTuple
 
 Boundary-corrected likelihood-ratio test for `q` **variance components = 0**,
-comparing two **nested**, **ML**-fitted models. `fit_reduced` must be `fit_full`
-with the `q` variance component(s) removed (e.g. dropping a random effect
-`(1 | g)`). Unlike [`lrtest`](@ref) — which uses the naive `χ²(q)` reference and is
-**conservative** for variance-component tests — this uses the chi-bar-square
-mixture appropriate to a parameter on the boundary of its space.
+comparing two **nested**, **ML**-fitted models. `fit_reduced` is `fit_full`
+with those `q` variance components removed (e.g. dropping a random effect
+`(1 | g)`), and may also drop further regular parameters. Unlike [`lrtest`](@ref)
+— which uses the naive `χ²(Δdof)` reference and is **conservative** for
+variance-component tests — this uses the chi-bar-square mixture appropriate to
+a parameter on the boundary of its space.
 
 Returns a `NamedTuple` `(; statistic, q, pvalue, pvalue_naive)`:
 
 - `statistic = 2 · (loglik(fit_full) − loglik(fit_reduced))` — the LR statistic.
 - `q` — the number of boundary variance components tested (the mixture order).
-- `pvalue = chibar_pvalue(statistic, q)` — the χ̄² boundary p-value (see
-  [`chibar_pvalue`](@ref)).
-- `pvalue_naive = ccdf(Chisq(q), max(statistic, 0))` — the naive `χ²(q)` p-value,
-  for comparison. Always `pvalue ≤ pvalue_naive` (the correction makes the test
-  less conservative, i.e. more powerful), so reporting both is informative.
+- `pvalue` — the χ̄² p-value. Let `r = dof(fit_full) − dof(fit_reduced) − q`
+  be the number of additional regular (interior) restrictions. When `r = 0`
+  this is `chibar_pvalue(statistic, q)` ([`chibar_pvalue`](@ref)). When `r > 0` the same weights
+  sit on `χ²(r + k)` for `k = 0…q` (Self & Liang 1987; Stram & Lee 1994):
+  `q = 1` is `0.5·χ²(r) + 0.5·χ²(r+1)`; independent `q = 2` is
+  `0.25·χ²(r) + 0.5·χ²(r+1) + 0.25·χ²(r+2)`.
+- `pvalue_naive = ccdf(Chisq(r + q), max(statistic, 0))` — the naive
+  `χ²(r + q)` p-value (`χ²(q)` when `r = 0`). Always `pvalue ≤ pvalue_naive`
+  (the boundary correction is less conservative than that chi-square).
 
 # Assumptions
 Same as [`chibar_pvalue`](@ref): the `q` dropped parameters are variances tested
-at `0`; for `q = 2` they are independent; all other parameters are interior; ML
-fits. A negative statistic clamps to the boundary p-value.
+at `0`; for `q = 2` they are independent. Any further parameters counted in
+`dof(fit_full) − dof(fit_reduced)` are regular restrictions, not more boundary
+parameters — pass those in `q` if they are variances at `0`. ML fits. A
+negative statistic clamps to `0`: the `r = 0` boundary values (`0.5`, `0.75`),
+or `1` when `r > 0` (that mixture has no atom at zero).
 
 # Finite-sample behaviour: Gaussian `(1 | g)` with few groups
 The 50:50 mixture is the asymptotic null law, and it is accepted as is for the
@@ -179,7 +209,8 @@ function lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1)
     q > 0 && q <= Δdof || throw(ArgumentError(
         "lrt_boundary: `q` must satisfy 1 <= q <= dof(full) - dof(reduced) = $Δdof (got q = $q)"))
     statistic = 2 * (loglik(fit_full) - loglik(fit_reduced))
-    pvalue = chibar_pvalue(statistic, q)
-    pvalue_naive = ccdf(Chisq(q), max(statistic, 0.0))
+    # r regular restrictions plus q boundary restrictions (Self & Liang).
+    pvalue = _chibar_shifted_pvalue(statistic, q, Δdof - q)
+    pvalue_naive = ccdf(Chisq(Δdof), max(statistic, 0.0))
     return (; statistic, q, pvalue, pvalue_naive)
 end
