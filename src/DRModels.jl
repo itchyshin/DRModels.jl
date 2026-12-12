@@ -166,6 +166,7 @@ include("summary.jl")
 include("fit_derivatives.jl")  # #971 #994: gradient / hessian / control_info accessors
 include("r2.jl")             # R2 for the constant-sigma Gaussian case ONLY; refuses elsewhere
 include("visualization.jl")
+include("adequacy_plots.jl")    # worm/qq/centile data (drmTMB adequacy plots)
 include("plotting_ext.jl")   # #336: method-less drm_figure stub + thin plot_* (DRModelsMakieExt)
 include("comparison.jl")
 include("chibar.jl")             # chi-bar-square boundary p-values for variance-component LRTs
@@ -205,6 +206,7 @@ export @formula, poly, bf, drm_formula, drm, Gaussian, Student, SkewNormal, Pois
        coef, vcov, loglik, loglikelihood, nobs, dof, aic, bic, fixef, re_sd, vc, ranef, sigma, corpairs, rho12, stderror, confint, coeftable, fitted, residuals, predict, predict_parameters, marginal_parameters, prediction_grid, simulate, bootstrap_ci, bootstrap_summary, bootstrap_result, bootstrap_sigma_a, check_drm, family,
        profile_result, profile_curve, parameter_surface, corpairs_data,
        drm_figure, plot_profile, plot_parameter_surface, plot_corpairs,
+       worm_data, qq_data, centile_data, worm_plot, qq_plot, centile_chart,
        gaussian_locscale_phylo_sds,
        profile_sigma_a,
        is_converged, converged, convergence_status, niterations, deviance, dof_residual,
