@@ -581,6 +581,13 @@ _student_fval(x::Real) = Float64(x)
 _newton_decrement_floor(grad, step, J0) = 0.5 * dot(grad, step) <= 1e-13 * (1 + abs(J0))
 # Past 25 iterations a step still at 1e-6 relative is the objective's noise floor, not divergence.
 _newton_stall_floor(it, step, b) = it > 25 && norm(step) <= 1e-6 * (1 + norm(b))
+# The decrement floor for a Hessian that may be nearly singular (the Student observed weights can
+# be negative). A tiny gradient along a near-zero eigenvalue gives a decrement under the floor
+# together with a long step, where the quadratic model behind the floor does not hold: taking that
+# step unchecked can raise the objective. So the unchecked step is taken only when it is also
+# short, on the scale of `_newton_stall_floor`; a long one is left to the line search.
+_newton_decrement_floor(grad, step, J0, b) =
+    _newton_decrement_floor(grad, step, J0) && norm(step) <= 1e-6 * (1 + norm(b))
 
 # Student-t GLMM with two crossed (or nested) random intercepts on the mean,
 # `(1 | g) + (1 | h)` (#725; drmTMB `student()` fits these by TMB's Laplace).
@@ -658,8 +665,9 @@ function _fit_student_crossed_laplace(fam::Student, y, Xμ, Xσ, Xν, comps, nm�
             # Float-floor stall (scorecard row re_student_crossed): with heavy-tailed observed
             # weights the Newton step bottoms out near 1e-9 and never crosses the strict `tol`
             # above, so `ok = false` would poison the outer nll with 1e18 at the very start. Use
-            # the same two inner-Newton floors as student_structured.jl / indep_slopes_laplace.jl.
-            _newton_decrement_floor(grad, step, J0) && return b .- step, true
+            # the same two inner-Newton floors as student_structured.jl / indep_slopes_laplace.jl,
+            # the decrement floor only for a short step (near-singular H: see its definition).
+            _newton_decrement_floor(grad, step, J0, b) && return b .- step, true
             _newton_stall_floor(it, step, b) && return b, true
             α = 1.0; accepted = false
             while α >= 1e-8
