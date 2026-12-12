@@ -35,8 +35,21 @@ end
     end
 
     @testset "a bare target on the block's grouping is still refused" begin
-        @test_throws ArgumentError drm(bf(mean_f, @formula(sd(g) ~ z_h)), Gaussian();
-                                       data = d, control = ctl)
+        # `z_h` varies within `g`, so with it an accepted bare target would still throw an
+        # ArgumentError ("sd() predictors must be constant within each group") and the test
+        # could not tell the two apart. `z_g` is constant within `g`: the named spelling fits
+        # with it, so the bare one can only fail on the target itself, and the message is pinned.
+        dg = merge(d, (; z_g = sin.(parse.(Float64, d.g))))
+        refused = "target on the correlated block must name one of its coefficients"
+        @test_throws ArgumentError drm(bf(mean_f, @formula(sd(g) ~ z_g)), Gaussian();
+                                       data = dg, control = ctl)
+        @test_throws refused drm(bf(mean_f, @formula(sd(g) ~ z_g)), Gaussian();
+                                 data = dg, control = ctl)
+        @test_throws refused drm(bf(mean_f, @formula(sd(g) ~ z_h)), Gaussian();
+                                 data = d, control = ctl)
+        named = drm(bf(mean_f, @formula(sd(g, coef(intercept)) ~ z_g)), Gaussian();
+                    data = dg, control = ctl)
+        @test isfinite(loglik(named))
     end
 
     @testset "a grouping with two terms keeps the intercept binding" begin
