@@ -61,6 +61,14 @@ distributional parameter. The mean formula must be fixed-effect only, and the
 SD predictors must be constant within groups. This models between-group
 variation in log overdispersion separately from variation in the logit mean.
 
+`marginal = :Laplace` is accepted for exactly one ordinary mean random intercept
+`(1 | g)` with a fixed-effect `sigma` formula. It runs the one-node adaptive
+quadrature, which is the Laplace approximation drmTMB (TMB) fits, and tags the fit
+`fit.marginal === :Laplace`. Every other shape (no random effect, `(1 + x | g)`,
+crossed terms, structured markers, `meta_V`, an offset, a random effect on `sigma`,
+or `sd()` regression) is refused with an `ArgumentError`. The default `marginal = :LA`
+route is unchanged.
+
 ```julia
 fit = drm(bf(@formula(cbind(successes, failures) ~ x), @formula(sigma ~ 1)), BetaBinomial(); data = dat)
 fit = drm(bf(@formula(cbind(successes, failures) ~ x + (1 | g) + (1 | h)), @formula(sigma ~ 1)), BetaBinomial(); data = dat)
@@ -98,12 +106,23 @@ function _drm_betabinomial_fit(f::DrmFormula, fam::BetaBinomial; data, tree = no
 
     f.response2 === nothing &&
         error("BetaBinomial() needs a two-column response: bf(cbind(successes, failures) ~ …)")
-    marg = _marginal_method(marginal)                     # :LA (default) or :AGHQ (#761)
+    laplace = _scalar_laplace_requested(marginal)         # TMB-convention Laplace, ordinary (1 | g) only
+    marg = laplace ? Laplace() : _marginal_method(marginal)   # :LA (default) or :AGHQ (#761)
     isaghq = marg isa AGHQ
     _lss_only_gaussian_guard(f, fam)   # #544: refuse, never silently drop, sd() parts
     rhs = Dict(f.forms)
     fixed_mu, re, mv, st = _split_ranef(rhs[:mu])
     fixed_mu, offset_term = _extract_offset(fixed_mu)   # #938: offset(z), coefficient fixed at 1
+    if laplace
+        # The one-node adaptive quadrature of `_fit_betabinomial_ranef` is the Laplace approximation
+        # drmTMB (TMB) fits for one ordinary `(1 | g)`; every other shape is refused, never rerouted.
+        sigma_re = any(((pname, r),) -> pname !== :mu && !isempty(_split_ranef(r)[2]), f.forms)
+        (length(re) == 1 && _laplace_lhs_kind(re[1][1]) === :intercept && st === nothing &&
+         mv === nothing && offset_term === nothing && !sigma_re) ||
+            _ordinary_laplace_reject(fam, "anything but one ordinary random intercept `(1 | g)` on the mean " *
+                                          "(no `(1 + x | g)`, crossed terms, structured markers, `meta_V`, " *
+                                          "offset or random effect on `sigma`)")
+    end
     offset_term === nothing || (isempty(re) && mv === nothing && st === nothing) ||
         _refuse_offset_route(fam, "a random, structured or `meta_V` term on the mean")
     isaghq && !(length(re) > 1 && st === nothing) &&
@@ -159,6 +178,8 @@ function _drm_betabinomial_fit(f::DrmFormula, fam::BetaBinomial; data, tree = no
         end
         (rk, var) = _re_kind(re[1][1]); grp = re[1][2]; gidx, G = _group_index(getproperty(data, grp); col = grp)
         if rk === :intercept                              # (1 | g) → 1-D GHQ
+            laplace && return _withformula(_withmarginal(
+                _fit_betabinomial_ranef(fam, s, ntr, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol; K = 1), :Laplace), f)
             return _withformula(_fit_betabinomial_ranef(fam, s, ntr, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol), f)
         elseif rk === :corr                               # (1 + x | g) → 2-D GHQ
             _require_finite_data_column(data, var)
