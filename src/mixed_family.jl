@@ -187,7 +187,8 @@ function _mf_profile_ci(objfn, rho_of, θ̂, ρ, level)
             try
                 Optim.optimize(pobj, copy(start), alg,
                                Optim.Options(g_tol = 1e-9); autodiff = :forward)
-            catch
+            catch e
+                e isa InterruptException && rethrow()
                 nothing
             end
         end
@@ -584,7 +585,8 @@ function fit_mixed_family(; y1, X1, fam1, y2, X2, fam2,
                                  Xsigma1 = Xsigma1, Xsigma2 = Xsigma2,
                                  K = K, g_tol = g_tol, confint = false,
                                  aghq = aghq, aghq_K = aghq_K)
-            catch
+            catch e
+                e isa InterruptException && rethrow()   # Ctrl-C stops the bootstrap
                 nothing
             end
             push!(fits, fb)
