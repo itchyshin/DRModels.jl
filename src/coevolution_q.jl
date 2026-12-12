@@ -473,7 +473,8 @@ function fit_coevolution(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
         local β, Λ, σ
         try
             β, Λ, σ = coevo_unpack(prob, Vector{Float64}(θ))
-        catch
+        catch e
+            e isa InterruptException && rethrow()
             return Inf
         end
         # Factored Λ straight from θ (never `L L'`): #857 site K.
@@ -571,7 +572,8 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
             # Factored Λ straight from θ (never `L L'`): #857 site K.
             ℓ, = coevo_marginal_cov(prob, Q_cond, β,
                                     lc_to_chol(θ[(2prob.k + 1):(2prob.k + lc_len(2))], 2), D)
-        catch
+        catch e
+            e isa InterruptException && rethrow()
             return Inf
         end
         return isfinite(ℓ) ? -ℓ / n : Inf
