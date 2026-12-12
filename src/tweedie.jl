@@ -457,6 +457,26 @@ function _tweedie_validate_observed_relmat_sd_design(f::DrmFormula, data,
     descriptor.level === :relmat || return nothing
 
     group = descriptor.group
+    # #1659: the design schema is built from observed rows only, so a level carried only by
+    # groups without observed responses no longer shows up as an all-zero column below.
+    cols = _rhs_columns(target.rhs)
+    if cols !== nothing
+        for c in cols
+            full_col = _table_column(data, c)
+            obs_col = _table_column(data_observed, c)
+            (full_col isa AbstractVector && obs_col isa AbstractVector) || continue
+            # Only categorical columns carry levels; the reference (first sorted) level has no
+            # dummy column, so losing it is not an error.
+            eltype(full_col) <: Union{Missing, Real} && continue
+            seen = Set(v for v in obs_col if !ismissing(v))
+            full_levels = sort!(collect(Set(v for v in full_col if !ismissing(v))); by = string)
+            lost = [string(v) for v in full_levels[2:end] if !(v in seen)]
+            isempty(lost) || throw(ArgumentError(
+                "Tweedie `sd($group)` design coefficient(s) `$(c): $(join(lost, ", "))` " *
+                "occur only in groups with no observed responses and cannot be estimated. " *
+                "Remove those levels or provide observed responses for them."))
+        end
+    end
     full_index, full_groups = _group_index(getproperty(data, group))
     _, full_names = _sd_group_design(f.response, target.rhs, data, full_index,
         full_groups, group; schema_cache = f.schema_cache,
