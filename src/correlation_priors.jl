@@ -1,4 +1,5 @@
 using QuadGK: quadgk
+using SpecialFunctions: beta_inc, logbeta
 
 # Correlation support is route-specific: residual rho12 and ordinary q=2
 # random effects follow the guards used by drmTMB's corresponding links.
@@ -68,10 +69,17 @@ function _lkj_log_normalizer(eta, guard)
     # (-g, g); guard == 1 uses the ordinary full-support LKJ beta normalizer.
     g == 1.0 && return loggamma(0.5) + loggamma(e) - loggamma(e + 0.5)
     e == 2.0 && return log(2 * (g - g^3 / 3))
-    value, _ = quadgk(rho -> (1 - rho^2)^(e - 1), -g, g; rtol=1e-12, atol=1e-14)
-    isfinite(value) && value > 0 ||
+    # ∫_{-g}^{g} (1 - ρ²)^(e-1) dρ = B(1/2, e) · P(Beta(1/2, e) ≤ g²)  (u = ρ²).
+    # Evaluated in log space through the regularised incomplete beta function.
+    # The previous adaptive quadrature (atol = 1e-14) missed the peak of this
+    # spike of width ~ 1/√e once e is large, and returned a value below its own
+    # atol (about 27 nat of constant error at e ≈ 1.65e6, g = 0.9999; D22-F1).
+    p, q = beta_inc(0.5, e, g^2)
+    logP = p > 0.5 ? log1p(-q) : log(p)
+    value = logbeta(0.5, e) + logP
+    isfinite(value) ||
         throw(ArgumentError("LKJ normalizer is not representable"))
-    log(value)
+    value
 end
 
 function _lkj_log_prior(eta, rho, guard)
