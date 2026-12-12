@@ -131,8 +131,9 @@ same `q4_iterations` budget) when that stop is not converged: the optimiser flag
 the relative gradient is above `1e-4`. The restart is kept only if its log-likelihood is not
 lower, the restarted optimiser converged, and its `Sigma_a` is admissible (condition number
 below `1e12`); otherwise the first stop is returned unchanged. What happened is recorded in `fit.ranef.q4_restart` (`attempted`, `trigger`,
-`first_loglik`, `restart_loglik`, `kept`, ...). It is skipped when the controls you passed
-are not the defaults (an explicit `q4_g_tol` or `q4_f_reltol` is never overridden).
+`first_loglik`, `restart_loglik`, `kept`, ...). It is skipped when `q4_g_tol` or `q4_f_reltol`
+differs from its default: a value you chose is never overridden. Passing the default values
+explicitly is the same as leaving them out.
 
 With matching structured markers on `mu1` and `mu2` only, this routes to the
 q=2 exact-Gaussian point-fit cell, `method = :ML` (default) or `method =

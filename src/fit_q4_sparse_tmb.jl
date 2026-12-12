@@ -624,13 +624,17 @@ gradient there exceeds `1e-4` (the same bar `convergence_status` applies, rule 2
 case matters: on a flat q=4 ridge the relative-objective rule (`f_reltol`) stops the optimiser
 and reports `converged = true` while the gradient is still far from zero, short of the optimum.
 
-When the first stop is not converged and the caller left `g_tol = 1e-3` and `f_reltol = 1e-7`
-at their defaults (explicit values are never overridden), the optimiser is run once more from
+When the first stop is not converged and `g_tol` and `f_reltol` have their default values
+(`1e-3` and `1e-7`), the optimiser is run once more from
 the first solution with tighter controls (`g_tol = 1e-5`, `f_reltol = 1e-12`; fresh L-BFGS
 memory, same `iterations` budget, same `lc_zero`
 pins). The restart is kept only if its log-likelihood is not lower than the first stop's, the
 restarted optimiser converged, and its Lambda passes `_q2_lambda_admissible` (cond < 1e12);
 otherwise the first stop is returned unchanged, so a restart can never worsen the fit. There is never a second restart.
+
+The rule reads the values, not whether they were typed: any other `g_tol` or `f_reltol` is
+the caller's choice and is never overridden, while the default values passed explicitly
+behave as if left out (the restart can still run).
 
 The result is the kept fit's named tuple plus `restart`, a named tuple recording what
 happened: `attempted`, `trigger` (`:optimiser`, `:relative_gradient` or `:none`),
@@ -665,8 +669,9 @@ function fit_q4_sparse_tmb_restart(prob::AugProblem, Q_cond::SparseMatrixCSC;
               (isfinite(relgrad) && relgrad > 1e-4) ? :relative_gradient : :none
     g2 = min(g_tol, 1e-5)
     f2 = min(f_reltol, 1e-12)
-    # Only when the caller left both stopping controls at their defaults: an explicit
+    # Only when both stopping controls have their default values: any other
     # `f_reltol`/`g_tol` (e.g. a loose one to stop early) is the caller's choice and is kept.
+    # Values are compared, so the defaults passed explicitly count as defaults.
     tighter = (g_tol == 1e-3 && f_reltol == 1e-7) && (g2 < g_tol || f2 < f_reltol)
     if !(usable && trigger !== :none && tighter)
         return merge(r1, (restart = (attempted = false, trigger = trigger,

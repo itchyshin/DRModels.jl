@@ -50,7 +50,7 @@ const FORM = bf(mu1 = @formula(y1 ~ x + phylo(1 | species)),
     @test rr.attempted
     @test rr.first_converged == false
     @test rr.trigger === :optimiser
-    @test rr.restart_iterations <= 6                 # bounded: same budget, one restart only
+    @test 0 <= rr.restart_iterations <= 6            # the restart ran (-1 = it did not); same budget, one restart only
     @test rr.kept in (:first, :restart)
     # Never worse than the first stop.
     @test loglik(fit) >= rr.first_loglik - 1e-9
@@ -87,7 +87,7 @@ end
     @test rr.attempted
     @test rr.trigger === :relative_gradient
     @test loglik(fit) >= rr.first_loglik - 1e-9
-    @test rr.restart_iterations <= 300
+    @test 0 <= rr.restart_iterations <= 300        # the restart ran (-1 = it did not)
 end
 
 @testset "q4 phylo ML: a gradient-converged first stop is not restarted" begin
