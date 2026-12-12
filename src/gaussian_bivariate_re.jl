@@ -154,8 +154,17 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
           end for i in 1:n]
     const_2pi = n * log(2π)
 
+    # The seed fit the responses are centred on (filled below). Created here, before the closures that read
+    # it, and then only filled: a variable assigned after a closure that captures it is boxed and shared.
+    β0 = zeros(pβ)
+
     # Group-summed GLS pieces at variance parameters `φ` = (sigma1, sigma2, rho12 coefs, lc[3]).
     function pieces(φ)
+        # Declared local: the fitting function assigns the same names after the optimisation
+        # (`ls1`, `ls2`, `L`, `logdetS`, `yVy`, `c`, `H`), and a closure assignment to such a name would
+        # write to that shared variable. Two threads calling `fit.nll` (a threaded profile) would then
+        # overwrite each other's partial sums.
+        local ls1, ls2, L, logdetS, yVy, c, H
         T = eltype(φ)
         ls1 = Xs1 * φ[1:size(Xs1, 2)]
         ls2 = Xs2 * φ[(size(Xs1, 2)+1):(size(Xs1, 2)+size(Xs2, 2))]
@@ -227,7 +236,7 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     # beta - beta0. The likelihood is the same function of beta (the arguments of `nll_full` and the
     # reported coefficients are unchanged), but the quadratic form y'S^-1 y - 2 b'c + b'Hb no longer
     # cancels catastrophically when the responses sit far from zero (a common shift of 1e7 destroyed it).
-    β0 = vcat(β1, β2)
+    copyto!(β0, vcat(β1, β2))
     for i in 1:n
         Y[i, 1] -= dot(X1[i, :], β1)
         Y[i, 2] -= dot(X2[i, :], β2)
