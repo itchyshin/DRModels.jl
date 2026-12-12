@@ -37,12 +37,36 @@ function _resd_load_ref()
 end
 
 # Scorecard compare.py `close`: atol 1e-6, rtol 1e-4.
-_resd_close(a, b) = abs(a - b) <= 1e-6 + 1e-4 * max(abs(a), abs(b))
+# `Inf <= Inf` is true, so a non-finite value must fail the compare.
+_resd_close(a, b) = isfinite(a) && isfinite(b) &&
+    abs(a - b) <= 1e-6 + 1e-4 * max(abs(a), abs(b))
 _resd_rel(a, b) = abs(a - b) / max(abs(a), abs(b), 1e-6)
 
 function _resd_check(diffs, a, b)
+    @test isfinite(a)
     push!(diffs, _resd_rel(a, b))
     @test _resd_close(a, b)
+end
+
+# `zip` drops unpaired coefficients. Every reference `coef:<param>:*` key
+# for this case has to be one of the Julia names.
+function _resd_ref_coefs_covered(ref, model, param, names)
+    prefix = "coef:" * param * ":"
+    found = false
+    for (m, k) in keys(ref)
+        m == model || continue
+        startswith(k, prefix) || continue
+        found = true
+        @test k[length(prefix)+1:end] in names
+    end
+    @test found
+end
+
+@testset "_resd_close rejects non-finite" begin
+    @test !_resd_close(Inf, 1.0)
+    @test !_resd_close(1.0, Inf)
+    @test !_resd_close(NaN, 1.0)
+    @test _resd_close(1.0, 1.0 + 1e-9)
 end
 
 @testset "jo_re_sd_vc / jo_estimation_method vs drmTMB 0.9.0" begin
@@ -63,16 +87,21 @@ end
         @test re_sd(fit) == re_sd(fit; scale = :native)
         _resd_check(diffs, loglik(fit), num("int_ml", "loglik"))
         mu_names = first(ns for (p, ns) in fit.coefnames if p === :mu)
+        @test length(mu_names) == length(coef(fit, :mu))
+        _resd_ref_coefs_covered(ref, "int_ml", "mu", mu_names)
         for (nm, est) in zip(mu_names, coef(fit, :mu))
             _resd_check(diffs, est, num("int_ml", "coef:mu:" * nm))
         end
         sg_names = first(ns for (p, ns) in fit.coefnames if p === :sigma)
+        @test length(sg_names) == length(coef(fit, :sigma))
+        _resd_ref_coefs_covered(ref, "int_ml", "sigma", sg_names)
         for (nm, est) in zip(sg_names, coef(fit, :sigma))
             _resd_check(diffs, est, num("int_ml", "coef:sigma:" * nm))
         end
         rs = re_sd(fit; scale = :native)
         @test haskey(rs, :g)
         _resd_check(diffs, rs[:g], num("int_ml", "sd:g"))
+        @test size(vc(fit)[:g]) == (1, 1)
         _resd_check(diffs, vc(fit)[:g][1, 1], num("int_ml", "vc:g:1:1"))
         @test vc(fit)[:g][1, 1] ≈ rs[:g]^2 atol = 1e-12
     end
@@ -104,10 +133,14 @@ end
         @test ref[("int_reml", "label:REML")] == "TRUE"
         _resd_check(diffs, loglik(fit), num("int_reml", "loglik"))
         mu_names = first(ns for (p, ns) in fit.coefnames if p === :mu)
+        @test length(mu_names) == length(coef(fit, :mu))
+        _resd_ref_coefs_covered(ref, "int_reml", "mu", mu_names)
         for (nm, est) in zip(mu_names, coef(fit, :mu))
             _resd_check(diffs, est, num("int_reml", "coef:mu:" * nm))
         end
         sg_names = first(ns for (p, ns) in fit.coefnames if p === :sigma)
+        @test length(sg_names) == length(coef(fit, :sigma))
+        _resd_ref_coefs_covered(ref, "int_reml", "sigma", sg_names)
         for (nm, est) in zip(sg_names, coef(fit, :sigma))
             _resd_check(diffs, est, num("int_reml", "coef:sigma:" * nm))
         end
