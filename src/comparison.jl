@@ -963,8 +963,9 @@ Prior `weights`: if the seed fit has weights, `update` requires an explicit `wei
 keyword and passes it to `drm`. The recommended form is one weight per row of `data`: keep
 your original weight vector and pass it, or pass new weights for new `data`; use
 `weights = nothing` to refit unweighted on purpose. When no row was dropped from the seed
-fit, `weights = weights(fit)` is that vector. If rows with a missing value were dropped,
-`weights(fit)` has one entry per kept row and is shorter than `data`, so it is not one
+fit, `weights = weights(fit)` is that vector, but only for the same `data` in the same row order
+(for reordered or subset `data` it would pair the weights with the wrong rows). If rows with a
+missing value were dropped, `weights(fit)` has one entry per kept row and is shorter than `data`, so it is not one
 weight per row of `data`; pass the original vector instead.
 
 A non-default `control` must be passed again (`control =` the same settings, or
@@ -1005,7 +1006,9 @@ function update(fit::DrmFit, formula, args...; data, kwargs...)
         "update: the fit was made with prior `weights`; pass `weights =` explicitly: one weight per " *
         "row of `data` (recommended), or `weights = nothing` to refit unweighted on purpose. " *
         "It is never refitted unweighted silently. When no row was dropped from the fit, " *
-        "`weights = weights(fit)` is that vector. If rows with a missing value were dropped, " *
+        "`weights = weights(fit)` is that vector, but only for the same `data` in the same row order " *
+        "(for reordered or subset `data` it would pair the weights with the wrong rows). " *
+        "If rows with a missing value were dropped, " *
         "`weights(fit)` has one entry per KEPT row and is shorter than `data`: pass the " *
         "original vector (one per row of `data`) instead."))
     # #1377: a non-default control is not replayed. `se = false` on a route that

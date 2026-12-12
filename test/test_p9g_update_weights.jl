@@ -28,6 +28,9 @@ using Test, Random
     @test err isa ArgumentError
     @test occursin("weights = weights(fit)", sprint(showerror, err))
     @test occursin("weights = nothing", sprint(showerror, err))
+    #  is only right for the same data in the same order: reordered data of
+    # the same length would be silently misweighted, so the message must say so.
+    @test occursin("same row order", sprint(showerror, err))
 
     # Restating the weights reproduces the weighted refit.
     re_w = update(wfit, f_red; data = data, weights = weights(wfit))
