@@ -1,0 +1,49 @@
+Generated numeric outputs only. drmTMB source was not copied into this repository.
+
+Scorecard data
+  Generator: docs/dev-log/parity-scorecard/gen_data.R (parity scorecard,
+  DRModels.jl PR #1689), seed 20261203. data.csv is columns y, x, z, f, g of that
+  generator's main.csv (n = 300). Verified: gen_data.R run on this machine gives
+  those five columns byte-for-byte equal to data.csv.
+  data_boundary.csv: n = 100, set.seed(1), y = 0.3 + 0.5 x + N(0, 1), 20 groups
+  g01..g20 with no group effect (columns y, x, g). Made by make_reference.R.
+  sha256 data.csv:          05d6b33436302dddeb24eac45faddae9be1ddbd2ff27a38b62eeda1f938f0a52
+  sha256 data_boundary.csv: 9e2f17197920f3807e25b975886685d04b9ab5f9a8b276ef075a4d64a7322260
+  sha256 reference.csv:     601e2a3cd1acb5468b4cc0d6b1cfe45363d4cdc09f3f6100dd37856a31b315a9
+
+Command (run in this directory, 2026-12-08, host totoro)
+  OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 LC_ALL=C \
+    DRMTMB_PATH=<drmTMB checkout> Rscript make_reference.R
+  TMB::openmp(1) after loading drmTMB and before any fit. DRMTMB_PATH makes the
+  script use devtools::load_all() on the checkout below; without it, an installed
+  drmTMB is used.
+
+Versions
+  R 4.6.1 (2026-06-24)
+  drmTMB 0.9.0
+  drmTMB git 8d950ba76517d6edf189fdf96404626fcf546e21 (origin/main)
+  TMB 1.9.25
+
+Models (all family = gaussian(), REML = FALSE)
+  main: y ~ x + f,       sigma ~ z   (scorecard model, data.csv)
+  ri:   y ~ x + (1 | g), sigma ~ 1   (data.csv)
+  bnd:  y ~ x + (1 | g), sigma ~ 1   (data_boundary.csv; (1 | g) SD ~ 1e-5)
+
+What the numbers are
+  check_drm:ok is attr(check_drm(fit), "ok"), not check_drm(fit)$ok.
+  check_drm:status:<check> is the `status` column of the check_drm table row.
+  check_drm:value:* is the `value` column (text) of that row.
+  convergence_info:* are fields of convergence_info(fit); n_boundary_params is
+  nrow(boundary_params); max_gradient_below_1e-3 is max_gradient <= 1e-3.
+  loglik is as.numeric(logLik(fit)). nobs is nobs(fit); n_par is the n_par= count
+  in check_drm's observations_per_parameter value (checked equal to nrow of
+  fit$sdr$cov.fixed).
+  hess_min_eig, hess_cond, se_max, se_min are computed from fit$sdr$cov.fixed:
+  eigenvalues of its inverse (min eigenvalue, and max/min), and the max / min of
+  sqrt(diag). They agree with the rounded text check_drm prints (checked).
+
+Known R / Julia difference (not asserted)
+  Boundary fit bnd: R reports pd_hessian TRUE and hessian_positive_definite "ok";
+  Julia check_drm reports vcov_posdef false. Both agree it is a "boundary" fit,
+  not converged, ok = false. The positive-definiteness verdict at a variance
+  boundary is left out of the test.
