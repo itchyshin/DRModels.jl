@@ -9,8 +9,10 @@ using Test, Logging
 
 const _P1205 = joinpath(@__DIR__, "fixtures", "parity_1205_temporal")
 
-# Scorecard tolerance: |a - b| <= 1e-6 + 1e-4 * max(|a|, |b|).
-_p1205_close(a, b) = abs(a - b) <= 1e-6 + 1e-4 * max(abs(a), abs(b))
+# Scorecard tolerance: both finite, and |a - b| <= 1e-6 + 1e-4 * max(|a|, |b|).
+# `Inf <= Inf` is true, so a bare absolute comparison would accept an infinite fit.
+_p1205_close(a, b) = isfinite(a) && isfinite(b) &&
+    abs(a - b) <= 1e-6 + 1e-4 * max(abs(a), abs(b))
 
 function _p1205_split(line)
     out = String[]; buf = IOBuffer(); inq = false; i = firstindex(line)
@@ -104,6 +106,39 @@ function _p1205_check_coefs(case, fit; check_se)
             @test _p1205_close(se[q[4:end]], v)
         end
     end
+    ref_coef = Set{String}()
+    ref_se = Set{String}()
+    for ((c, q), _) in _REF1205
+        c == case || continue
+        if startswith(q, "coef:")
+            push!(ref_coef, q[6:end])
+        elseif startswith(q, "se:")
+            push!(ref_se, q[4:end])
+        end
+    end
+    # Every reference key is a fitted coefficient. Listwise references name the
+    # whole vector, so require equal sets there. Temporal fits also carry
+    # resd / temporal_* blocks, which reference.csv records as sd / phi / decay /
+    # pac rows rather than coef: rows; those sets are not equal.
+    @test issubset(ref_coef, keys(cf))
+    if check_se
+        @test issubset(ref_se, keys(se))
+    end
+    if startswith(case, "lw_")
+        @test length(cf) == length(ref_coef)
+        @test ref_coef == keys(cf)
+        if check_se
+            @test length(se) == length(ref_se)
+            @test ref_se == keys(se)
+        end
+    end
+end
+
+@testset "_p1205_close rejects non-finite" begin
+    @test !_p1205_close(Inf, 1.0)
+    @test !_p1205_close(1.0, Inf)
+    @test !_p1205_close(NaN, 1.0)
+    @test _p1205_close(1.0, 1.0 + 1e-9)
 end
 
 @testset "parity 1205: jo_temporal_parameters (temporal_parameters vs drmTMB)" begin
@@ -206,6 +241,7 @@ end
             drm(fm, Gaussian(); data = dmiss)
         end
         @test nobs(raw) == nobs(fit)
+        @test length(coef(raw)) == length(coef(fit))
         @test all(_p1205_close(a, b) for (a, b) in zip(coef(raw), coef(fit)))
     end
 end
