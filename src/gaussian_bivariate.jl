@@ -924,6 +924,9 @@ function _q2_structured_theta(fit_q2, k::Int, method::Symbol)
                 cov_to_lc(fit_q2.Λ))
 end
 
+# A design is intercept-only when it is a single column of ones.
+_q2_intercept_only(X) = size(X, 2) == 1 && all(isone, X)
+
 function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, data,
                                       fixed, marker, tree, K, A, coords;
                                       spatial_range = nothing,
@@ -938,7 +941,10 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     _, Xr, nmr = _biv_design(f, f.response1, fixed[:rho12], data, :rho12)
     all(isfinite, y1) && all(isfinite, y2) ||
         throw(ArgumentError("drm: bivariate q=2 structured Julia route currently requires complete responses"))
-    size(Xs1, 2) == 1 && size(Xs2, 2) == 1 && size(Xr, 2) == 1 ||
+    # The likelihood below reads one coefficient per block as a constant, so each design must
+    # be the intercept itself: a single column of ones. A one-column regression
+    # (`sigma1 ~ 0 + x`) has the same column count, so the values are checked too.
+    _q2_intercept_only(Xs1) && _q2_intercept_only(Xs2) && _q2_intercept_only(Xr) ||
         throw(ArgumentError("drm: bivariate q=2 structured Julia route currently supports intercept-only sigma1, sigma2, and rho12 formulas"))
 
     Y = hcat(Vector{Float64}(y1), Vector{Float64}(y2))
