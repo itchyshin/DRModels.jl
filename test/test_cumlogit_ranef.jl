@@ -186,4 +186,31 @@ end
     @test ncalls[] == n_plain
 end
 
+# A polish that runs to its end but stops higher is not kept (the first result is returned), and
+# its iterations are still part of the reported count (PR #1720, 11 Dec audit: they were left out).
+# The objective here is shifted and moved after the first pass, so the second pass does real
+# iterations and ends 1.0 higher.
+@testset "_optimize_cumulative_re: a polish that ends higher is dropped, its iterations counted" begin
+    Optim = DRModels.Optim
+    f(x) = exp(x[1]) - 3 * x[1] + exp(-x[2]) + 2 * x[2]
+    f2(x) = f(x .- 0.5) + 1.0
+    θ0 = [0.0, 0.0]
+    ncalls = Ref(0)
+    switch_after = Ref(typemax(Int))
+    staged(x) = (ncalls[] += 1; ncalls[] > switch_after[] ? f2(x) : f(x))
+    # g_tol = 0: L-BFGS stops on its objective-change test, so the gradient test is not met.
+    first_pass = Optim.optimize(staged, θ0, Optim.LBFGS(), Optim.Options(g_tol = 0.0); autodiff = :forward)
+    @test !DRModels.drm_optim_converged(first_pass)
+    second_pass = Optim.optimize(f2, Optim.minimizer(first_pass), Optim.LBFGS(),
+                                 Optim.Options(g_tol = 0.0); autodiff = :forward)
+    @test Optim.iterations(second_pass) > 0
+    @test Optim.minimum(second_pass) > Optim.minimum(first_pass) + 0.5
+    switch_after[] = ncalls[]
+    ncalls[] = 0
+    res, iters = DRModels._optimize_cumulative_re(staged, θ0, 0.0)
+    @test Optim.minimizer(res) == Optim.minimizer(first_pass)        # first result kept
+    @test Optim.minimum(res) == Optim.minimum(first_pass)
+    @test iters == Optim.iterations(first_pass) + Optim.iterations(second_pass)
+end
+
 end # module

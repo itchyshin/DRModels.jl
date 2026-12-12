@@ -448,7 +448,8 @@ end
 # 12 unbalanced groups) stopped at |g|_inf = 4.3e-8 against g_tol = 1e-8, at drmTMB's optimum to
 # 1e-9, and so reported `converged = false`; three polish iterations reach |g| = 3.5e-9.
 # `converged` is still Optim's own gradient test (`drm_optim_converged`). Returns the kept result
-# and the total iteration count.
+# and the total iteration count: both passes when the polish ran to its end, also when the polish
+# ended higher and the first result is the one kept.
 function _optimize_cumulative_re(nll, θ0, g_tol)
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     drm_optim_converged(res) && return res, Optim.iterations(res)
@@ -457,8 +458,10 @@ function _optimize_cumulative_re(nll, θ0, g_tol)
     catch e
         e isa AssertionError ? nothing : rethrow()
     end
-    r2 !== nothing && Optim.minimum(r2) <= Optim.minimum(res) || return res, Optim.iterations(res)
-    return r2, Optim.iterations(res) + Optim.iterations(r2)
+    r2 === nothing && return res, Optim.iterations(res)
+    # The polish ran, so its iterations are counted whether or not its result is kept.
+    iters = Optim.iterations(res) + Optim.iterations(r2)
+    return (Optim.minimum(r2) <= Optim.minimum(res) ? r2 : res), iters
 end
 
 # Cumulative-logit ordinal GLMM with a group-specific SD for one ordinary
