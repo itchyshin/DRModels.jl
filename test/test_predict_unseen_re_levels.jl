@@ -37,3 +37,34 @@ const _UFG = bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1))
     @test p2[1] ≈ predict(fit2, (; x = [0.0], g = [1]))[1]
     @test_logs predict(fit2, (; x = [0.0], g = [3]))
 end
+
+# The level check is one hashed lookup per `newdata` row, not a scan of every fitted
+# level per row (a grouping with many levels made `predict` quadratic). Counted, not
+# timed: `isequal` calls on a level type that counts them.
+struct _CountedLevel
+    id::Int
+end
+const _EQ_CALLS = Ref(0)
+Base.isequal(a::_CountedLevel, b::_CountedLevel) = (_EQ_CALLS[] += 1; a.id == b.id)
+Base.hash(a::_CountedLevel, h::UInt) = hash(a.id, h)
+Base.show(io::IO, a::_CountedLevel) = print(io, "L", a.id)
+
+@testset "predict: unseen-level check is linear in rows and levels" begin
+    fit = drm(_UF, Gaussian(); data = (; y = _UY, x = _UX, site = _US))
+    G = 400
+    levs = fit.formula.schema_cache[][DRModels._GROUP_LEVELS_KEY]
+    saved = levs[:site]
+    levs[:site] = Any[_CountedLevel(i) for i in 1:G]
+    try
+        nd = (; x = zeros(G + 2), site = [_CountedLevel(i) for i in 1:(G + 2)])   # 400 seen, 2 unseen
+        _EQ_CALLS[] = 0
+        @test_logs (:warn, r"site.*L401, L402") DRModels._warn_unseen_group_levels(fit, nd, "predict")
+        @test _EQ_CALLS[] <= 5 * (2G + 2)        # a per-row scan of the levels needs about G^2 / 2 = 80000
+        # same answer as `isequal` on mixed number types
+        levs[:site] = Any[1, 2, 3]
+        @test_logs DRModels._warn_unseen_group_levels(fit, (; x = [0.0], site = [2.0]), "predict")
+        @test_logs (:warn, r"site.*2\.5") DRModels._warn_unseen_group_levels(fit, (; x = [0.0], site = [2.5]), "predict")
+    finally
+        levs[:site] = saved
+    end
+end

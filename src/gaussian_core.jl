@@ -1107,7 +1107,8 @@ function _warn_unseen_group_levels(fit, newdata, who::AbstractString)
         _has_table_column(newdata, c) || continue
         col = _table_column(newdata, c)
         col isa AbstractVector || continue
-        unseen = unique(filter(v -> !_is_missing_cell(v) && !any(l -> isequal(l, v), fitted), col))
+        seen = Set{Any}(fitted)   # hashed `isequal` lookup: one pass over the rows, not rows × levels
+        unseen = unique(filter(v -> !_is_missing_cell(v) && !(v in seen), col))
         isempty(unseen) && continue
         shown = join(string.(first(unseen, 5)), ", ") * (length(unseen) > 5 ? ", ..." : "")
         @warn "$who: `newdata` grouping column `$c` has level(s) $shown not seen when the " *
