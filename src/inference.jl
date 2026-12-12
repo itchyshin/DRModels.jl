@@ -299,15 +299,45 @@ end
 
 # Build CI rows from the σ-phylo location-scale route's PRECOMPUTED boundary-aware profile CIs
 # (fit.scales[:profile_ci_sd_mu] / [:profile_ci_sd_sigma], reported on the SD scale — an honest
-# [0, x] at the variance boundary). Empty unless the fit was built with profile_ci=true. That
-# route attaches no re-optimisable objective, so the generic profiler cannot recompute them; we
-# surface the stored CIs instead. (Ayumi #2: σ-phylo SD boundary CI reachable from R.)
-function _glsp_stored_profile_rows(fit::DrmFit)
+# [0, x] at the variance boundary). Empty unless the fit was built with profile_ci=true.
+# (Ayumi #2: σ-phylo SD boundary CI reachable from R.)
+#
+# The stored bounds are always computed at the fit-time default level
+# (_GLSP_STORED_PROFILE_CI_LEVEL, i.e. _glsp_profile_ci's default 0.95). They are reused
+# only when the caller asks for that level; any other level is recomputed with the same
+# boundary-aware root-finder on the objective the fit retained (the penalized ML surface,
+# or the restricted surface under REML), so the endpoints solve the χ²₁(level) cutoff
+# the caller asked for. Before (CCE-18 D24-F1) the 95% bounds were returned, and labelled,
+# at every requested level.
+const _GLSP_STORED_PROFILE_CI_LEVEL = 0.95
+
+function _glsp_recompute_profile_ci(fit::DrmFit, param::Symbol, level::Real)
+    obj, grad! = if fit.nll isa _FitObjectiveGradient
+        fit.nll.objective, fit.nll.gradient!
+    else
+        fit.nll, fit.nllgrad
+    end
+    (obj === nothing || grad! === nothing) && throw(ArgumentError(
+        "profile intervals: this σ-phylo fit stores boundary-aware SD intervals at level " *
+        "$(_GLSP_STORED_PROFILE_CI_LEVEL) only, and carries no objective to recompute them at " *
+        "level = $(level). Use level = $(_GLSP_STORED_PROFILE_CI_LEVEL)."))
+    idx = only(last(only(filter(b -> first(b) === param, fit.blocks))))
+    grad(θ) = (g = zeros(length(θ)); grad!(g, θ); g)
+    ci = _glsp_profile_ci(obj, grad, fit.theta, idx; level = level)
+    return ci.sd_lo, ci.sd_hi
+end
+
+function _glsp_stored_profile_rows(fit::DrmFit; level::Real = _GLSP_STORED_PROFILE_CI_LEVEL,
+                                   parm = nothing)
     rows = _CIRow[]
     namemap = Dict(p => nms for (p, nms) in fit.coefnames)
+    stored_level = isapprox(level, _GLSP_STORED_PROFILE_CI_LEVEL; atol = 1e-12, rtol = 0)
     for (sdkey, param) in ((:profile_ci_sd_mu, :resd_mu), (:profile_ci_sd_sigma, :resd_sigma))
         (haskey(fit.scales, sdkey) && haskey(namemap, param)) || continue
-        lo, hi = fit.scales[sdkey]
+        # Rows the caller did not select keep the stored bounds (they are filtered out
+        # afterwards); only selected rows at another level re-run the profile.
+        recompute = !stored_level && _ci_coef_selected(param, namemap[param][1], parm)
+        lo, hi = recompute ? _glsp_recompute_profile_ci(fit, param, level) : fit.scales[sdkey]
         est = exp(coef(fit, param)[1])                 # SD-scale point estimate
         push!(rows, (param=param, coef=namemap[param][1], estimate=Float64(est),
                      lower=Float64(lo), upper=Float64(hi), scale=:sd))
@@ -362,8 +392,8 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
         end
     end
     # σ-phylo location-scale: surface the PRECOMPUTED boundary-aware SD-scale profile CIs
-    # (the route has no re-optimisable objective). Present only when profile_ci=true was set.
-    let stored = _glsp_stored_profile_rows(fit)
+    # (reused at their stored 0.95 level, recomputed at any other). Present only when profile_ci=true was set.
+    let stored = _glsp_stored_profile_rows(fit; level, parm)
         if !isempty(stored)
             sel = filter(r -> _ci_coef_selected(r.param, r.coef, parm), stored)
             return (ci=sel, stats=_ProfileStatsRow[], attempted=length(sel), used=length(sel),
