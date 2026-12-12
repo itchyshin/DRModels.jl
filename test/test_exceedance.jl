@@ -36,3 +36,53 @@ end
     pois = drm(bf(@formula(y ~ x)), Poisson(); data = (; y, x))
     @test_throws ArgumentError exceedance(pois, 1)
 end
+
+# Φ̄(1) and Φ(1). A one-unit gap above a mean of 1e16 is this upper tail;
+# rounding the threshold to Float64 first makes it 1/2.
+const _EX_UNIT_UPPER = 0.15865525393145702
+const _EX_UNIT_LOWER = 0.841344746068543
+
+@testset "exceedance keeps a wide threshold past Float64 rounding" begin
+    data = (; y = [0.2, 0.5, 1.1, 1.4], x = [-1.0, -0.5, 0.0, 0.5])
+    fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian(); data)
+    # Float64 responses cannot sit one unit away from 1e16, so pin the fit.
+    mu0 = copy(fit.means[:mu])
+    sigma0 = copy(fit.scales[:sigma])
+    fit.means[:mu] .= 1e16
+    fit.scales[:sigma] .= 1.0
+    n = length(data.y)
+    # `big"..."` of an integer is a BigInt; BigFloat(...) is the float case.
+    wide = (
+        big"10000000000000001",
+        BigFloat(10000000000000001),
+        Int64(10000000000000001),
+        Int128(10000000000000001),
+        10000000000000001//1,
+    )
+    for t in wide
+        ex = exceedance(fit, t)
+        @test ex isa ExceedanceVector
+        @test ex.calibrated == false
+        @test length(ex) == n
+        @test all(==(_EX_UNIT_UPPER), ex)
+        @test all(==(_EX_UNIT_LOWER), exceedance(fit, t, nothing, true))
+    end
+    # The gap the other way is Φ̄(-1), not another 1/2.
+    @test all(==(_EX_UNIT_LOWER), exceedance(fit, big"9999999999999999"))
+    @test all(==(0.5), exceedance(fit, 1e16))
+    @test all(isnan, exceedance(fit, NaN))
+    @test all(isnan, exceedance(fit, big"NaN"))
+    @test all(isnan, exceedance(fit, Float32(NaN)))
+    @test all(==(0.0), exceedance(fit, Inf))
+    @test all(==(1.0), exceedance(fit, -Inf))
+    @test all(==(0.0), exceedance(fit, big"Inf"))
+    @test all(==(1.0), exceedance(fit, big"-Inf"))
+    fit.scales[:sigma] .= -1.0
+    @test_throws DomainError exceedance(fit, big"10000000000000001")
+    fit.scales[:sigma] .= 1.0
+    fit.means[:mu] .= mu0
+    fit.scales[:sigma] .= sigma0
+    for t in (0, Int32(4), Float32(0.25), Float32(-Inf), 3//2, 1//3, big"1.5", 1.25)
+        @test exceedance(fit, t) == exceedance(fit, Float64(t))
+    end
+end
