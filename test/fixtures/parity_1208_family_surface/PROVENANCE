@@ -1,0 +1,60 @@
+Generated numeric outputs only. drmTMB source was not copied into this repository.
+
+Data
+  Generator: make_reference.R in this directory (simulated here, not the
+  scorecard generator). Seed 20261208, n = 150. data.csv columns x, z, f and
+  the responses y, ypo, ybin, ygam, ybeta, ynb, yst, yln. grid.csv is the
+  9-point covariate grid (x = -2 to 2 by 0.5, z = 0.25 x, f = "b").
+  Both languages read the same CSVs; R refits from the CSV as written.
+  sha256 data.csv:      a7036d587207fcd99983fd8252f5a4fd1eb1a23af9eeded485dfdbfcc89302f6
+  sha256 grid.csv:      ea4594916e248ebc1985b7e95fe3f73e8ab412668041a750833fa3fda5e55959
+  sha256 reference.csv: 02b18781d1f549e3d7c2f02566fed2955b7bba0242a2435a51d9869aaa7abba7
+
+Command
+  OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 Rscript make_reference.R
+  (run from this directory; devtools::load_all of the drmTMB source tree,
+  then TMB::openmp(1)). Generated 2026-12-08.
+
+Versions
+  R 4.6.1 (2026-06-24)
+  drmTMB 0.9.0
+  drmTMB git 8d950ba76517d6edf189fdf96404626fcf546e21 (origin/main)
+  TMB 1.9.25
+  ggplot2 4.0.3
+  pdHess TRUE on all nine fits.
+
+What the numbers are (reference.csv columns block,key,value)
+  Blocks gaussian ... lognormal (ft_family), one per R fit:
+    family:name  fit$family$family (stats::family() has no drmTMB method).
+    link:<dpar>  drmTMB:::drm_dpar_link(); the generator stops if the family
+                 object's own link/links field disagrees.
+    eta, linkinv, mu.eta, linkfun : 10-point eta grid. linkinv =
+                 drmTMB:::drm_inverse_link, mu.eta =
+                 drmTMB:::predict_parameters_inverse_link_derivative,
+                 linkfun = stats::make.link(link)$linkfun (log(mu - 2) for
+                 logm2). The generator stops unless these equal the closed
+                 forms and, for the stats families, fit$family$linkinv /
+                 mu.eta / linkfun (1e-12 relative).
+  Block pp: predict_parameters(fit, newdata = grid, type, conf.int = TRUE)
+    for the Gaussian y ~ x + f, sigma ~ z fit: estimate, std.error, conf.low,
+    conf.high, per dpar, per type (link, response).
+  Block plot: ggplot2::layer_data of plot_parameter_surface(pp_response,
+    x = "x"): line layer x, y and ribbon layer ymin, ymax, panel 1 = mu,
+    2 = sigma. p$data$estimate equals the prediction table (checked).
+  Block surf: Gaussian y ~ 1, sigma ~ 1. objective_at(fit, at = list(
+    "fixef:mu:(Intercept)" = ., "fixef:sigma:(Intercept)" = .)) is the
+    negative log-likelihood. explicit:loglik is -objective_at on a 3 x 3
+    grid of absolute points (mu -0.2, 0.2, 0.6; log sigma -0.6, -0.2, 0.2).
+    grid:dev is 2 * (objective_at(point) - objective_at(theta_hat)) on
+    theta_hat -/+ 3 se, 5 points per axis (se = sqrt(diag(vcov(fit)))),
+    the grid DRModels.parameter_surface(npoints = 5, span = 3) draws.
+
+Known R/Julia disagreement, not pinned
+  LogNormal location parameter. drmTMB: link identity, predict_parameters
+  mu on grid row 1 and 2 = 0.1531772195562757, 0.23024508979187319 (both
+  scales). DRModels.jl: predict_parameters(; type = :response)[:mu] =
+  1.1655315155985262, 1.2589085177300003 (exp of the link value;
+  type = :link gives 0.15317721955627.., 0.23024508977719..); internal
+  _param_response / _link_deriv / _ranef_link use exp / log for LogNormal mu.
+  Also noted, outside this fixture: bivariate rho12 guard is 0.999999 in
+  drmTMB and RHO_GUARD = 0.99999999 in DRModels.jl.
