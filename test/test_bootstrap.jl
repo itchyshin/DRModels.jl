@@ -152,4 +152,13 @@ end
     # Same marginal as the sparse L-BFGS route: SEs agree to optimiser tolerance.
     ref = drm(form, Gaussian(); data, tree = phy, algorithm = :sparse_lbfgs, g_tol = 1e-4)
     @test sqrt.(diag(fit.vcov)) ≈ sqrt.(diag(ref.vcov)) rtol = 5e-3
+    # The beta-variance coupling is part of that covariance: the off-diagonal block is
+    # not zero, and a coupling that cannot be computed gives NaN, not a finite matrix
+    # that lacks it.
+    prob = fit.ranef.prob
+    n = length(y_phy)
+    @test DRModels._loconly_em_vcov(prob, fit.theta, 2, n) == fit.vcov
+    @test any(!iszero, fit.vcov[1:2, 3:4])
+    V_nocoupling = DRModels._loconly_em_vcov(prob, fit.theta, 2, n; beta_jacobian = (p, v) -> nothing)
+    @test size(V_nocoupling) == size(fit.vcov) && all(isnan, V_nocoupling)
 end

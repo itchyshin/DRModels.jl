@@ -3421,8 +3421,12 @@ end
 # way: the conditional GLS block (X'V⁻¹X)⁻¹, the finite-difference Hessian of the
 # profiled objective for (log σ_e, log σ_phy), and the β–variance coupling through
 # the profiled-GLS Jacobian. Returns an all-NaN matrix if any piece is not finite
-# (the previous behaviour), never a partial or non-PD matrix.
-function _loconly_em_vcov(prob::LocOnlyProblem, θ̂::AbstractVector, pμ::Int, n::Int)
+# (the previous behaviour), never a partial or non-PD matrix. That includes a
+# coupling Jacobian that could not be computed: without it the mean block would be
+# the conditional GLS covariance only, which is not the ML covariance this reports.
+# `beta_jacobian` is a keyword only so a test can make that probe fail.
+function _loconly_em_vcov(prob::LocOnlyProblem, θ̂::AbstractVector, pμ::Int, n::Int;
+                          beta_jacobian = _loconly_beta_jacobian)
     nθ = length(θ̂)
     nanV = fill(NaN, nθ, nθ)
     try
@@ -3438,12 +3442,11 @@ function _loconly_em_vcov(prob::LocOnlyProblem, θ̂::AbstractVector, pμ::Int, 
         Vvv = _vcov_from_fd_hessian(Hv; context = "EM phylo-mean variance block")
         all(isfinite, Vvv) || return nanV
         V[(pμ + 1):(pμ + 2), (pμ + 1):(pμ + 2)] .= Vvv
-        Gβ = _loconly_beta_jacobian(prob, vhat)
-        if Gβ !== nothing
-            V[1:pμ, 1:pμ] .+= Gβ * Vvv * Gβ'
-            V[1:pμ, (pμ + 1):(pμ + 2)] .= Gβ * Vvv
-            V[(pμ + 1):(pμ + 2), 1:pμ] .= (Gβ * Vvv)'
-        end
+        Gβ = beta_jacobian(prob, vhat)
+        Gβ === nothing && return nanV
+        V[1:pμ, 1:pμ] .+= Gβ * Vvv * Gβ'
+        V[1:pμ, (pμ + 1):(pμ + 2)] .= Gβ * Vvv
+        V[(pμ + 1):(pμ + 2), 1:pμ] .= (Gβ * Vvv)'
         return all(isfinite, V) ? V : nanV
     catch
         return nanV
