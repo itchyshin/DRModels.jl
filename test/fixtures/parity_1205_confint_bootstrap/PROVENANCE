@@ -1,0 +1,28 @@
+ft_confint_bootstrap parity fixture (DRModels.jl #1689 scorecard row; DECISIONS.md D2)
+
+Generated numbers only; no drmTMB source is included (drmTMB is GPL >= 3).
+
+Files
+  data.csv       columns y, x, z, f of the scorecard `main` dataset (300 rows)
+  endpoints.csv  drmTMB confint(method = "bootstrap") lower/upper per mu/sigma coefficient
+  draws.csv      drmTMB's 40 per-replicate refit estimates, attr(ci, "bootstrap.diagnostics")
+  generate.R     the script that wrote the three CSVs
+
+Command (2026-12-05, Cursor cloud VM, Ubuntu 24.04)
+  export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+  Rscript docs/dev-log/parity-scorecard/gen_data.R data   # branch claude/parity-scorecard-1202 @ 45c69da2d
+  Rscript test/fixtures/parity_1205_confint_bootstrap/generate.R data/main.csv test/fixtures/parity_1205_confint_bootstrap
+
+Seeds
+  gen_data.R: set.seed(20261203); data/main.csv SHA-256
+    0753572d3477327c8881c081f50e13548593e419cbb4993b1fb878755ee9dd69
+  generate.R: set.seed(1); confint(fit, method = "bootstrap", R = 40, seed = 1)
+  (the scorecard row's own R call; TMB::openmp(1))
+
+Tool versions
+  R 4.3.3 (2024-02-29); drmTMB 0.9.0 at itchyshin/drmTMB main 8d950ba76; TMB 1.9.25
+
+SHA-256 (regenerated twice, byte-identical)
+  2e78266ab56dd175219f2908f04947dc07a9f314355d3c8173d1ec9cb3960aeb  data.csv
+  91891110a7fe051f6872cfcaf9077c0db56210e599eb3dbe5a75c298acb2e22e  draws.csv
+  ae7d19c92e5722d1ae14305d014dbd11e7c109282a0032ea4d92dc351f768453  endpoints.csv
