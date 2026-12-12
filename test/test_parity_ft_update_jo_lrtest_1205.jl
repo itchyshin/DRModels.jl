@@ -42,7 +42,8 @@ function _ul_reference()
     return ref
 end
 
-_within(a, b) = abs(a - b) <= _UL_ATOL + _UL_RTOL * max(abs(a), abs(b))
+_within(a, b) = isfinite(a) && isfinite(b) &&
+                abs(a - b) <= _UL_ATOL + _UL_RTOL * max(abs(a), abs(b))
 
 function _ul_named_coef(fit)
     θ = coef(fit)
@@ -96,6 +97,14 @@ function _ul_check_fit(case::AbstractString, fit, ref)
 end
 
 @testset "parity ft_update + jo_lrtest (#1689)" begin
+    @testset "_within rejects non-finite" begin
+        @test !_within(Inf, 1.0)
+        @test !_within(1.0, Inf)
+        @test !_within(-Inf, 1.0)
+        @test !_within(NaN, 1.0)
+        @test _within(1.0, 1.0 + 1e-12)
+    end
+
     d = _ul_load_main()
     ref = _ul_reference()
     form_full = bf(@formula(y ~ x + f), @formula(sigma ~ z))
