@@ -29,9 +29,37 @@ const _LOGIT_GUARD = 700.0
 # objective makes it flat beyond the clamp and lets L-BFGS park on the plateau
 # (see `_binomial_logit_ll`). Equal to `Distributions.logpdf(BetaBinomial(...))`
 # off the plateau up to rounding.
+#
+# Large-φ accuracy (D07-F1). Each loggamma above is about α·log α, so for
+# φ ≳ 1e8 the direct differences carry an absolute rounding error of order
+# eps·φ·log φ (0.006 nat at φ = e^30, n = k = 1, μ = ½: -0.6875 instead of
+# -log 2, growing with φ). Beyond `_BB_LARGE_PHI` the three loggamma
+# differences are therefore regrouped as Γ(x+a)/Γ(x) ratios, each computed by
+# `_loggamma_ratio` without ever forming the two huge loggamma values. Below
+# the switch-over the original expression is used unchanged (bit-for-bit).
+const _BB_LARGE_PHI = 1e3
+
+# loggamma(x + a) - loggamma(x) for x > 0, a ≥ 0. For x ≥ 1e3 this uses the
+# Stirling series of both terms, combined analytically:
+#   a·log x + (x + a - ½)·log1p(a/x) - a + S(x + a) - S(x),
+# with S(z) = 1/(12z) - 1/(360z³) + 1/(1260z⁵) (truncation error < 1e-17 at
+# z = 1e3). Only log, log1p and arithmetic are used, so it is ForwardDiff-safe.
+@inline function _loggamma_ratio(x, a)
+    if x < 1e3
+        return loggamma(x + a) - loggamma(x)
+    end
+    z = x + a
+    S(w) = (iw = inv(w); iw2 = iw * iw; iw * (1 / 12 - iw2 * (1 / 360 - iw2 / 1260)))
+    return a * log(x) + (z - 0.5) * log1p(a / x) - a + (S(z) - S(x))
+end
+
 @inline function _betabinomial_logit_ll(n, k, η, φ)
     η = clamp(η, -_LOGIT_GUARD, _LOGIT_GUARD)
     α = φ * _logistic(η); β = φ * _logistic(-η)
+    if φ >= _BB_LARGE_PHI
+        return _logchoose(n, k) + _loggamma_ratio(α, k) + _loggamma_ratio(β, n - k) -
+               _loggamma_ratio(α + β, n)
+    end
     return _logchoose(n, k) + (loggamma(k + α) + loggamma(n - k + β) - loggamma(n + α + β)) -
            (loggamma(α) + loggamma(β) - loggamma(α + β))
 end
