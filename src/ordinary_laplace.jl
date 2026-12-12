@@ -254,17 +254,45 @@ function _ordinary_laplace_optimize(fg, θ0, n::Int, q::Int, g_tol; se::Bool,
         Gout .= g
         return Gout
     end
-    od = Optim.OnceDifferentiable(nll, grad!, θ0)
-    method = Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking())
-    res_fast = Optim.optimize(od, θ0, method, Optim.Options(g_tol = g_tol, iterations = 250))
-    res = try
-        θp = Optim.minimizer(res_fast)
-        odp = Optim.OnceDifferentiable(nll, grad!, θp)
-        Optim.optimize(odp, θp, Optim.LBFGS(),
-                       Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-    catch
-        res_fast
+    # Fast result of the start whose polished objective `_ctl_optimize` keeps
+    # (lowest finite `Optim.minimum`, first start on a tie). One box written on
+    # every start made the check below compare the winner with the last start.
+    best_fast = Ref{Any}(nothing)
+    best_fast_min = Ref(Inf)
+    polish_from(x0, opts, method) = begin
+        od = Optim.OnceDifferentiable(nll, grad!, x0)
+        # An unset `maxit` arrives as `typemax` iterations. Any other value,
+        # including the uncontrolled path's 250, is a cap: the fast step stays
+        # at most 250 and the polish at most `polish_iterations`. A tighter
+        # `maxit` binds; a looser one does not change those budgets.
+        capped = opts.iterations !== typemax(typeof(opts.iterations))
+        fast_iters = capped ? min(opts.iterations, 250) : 250
+        fast_opts = Optim.Options(g_tol = opts.g_abstol, iterations = fast_iters)
+        res_fast = Optim.optimize(od, x0, method, fast_opts)
+        polish_iters = capped ? min(opts.iterations, polish_iterations) : polish_iterations
+        res = try
+            θp = Optim.minimizer(res_fast)
+            odp = Optim.OnceDifferentiable(nll, grad!, θp)
+            Optim.optimize(odp, θp, Optim.LBFGS(),
+                           Optim.Options(g_tol = g_tol, iterations = polish_iters))
+        catch
+            res_fast
+        end
+        v = Optim.minimum(res)
+        if best_fast[] === nothing || (isfinite(v) && v < best_fast_min[])
+            best_fast[] = res_fast
+            isfinite(v) && (best_fast_min[] = v)
+        end
+        return res
     end
+    method = Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking())
+    scope = _active_control_scope()
+    res = if scope !== nothing && _ctl_optim_requested(scope.control)
+        _ctl_optimize((x0, opts, meth) -> polish_from(x0, opts, meth), θ0; g_tol = g_tol)
+    else
+        polish_from(θ0, Optim.Options(g_tol = g_tol, iterations = 250), method)
+    end
+    res_fast = best_fast[]
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)
     if nllhat > nll(Optim.minimizer(res_fast))          # polish may only improve
