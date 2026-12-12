@@ -222,6 +222,7 @@ function bf(mu::FormulaTerm, dpars::FormulaTerm...)
     end
     any(p -> first(p) === :sigma, forms) || push!(forms, :sigma => ConstantTerm(1))
     _temporal_check_forms(forms, (:mu,))
+    _i_mark_forms!(forms)                         # `I(expr)` terms (i_term.jl)
     return DrmFormula(response, forms, response2, sd_targets)
 end
 const drm_formula = bf

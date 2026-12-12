@@ -1,5 +1,5 @@
 # test_i_term.jl -- native `I(...)` in `@formula` matches the R bridge design (#1625).
-using DRModels, Test, Random, StatsModels, StatsAPI
+using DRModels, Test, Random, StatsModels, StatsAPI, LinearAlgebra
 
 @testset "I(...) formula term (#1625)" begin
   @testset "design columns (closed form)" begin
@@ -34,5 +34,69 @@ using DRModels, Test, Random, StatsModels, StatsAPI
     d = (; x = collect(1.0:4.0), y = zeros(4))
     @test_throws ArgumentError drm(bf(@formula(y ~ I(log(x))), @formula(sigma ~ 1)), Gaussian(); data = d,
                                    control = DRMControl(se = false))
+  end
+
+  @testset "`I` is LinearAlgebra.I: no export clash, identity operator intact" begin
+    @test DRModels.I === LinearAlgebra.I
+    # A session that loads both packages must still resolve `I` (two different
+    # exported bindings would leave it undefined).
+    both = Module()
+    Core.eval(both, :(using DRModels, LinearAlgebra))
+    @test Core.eval(both, :I) === LinearAlgebra.I
+    @test Core.eval(both, :(Matrix{Float64}(I, 2, 2))) == [1.0 0.0; 0.0 1.0]
+    @test Core.eval(both, :(2.0 * I)) === LinearAlgebra.UniformScaling(2.0)
+    # `using DRModels` alone is enough for `I(...)` in a formula.
+    only_drm = Module()
+    Core.eval(only_drm, :(using DRModels))
+    f = Core.eval(only_drm, :(bf(@formula(y ~ x + I(x^2)), @formula(sigma ~ 1))))
+    d = (; x = collect(1.0:4.0), y = zeros(4))
+    rhs = f.forms[1][2]
+    rhs = apply_schema(rhs, schema(rhs, d), StatisticalModel)
+    @test String.(coefnames(rhs))[end] == "I(x^2)"
+    @test vec(reduce(hcat, modelcols(rhs, d))[:, end]) ≈ d.x .^ 2
+  end
+
+  @testset "`I(...)` nested in other terms and in other formulas" begin
+    d = (; x = collect(1.0:6.0), z = collect(2.0:7.0), y = zeros(6))
+    f = bf(@formula(y ~ x & I(z^2)), @formula(sigma ~ I(x / 2)))
+    mu = apply_schema(f.forms[1][2], schema(f.forms[1][2], d), StatisticalModel)
+    @test vec(modelcols(mu, d)) ≈ d.x .* d.z .^ 2
+    sg = last(only(filter(p -> first(p) === :sigma, f.forms)))
+    sg = apply_schema(sg, schema(sg, d), StatisticalModel)
+    @test vec(modelcols(sg, d)) ≈ d.x ./ 2
+    # A formula with no `I(...)` is stored untouched.
+    g = @formula(y ~ x + log(z))
+    @test bf(g, @formula(sigma ~ 1)).forms[1][2] === g.rhs
+  end
+
+  # A predictor formula in `impute = (x = @formula(...),)` never passes through `bf`. Its
+  # `I(...)` used to stay `LinearAlgebra.I` and the fit stopped with a `MethodError`
+  # (`nameof(::UniformScaling)`, or `I(::Float64)` when the columns were built).
+  @testset "`I(...)` in an `impute` predictor formula (not built by `bf`)" begin
+    n = 32
+    z = collect(range(-1.2, 1.2; length = n))
+    xfull = 0.15 .+ 0.65 .* z .+ 0.2 .* z .^ 2 .+ 0.15 .* sin.(1:n)
+    y = 0.3 .+ 0.4 .* z .+ 0.7 .* xfull .+ 0.18 .* cos.(1:n)
+    x = Union{Missing,Float64}[i in (8, 18, 24) ? missing : xfull[i] for i in 1:n]
+    d = (; y, x, z, z2 = z .^ 2)
+    form = bf(@formula(y ~ z + mi(x)), @formula(sigma ~ 1))
+    ctl = miss_control(response = "include", predictor = "model")
+    jfit(imp) = drm(form, Gaussian(); data = d, impute = imp, missing = ctl, g_tol = 1e-8)
+    ref = jfit((x = @formula(x ~ z + z2),))            # the same design, squared column by hand
+    for imp in ((x = @formula(x ~ z + I(z^2)),),
+                (x = impute_model(@formula(x ~ z + I(z^2))),),
+                (x = DRModels.JointImputeModel(@formula(x ~ z + I(z^2)), Gaussian()),))
+      fit = jfit(imp)
+      @test coef(fit, :mi_x) ≈ coef(ref, :mi_x) rtol = 1e-10
+      @test coef(fit, :mu) ≈ coef(ref, :mu) rtol = 1e-10
+      @test loglik(fit) ≈ loglik(ref) rtol = 1e-12
+    end
+    # The stored predictor formula builds the squared column; one without `I(...)` is kept as given.
+    f = impute_model(@formula(x ~ z + I(z^2))).formula
+    rhs = apply_schema(f.rhs, schema(f.rhs, d), StatisticalModel)
+    @test String.(coefnames(rhs))[end] == "I(z^2)"
+    @test vec(reduce(hcat, modelcols(rhs, d))[:, end]) ≈ z .^ 2
+    g = @formula(x ~ z + log(z2))
+    @test impute_model(g).formula === g
   end
 end

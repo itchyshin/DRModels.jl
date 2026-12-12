@@ -2,35 +2,38 @@
 #
 # R's `I(...)` and the R bridge evaluate a restricted arithmetic grammar over data
 # columns. Native `@formula(y ~ I(x^2))` used to fail with `UndefVarError: I`
-# before DRModels saw the model (or hit `LinearAlgebra.I` if LinearAlgebra was
-# loaded). `I` is exported like `poly`: one expression, operators `+ - * / ^` only.
+# before DRModels saw the model, or with a `MethodError` on `LinearAlgebra.I` if
+# LinearAlgebra was loaded.
+#
+# `I` here IS `LinearAlgebra.I`: DRModels re-exports that one binding and does not
+# define a function of its own. A second `I` owned by DRModels would clash with
+# LinearAlgebra's export in any session that loads both (`I` then resolves to
+# neither), and would replace the identity operator that the engine files use as
+# a value (`Matrix{Float64}(I, n, n)`, `2.0 * I`).
+#
+# `@formula` records the callee, so `I(x^2)` arrives as a `FunctionTerm` whose
+# function is `LinearAlgebra.I`. `bf` re-tags those terms with the package-owned
+# marker `_i_asis` (`_i_mark` below), and the schema method dispatches on the
+# marker. Dispatching on `LinearAlgebra.I` directly would be type piracy: a
+# StatsModels function extended for a LinearAlgebra type.
 
-using LinearAlgebra
-using StatsModels: AbstractTerm, FunctionTerm, ConstantTerm, Term
+using LinearAlgebra: I
+using StatsModels: AbstractTerm, FunctionTerm, FormulaTerm, ConstantTerm, Term, InteractionTerm
 import StatsModels: apply_schema, modelcols, width, terms, termvars, Schema
 import StatsAPI: coefnames
 const _I_OPS = Set((+, -, *, /, ^))
 
 """
-    I(expr)
+    ITerm
 
-R's `I(...)` wrapper for use inside a `@formula`, e.g. `@formula(y ~ x + I(x^2))`.
-The expression is evaluated as restricted arithmetic (`+ - * / ^`) over numeric data
-columns and numeric literals — never arbitrary Julia code. Coefficient names mirror the
-formula spelling (e.g. `I(x^2)`). Call `I` only inside a formula; a direct call throws.
+The schema-applied form of R's `I(expr)` wrapper inside a `@formula`, e.g.
+`@formula(y ~ x + I(x^2))`. The expression is evaluated as restricted arithmetic
+(`+ - * / ^`) over numeric data columns and numeric literals, never as arbitrary
+Julia code. Coefficient names mirror the formula spelling (e.g. `I(x^2)`).
 
-`I(n::Integer)` still returns the `n×n` identity operator (`LinearAlgebra.I`) for engine
-code inside this package.
-
-Needs `using DRModels` so `@formula` resolves `I` to this term.
+`I` is `LinearAlgebra.I`, which `using DRModels` brings into scope, so the same
+name is still the identity operator outside a formula.
 """
-function I(n::Integer)
-    return LinearAlgebra.I(n)
-end
-I(args...; kwargs...) = throw(ArgumentError(
-    "`I` is a formula term, not a function: write it inside a formula, " *
-    "e.g. `@formula(y ~ x + I(x^2))`. For an identity matrix, call `I(n::Integer)`."))
-
 struct ITerm <: AbstractTerm
     inner::Any
     label::String
@@ -50,7 +53,29 @@ function _i_label(exorig::AbstractString)
     return "I(" * inner * ")"
 end
 
-function _i_check_args(t::FunctionTerm{typeof(I)})
+# Package-owned stand-in for `I` inside a formula; never meant to be called.
+_i_asis(args...) = throw(ArgumentError(
+    "`I(...)` is a formula term: write it inside a formula passed to `bf`, " *
+    "e.g. `bf(@formula(y ~ x + I(x^2)), @formula(sigma ~ 1))`."))
+
+# Re-tag every `I(...)` call in a formula right-hand side, at any depth
+# (`x & I(z^2)`, `(1 + I(x^2) | g)`). Anything else is returned as is.
+_i_mark(t) = t
+_i_mark(t::Tuple) = map(_i_mark, t)
+_i_mark(t::InteractionTerm) = InteractionTerm(map(_i_mark, t.terms))
+function _i_mark(t::FunctionTerm)
+    t.f === I && return FunctionTerm(_i_asis, t.args, t.exorig)
+    args = map(_i_mark, t.args)
+    return all(i -> args[i] === t.args[i], eachindex(args)) ? t : FunctionTerm(t.f, args, t.exorig)
+end
+# A whole formula: only the right-hand side can hold `I(...)`.
+function _i_mark(t::FormulaTerm)
+    rhs = _i_mark(t.rhs)
+    return rhs === t.rhs ? t : FormulaTerm(t.lhs, rhs)
+end
+_i_mark_forms!(forms) = map!(p -> first(p) => _i_mark(last(p)), forms, forms)
+
+function _i_check_args(t::FunctionTerm{typeof(_i_asis)})
     length(t.args) == 1 ||
         throw(ArgumentError("I(...): `$(t.exorig)` is not supported. " *
             "Write `I(expr)` with exactly one arithmetic expression, e.g. `I(x^2)`."))
@@ -76,7 +101,7 @@ end
 
 termvars(t::ITerm) = unique!(_i_termvars(t.inner))
 
-function apply_schema(t::FunctionTerm{typeof(I)}, ::Schema, ::Type)
+function apply_schema(t::FunctionTerm{typeof(_i_asis)}, ::Schema, ::Type)
     inner = _i_check_args(t)
     return ITerm(inner, _i_label(string(t.exorig)))
 end

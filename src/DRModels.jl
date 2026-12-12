@@ -27,10 +27,6 @@ and data measured, rather than every package workflow.
 """
 module DRModels
 
-# Own the generic `I` so `LinearAlgebra.I(n)` methods and the formula `I(...)` term
-# can coexist (the engine files import `LinearAlgebra.I` onto this name).
-function I end
-
 # Soft source-level migration aid: users who have already loaded DRModels can
 # qualify the old module name while moving calls to DRModels.  A renamed Julia
 # package cannot keep `using DRM` alive because that resolves the package name
@@ -183,7 +179,7 @@ include("joint_missing_finite.jl") # #563: exact ordinal/categorical finite sums
 include("joint_missing_frontend.jl") # #563: two fixed-effect joint formula routes
 include("joint_missing_bridge.jl") # #563: primitive prepared-array transport
 include("joint_missing_finite_bridge.jl") # #563: ordinal/categorical state transport
-include("i_term.jl")           # `I(expr)` in @formula — after engine files that bind `LinearAlgebra.I`
+include("i_term.jl")           # `I(expr)` in @formula: dispatches on `LinearAlgebra.I`, re-exported below
 
 # Public API — the verified single-fit + scaling engine.
 export AugProblem, make_problem,
