@@ -415,7 +415,7 @@ function _fit_student_sd_regression(fam::Student, y, Xmu, Xsigma, Xnu, Zre, Zg,
     V, hess_finite = _vcov_from_hessian_checked(H,
         _all_finite(y, Xmu, Xsigma, Xnu, Zg); context = "Student SD regression")
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
-    opt_converged = hess_finite && !Optim.iteration_limit_reached(res) &&
+    opt_converged = hess_finite && !_optim_capped(res) &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, theta_hat))
     blocks = [:mu => 1:pmu, :sigma => (pmu+1):(pmu+psigma),
               :nu => (pmu+psigma+1):(pmu+psigma+pnu),
@@ -466,7 +466,7 @@ function _fit_student_ranef(fam::Student, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     V, hess_finite = _vcov_from_hessian_checked(H,
                                                 _all_finite(y, Xμ, Xσ, Xν); context = "Student")
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
-    opt_converged = hess_finite && !Optim.iteration_limit_reached(res) &&
+    opt_converged = hess_finite && !_optim_capped(res) &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):(pμ+pσ+pν), :resd => (pμ+pσ+pν+1):(pμ+pσ+pν+1)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [String(grp)]]
@@ -515,7 +515,7 @@ function _fit_student_corr_ranef(fam::Student, y, Xμ, Xσ, Xν, xs, gidx, G, nm
     V, hess_finite = _vcov_from_hessian_checked(H,
                                                 _all_finite(y, Xμ, Xσ, Xν); context = "Student")
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
-    opt_converged = hess_finite && !Optim.iteration_limit_reached(res) &&
+    opt_converged = hess_finite && !_optim_capped(res) &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):(pμ+pσ+pν), :recov => (pμ+pσ+pν+1):(pμ+pσ+pν+3)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]

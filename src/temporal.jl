@@ -767,7 +767,7 @@ function _fit_temporal_homtoep(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, tt, lay, 
     H = ForwardDiff.hessian(nll, θ̂)
     V = _vcov_from_hessian(H)
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
-    opt_converged = !Optim.iteration_limit_reached(best) &&
+    opt_converged = !_optim_capped(best) &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
 
     blocks = [:mu => 1:pμ, :sigma => iσ:iσ, :temporal_pac => iκ]
@@ -881,7 +881,7 @@ function _fit_temporal_gaussian(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, tt, lay,
     H = ForwardDiff.hessian(nll, θ̂)
     V = _vcov_from_hessian(H)
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
-    opt_converged = !Optim.iteration_limit_reached(best) &&
+    opt_converged = !_optim_capped(best) &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
 
     # Conditional modes at θ̂, temporal effects back in DATA ROW order.

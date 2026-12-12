@@ -54,3 +54,37 @@ end
         @test fit.converged
     end
 end
+
+@testset "#1050 last allowed iteration, and a capped fit with SEs off" begin
+    # Optim sets `iteration_limit_reached` whenever the iteration count equals the
+    # limit, also when its own stopping rule fired on that iteration. `maxit = N`,
+    # with N the iterations the default fit takes, is the same fit and must read
+    # converged; a limit below N is a capped fit.
+    d = _gen_1050_scaled(1); x = d.x0
+    sig = @formula(sigma ~ 1)
+    cases = [
+        (bf(@formula(y ~ x)), CumulativeLogit(), (; y = d.yc, x)),
+        (bf(@formula(y ~ x), sig), LogNormal(), (; y = d.yln, x)),
+        (bf(@formula(y ~ x), sig, @formula(nu ~ 1)), Tweedie(), (; y = d.ytw, x)),
+    ]
+    for (f, fam, data) in cases
+        f0 = drm(f, fam; data)
+        N = niterations(f0)
+        @test f0.converged && N > 2
+        fN = drm(f, fam; data, control = DRMControl(maxit = N))
+        @test niterations(fN) == N
+        @test coef(fN) == coef(f0)
+        @test fN.converged
+        @test !drm(f, fam; data, control = DRMControl(maxit = N - 2)).converged
+
+        # Capped with SEs off: neither the covariance nor the flag reads the
+        # Hessian, so it is not formed; unconverged with a NaN covariance.
+        fc = drm(f, fam; data, control = DRMControl(maxit = 1, se = false))
+        @test !fc.converged
+        @test all(isnan, vcov(fc))
+        # SEs off but not capped: the flag still needs the Hessian.
+        fs = drm(f, fam; data, control = DRMControl(se = false))
+        @test fs.converged
+        @test all(isnan, vcov(fs))
+    end
+end
