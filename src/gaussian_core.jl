@@ -1239,6 +1239,9 @@ them.
     # offset back into the fitted means and the observed response.
     # #936: the simple fixed-effect / `(1 | g)` ML fit of a response whose SD is far from 1
     # is fitted on y / sd(y) and mapped back (src/rescale_response.jl); `nothing` = not that slice.
+    # P53c: resolve `missing = miss_control(response = ...)` first, so the response policy is
+    # not a keyword that takes the fit off the rescaled route (the fit must not depend on it).
+    kwargs, include_response = _univariate_response_policy(f, kwargs)
     plan = _y_rescale_plan(f, fam, kwargs, (:data, :g_tol))
     if plan !== nothing
         kw_s = merge((; kwargs...), (; data = plan.data))
@@ -1252,8 +1255,7 @@ them.
     kw_inner = strip_se ? (; (p for p in pairs(kw_fit) if p.first !== :se)...) : kw_fit
     # The residual-variance / structured-variance BOUNDARY advisory (#724, #697) is
     # attached here, once, rather than in each of the fitter's return paths.
-    kw_inner, include_response = _univariate_response_policy(f_fit, kw_inner)   # P53c: `missing = miss_control(response = ...)`
-    fit = _with_included_response(include_response) do
+    fit = _with_included_response(include_response) do   # P53c: `response = "include"` is silent
         _apply_design_rank(_warn_variance_boundary(_drm_gaussian_fit(f_fit, fam; kw_inner...)))
     end
     if off !== nothing

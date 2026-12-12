@@ -45,6 +45,19 @@ const _quiet = Logging.NullLogger()
         @test a.theta == b.theta && loglik(a) == loglik(b) && nobs(a) == nobs(b)
     end
 
+    @testset "no missing response, response far from unit scale: same route as no control" begin
+        # sd(y) outside [0.01, 100] is fitted on y / sd(y) (#936). The response policy must not
+        # take the fit off that route.
+        for s in (1e4, 1e-4), mc in (_INC, miss_control(response = "drop"))
+            big = (y = dc.y .* s, x = dc.x, g = dc.g)
+            for fm in (f, bf(@formula(y ~ x + (1 | g))))
+                a = drm(fm, Gaussian(); data = big, missing = mc); b = drm(fm, Gaussian(); data = big)
+                @test a.theta == b.theta && loglik(a) == loglik(b) && nobs(a) == nobs(b)
+                @test a.vcov == b.vcov
+            end
+        end
+    end
+
     @testset "weights follow their rows" begin
         w = 0.5 .+ rand(MersenneTwister(5), length(d.y)); k = findall(!ismissing, d.y)
         fi = drm(f, Gaussian(); data = d, weights = w, missing = _INC)
