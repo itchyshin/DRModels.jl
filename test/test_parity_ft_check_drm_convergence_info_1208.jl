@@ -73,13 +73,26 @@ function _ckd_load_ref()
     out
 end
 
-# Scorecard compare.py `close`: atol 1e-6, rtol 1e-4.
-_ckd_close(a, b) = abs(a - b) <= 1e-6 + 1e-4 * max(abs(a), abs(b))
+# Scorecard compare.py `close`: atol 1e-6, rtol 1e-4. Both sides must be finite:
+# `Inf <= 1e-6 + 1e-4 * Inf` holds, so without the check an infinite Julia value
+# (an infinite Hessian condition number, say) passed against a finite R reference.
+_ckd_close(a, b) = isfinite(a) && isfinite(b) &&
+                   abs(a - b) <= 1e-6 + 1e-4 * max(abs(a), abs(b))
 _ckd_rel(a, b) = abs(a - b) / max(abs(a), abs(b), 1e-6)
 
 function _ckd_check(diffs, a, b)
     push!(diffs, _ckd_rel(a, b))
     @test _ckd_close(a, b)
+end
+
+@testset "ft_check_drm / ft_convergence_info: the comparison refuses non-finite values" begin
+    @test _ckd_close(1.0, 1.0 + 5e-5)
+    @test !_ckd_close(1.0, 1.0 + 5e-4)
+    for bad in (Inf, -Inf, NaN)
+        @test !_ckd_close(bad, 1.0)
+        @test !_ckd_close(1.0, bad)
+        @test !_ckd_close(bad, bad)
+    end
 end
 
 @testset "ft_check_drm / ft_convergence_info vs drmTMB 0.9.0" begin
@@ -156,5 +169,6 @@ end
         end
     end
 
+    @test all(isfinite, diffs)
     println("parity_1208_checkdrm max_rel_diff=", maximum(diffs))
 end
