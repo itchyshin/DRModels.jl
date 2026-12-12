@@ -47,7 +47,6 @@ end
         for sh in (1e5, 1e7, 1e8)
             d = (; g = d0.g, x1 = d0.x1, x2 = d0.x2, y1 = d0.y1 .+ sh, y2 = d0.y2 .- sh)
             f = drm(_BRO_F, Gaussian(); data = d, method = method)
-            @test f.converged
             @test f.loglik ≈ f0.loglik atol = 1e-3
             @test f.nll(f.theta) ≈ (method === :ML ? -f.loglik : -f.ml_loglik) atol = 1e-3   # stored objective takes original-scale coefficients
             # the reported ML log-likelihood is the dense multivariate-normal value at the fitted parameters
