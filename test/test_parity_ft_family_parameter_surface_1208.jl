@@ -69,8 +69,12 @@ function _fs_load_ref()
     out
 end
 
-_fs_close(a, b) = abs(a - b) <= 1e-6 + 1e-4 * max(abs(a), abs(b))
-_fs_close12(a, b) = abs(a - b) <= 1e-15 + 1e-12 * max(abs(a), abs(b))
+# Both sides must be finite: `Inf <= atol + rtol * Inf` holds, so without the
+# check an infinite Julia value passed against a finite R reference.
+_fs_close(a, b) = isfinite(a) && isfinite(b) &&
+                  abs(a - b) <= 1e-6 + 1e-4 * max(abs(a), abs(b))
+_fs_close12(a, b) = isfinite(a) && isfinite(b) &&
+                    abs(a - b) <= 1e-15 + 1e-12 * max(abs(a), abs(b))
 _fs_rel(a, b) = a == b ? 0.0 : abs(a - b) / max(abs(a), abs(b))
 _fs_rel6(a, b) = abs(a - b) / max(abs(a), abs(b), 1e-6)
 
@@ -84,6 +88,18 @@ function _fs_jl_link_name(vals, η)
         all(_fs_close12.(vals, c)) && return nm
     end
     return "unclassified"
+end
+
+@testset "ft_family / ft_plot_parameter_surface: the comparisons refuse non-finite values" begin
+    @test _fs_close(1.0, 1.0 + 5e-5)
+    @test !_fs_close(1.0, 1.0 + 5e-4)
+    @test _fs_close12(1.0, 1.0 + 5e-13)
+    @test !_fs_close12(1.0, 1.0 + 5e-12)
+    for close in (_fs_close, _fs_close12), bad in (Inf, -Inf, NaN)
+        @test !close(bad, 1.0)
+        @test !close(1.0, bad)
+        @test !close(bad, bad)
+    end
 end
 
 @testset "ft_family / ft_plot_parameter_surface vs drmTMB 0.9.0" begin
@@ -107,6 +123,7 @@ end
             ("student", "Student", drm(bf(@formula(yst ~ x + f), @formula(sigma ~ z), @formula(nu ~ 1)), Student(); data)),
             ("lognormal", "LogNormal", drm(bf(@formula(yln ~ x + f), @formula(sigma ~ z)), LogNormal(); data)),
         ]
+        n_forward = 0   # forward-link (linkfun) checks actually run
         rname = Dict("gaussian" => "gaussian", "poisson" => "poisson", "binomial" => "binomial",
                      "gamma" => "Gamma", "beta" => "beta", "nbinom2" => "nbinom2",
                      "student" => "student", "lognormal" => "lognormal")
@@ -141,11 +158,19 @@ end
                         @test _fs_close12(μJ[k], μR[k])
                         @test _fs_close12(dJ[k], dR[k])
                     end
-                    if p === :mu && DRModels._ranef_link(fam) !== nothing
-                        g = DRModels._ranef_link(fam)[1]
-                        for k in 1:10
-                            push!(fam_diffs, _fs_rel(g(μR[k]), gR[k]))
-                            @test _fs_close12(g(μR[k]), gR[k])
+                    if p === :mu
+                        # Every family here has a location link. If the accessor
+                        # went back to `nothing` the checks below would vanish
+                        # without a failure, so its presence is asserted.
+                        lk = DRModels._ranef_link(fam)
+                        @test lk !== nothing
+                        if lk !== nothing
+                            g = lk[1]
+                            for k in 1:10
+                                push!(fam_diffs, _fs_rel(g(μR[k]), gR[k]))
+                                @test _fs_close12(g(μR[k]), gR[k])
+                                n_forward += 1
+                            end
                         end
                     end
                     # Julia linkinv applied to R's linkfun(mu) returns R's mu
@@ -157,6 +182,8 @@ end
                 end
             end
         end
+        # seven location parameters (LogNormal mu is left out, see header) x 10 grid points
+        @test n_forward == 70
     end
 
     @testset "ft_plot_parameter_surface 1: predicted-parameter table and plot data" begin
@@ -228,6 +255,7 @@ end
         end
     end
 
+    @test all(isfinite, fam_diffs) && all(isfinite, pp_diffs) && all(isfinite, surf_diffs)
     println("parity_1208_family_surface ft_family max_rel_diff=", maximum(fam_diffs),
             " plot_pred max_rel_diff=", maximum(pp_diffs),
             " surface max_rel_diff=", maximum(surf_diffs))
