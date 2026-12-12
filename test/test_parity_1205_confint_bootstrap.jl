@@ -33,7 +33,10 @@ const NAME_MAP = Dict(
     "fixef:sigma:z" => (:sigma, "z"),
 )
 
-within(a, b) = abs(a - b) <= 1e-6 + 1e-4 * max(abs(a), abs(b))
+# abs(Inf - x) <= c * Inf is `Inf <= Inf` (true), so a non-finite endpoint
+# satisfies a bare absolute tolerance. Require finite inputs first.
+within(a, b) = isfinite(a) && isfinite(b) &&
+               abs(a - b) <= 1e-6 + 1e-4 * max(abs(a), abs(b))
 
 function read_csv(path)
     lines = readlines(path)
@@ -73,20 +76,32 @@ end
     rowfor = Dict((r.param, r.coef) => r for r in rows)
     @test length(rows) == length(col)
 
+    # One endpoints.csv row per fitted coefficient. A shorter file skips that
+    # coefficient's quantile checks, and one retained type-7 mismatch still
+    # satisfies @test_broken.
+    ep_parms = ep["parm"]
+    ep_keys = [NAME_MAP[p] for p in ep_parms]
+    @test length(ep_keys) == length(unique(ep_keys)) == length(col)
+    @test sort(ep_keys) == sort(collect(keys(col)))
+
     julia_ends = Float64[]
     drmtmb_ends = Float64[]
-    for (i, parm) in enumerate(ep["parm"])
+    for (i, parm) in enumerate(ep_parms)
         key = NAME_MAP[parm]
         v = draws[:, col[key]]
         r = rowfor[key]
         lo_r = parse(Float64, ep["lower"][i])
         hi_r = parse(Float64, ep["upper"][i])
+        lo7 = quantile(v, α)
+        hi7 = quantile(v, 1 - α)
+        lo8 = quantile(v, α; alpha = 1 / 3, beta = 1 / 3)
+        hi8 = quantile(v, 1 - α; alpha = 1 / 3, beta = 1 / 3)
 
-        @test r.lower == quantile(v, α)
-        @test r.upper == quantile(v, 1 - α)
-
-        @test within(quantile(v, α; alpha = 1 / 3, beta = 1 / 3), lo_r)
-        @test within(quantile(v, 1 - α; alpha = 1 / 3, beta = 1 / 3), hi_r)
+        @test all(isfinite, (r.lower, r.upper, lo7, hi7, lo8, hi8, lo_r, hi_r))
+        @test isfinite(r.lower) && isfinite(lo7) && r.lower == lo7
+        @test isfinite(r.upper) && isfinite(hi7) && r.upper == hi7
+        @test within(lo8, lo_r)
+        @test within(hi8, hi_r)
 
         append!(julia_ends, (r.lower, r.upper))
         append!(drmtmb_ends, (lo_r, hi_r))
