@@ -2569,7 +2569,7 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
     ri = restart_info[]
     thetahat = Optim.minimizer(res)
     H = ForwardDiff.hessian(nll, thetahat); V = _vcov_or_nan(H)
-    converged = !Optim.iteration_limit_reached(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, thetahat))
+    converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, thetahat))
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pmu]
     names = Pair{Symbol,Vector{String}}[:mu => nmmu]
     for j in 1:q

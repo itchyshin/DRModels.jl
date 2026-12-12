@@ -51,3 +51,30 @@ end
     # Ordinary fits are unchanged: still converged at unit scale.
     @test drm(bf(@formula(cbind(s, fail) ~ x), sig), BetaBinomial(); data = d).converged
 end
+
+@testset "#1050 Beta-binomial: last allowed iteration, and a capped fit with SEs off" begin
+    # Optim sets `iteration_limit_reached` whenever the iteration count equals the
+    # limit, also when its own stopping rule fired on that iteration. `maxit = N`,
+    # with N the iterations the default fit takes, is the same fit and must read
+    # converged; a limit below N is a capped fit.
+    d = _gen_1050_bb(1, 1.0)
+    f = bf(@formula(cbind(s, fail) ~ x), @formula(sigma ~ 1))
+    f0 = drm(f, BetaBinomial(); data = d)
+    N = niterations(f0)
+    @test f0.converged && N > 2
+    fN = drm(f, BetaBinomial(); data = d, control = DRMControl(maxit = N))
+    @test niterations(fN) == N
+    @test coef(fN) == coef(f0)
+    @test fN.converged
+    @test !drm(f, BetaBinomial(); data = d, control = DRMControl(maxit = N - 2)).converged
+
+    # Capped with SEs off: neither the covariance nor the flag reads the Hessian,
+    # so it is not formed; the fit is unconverged with a NaN covariance.
+    fc = drm(f, BetaBinomial(); data = d, control = DRMControl(maxit = 1, se = false))
+    @test !fc.converged
+    @test all(isnan, vcov(fc))
+    # SEs off but not capped: the flag still needs the Hessian.
+    fs = drm(f, BetaBinomial(); data = d, control = DRMControl(se = false))
+    @test fs.converged
+    @test all(isnan, vcov(fs))
+end
