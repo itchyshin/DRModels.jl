@@ -1249,7 +1249,9 @@ them.
         fit_r = _y_rescale_restore(fit_s, plan)
         fit_r === nothing || return _with_prior_table_input(fit_r, get(kwargs, :priors, nothing))
     end
-    f_fit, kw_fit, off = _gaussian_offset_shift(f, fam, kwargs)
+    f_fit, kw_fit, off = _with_included_response(include_response) do   # the offset shift drops rows too
+        _gaussian_offset_shift(f, fam, kwargs)
+    end
     # `_drm_gaussian_fit` does not take `se`; strip only on the offset path (refusal above otherwise).
     strip_se = haskey(kwargs, :se) && off !== nothing
     kw_inner = strip_se ? (; (p for p in pairs(kw_fit) if p.first !== :se)...) : kw_fit

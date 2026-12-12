@@ -58,6 +58,17 @@ const _quiet = Logging.NullLogger()
         end
     end
 
+    @testset "offset(z) on the mean: include is silent there too" begin
+        z = 0.3 .* randn(MersenneTwister(9), length(d.y))
+        dz = (y = d.y, x = d.x, g = d.g, z = z); k = findall(!ismissing, d.y)
+        fo = bf(@formula(y ~ x + offset(z)))
+        fi = nothing; @test_logs min_level = Logging.Warn (fi = drm(fo, Gaussian(); data = dz, missing = _INC))
+        fc = drm(fo, Gaussian(); data = (y = dc.y, x = dc.x, g = dc.g, z = z[k]))
+        @test nobs(fi) == nobs(fc)
+        @test loglik(fi) ≈ loglik(fc) atol = 1e-9
+        @test_logs (:warn, r"dropped") drm(fo, Gaussian(); data = dz, missing = miss_control(response = "drop"))
+    end
+
     @testset "weights follow their rows" begin
         w = 0.5 .+ rand(MersenneTwister(5), length(d.y)); k = findall(!ismissing, d.y)
         fi = drm(f, Gaussian(); data = d, weights = w, missing = _INC)
