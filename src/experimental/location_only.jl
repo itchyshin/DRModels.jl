@@ -483,6 +483,7 @@ function main()
                                                iterations=300, g_tol=1e-6)
             @printf "%6d %12.3f %8d %12.3f %8d %10.3f  (EM LL=%.2f, LB LL=%.2f)\n" p t_em_p r_e.iterations t_lb_p r_l.iterations (t_em_p/t_lb_p) r_e.loglik r_l.loglik
         catch err
+            err isa InterruptException && rethrow()
             @printf "%6d   FAILED: %s\n" p sprint(showerror, err)[1:min(80, end)]
         end
     end
