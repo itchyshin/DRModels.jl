@@ -135,6 +135,9 @@ function _fit_bivariate_sigma_re(f::BivariateDrmFormula, fam::Gaussian, data, fi
     # being the Float64 z_hat per group (`nothing` when a group failed and the value is Inf).
     zstart = [zeros(2) for _ in 1:G]
     function nll_parts(θ)
+        # Declared local: the fitting function assigns these names after the optimisation, and a closure
+        # assignment to such a name would write to that shared variable (a race between threaded calls).
+        local ls1, ls2, L, zs, ρv
         T = eltype(θ)
         r1 = y1 .- X1 * θ[rng(1)]
         r2 = y2 .- X2 * θ[rng(2)]
@@ -179,6 +182,13 @@ function _fit_bivariate_sigma_re(f::BivariateDrmFormula, fam::Gaussian, data, fi
             for k in 1:G; zstart[k] = zs[k]; end      # warm start the next evaluation
         end
         return v
+    end
+
+    # The objective stored on the fit (used by threaded profile intervals) never writes `zstart`: it starts
+    # from the warm start the optimisation left behind, so concurrent calls share nothing mutable.
+    function nll_stored(θ)
+        v, _ = nll_parts(θ)
+        return isfinite(v) ? v : oftype(v, Inf)
     end
 
     β1 = X1 \ y1; β2 = X2 \ y2
@@ -245,7 +255,7 @@ function _fit_bivariate_sigma_re(f::BivariateDrmFormula, fam::Gaussian, data, fi
     fit = DrmFit(fam, blocks, names, θ̂, V, ll, n, Optim.converged(res), means, obs, scales)
     re = (; effects = Dict(Symbol(grp) => U), Sigma_g = L * L', axes = (:sigma1, :sigma2),
           kind = :ordinary_sigma, tag = tag, group = grp, group_index = gidx)
-    return _withiterations(_withranef(_withformula(_withnll(fit, nll), f), re), Optim.iterations(res))
+    return _withiterations(_withranef(_withformula(_withnll(fit, nll_stored), f), re), Optim.iterations(res))
 end
 
 # `simulate(fit; data)` and the parametric bootstrap: per group a fresh u_g ~ N(0, Sigma_g) shifts

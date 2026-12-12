@@ -46,3 +46,26 @@ end
         @test par == ser
     end
 end
+
+# The same for the sigma random-effect route, `(1 | p | g)` on sigma1 and sigma2 (Laplace objective).
+@testset "bivariate sigma (1|p|g): the stored objective shares no state between calls" begin
+    rng = MersenneTwister(5)
+    G, m = 10, 12; n = G * m
+    gi = repeat(1:G, inner = m)
+    x1 = randn(rng, n); x2 = randn(rng, n); U = randn(rng, 2, G) .* 0.4
+    y1 = 1 .+ 0.5 .* x1 .+ exp.(-0.2 .+ U[1, gi]) .* randn(rng, n)
+    y2 = -0.5 .+ 0.3 .* x2 .+ exp.(-0.3 .+ U[2, gi]) .* randn(rng, n)
+    d = (; g = ["g$k" for k in gi], x1, x2, y1, y2)
+    F = bf(mu1 = @formula(y1 ~ x1), mu2 = @formula(y2 ~ x2),
+           sigma1 = @formula(sigma1 ~ 1 + (1 | p | g)), sigma2 = @formula(sigma2 ~ 1 + (1 | p | g)),
+           rho12 = @formula(rho12 ~ 1))
+    f = drm(F, Gaussian(); data = d)
+    @test _bro_boxes(f.nll) == 0
+    θs = [f.theta .+ 0.01 .* randn(rng, length(f.theta)) for _ in 1:32]
+    ser = [f.nll(t) for t in θs]
+    par = zeros(length(θs))
+    Threads.@threads for i in eachindex(θs)
+        par[i] = f.nll(θs[i])
+    end
+    @test par == ser
+end
