@@ -221,10 +221,21 @@ function _corpairs(
     return fig
 end
 
+# The worm / QQ / centile figures take no drawing options. drmTMB's worm_plot(), qq_plot() and
+# centile_chart() abort on any `...` ("reserved for future options"); say so here as well
+# rather than dropping a keyword without a word.
+function _no_drawing_options(kind::Symbol, kwargs)
+    isempty(kwargs) || throw(ArgumentError(
+        "drm_figure(kind = :$kind): unsupported keyword(s) " * join(keys(kwargs), ", ") *
+        "; this figure takes no drawing options"))
+    return nothing
+end
+
 # ── :worm / :qq — randomized quantile residuals (drmTMB worm_plot / qq_plot) ────
 # Confidence-Eye envelope styling: pale ribbon + darker outline across the nsim
 # realizations; hollow points for realization 1; dotted reference line.
 function _qq_like(d::NamedTuple, kind::Symbol; kwargs...)
+    _no_drawing_options(kind, kwargs)
     worm = kind === :worm
     yall = Float64.(worm ? d.deviation : d.sample)
     primary = d.sim .== 1
@@ -242,6 +253,11 @@ function _qq_like(d::NamedTuple, kind::Symbol; kwargs...)
         ylabel=worm ? "Deviation (ordered residual - theoretical quantile)" :
                "Randomized quantile residual",
     )
+    if isempty(d.sim)                 # every residual was non-finite: nothing to place
+        text!(ax, 0.5, 0.5; text="(no finite quantile residuals)", align=(:center, :center),
+              space=:relative)
+        return fig
+    end
     if maximum(d.sim) > 1
         ranks = sort(unique(d.rank))
         ex = [Float64(d.theoretical[findfirst(==(r), d.rank)]) for r in ranks]
@@ -271,6 +287,9 @@ end
 
 # ── :centile — model-conditional centile curves (drmTMB centile_chart) ──────────
 function _centile(d::NamedTuple; kwargs...)
+    _no_drawing_options(:centile, kwargs)
+    isempty(d.prob) && throw(ArgumentError(
+        "drm_figure(kind = :centile): no centiles to draw (`prob` is empty)"))
     ref = d.reference
     caption = isempty(keys(ref)) ? "No other covariates in the model." :
         "Other covariates held at reference values: " *
@@ -284,7 +303,9 @@ function _centile(d::NamedTuple; kwargs...)
         ylabel="Fitted response quantile",
     )
     for p in sort(unique(d.prob))
-        idx = d.prob .== p
+        # One curve per distinct probability: a repeated `prob` repeats the same rows, and
+        # drawing them as one line would run it back to the first x.
+        idx = unique(i -> d.x[i], findall(==(p), d.prob))
         lines!(ax, Float64.(d.x[idx]), Float64.(d.value[idx]); linewidth=1.5,
                label=@sprintf("%g%%", 100p))
     end

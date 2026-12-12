@@ -80,6 +80,8 @@ function _centile_focal_values(x::AbstractVector, n::Integer)
     finite = Float64[v for v in x if !ismissing(v) && isfinite(v)]
     u = sort(unique(finite))
     length(u) <= n && return u
+    # R's seq(min, max, length.out = 1) is the lower endpoint; `range(a, b; length = 1)` throws.
+    n == 1 && return [first(u)]
     return collect(range(minimum(finite), maximum(finite); length = n))
 end
 
@@ -114,6 +116,7 @@ function centile_data(fit::DrmFit, data; covariate,
     dpar === nothing || dpar === :mu || throw(ArgumentError(
         "centile_data: `dpar` must be `nothing` or :mu (univariate fits only)"))
     haskey(fit.means, :mu) || throw(ArgumentError("centile_data: univariate fits only"))
+    isempty(prob) && throw(ArgumentError("centile_data: `prob` must hold one or more probabilities"))
     all(p -> 0 < p < 1, prob) || throw(ArgumentError("centile_data: `prob` must lie in (0, 1)"))
     n >= 1 || throw(ArgumentError("centile_data: `n` must be a positive integer"))
     cols = Tables.columntable(data)

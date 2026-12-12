@@ -136,4 +136,15 @@ using DelimitedFiles: readdlm
     w2 = worm_data(fit2)
     @test w2.theoretical ≈ rq2[:theoretical]
     @test w2.deviation ≈ rq2[:deviation] atol = 1e-3
+
+    # 11 Dec audit: a one-point grid over a covariate with more than one value threw
+    # (`range(a, b; length = 1)`). drmTMB uses seq(min, max, length.out = 1), the lower endpoint.
+    c1 = centile_data(fit2, data2; covariate=:x, n=1, prob=[0.5])
+    @test c1.x == [minimum(data2.x)]
+    @test length(c1.value) == 1 && isfinite(c1.value[1])
+    @test DRModels._centile_focal_values([3.0, 1.0, 2.0], 1) == [1.0]
+    @test DRModels._centile_focal_values([2.0, 2.0], 1) == [2.0]            # one unique value: as before
+    @test DRModels._centile_focal_values([3.0, 1.0, 2.0], 2) == [1.0, 3.0]  # n >= 2: as before
+    # drmTMB's predict(type = "quantile") refuses an empty `prob`.
+    @test_throws ArgumentError centile_data(fit2, data2; covariate=:x, prob=Float64[])
 end
