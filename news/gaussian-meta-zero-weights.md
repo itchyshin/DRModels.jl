@@ -1,0 +1,1 @@
+- Fixed-effect Gaussian `meta_V` fits skip zero-weight rows in the ML objective before calculating the row variance. An extreme scale predictor on a zero-weight row can therefore leave the objective finite.
