@@ -656,11 +656,18 @@ end
 # cutpoint, k=K has no upper one — represented by g=0/g=1 with all derivatives
 # 0, so ONE formula covers k=1, interior k, and k=K; verified the interior
 # formula's boundary limit reduces exactly to the direct k=1/k=K derivatives).
+#
+# The complement 1 - σ(x) is formed as σ(-x), not by subtraction: for x ≳ 37,
+# σ(x) rounds to exactly 1.0 so `g * (1 - g)` was 0 and every derivative below
+# collapsed to 0 in the upper logistic tail, where the true value is ≈ e^{-x}
+# (D08-F2: the top-category score was 0 instead of ≈ -1 at b = 40). With
+# gm = σ(-x), gp = g·gm stays accurate in both tails, and 1 - 2g = gm - g.
 @inline function _sig_derivs(x)
     g = _logistic(x)
-    gp = g * (1 - g)
-    gpp = gp * (1 - 2g)
-    gppp = gpp * (1 - 2g) - 2 * gp^2
+    gm = _logistic(-x)
+    gp = g * gm
+    gpp = gp * (gm - g)
+    gppp = gpp * (gm - g) - 2 * gp^2
     return g, gp, gpp, gppp
 end
 
