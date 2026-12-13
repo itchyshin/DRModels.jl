@@ -79,7 +79,7 @@ struct Student end
     plan = _y_rescale_plan(f, fam, (; se, kwargs...), (:data, :g_tol, :se))
     if plan !== nothing
         kw_s = merge((; kwargs...), (; data = plan.data))
-        fit_s = _withuncertainty(_drm_student_fit(f, fam; se = se, kw_s...), se)
+        fit_s = _reconcile_rescaled_fit(_withuncertainty(_drm_student_fit(f, fam; se = se, kw_s...), se))
         fit_r = _y_rescale_restore(fit_s, plan)
         fit_r === nothing || return _warn_student_nu_boundary(fit_r)
     end

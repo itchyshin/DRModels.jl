@@ -1250,6 +1250,7 @@ them.
     if plan !== nothing
         kw_s = merge((; kwargs...), (; data = plan.data))
         fit_s = _apply_design_rank(_warn_variance_boundary(_drm_gaussian_fit(f, fam; kw_s...)))
+        fit_s = _reconcile_rescaled_fit(fit_s)
         fit_r = _y_rescale_restore(fit_s, plan)
         fit_r === nothing || return _with_prior_table_input(fit_r, get(kwargs, :priors, nothing))
     end
