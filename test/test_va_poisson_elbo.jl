@@ -19,8 +19,8 @@ using Random
 using Statistics
 import Distributions
 
-if !isdefined(Main, :D)
-    const D = DRModels   # internal kernels live under DRModels.*
+if !isdefined(Main, :DRM)
+    const DRM = DRModels   # internal kernels live under DRModels.*
 end
 
 @testset "Poisson random-intercept VA (ELBO) marginal (#136)" begin
@@ -40,11 +40,11 @@ end
         y = Float64.([rand(rng, Distributions.Poisson(exp(ηi))) for ηi in η])
 
         # The VA fit assembles the objective closure; pull it back out and probe it.
-        fit_va = D._fit_poisson_ranef_va(D.Poisson(), y, Xμ, gidx, ng, ["(Intercept)", "x"], :g, 1e-8)
+        fit_va = DRM._fit_poisson_ranef_va(DRM.Poisson(), y, Xμ, gidx, ng, ["(Intercept)", "x"], :g, 1e-8)
         nll_va = fit_va.nll
 
         # Independent fixed-effect Poisson nll at the same β (no RE term at all).
-        lf = [D._logfactorial(round(Int, yi)) for yi in y]
+        lf = [DRM._logfactorial(round(Int, yi)) for yi in y]
         glm_nll(β) = -sum(y[i] * (Xμ*β)[i] - exp((Xμ*β)[i]) - lf[i] for i in 1:n)
 
         # At logσ = −12 (well past the −8 clamp the engine uses), the latent has
@@ -71,10 +71,10 @@ end
         y = Float64.([rand(rng, Distributions.Poisson(exp(ηi))) for ηi in η])
         nm = ["(Intercept)", "x"]
 
-        fit_la = D._fit_poisson_ranef(D.Poisson(), y, Xμ, gidx, ng, nm, :g, 1e-8)   # near-exact
-        fit_va = D._fit_poisson_ranef_va(D.Poisson(), y, Xμ, gidx, ng, nm, :g, 1e-8)  # new VA
+        fit_la = DRM._fit_poisson_ranef(DRM.Poisson(), y, Xμ, gidx, ng, nm, :g, 1e-8)   # near-exact
+        fit_va = DRM._fit_poisson_ranef_va(DRM.Poisson(), y, Xμ, gidx, ng, nm, :g, 1e-8)  # new VA
 
-        @test D.is_converged(fit_va)
+        @test DRM.is_converged(fit_va)
 
         θla = coef(fit_la); θva = coef(fit_va)
         β_la = θla[1:2];      β_va = θva[1:2]
