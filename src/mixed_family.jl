@@ -129,6 +129,10 @@ _mf_disp_v(fam::Binomial, slot, μ̂) = link_residual(fam, μ̂)
 _mf_rand(::Gaussian, η, trials, d, rng) = η + d * randn(rng)
 function _mf_rand(::Poisson, η, trials, d, rng)
     λ = exp(clamp(η, -20.0, 20.0))
+    # Knuth's product sampler needs exp(-λ) to be a normal Float64. Past
+    # λ ≈ 700 it underflows and the draws pile up near 745 whatever λ is,
+    # so large rates go to Distributions' Poisson sampler (W10D-05-F1).
+    λ > 700.0 && return Float64(rand(rng, Distributions.Poisson(λ)))
     L = exp(-λ); k = 0; p = 1.0
     while true
         k += 1
