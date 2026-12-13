@@ -392,10 +392,14 @@ end
 # otherwise.
 function _inverse_units_free(Hk::AbstractMatrix)
     d = diag(Hk)
+    # A clearly negative curvature means the point is not a minimum there: `inv` or `pinv`
+    # of it has a negative variance, so, as in `_vcov_from_hessian`, return NaN.
+    any(<(0), d) && return fill(NaN, size(Hk))
     if all(>(0), d)
         s = 1 ./ sqrt.(d)
         C = Hk .* s .* s'
         ev = eigvals(Symmetric(C))
+        minimum(ev) < -_VCOV_RTOL * maximum(ev) && return fill(NaN, size(Hk))
         if minimum(ev) > _VCOV_RTOL * maximum(ev)
             return Matrix(Symmetric(inv(Symmetric(C)) .* s .* s'))
         end

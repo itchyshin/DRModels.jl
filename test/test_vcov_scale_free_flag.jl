@@ -118,6 +118,23 @@ _quiet(f) = Logging.with_logger(f, Logging.NullLogger())
         end
     end
 
+    @testset "unit: the units-free covariance never inverts negative curvature" begin
+        # A retained block that is not positive definite is not a covariance: NaN, never a
+        # negative variance, a pseudo-inverse of it, or a finite-looking standard error.
+        for H in ([2.0 0 0; 0 -1 0; 0 0 3],                   # saddle, negative diagonal
+                  Matrix(Diagonal([1e9, 1.0, -1e-3])),         # tiny negative curvature next to a huge one
+                  [5.0 5.0001; 5.0001 5.0])                    # negative eigenvalue with positive diagonal
+            V = _DVS._vcov_units_free(H, Int[])
+            @test all(isnan, V)
+        end
+        # flagged coordinates stay NaN and the positive definite rest is still inverted
+        V = _DVS._vcov_units_free(Matrix(Diagonal([4.0, 0.0, 2.0])), [2])
+        @test isnan(V[2, 2]) && V[1, 1] ≈ 0.25 && V[3, 3] ≈ 0.5
+        # a positive definite matrix in very different units is unchanged
+        V = _DVS._vcov_units_free(Matrix(Diagonal([1e13, 1e-7, 3.0])), Int[])
+        @test V ≈ Diagonal([1e-13, 1e7, 1 / 3])
+    end
+
     @testset "true boundaries stay flagged at every covariate unit" begin
         # random-effect SD at zero: group means of the residual are exactly zero
         function re_zero(u)
