@@ -93,7 +93,15 @@ end
     raw, u_hat, _, beta_hat, _, inner_ok = DRModels.reml_ll_and_mode(prob, Q, φ;
                                                                       n_newton = 30, u0 = u_reml, beta0 = β0)
     @test inner_ok in (true, false)
-    @test isfinite(raw) || raw == -Inf
+    if isfinite(nll) && nll > 0
+        @test isfinite(raw)
+        @test -raw ≈ nll rtol = 1e-4 atol = 1e-4
+    else
+        @test nll == Inf
+        # Schur / Laplace barriers: reml_nll_exact maps non-finite ll to Inf;
+        # reml_ll_and_mode returns ll directly (−Inf on non-PD S, or ±Inf).
+        @test raw == Inf || raw == -Inf
+    end
     @test length(u_hat) == 4 * prob.n_total
     @test length(beta_hat.mu1) == length(β0.mu1)
 end
