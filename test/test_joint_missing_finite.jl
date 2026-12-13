@@ -399,4 +399,19 @@ println("S9_FINITE_JOINT_RED_TO_GREEN")
     @test sum(om.probabilities) ≈ 1 atol = 1e-12
     @test om.mean[1] ≈ sum((1:3) .* vec(om.probabilities)) atol = 1e-12
     @test 1 <= om.mean[1] <= 3
+    # Equal state likelihoods near -5e17 must return the (nonuniform) prior itself.
+    prior_model = DRModels.prepared_joint_model([1e9], [missing], ones(1, 3, 1), ones(1, 1),
+        ones(1, 1); predictor = :categorical, levels = ["a", "b", "c"])
+    ptheta = zeros(DRModels._finite_joint_ntheta(prior_model))
+    blocks, _ = DRModels._finite_joint_blocks(prior_model)
+    alpha_range = Dict(blocks)[:mi_x]
+    ptheta[alpha_range] .= [1.0, -0.5]
+    prior = exp.([0.0, 1.0, -0.5]) ./ sum(exp.([0.0, 1.0, -0.5]))
+    pm = DRModels.prepared_joint_conditional_moments(prior_model, ptheta)
+    @test vec(pm.probabilities) ≈ prior atol = 1e-12
+    # Extreme categorical logits: log probabilities stay normalized on the shifted scale.
+    extreme = copy(ptheta); extreme[alpha_range] .= [1e18, 1e18]
+    lp = DRModels._finite_joint_logprobabilities(prior_model, extreme[alpha_range], Float64[])
+    @test lp[1, 2] ≈ -log(2) atol = 1e-12
+    @test lp[1, 3] ≈ -log(2) atol = 1e-12
 end

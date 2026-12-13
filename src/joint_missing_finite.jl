@@ -299,8 +299,14 @@ function prepared_joint_conditional_moments(model::PreparedFiniteJointModel, the
             status[i] = :observed
         else
             logweight = if model.observed_y[i]
-                [logprobabilities[i, k] + _joint_logpdf_normal(model.y[i], state_means[i, k], exp(log_sigma[i]))
-                 for k in 1:K]
+                # Shift the state log densities by their maximum before adding the
+                # log priors, so O(1) prior differences survive a large common
+                # Gaussian term (W7D-W08-F1).
+                logdensity = [_joint_logpdf_normal(model.y[i], state_means[i, k], exp(log_sigma[i]))
+                              for k in 1:K]
+                dmax = maximum(logdensity)
+                dshift = isfinite(dmax) ? dmax : zero(dmax)
+                [logprobabilities[i, k] + (logdensity[k] - dshift) for k in 1:K]
             else
                 collect(@view(logprobabilities[i, :]))
             end
