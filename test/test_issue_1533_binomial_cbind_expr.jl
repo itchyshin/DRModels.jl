@@ -1,7 +1,7 @@
 # Issue #1533: `cbind(y, trials - y)` must not leak `FunctionTerm has no field sym`.
 using DRModels
 using Random
-using Distributions
+import Distributions
 using Test
 
 @testset "Binomial cbind arithmetic failures column (#1533)" begin
