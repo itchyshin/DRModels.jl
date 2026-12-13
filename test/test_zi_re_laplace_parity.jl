@@ -244,3 +244,22 @@ end
     err = try drm(bf(@formula(y ~ x + (1 | a) + (1 | b) + (1 | c))), Binomial(); data = big); nothing catch e; e end
     @test err isa ArgumentError && occursin("limited to 600 latent coordinates", sprint(showerror, err))
 end
+
+@testset "zero-inflation and hurdle logits are not clipped at +-30 (W7D-zi-re-F1)" begin
+    softplus(x) = x > 0 ? x + log1p(exp(-x)) : log1p(exp(x))
+    for ηz in (31.0, 40.0, 200.0, -40.0)
+        # y = 1, conditional log mean 0 (mu = 1): ZIP row NLL = softplus(etaz) + 1.
+        zip = DRModels._indep_obs_terms(Val(:zip), 1.0, 0.0, 0.0, ηz)[1]
+        @test zip ≈ softplus(ηz) + 1 rtol = 1e-12
+        # Count rows: the positive-count NLL moves by the same softplus difference.
+        zinb = DRModels._indep_obs_terms(Val(:zinb), 1.0, 0.0, 0.0, ηz)[1]
+        zinb0 = DRModels._indep_obs_terms(Val(:zinb), 1.0, 0.0, 0.0, 0.0)[1]
+        @test zinb - zinb0 ≈ softplus(ηz) - log(2) rtol = 1e-10
+        hnb = DRModels._indep_obs_terms(Val(:hnb), 1.0, 0.0, 0.0, ηz)[1]
+        hnb0 = DRModels._indep_obs_terms(Val(:hnb), 1.0, 0.0, 0.0, 0.0)[1]
+        @test hnb - hnb0 ≈ softplus(ηz) - log(2) rtol = 1e-10
+    end
+    # Structural zeros keep the raw-logit log pi as well.
+    @test DRModels._indep_obs_terms(Val(:hnb), 0.0, 0.0, 0.0, -40.0)[1] ≈ softplus(40.0) rtol = 1e-12
+    @test isfinite(DRModels._indep_obs_terms(Val(:zip), 0.0, 0.0, 0.0, 40.0)[1])
+end
