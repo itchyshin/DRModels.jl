@@ -45,6 +45,11 @@ using DRModels
 using Test, LinearAlgebra, Statistics
 using DelimitedFiles: readdlm
 
+# Same process-global `Main.D` rule as `test_cox_reid_poisson_phylo.jl`: do not
+# call `D.laplace_ll` / `D.mstep_Lambda` through a foreign alias.
+if isdefined(Main, :D) && Main.D !== DRModels
+    error("Main.D is $(Main.D), not DRModels; refusing to look up sparse-EM names through a foreign alias")
+end
 if !isdefined(Main, :D)
     const D = DRModels
 end

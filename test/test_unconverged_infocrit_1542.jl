@@ -2,7 +2,8 @@
 # (Shinichi, 26 Nov 2026): sentinel loglik still returns NaN without this warn path.
 using DRModels
 using DRModels: Poisson, Student
-using Test, Random, Logging, Distributions
+using Test, Random, Logging
+import Distributions
 
 @testset "unconverged infocrit warnings (#1542 / #1543)" begin
   ############################################################ ZIP RE, :degenerate (#1542)

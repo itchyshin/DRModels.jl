@@ -35,6 +35,12 @@ using Test, Random, LinearAlgebra
 using StableRNGs
 import Distributions
 
+# `Main.D` is process-global. A foreign binding (Distributions, from an earlier
+# file in this shard) must not be reused: `D.@formula` would then resolve in
+# that module. Only adopt `D` when it is already DRModels.
+if isdefined(Main, :D) && Main.D !== DRModels
+    error("Main.D is $(Main.D), not DRModels; refusing to look up Cox–Reid names through a foreign alias")
+end
 if !isdefined(Main, :D)
     const D = DRModels
 end

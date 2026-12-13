@@ -62,7 +62,7 @@ end
         @test loglik(fit_va) ≈ loglik(ker) atol = 1e-8
         @test fit_va.marginal === :VA
         @test fit_la.marginal === :LA
-        @test family(fit_va) isa Binomial
+        @test family(fit_va) isa DV.Binomial
         @test isfinite(loglik(fit_va))
     end
 
@@ -114,7 +114,7 @@ end
         @test loglik(fit_va) ≈ loglik(ker) atol = 1e-8
         @test fit_va.marginal === :VA
         @test fit_la.marginal === :LA
-        @test family(fit_va) isa Gamma
+        @test family(fit_va) isa DV.Gamma
         @test isfinite(loglik(fit_va))
     end
 
@@ -140,7 +140,7 @@ end
         @test loglik(fit_va) ≈ loglik(ker) atol = 1e-8
         @test fit_va.marginal === :VA
         @test fit_la.marginal === :LA
-        @test family(fit_va) isa Beta
+        @test family(fit_va) isa DV.Beta
         @test isfinite(loglik(fit_va))
     end
 
