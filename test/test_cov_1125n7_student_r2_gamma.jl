@@ -1,6 +1,7 @@
 # cov lane 1125n7 — student logpdf, R² markers, gamma SD targets (src/student.jl, r2.jl, gamma.jl).
 using DRModels
-using Test, StatsModels, Distributions, Random
+using Test, StatsModels, Random
+using Distributions: TDist, Normal, logpdf  # qualified — a bare `using Distributions` exports Poisson into the shared runner
 
 @testset "cov 1125n7: _student_logpdf_std limits" begin
     z = 0.5
