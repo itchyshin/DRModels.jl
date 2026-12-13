@@ -91,6 +91,29 @@ class CheckParityLedger(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout)
         self.assertIn("missing id list", r.stdout)
 
+    def test_duplicate_header_is_malformed(self):
+        head = HEAD.replace("note", "class")
+        r = run([], raw="map1\ta\tg\tm\topen\te\t#1\tagree\n", ids={"map1": ["a"], "map2": []}, head=head)
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("duplicate column", r.stdout)
+
+    def test_missing_ledger_is_input_error(self):
+        r = subprocess.run([sys.executable, str(CHECKER), "/nonexistent/ledger.tsv"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_non_utf8_ledger_is_input_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "ledger.tsv"
+            p.write_bytes(b"\xff\xfe")
+            r = subprocess.run([sys.executable, str(CHECKER), str(p)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_empty_file_and_header_only_are_malformed(self):
+        self.assertEqual(run([], head="", ids={"map1": [], "map2": []}).returncode, 2)
+        self.assertEqual(run([], ids={"map1": ["a"], "map2": []}).returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

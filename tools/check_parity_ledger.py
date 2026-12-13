@@ -13,7 +13,8 @@ parity gap maps. The check:
    cannot make the check pass;
 5. prints the count per class per map;
 6. exits 1 if any row is `open` (parity is done when this count is zero),
-   2 if the file is malformed, 0 otherwise.
+   2 if the file is malformed (including a repeated header name), 0 otherwise.
+   3 if the ledger or an id list cannot be read (missing, unreadable, not UTF-8).
 
 Classes: agree, agree-under-Laplace, signed-by-design, R-not-converged, open.
 """
@@ -46,7 +47,11 @@ def check(path):
     ledger_ids = {}
     with open(path, newline="", encoding="utf-8") as fh:
         reader = csv.DictReader(fh, delimiter="\t", quoting=csv.QUOTE_NONE)
-        missing = [c for c in COLUMNS if c not in (reader.fieldnames or [])]
+        names = reader.fieldnames or []
+        dup = sorted({c for c in names if names.count(c) > 1})
+        if dup:
+            return ["duplicate column(s) in header: " + ", ".join(dup)], counts
+        missing = [c for c in COLUMNS if c not in names]
         if missing:
             return ["missing column(s): " + ", ".join(missing)], counts
         seen = set()
@@ -87,7 +92,11 @@ def check(path):
 
 def main(argv):
     path = Path(argv[1]) if len(argv) > 1 else DEFAULT
-    errors, counts = check(path)
+    try:
+        errors, counts = check(path)
+    except (OSError, UnicodeDecodeError) as e:
+        print("ERROR: cannot read ledger or id list: %s" % e)
+        return 3
     for e in errors:
         print("ERROR:", e)
     for m in sorted(counts):
