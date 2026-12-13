@@ -448,12 +448,14 @@ end
 # conditional mode b̂_g (natural scale, tolerance 1e-10), and row i loads `Zre[i, :]`.
 function _record_cond_fit_aghq!(scales::AbstractDict, nll, θ̂, bcache::AbstractMatrix{Float64},
                                 gidx::AbstractVector{<:Integer}, Zre::AbstractMatrix)
-    Threads.atomic_xchg!(_AGHQ_MODE_RESETS, 0)
-    val = nll(θ̂)
+    resets = Threads.Atomic{Int}(0)   # this fit's count only (see `_AGHQ_MODE_RESETS`)
+    val = task_local_storage(_AGHQ_RESETS_KEY, resets) do
+        nll(θ̂)
+    end
     q = size(bcache, 1)
     # A group whose mode was not finite was reset to 0 inside the objective, and an infinite
     # objective means a mode solve failed: either way the modes are not the fitted ones.
-    if _AGHQ_MODE_RESETS[] > 0 || !(val isa Real && isfinite(val))
+    if resets[] > 0 || !(val isa Real && isfinite(val))
         scales[:cond_fit_failed] = [1.0]
         return scales
     end
