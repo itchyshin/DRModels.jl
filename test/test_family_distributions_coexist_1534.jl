@@ -1,5 +1,12 @@
 # Issue #1534: `using DRModels, Distributions` must allow unqualified family/distribution
 # names for Poisson, Gamma, Beta, LogNormal, and Binomial() → drm (default logit).
+#
+# The `using` stays inside this module. `runtests.jl` includes every shard file
+# into Main, and a top-level `using Distributions` makes `Binomial` ambiguous
+# with `DRModels.Binomial` for every later file in the process
+# (`test_fixed_priors.jl`).
+
+module TestFamilyDistributionsCoexist1534
 
 using DRModels, Distributions, Random, Test
 
@@ -37,3 +44,5 @@ using DRModels, Distributions, Random, Test
     @test fit.family.link === :probit
   end
 end
+
+end # module TestFamilyDistributionsCoexist1534
