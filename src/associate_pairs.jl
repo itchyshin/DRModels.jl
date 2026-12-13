@@ -20,7 +20,7 @@
 # general interval calibration. The initial staged design is recorded in
 # `docs/dev-log/design/2026-08-15-a3c-design-staged-association.md`.
 
-using Distributions: Normal, cdf, logcdf, logccdf, logpdf, pdf, quantile
+using Distributions: Normal, cdf, logcdf, logccdf, logpdf, pdf, quantile, cquantile
 import Distributions
 import QuadGK
 
@@ -268,7 +268,7 @@ function _assoc_bernoulli_endpoints(y::AbstractVector, p::AbstractVector)
     upper = Vector{Float64}(undef, n)
     Z = Normal()
     @inbounds for i in 1:n
-        thr = quantile(Z, 1 - p[i])                # qnorm(p, lower = FALSE)
+        thr = cquantile(Z, p[i])                   # qnorm(p, lower = FALSE), no 1 - p rounding
         if y[i] == 1
             lower[i], upper[i] = thr, Inf
         else
@@ -489,7 +489,7 @@ function _assoc_loglik_gaussian_bernoulli(alpha, c)
     total = 0.0
     @inbounds for i in eachindex(c.gaussian_y)
         z = (c.gaussian_y[i] - c.gaussian_mu[i]) / c.gaussian_sigma[i]
-        thr = quantile(Z, 1 - c.binary_p[i])          # qnorm(p, lower = FALSE)
+        thr = cquantile(Z, c.binary_p[i])             # qnorm(p, lower = FALSE), no 1 - p rounding
         cz = (thr - η * z) / s
         lb = c.binary_y[i] == 1 ? logcdf(Z, -cz) : logcdf(Z, cz)
         total += logpdf(Normal(c.gaussian_mu[i], c.gaussian_sigma[i]), c.gaussian_y[i]) + lb
