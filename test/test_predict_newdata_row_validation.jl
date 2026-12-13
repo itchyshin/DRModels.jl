@@ -27,10 +27,14 @@ end
     n = 25
     x = randn(n)
     y = randn(n)
-    fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian(); data = (; y, x))
-    # Scalar metadata is ignored (#1548); mismatch must be between vector columns.
-    nd_ok = (; x = [0.5, 1.0], n = 1)
+    id = randn(n)
+    fit = drm(bf(@formula(y ~ x + id), @formula(sigma ~ 1)), Gaussian(); data = (; y, x, id))
+    # Scalar metadata is ignored (#1548). A vector the formula does not read
+    # (a group-level column on the fit table) is not a prediction row. A length
+    # mismatch has to be between columns the formula uses.
+    nd_ok = (; x = [0.5, 1.0], id = [0.25, -0.5], n = 1, zgroup = [1.0])
     @test length(predict(fit, nd_ok)) == 2
+    @test length(predict_parameters(fit, nd_ok)[:mu]) == 2
     nd_bad = (; x = [0.5, 1.0], id = [1.0])
     err = try
         predict(fit, nd_bad)
