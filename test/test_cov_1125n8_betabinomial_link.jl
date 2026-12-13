@@ -1,11 +1,13 @@
 # cov lane 1125n8 — BetaBinomial kernels and link_residual edges (src/betabinomial.jl, src/link_residual.jl).
 using DRModels
 using Test
-using Distributions: BetaBinomial, logpdf
+# Not a bare `BetaBinomial`: that binds `Main.BetaBinomial` and a later file's
+# `BetaBinomial()` resolves to Distributions, which has no zero-arg method.
+using Distributions: BetaBinomial as DistBetaBinomial, logpdf
 using SpecialFunctions: trigamma
 
 @testset "cov 1125n8: _betabinomial_logit_ll" begin
-    ref = logpdf(BetaBinomial(12, 6.0, 6.0), 4)
+    ref = logpdf(DistBetaBinomial(12, 6.0, 6.0), 4)
     η = 0.0
     φ = 12.0
     @test DRModels._betabinomial_logit_ll(12, 4, η, φ) ≈ ref rtol = 1e-10
