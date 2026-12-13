@@ -261,5 +261,24 @@ end
     end
     # Structural zeros keep the raw-logit log pi as well.
     @test DRModels._indep_obs_terms(Val(:hnb), 0.0, 0.0, 0.0, -40.0)[1] ≈ softplus(40.0) rtol = 1e-12
-    @test isfinite(DRModels._indep_obs_terms(Val(:zip), 0.0, 0.0, 0.0, 40.0)[1])
+    # Zero rows at logit 40 against a BigFloat reference (mu = 1).
+    let ηz = big(40.0), μ = big(1.0)
+        π = 1 / (1 + exp(-ηz))
+        ref_zip = Float64(-log(π + (1 - π) * exp(-μ)))
+        @test DRModels._indep_obs_terms(Val(:zip), 0.0, 0.0, 0.0, 40.0)[1] ≈ ref_zip rtol = 1e-8
+        ref_zinb = Float64(-log(π + (1 - π) * big(0.5)))   # NB2 r = 1, mu = 1: P(0) = 1/2
+        @test DRModels._indep_obs_terms(Val(:zinb), 0.0, 0.0, 0.0, 40.0)[1] ≈ ref_zinb rtol = 1e-8
+    end
+    # Smooth logit derivatives, including the tie at zero and the tail at -40.
+    FD = DRModels.ForwardDiff
+    σ(x) = 1 / (1 + exp(-x))
+    for ηz in (0.0, -40.0, 40.0)
+        g = FD.derivative(e -> DRModels._indep_obs_terms(Val(:zip), 1.0, 0.0, 0.0, e)[1], ηz)
+        @test g ≈ σ(ηz) rtol = 1e-10
+        h = FD.derivative(e -> FD.derivative(u -> DRModels._zr_log_logistic(u), e), ηz)
+        @test h ≈ -exp(-abs(ηz)) / (1 + exp(-abs(ηz)))^2 rtol = 1e-8
+    end
+    @test DRModels._zr_log_logistic(Inf) == 0.0
+    @test DRModels._zr_log1m_logistic(Inf) == -Inf
+    @test isnan(DRModels._zr_log_logistic(NaN))
 end
