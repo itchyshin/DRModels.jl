@@ -1,6 +1,6 @@
 # cov lane 1125n9 — summary printing helpers (src/summary.jl).
 using DRModels
-using Test, Random, Distributions, LinearAlgebra
+using Test, Random, LinearAlgebra
 
 @testset "cov 1125n9: _block_title" begin
     @test occursin("Mean", DRModels._block_title(:mu))

@@ -1,6 +1,6 @@
 # cov lane 1125n9 — mixed-family kernels, REML φ layout, separation algebra, heritability clamps.
 using DRModels
-using Test, LinearAlgebra, Random, Statistics, Distributions
+using Test, LinearAlgebra, Random, Statistics
 
 @testset "cov 1125n9: _mf_disp_init and _mf_obs_ll" begin
     y = [1.0, 2.0, 3.0, 4.0, 5.0]

@@ -1,6 +1,7 @@
 # cov lane 1125n9 — ordinary correlated SD block detection (src/ordinary_q2_sd.jl).
 using DRModels
-using Test, Random, StatsModels, Distributions
+using Test, Random, StatsModels
+import Distributions  # not `using`: a bare using makes Poisson/Gamma/... ambiguous with DRModels in later suite files
 
 function _mu_rhs(sym::AbstractString)
     Core.eval(@__MODULE__, Meta.parse("@formula(y ~ $sym)")).rhs
