@@ -11,4 +11,8 @@ using Test, Random
         y2 = y2, X2 = X, fam2 = DRModels.Binomial(), trials2 = [1.0], confint = false)
     @test_throws DimensionMismatch DRModels.fit_mixed_family(; y1 = y2, X1 = X, fam1 = DRModels.Binomial(),
         y2 = y1, X2 = X, fam2 = DRModels.Poisson(), trials1 = ones(n + 1), confint = false)
+    @test_throws DimensionMismatch DRModels.fit_mixed_family(; y1 = y2, X1 = X, fam1 = DRModels.Binomial(),
+        y2 = y1, X2 = X, fam2 = DRModels.Poisson(), trials1 = [1.0, 1.0], confint = false)
+    @test_throws DimensionMismatch DRModels.fit_mixed_family(; y1 = y1, X1 = X, fam1 = DRModels.Poisson(),
+        y2 = y2, X2 = X, fam2 = DRModels.Binomial(), trials2 = ones(n + 2), confint = false)
 end
