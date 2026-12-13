@@ -3911,7 +3911,7 @@ function _ordinary_slope_marginal_simulator(fit::DrmFit, data, re)
     end
     (hasproperty(data, grp) && hasproperty(data, slope)) || return nothing
     x = getproperty(data, slope)
-    x isa AbstractVector{<:Real} && all(isfinite, x) || return nothing
+    x isa AbstractVector{<:Union{Missing,Real}} && !any(ismissing, x) && all(isfinite, x) || return nothing
     labels = getproperty(data, grp)
     any(ismissing, labels) && return nothing
     gidx, G = _group_index(labels; col = grp)

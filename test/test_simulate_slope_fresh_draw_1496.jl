@@ -42,3 +42,13 @@ end
     @test all(isfinite, Y) && all(>=(0), Y)
     @test mean(var(Y; dims = 2)) > 1.3 * mean(var(Z; dims = 2))
 end
+
+@testset "nullable slope column without missing values still draws (#1496)" begin
+    d = _slope1496_data(11)
+    dn = merge(d, (; x = Vector{Union{Missing,Float64}}(d.x)))
+    fit = drm(bf(@formula(y ~ x + (1 + x | g))), Gaussian(); data = d)
+    Y = simulate(fit; nsim = 300, rng = Random.Xoshiro(5), data = dn)
+    Z = simulate(fit; nsim = 300, rng = Random.Xoshiro(5), data = dn, re = :zero)
+    @test size(Y) == (length(d.y), 300)
+    @test mean(var(Y; dims = 2)) > 1.2 * mean(var(Z; dims = 2))
+end
