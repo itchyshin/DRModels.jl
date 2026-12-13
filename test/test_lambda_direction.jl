@@ -9,9 +9,7 @@
 using DRModels
 using Test, LinearAlgebra, Random, Statistics
 
-if !isdefined(Main, :D)
-    const D = DRModels
-end
+const D = DRModels
 
 @testset "sparse-EM Λ M-step ascends the true Laplace marginal (p=8)" begin
     Random.seed!(7); p = 8; n = p
