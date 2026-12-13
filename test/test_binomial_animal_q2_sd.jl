@@ -209,3 +209,39 @@ end
         end
     end
 end
+
+@testset "animal q2 bootstrap redraws with the fitted log-SD guard (W7D-W05-F2)" begin
+    rng = StableRNG(20261213)
+    G, m = 32, 28
+    level_order = randperm(rng, G)
+    group_index = repeat(1:G, inner = m)
+    group = repeat(level_order, inner = m)
+    z0_group = repeat([-1.0, 1.0], inner = G ÷ 2)
+    z1_group = repeat([-1.0, -1.0, 1.0, 1.0], inner = G ÷ 4)
+    z0, z1 = z0_group[group_index], z1_group[group_index]
+    x = repeat(range(-1.2, 1.2; length = m), outer = G)
+    A = [0.3^abs(i - j) for i in 1:G, j in 1:G]
+    y = Float64.(rand(rng, G * m) .< 0.5)
+    data = (; y, x, z0, z1, group)
+    formula = bf(
+        @formula(y ~ x + animal(1 + x | p | group)),
+        @formula(sd(group, animal, coef(intercept)) ~ z0),
+        @formula(sd(group, animal, coef(x)) ~ z1),
+    )
+    fit = drm(formula, DRModels.Binomial(); data, A, se = false)
+    parts = DRModels._sd_target_parts(formula)
+    blocks = map((:intercept, :x)) do member
+        DRModels._sd_target_block(only(filter(item -> item.target.member === member,
+            parts)).target; disambiguate = true)
+    end
+    ranges = Dict(fit.blocks)
+    # Push the intercept log-SD predictor into the guard region (18 > 12).
+    fit.theta[ranges[blocks[1]]] .= [18.0, 0.0]
+    simulator = DRModels._binomial_animal_q2_sd_marginal_simulator(fit, data, A, nothing)
+    group_sd = getfield(simulator, :group_sd)
+    guarded = DRModels._binomial_sd_scale(fill(18.0, G))
+    @test group_sd[:intercept] ≈ guarded rtol = 1e-12
+    @test group_sd[:intercept][1] < exp(18.0) / 10
+    # Inside the guard the scale is the plain exp, unchanged.
+    @test group_sd[:x] ≈ exp.(hcat(ones(G), z1_group[1:G]) * coef(fit, blocks[2]))[1:G] rtol = 1e-12 broken = false
+end
