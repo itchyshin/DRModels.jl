@@ -372,6 +372,12 @@ function fit_mixed_family(; y1, X1, fam1, y2, X2, fam2,
                            context="fit_mixed_family")
     _require_finite_inputs(; predictors=(X1, "X1"), context="fit_mixed_family")
     _require_finite_inputs(; predictors=(X2, "X2"), context="fit_mixed_family")
+    # The objective reads trials1[i]/trials2[i] for every pair under @inbounds,
+    # so a short or long trial vector must be refused up front (W10D-05-F3).
+    length(trials1) == n ||
+        throw(DimensionMismatch("trials1 must have one entry per observation ($n), got $(length(trials1))"))
+    length(trials2) == n ||
+        throw(DimensionMismatch("trials2 must have one entry per observation ($n), got $(length(trials2))"))
     _require_finite_inputs(; predictors=(trials1, "trials1"), context="fit_mixed_family")
     _require_finite_inputs(; predictors=(trials2, "trials2"), context="fit_mixed_family")
     _require_finite_inputs(; predictors=(Xsigma1, "Xsigma1"), context="fit_mixed_family")
