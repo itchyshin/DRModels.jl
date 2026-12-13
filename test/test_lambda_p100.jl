@@ -45,9 +45,7 @@ using DRModels
 using Test, LinearAlgebra, Statistics
 using DelimitedFiles: readdlm
 
-if !isdefined(Main, :D)
-    const D = DRModels
-end
+const DLP = DRModels  # unique alias: shard mates may `import Distributions as D`
 const FIX = joinpath(@__DIR__, "..", "bench", "fixtures")
 
 @testset "sparse-EM Λ M-step ascends the true Laplace marginal (q4_p100; was #472's descent, an artefact fixed in #577)" begin
@@ -73,11 +71,11 @@ const FIX = joinpath(@__DIR__, "..", "bench", "fixtures")
     function L_of_Λ(Λ; nit = 60)
         P = prior_precision(Q_cond, inv(Λ))
         u, ch, _ = estep_mode(prob, P, β; u0 = nothing, n_newton = nit)
-        return D.laplace_ll(prob, P, β, u, ch)
+        return DLP.laplace_ll(prob, P, β, u, ch)
     end
     Λ0 = Matrix(0.3 * I(4)); L0 = L_of_Λ(Λ0)
     P0 = prior_precision(Q_cond, inv(Λ0)); u0, ch0, _ = estep_mode(prob, P0, β; n_newton = 60)
-    Λem = D.mstep_Lambda(prob, Q_cond, u0, ch0)
+    Λem = DLP.mstep_Lambda(prob, Q_cond, u0, ch0)
 
     # REPAIRED behaviour (see header). The full closed-form step now ASCENDS the
     # true marginal by +0.70 nats, and every partial step along the update

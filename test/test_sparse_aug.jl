@@ -8,9 +8,7 @@
 using DRModels
 using Test, LinearAlgebra, ForwardDiff, Random
 
-if !isdefined(Main, :D)
-    const D = DRModels
-end
+const DSA = DRModels  # unique alias: shard mates may `import Distributions as D`
 
 @testset "augmented sparse Laplace E-step matches dense leaf-only oracle (p=8)" begin
     Random.seed!(11)
@@ -40,7 +38,7 @@ end
     for i in 1:n
         m1 = (X1[i, :]'β.mu1) + Uleaf[1, i]; m2 = (X2[i, :]'β.mu2) + Uleaf[2, i]
         s1 = exp((Xs1[i, :]'β.s1) + Uleaf[3, i]); s2 = exp((Xs2[i, :]'β.s2) + Uleaf[4, i])
-        ρ = D.RHO_GUARD * tanh(Xr[i, :]'β.rho)
+        ρ = DSA.RHO_GUARD * tanh(Xr[i, :]'β.rho)
         e = cholesky([s1^2 ρ*s1*s2; ρ*s1*s2 s2^2]).L * randn(2)
         y1[i] = m1 + e[1]; y2[i] = m2 + e[2]
     end
@@ -57,7 +55,7 @@ end
     prob = AugProblem(phy, n_keep, p, leaf_node, y1, y2, X1, X2, Xs1, Xs2, Xr)
     P = prior_precision(Q_cond, Λinv)
     u_aug, chH, H = estep_mode(prob, P, β; n_newton = 40)
-    ll_aug = D.laplace_ll(prob, P, β, u_aug, chH)
+    ll_aug = DSA.laplace_ll(prob, P, β, u_aug, chH)
     # extract augmented mode at leaf nodes (4×p)
     u_aug_leaf = zeros(4, p)
     for k in 1:p
@@ -72,7 +70,7 @@ end
         val = 0.5 * dot(v, Pleaf * v)
         for i in 1:p
             b = 4(i - 1)
-            val += D.leaf_nll((v[b + 1], v[b + 2], v[b + 3], v[b + 4]), y1[i], y2[i],
+            val += DSA.leaf_nll((v[b + 1], v[b + 2], v[b + 3], v[b + 4]), y1[i], y2[i],
                               X1[i, :]'β.mu1, X2[i, :]'β.mu2, Xs1[i, :]'β.s1,
                               Xs2[i, :]'β.s2, Xr[i, :]'β.rho)
         end
