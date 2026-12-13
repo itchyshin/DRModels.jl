@@ -31,12 +31,11 @@ docstring is the authoritative per-route list.
 | **Conditional plug-in** | `F_i` at fitted modes | `(y − Xβ̂ − û) / σ̂` | `quantile_reference = :plugin` | **Default** |
 | Fixed-effect only (drmTMB help text, not its code) | No modes, no integration | `(y − Xβ̂) / σ̂` | Not offered | Documented only |
 
-Measured on the Gaussian `phylo(1 | species)` parity harness
-([evidence note](https://github.com/itchyshin/DRModels.jl/blob/main/docs/dev-log/evidence/2026-10-16-995-phylo-quantile-residual-parity.md),
-issue #995): the **fits** agree (logLik to about 6e-8), but the **residual
-vectors** can differ by order 1–4 depending on signal strength because the
-conventions differ. Marginal residuals are nearer N(0, 1) row by row; conditional
-residuals are shrunk (lower SD) because modes explain part of the variation.
+Measured on the Gaussian `phylo(1 | species)` R↔Julia parity harness: the
+**fits** agree (logLik to about 6e-8), but the **residual vectors** can differ
+by order 1–4 depending on signal strength because the conventions differ.
+Marginal residuals are nearer N(0, 1) row by row; conditional residuals are
+shrunk (lower SD) because modes explain part of the variation.
 
 !!! warning "Correlated residuals under integration"
     When `F_i` marginalises a shared random effect (phylogeny, pedigree, one
@@ -46,8 +45,8 @@ residuals are shrunk (lower SD) because modes explain part of the variation.
 ## Opt-in drmTMB-style residuals in Julia
 
 Pass `quantile_reference = :plugin` to match drmTMB's conditional quantile
-residual on routes that keep per-row modes (merged in PR #1407). The default
-`:marginal` is unchanged.
+residual on routes that keep per-row modes. The default `:marginal` is
+unchanged.
 
 ```@example quantile_ref
 using DRModels, Random, Statistics
