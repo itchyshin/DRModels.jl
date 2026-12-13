@@ -417,7 +417,9 @@ function _tweedie_restore_full_relmat_sd_outputs!(fit::DrmFit{Tweedie},
     group = target.target.group
     labels = getproperty(data, group)
     _, group_index, kernel_variance = _tweedie_relmat_cov_setup(K, labels)
-    sd_rows = predict_parameters(fit, data)[:sd]
+    # Internal rebuild of the full design, including groups whose response was
+    # dropped. The public default masks those rows as `missing`.
+    sd_rows = predict_parameters(fit, data; mask_dropped_response = false)[:sd]
     sd_group = Float64[
         sd_rows[findfirst(==(g), group_index)] for g in 1:length(kernel_variance)
     ]

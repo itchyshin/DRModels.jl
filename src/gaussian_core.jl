@@ -3395,6 +3395,20 @@ function _predict_ignore_label_response(nd::NamedTuple, response::Symbol)
     return merge(nd, NamedTuple{(response,)}((zeros(length(col)),)))
 end
 
+# A label response (strings or symbols, as `CumulativeLogit` accepts) is not numeric.
+# `missing` is still unobserved; a label itself is observed.
+function _predict_label_observed_mask(col)
+    col isa AbstractVector || return nothing
+    any(x -> x isa Union{AbstractString,Symbol}, col) || return nothing
+    observed = BitVector(undef, length(col))
+    j = 0
+    for x in col
+        j += 1
+        observed[j] = !_is_response_missing(x)
+    end
+    return observed
+end
+
 # When `newdata` carries the response column, a `missing` / non-finite value marks
 # that row as unobserved (#1530 / #1540, option A): `predict` keeps one entry per
 # `newdata` row and fills `missing` at those positions (drmTMB's "include" NA slots).
@@ -3402,6 +3416,8 @@ end
 function _predict_response_row_mask(f, nd::NamedTuple)
     if f isa DrmFormula
         haskey(nd, f.response) || return nothing
+        label = _predict_label_observed_mask(_table_column(nd, f.response))
+        label === nothing || return label
         return BitVector(_formula_response_observed_mask(f, nd))
     elseif hasproperty(f, :response1) && hasproperty(f, :response2)
         haskey(nd, f.response1) && haskey(nd, f.response2) || return nothing
