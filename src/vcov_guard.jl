@@ -99,19 +99,15 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "")
             "such a fit are not meaningful."))
     end
 
-    # Singularity / conditioning on the unit-diagonal-scaled Hessian (#936): the raw
-    # eigenvalue ratio depends on units of y and X; correlate the Hessian instead.
-    d = sqrt.(abs.(diag(Hs)))
-    d = max.(d, eps(eltype(d)))
-    Dinv = Diagonal(1 ./ d)
-    Hs_unit = Matrix(Symmetric(Dinv * Hs * Dinv))
-    ev = eigvals(Symmetric(Hs_unit))
-    scale = maximum(abs, ev)
-    # A negative eigenvalue is a saddle or a ridge, not a variance boundary.
-    # `minimum(abs, ev)` cannot see it, and `inv` of that matrix has a negative
-    # diagonal (DRModels.jl#972). Do not pseudo-invert it either.
-    if scale != 0 && minimum(ev) < -_VCOV_RTOL * scale
-        neg = findall(<( -_VCOV_RTOL * scale), ev)
+    # #972: a clearly negative eigenvalue on the unscaled Hessian is a saddle or a
+    # ridge, not a variance boundary. `minimum(abs, ev)` cannot see it, and `inv`
+    # of that matrix has a negative diagonal. Do not pseudo-invert it either.
+    # This test stays on the raw matrix. The unit-diagonal scaling below divides
+    # by sqrt(H_ii); a vanished diagonal would otherwise be normalised to ±1.
+    ev_raw = eigvals(Symmetric(Hs))
+    scale_raw = maximum(abs, ev_raw)
+    if scale_raw != 0 && minimum(ev_raw) < -_VCOV_RTOL * scale_raw
+        neg = findall(<( -_VCOV_RTOL * scale_raw), ev_raw)
         @warn """
               Hessian is not positive definite at the optimum. Wald standard errors are withheld.
               A negative eigenvalue means this point is not a minimum, so inv(H) is not a covariance.
@@ -119,7 +115,35 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "")
         return fill(NaN, size(Hs))
     end
 
-    if scale == 0 || minimum(ev) <= _VCOV_RTOL * scale
+    # #936: the singularity ratio on the raw Hessian depends on the units of y and
+    # X. Decide it on the unit-diagonal correlation instead. A diagonal that is
+    # non-positive or tiny relative to the largest |diagonal| is already a flat
+    # coordinate (all-singleton σ_b, #1114; q=2 structured L22). Dividing it by
+    # itself maps that flat direction to ±1, which hides it or turns finite-
+    # difference roundoff into a fake negative eigenvalue. Leave those on the
+    # singular path. Rayleigh: H_ii = e_i' H e_i, so a vanished diagonal implies
+    # a raw eigenvalue inside the same relative tolerance once #972 has passed.
+    d = diag(Hs)
+    dmax = maximum(abs, d)
+    vanished = dmax == 0 || any(di -> di <= _VCOV_RTOL * dmax, d)
+    if vanished
+        ev = ev_raw
+        scale = scale_raw
+    else
+        Dinv = Diagonal(1 ./ sqrt.(d))
+        ev = eigvals(Symmetric(Matrix(Symmetric(Dinv * Hs * Dinv))))
+        scale = maximum(abs, ev)
+        if scale != 0 && minimum(ev) < -_VCOV_RTOL * scale
+            neg = findall(<( -_VCOV_RTOL * scale), ev)
+            @warn """
+                  Hessian is not positive definite at the optimum. Wald standard errors are withheld.
+                  A negative eigenvalue means this point is not a minimum, so inv(H) is not a covariance.
+                  """ context negative_eigenvalue_indices = neg
+            return fill(NaN, size(Hs))
+        end
+    end
+
+    if vanished || scale == 0 || minimum(abs, ev) <= _VCOV_RTOL * scale
         d = abs.(diag(Hs))
         dmax = maximum(d)
         flat = dmax == 0 ? collect(eachindex(d)) : findall(<=(_VCOV_RTOL * dmax), d)
@@ -132,6 +156,18 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "")
               or the bootstrap entry points for those targets.
               """ context flat_coordinates = flat rcond = scale == 0 ? 0.0 : minimum(abs, ev) / scale
         V0 = pinv(Hs)
+        # A noise-level negative eigenvalue is not a clear saddle (#972 already
+        # returned those). `pinv` drops that mode and can leave a tiny positive
+        # variance, which prints as SE ≈ 0 for an unidentified coordinate. Snap
+        # that junk diagonal to 0 so `_boundary_se` reports Inf.
+        if scale != 0 && minimum(ev) < 0
+            thr = 1e4 * eps(float(one(eltype(V0))))
+            for i in flat
+                if 0 <= V0[i, i] < thr
+                    V0[i, i] = 0
+                end
+            end
+        end
     else
         V0 = inv(Hs)
     end
