@@ -191,8 +191,9 @@ function _mf_profile_ci(objfn, rho_of, θ̂, ρ, level)
                 nothing
             end
         end
+        # r1 === nothing (the first solve threw): any usable rescue is better.
         better(r2, r1) = usable(r2) && (ok(r2) || !ok(r1)) &&
-                         Optim.g_residual(r2) <= Optim.g_residual(r1)
+                         (r1 === nothing || Optim.g_residual(r2) <= Optim.g_residual(r1))
         r = run(θ̂)
         # The 1e4 penalty makes this solve stiff: from a far start (dev >> q)
         # L-BFGS can stall at a gradient residual of 1e-9 .. 1e-3 because trial
@@ -232,6 +233,9 @@ function _mf_profile_ci(objfn, rho_of, θ̂, ρ, level)
         # A solve that stopped short of ρ0 (penalty constraint unmet, e.g. at a
         # cliff edge) while showing a deviance below q is also unresolved: it cannot
         # certify "not crossed". A large deviance is still a valid "crossed".
+        # Checked before reading the minimizer: r is nothing when every inner
+        # solve threw (W10D-05-F7), and that is unresolved, not an error.
+        inner_ok || return NaN
         θm = Optim.minimizer(r)
         fmin = objfn(θm)
         (inner_ok && isfinite(fmin) && fmin < 1e9) || return NaN
