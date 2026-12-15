@@ -201,10 +201,12 @@ end
 """
     dof_residual(fit::DrmFit) -> Int
 
-Residual degrees of freedom, `nobs(fit) - dof(fit)` (R's `df.residual`).
+Residual degrees of freedom. With prior weights, rows with weight `0` are
+excluded from the residual count (twin with BIC effective `n`; #1563).
+Otherwise `nobs(fit) - dof(fit)` (R's `df.residual`).
 Extends `StatsAPI.dof_residual`.
 """
-dof_residual(fit::DrmFit) = nobs(fit) - dof(fit)
+dof_residual(fit::DrmFit) = _bic_nobs(fit) - dof(fit)
 
 # #1071: name the integrator behind the printed logLik. `:LA` (the default) and
 # `:Laplace` give different logLik values for the same random-effect model: the
