@@ -27,6 +27,13 @@ Needs `using DRModels` so `@formula` resolves `I` to this term.
 function I(n::Integer)
     return LinearAlgebra.I(n)
 end
+
+# Engine code uses `Matrix{T}(I, n, n)` with DRModels loaded; keep that on `typeof(I)`.
+function Base.Matrix{T}(::typeof(I), m::Integer, n::Integer) where {T}
+    m == n || throw(DimensionMismatch("identity matrix must be square"))
+    return Matrix{T}(LinearAlgebra.I(m))
+end
+
 I(args...; kwargs...) = throw(ArgumentError(
     "`I` is a formula term, not a function: write it inside a formula, " *
     "e.g. `@formula(y ~ x + I(x^2))`. For an identity matrix, call `I(n::Integer)`."))
