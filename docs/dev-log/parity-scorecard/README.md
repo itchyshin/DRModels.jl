@@ -15,6 +15,7 @@ Files: `scorecard-<date>.csv` (one row per comparison, the data), `SUMMARY.md` (
 | `ERROR_R`, `ERROR_JULIA`, `TIMEOUT` | a crash that is not a refusal, or the 10-minute cap |
 | `HARNESS_ERROR` | the Julia call is a wrong call shape (MethodError/UndefVarError or audited by hand): a scorecard driver defect to triage, not a refusal |
 | `NOT_RUN` | no numeric driver or no result for the row, so no evidence either way |
+| `UNVERIFIED-DATA` | numeric comparison not re-run because the canonical scorecard fixture bundle was unavailable (do not treat as PASS or FAIL) |
 
 `summarize.py` reports `KNOWN_GAP` rows in their own section and count. The headline "PASS among PASS+FAIL" excludes them. They are not in the top red-rows table.
 

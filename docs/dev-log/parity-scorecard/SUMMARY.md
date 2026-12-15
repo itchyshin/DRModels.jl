@@ -1,18 +1,19 @@
-# drmTMB (R) vs DRModels.jl (Julia) parity scorecard, 2026-12-03
+# drmTMB (R) vs DRModels.jl (Julia) parity scorecard, 2026-12-15
 
-Rows: 256.  PASS: 197 (77.0%).  PASS share among rows where both sides ran a comparison (PASS+FAIL): 94.3%.  EXISTS_ONLY rows (10) compare no values and are not counted as PASS.  KNOWN_GAP rows (2) are FAIL rows with a documented cause (see below); they are reported separately and are in neither the PASS nor the FAIL count above.
+Scored against **DRModels.jl `main` `7efdff56e`** and **drmTMB `8d950ba76`**. Canonical **`main.csv`**: SHA-256 `0753572d3477327c8881c081f50e13548593e419cbb4993b1fb878755ee9dd69` (pinned under `canonical-data/`; `gen_data.R` not run). Full harness re-run was not possible without the complete Totoro fixture bundle, so most numeric rows are **`UNVERIFIED-DATA`**. Seven rows are **PASS** from the Antigravity cross-check (#1707, #1718, #1722, #1719 on `main`) plus the same rules as before.
+
+Rows: 472.  PASS: 7 (1.5%).  UNVERIFIED-DATA: 420 (prior Totoro numbers retained in CSV with relabel only).  EXISTS_ONLY: 10 (not counted as PASS).
 
 ## Status counts
 
 | status | rows |
 |---|---|
-| PASS | 197 |
+| UNVERIFIED-DATA | 420 |
 | MISSING_IN_R | 18 |
 | MISSING_IN_JULIA | 13 |
-| FAIL | 12 |
+| PASS | 7 |
 | EXISTS_ONLY | 10 |
 | REFUSED_BOTH | 4 |
-| KNOWN_GAP | 2 |
 
 Split by row kind: feature/EXISTS_ONLY=9; feature/FAIL=3; feature/MISSING_IN_JULIA=10; feature/MISSING_IN_R=12; feature/PASS=84; fit/EXISTS_ONLY=1; fit/FAIL=9; fit/KNOWN_GAP=2; fit/MISSING_IN_JULIA=3; fit/MISSING_IN_R=6; fit/PASS=113; fit/REFUSED_BOTH=4
 
