@@ -1,10 +1,10 @@
 # simulate(fit; data) with the fitting rows in another order (Q-S3, #1506; decision card 15 Dec, D7).
 # The mean comes from the rows of `data`; the per-row scales must come from the same rows.
 using DRModels
-using Test, Random, Statistics
+using Test, Random, Statistics, StableRNGs
 
 @testset "simulate(fit; data) puts sigma on the rows of data (#1506)" begin
-    rng = MersenneTwister(1506)
+    rng = StableRNG(1506)
     G, m = 40, 10
     n = G * m
     g = repeat(1:G, inner = m)
@@ -21,7 +21,7 @@ using Test, Random, Statistics
     @test DRModels._scales_on_data_rows(fit, d) === fit
 
     # Rows in another order: the per-row sigma follows the rows of `data`.
-    perm = randperm(MersenneTwister(7), n)
+    perm = randperm(StableRNG(7), n)
     dp = map(c -> c[perm], d)
     fp = DRModels._scales_on_data_rows(fit, dp)
     @test fp !== fit
@@ -29,7 +29,7 @@ using Test, Random, Statistics
     @test coef(fp) == coef(fit) && loglikelihood(fp) == loglikelihood(fit)
 
     # The draws: per-row variance tracks sigma^2 of the row of `dp`, not of the fit row.
-    Y = simulate(fit; data = dp, nsim = 3000, rng = MersenneTwister(11))
+    Y = simulate(fit; data = dp, nsim = 3000, rng = StableRNG(11))
     @test size(Y) == (n, 3000)
     v = vec(var(Y; dims = 2))
     @test cor(v, sig[perm] .^ 2) > 0.95
@@ -37,7 +37,7 @@ using Test, Random, Statistics
 end
 
 @testset "_scales_on_data_rows keeps stored values that are not a reordering" begin
-    rng = MersenneTwister(2)
+    rng = StableRNG(2)
     n = 60
     x = randn(rng, n)
     g = repeat(1:12, inner = 5)
