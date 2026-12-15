@@ -222,6 +222,8 @@ function corpairs_data(fit::DrmFit)
     haskey(fit.scales, :rho12) || return (rho=Float64[], constant=true)
     ρ = fit.scales[:rho12]
     isempty(ρ) && return (rho=Float64[], constant=true)
-    constant = all(≈(ρ[1]), ρ)
+    # Exact equality: approximate comparison would call residual correlations constant
+    # when they differ but stay within its default tolerance (W16D-01-F1).
+    constant = all(==(ρ[1]), ρ)
     return (rho=ρ, constant=constant)
 end
