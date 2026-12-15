@@ -111,3 +111,18 @@ function _y_rescale_restore(fit, plan)
         fit.phylo_penalty, fit.penalty, fit.iterations, fit.phylo_scale, fit.control_info,
         fit.uncertainty, fit.geometry)
 end
+
+# The Hessian guard records the covariance of the fit on y/s. `_y_rescale_restore`
+# then maps that covariance by M V M, so it no longer matches the record. The outer
+# `_reconcile_guard_flags` treats a miss as "leave the covariance alone" and keeps
+# the matrix-only NaN flags — including flags that are only the units of a covariate
+# on the internal fit (a well identified `x` of size 1e5). Re-judge the flag while
+# the covariance still matches the record, then drop the records so the outer pass
+# does not warn a second time about a covariance it can no longer see.
+function _reconcile_rescaled_fit(fit)
+    recs = get(task_local_storage(), _GUARD_RECORDS_KEY, nothing)
+    recs isa _GuardRecords || return fit
+    out = _reconcile_guard_flags(fit, recs)
+    lock(() -> empty!(recs.items), recs.lock)
+    return out
+end
