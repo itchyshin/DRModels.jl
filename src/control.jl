@@ -36,8 +36,19 @@ drmTMB's `drm_control()`.
 | `multi_start` | Number of starts. `1` = a single start. With `k > 1`, the first start is `start` (or the route's own start), and starts `2:k` add reproducible perturbations to it. The fit with the lowest objective is kept. |
 | `se` | `false` skips the standard errors. `vcov(fit)` is then all `NaN`. |
 | `seed` | Seed of the perturbations for `multi_start` (a DRModels.jl extension). |
-| `jitter` | Perturbation size for `multi_start`. Start `j > 1` is `x0 .+ jitter .* max.(abs.(x0), 1) .* z`, where `z` is standard normal (a DRModels.jl extension). |
+| `jitter` | Perturbation size for `multi_start`. Start `j > 1` is `x0 .+ jitter .* max.(abs.(x0), 1) .* z`, where `z` is standard normal (a DRModels.jl extension). The perturbation is **coefficient-relative**: a coordinate at 20 is moved by SD `jitter * 20`, while drmTMB's default restart perturbation is absolute (SD 0.5 on every coordinate). This is deliberate (it keeps the restarts unit-free, as in decision G2); the two packages therefore search different regions for the same `multi_start` count. To compare packages without depending on random draws, give both identical explicit restart vectors (see below). |
 | `optimizer` | `:default` preserves the route's current method and restart policy. `:lbfgs` or `:bfgs` runs that Optim.jl method directly on qualified routes. |
+
+# Restart jitter and cross-package comparisons
+
+The default `multi_start` restarts jitter each coordinate by
+`jitter * max(|x0_j|, 1)` (decision D2, W16D-03-F4): relative to the
+coefficient, not an absolute 0.5 as in drmTMB's default restart law. A
+multi-start comparison against drmTMB must not rely on the two random streams.
+Pass the same explicit restart vectors to both packages instead: fit once per
+vector with `DRMControl(start = v)` (`multi_start = 1`) and keep the lowest
+objective. `control_info(fit).optimizer_runs` records the exact vector of every
+start, so the vectors of a `multi_start` fit can be replayed as explicit starts.
 
 # Which routes honour which field
 
