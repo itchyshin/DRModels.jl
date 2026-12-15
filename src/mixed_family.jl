@@ -149,15 +149,21 @@ function _mf_rand(::Binomial, η, trials, d, rng)
     return Float64(s)
 end
 function _mf_rand(::NegBinomial2, η, trials, d, rng)
-    μ = exp(clamp(η, -20.0, 20.0)); θ = inv(d^2); p = θ / (θ + μ)   # d is σ, θ = 1/σ²
-    return Float64(rand(rng, Distributions.NegativeBinomial(θ, p)))
+    # Same η and σ clamps as _mf_obs_ll, so the draws follow the fitted law (W10D-05-F6).
+    μ = exp(clamp(η, -30.0, 30.0)); θ = inv(clamp(d, 3.1e-7, 3.3e6)^2)   # d is σ, θ = 1/σ²
+    # NB2 as its Gamma-Poisson mixture, drawn in Float64: an Int Poisson draw
+    # overflows once the mixing rate passes typemax(Int), which a large μ/θ
+    # reaches. Rates that large use the normal limit of the Poisson.
+    λ = rand(rng, Distributions.Gamma(θ, μ / θ))
+    λ < 1.0e15 && return Float64(rand(rng, Distributions.Poisson(λ)))
+    return max(0.0, round(λ + sqrt(λ) * randn(rng)))
 end
 function _mf_rand(::Beta, η, trials, d, rng)
-    μ = _logistic(clamp(η, -30.0, 30.0)); φ = inv(d^2)
+    μ = _logistic(clamp(η, -30.0, 30.0)); φ = inv(clamp(d, 3.1e-7, 3.3e6)^2)   # as _mf_obs_ll
     return rand(rng, Distributions.Beta(μ * φ, (1 - μ) * φ))
 end
 function _mf_rand(::Gamma, η, trials, d, rng)
-    μ = exp(clamp(η, -20.0, 20.0)); α = inv(d^2)
+    μ = exp(clamp(η, -30.0, 30.0)); α = inv(clamp(d, 3.1e-7, 3.3e6)^2)   # as _mf_obs_ll
     return rand(rng, Distributions.Gamma(α, μ / α))
 end
 
