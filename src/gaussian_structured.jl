@@ -144,11 +144,13 @@ function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, 
         σs² = exp(2 * lσs)
         T = eltype(θ)
         S = zeros(T, G); C = zeros(T, G); rv = zeros(T, n)
+        cnt = zeros(Int, G); last = zeros(Int, G)
         logdetD = zero(T)
         @inbounds for i in 1:n
             invD = exp(-2 * ησ[i]); r = y[i] - ημ[i]; k = gidx[i]
             rv[i] = r
             S[k] += invD; C[k] += r * invD; logdetD += 2 * ησ[i]
+            cnt[k] += 1; last[k] = i
         end
         P = Kinv ./ σs²
         M = P + Diagonal(S)                         # (1/σ_s²)K⁻¹ + ZᵀD⁻¹Z
@@ -177,6 +179,11 @@ function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, 
         # `dot(rbar, ...)` below even though such a level contributes nothing
         # to q1 (no i falls in it). Map that 0/0 to 0, its only consistent value.
         rbar = [s > 0 ? c / s : zero(T) for (c, s) in zip(C, S)]
+        # A one-row level's mean is its residual: (r·w)/w can miss r by an ulp, and
+        # SSW then multiplies that error by w (huge as σ_e → 0), W12D-10-F2.
+        @inbounds for k in 1:G
+            (cnt[k] == 1 && S[k] > 0) && (rbar[k] = rv[last[k]])   # keep 0 for a zero-weight row
+        end
         SSW = zero(T)
         @inbounds for i in 1:n
             invD = exp(-2 * ησ[i]); k = gidx[i]
