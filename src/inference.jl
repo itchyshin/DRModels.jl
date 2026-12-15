@@ -2489,6 +2489,7 @@ end
 function _marginal_simulator(fit::DrmFit, data; K=nothing, A=nothing, tree=nothing,
                              tree1=nothing, tree2=nothing,
                              Ainv=nothing, coords=nothing)
+    fit = _scales_on_data_rows(fit, data)
     sim = _marginal_simulator_build(fit, data; K, A, Ainv, tree, tree1, tree2, coords)
     # Public `simulate` remains guarded for prior fits. For a Gaussian seed with
     # no mean random effect, bootstrap can use the fitted response distribution
@@ -2524,6 +2525,37 @@ function _marginal_simulator(fit::DrmFit, data; K=nothing, A=nothing, tree=nothi
               "provider used to fit, or use `profile` intervals for the variance components."
     end
     return sim
+end
+
+# The marginal simulators take the mean from `predict(fit, data)`, one value per row of `data`, but the
+# per-row scales (`sigma`, `nu`, `zi`, ...) from `fit.scales`, one value per row of the FIT. When `data`
+# holds the fitting rows in another order, each row got another row's residual SD (Q-S3, DRModels.jl
+# #1506; decision card 15 Dec, D7). Put each per-row scale on the rows of `data`: use
+# `predict_parameters(fit, data)` for a key when it holds the same values as the stored vector in another
+# order. When it matches the stored vector row by row (`data` in fit order, as `bootstrap` passes it) the
+# fit is returned unchanged, so those draws are bit-identical. When it holds other values (a `meta_V`
+# sigma stored as `sqrt(v + sigma^2)`, a scale stored with its conditional random effects) the stored
+# vector is kept, as before. Not covered: Binomial `trials`, which `predict_parameters` does not return.
+function _scales_on_data_rows(fit::DrmFit, data)
+    (data === nothing || fit.formula === nothing) && return fit
+    pp = try
+        predict_parameters(fit, data)
+    catch e
+        e isa InterruptException && rethrow()
+        return fit
+    end
+    scales = nothing
+    for (k, v) in pp
+        (k in (:mu, :mu1, :mu2) || !haskey(fit.scales, k)) && continue
+        s = fit.scales[k]
+        (length(v) == length(s) && length(s) > 1 && all(isfinite, v) && all(isfinite, s)) || continue
+        isapprox(v, s; rtol = 1e-8) && continue
+        isapprox(sort(v), sort(s); rtol = 1e-8) || continue
+        scales === nothing && (scales = copy(fit.scales))
+        scales[k] = Vector{Float64}(v)
+    end
+    scales === nothing && return fit
+    return DrmFit((f === :scales ? scales : getfield(fit, f) for f in fieldnames(typeof(fit)))...)
 end
 
 # True when the mean formula carries an ordinary or structured random effect, so a `nothing` marginal
