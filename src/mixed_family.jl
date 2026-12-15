@@ -128,7 +128,8 @@ _mf_disp_v(fam::Binomial, slot, μ̂) = link_residual(fam, μ̂)
 # natural dispersion as in `_mf_obs_ll`.
 _mf_rand(::Gaussian, η, trials, d, rng) = η + d * randn(rng)
 function _mf_rand(::Poisson, η, trials, d, rng)
-    λ = exp(clamp(η, -20.0, 20.0))
+    # Same ±30 η clamp as _mf_obs_ll (and drmTMB), so draws follow the fitted law (W16X-3).
+    λ = exp(clamp(η, -30.0, 30.0))
     # Knuth's product sampler needs exp(-λ) to be a normal Float64. Past
     # λ ≈ 700 it underflows and the draws pile up near 745 whatever λ is,
     # so large rates go to Distributions' Poisson sampler (W10D-05-F1).
