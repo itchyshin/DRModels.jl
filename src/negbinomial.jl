@@ -1384,7 +1384,7 @@ function _nb2_loggammadiff(r, k::Integer)
         end
         return s
     elseif r > 1e6 * (k + 1)
-        n = k - 1                      # j runs 0:n
+        n = Float64(k - 1)             # j runs 0:n; Float64 so n*(n+1)*(2n+1) cannot wrap Int64 (W14D-08-F3)
         S1 = n * (n + 1) / 2
         S2 = n * (n + 1) * (2n + 1) / 6
         S3 = (n * (n + 1) / 2)^2
