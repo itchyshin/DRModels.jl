@@ -169,10 +169,16 @@ _wr_rep(d, w) = (idx = reduce(vcat, [fill(i, Int(w[i])) for i in eachindex(w)]);
         @test_throws ArgumentError drm(f, Gaussian(); data = d, weights = vcat(-1.0, d.w[2:end]))   # negative
         @test_throws ArgumentError drm(f, Gaussian(); data = d, weights = vcat(NaN, d.w[2:end]))    # non-finite
         @test_throws DimensionMismatch drm(f, Gaussian(); data = d, weights = d.w[1:end-1])         # wrong length
-        # random slope, crossed intercepts and the optimiser fields keep the original refusal
+        # random slope and crossed intercepts stay refused
         @test_throws ArgumentError drm(bf(@formula(y_g ~ x1 + (1 + x1 | g)), @formula(sigma ~ 1)), Gaussian();
                                        data = d, weights = d.w)
-        @test_throws ArgumentError drm(f, Gaussian(); data = d, weights = d.w, control = DRMControl(multi_start = 2))
+        # D16-a: case weights with multi_start on this random intercept. drmTMB
+        # minimises one weighted objective from every start; so does this route.
+        weighted = drm(f, Gaussian(); data = d, weights = d.w)
+        ms = drm(f, Gaussian(); data = d, weights = d.w, control = DRMControl(multi_start = 2))
+        @test ms.converged
+        @test control_info(ms).weights == d.w
+        @test loglikelihood(ms) ≈ loglikelihood(weighted) atol = 1e-6
         # bivariate with a random effect: refused (the ordinary-random-effect bivariate route is not available)
         fb = bf(mu1 = @formula(y1 ~ x1 + (1 | p | g)), mu2 = @formula(y2 ~ x2 + (1 | p | g)),
                 sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))

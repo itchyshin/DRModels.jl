@@ -48,7 +48,9 @@ drmTMB's `drm_control()`.
   `:discarded`).
 * `maxit`, `start` and `multi_start` are honoured on the **fixed-effect** routes
   of every univariate family and on random-effect / structured ML routes that
-  optimize their outer parameters through `_ctl_optimize`. A route that does not
+  optimize their outer parameters through `_ctl_optimize`. On a Gaussian
+  location-scale fit with one mean random intercept, case `weights` stay on
+  that objective for every start. A route that does not
   honour a field it was given never ignores it silently: it throws an
   `ArgumentError` that names the field (#1219).
 * `optimizer = :lbfgs` and `optimizer = :bfgs` work on the fixed-effect ML
@@ -224,8 +226,9 @@ function _check_prior_weights(w)
     return wv
 end
 
-# Does any formula of `f` carry a random, structured, meta_V or sd() term? On
-# such a model the optimiser fields and `weights` are refused before fitting.
+# Does any formula of `f` carry a random, structured, meta_V or sd() term?
+# `_ctl_preflight` decides which of those models may carry `weights` and
+# optimiser fields. It is not a blanket refusal.
 function _ctl_has_latent_terms(f)
     f isa DrmFormula || return true          # bivariate / other bundles: not a fixed-effect route
     try
@@ -308,10 +311,17 @@ function _ctl_preflight(scope::_ControlScope, f, fam)
     wants_w = scope.weights !== nothing
     (wants_optim || wants_w) || return nothing
     _ctl_has_latent_terms(f) || return nothing
-    wants_w && !wants_optim && _ctl_weights_latent_ok(f, fam) && return nothing
+    # Admitted latent shapes may carry case weights together with optimiser
+    # fields. D16-a: drmTMB accepts that pair on a Gaussian random-intercept
+    # location-scale fit. The weighted objective is what every `multi_start`
+    # start minimises (`_fit_ranef_gaussian`). A shape that is not admitted
+    # still refuses `weights` below. Random slopes, crossed intercepts, REML
+    # routes that do not read weights, and bivariate random effects stay refused.
+    weights_admitted = wants_w && _ctl_weights_latent_ok(f, fam)
+    weights_admitted && !wants_optim && return nothing
     kind = f isa DrmFormula ? "a model with random, structured, `meta_V` or `sd()` terms" :
                               "a bivariate or multi-response model"
-    if wants_w && !_ctl_weights_latent_ok(f, fam)
+    if wants_w && !weights_admitted
         throw(ArgumentError("drm: `weights` is supported on fixed-effect routes of univariate " *
             "families, on a Gaussian or Poisson mean with one random intercept `(1 | g)`, and " *
             "on a Gaussian mean with `meta_V`, and on a residual-only bivariate Gaussian model " *
@@ -324,8 +334,10 @@ function _ctl_preflight(scope::_ControlScope, f, fam)
             " are supported only when `multi_start` > 1 (#994); the fit was refused before " *
             "it started, not run with the fields ignored."))
     end
-  # #1219: maxit / start / multi_start / optimizer pass through to fitters via `_ctl_optimize`;
-  # `_ctl_finish` refuses a route that did not honour them.
+  # #1219 / D16-a: maxit / start / multi_start / optimizer pass through to fitters
+  # via `_ctl_optimize`. When weights were given, that objective is the weighted
+  # one, so every start sees them. `_ctl_finish` refuses a route that did not
+  # honour a field it was given.
     return nothing
 end
 
