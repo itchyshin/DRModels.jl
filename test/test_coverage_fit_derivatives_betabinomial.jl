@@ -7,7 +7,7 @@ import Distributions
     Random.seed!(202611202)
     n = 120
     x = randn(n)
-    p = 1 / (1 .+ exp.(-0.2 .- 0.35 .* x))
+    p = 1 ./ (1 .+ exp.(-0.2 .- 0.35 .* x))
     ntrials = fill(15, n)
     y = [rand(Distributions.BetaBinomial(ntrials[i], 2.0, 2.0)) / ntrials[i] for i in 1:n]
     s = round.(Int, y .* ntrials)
