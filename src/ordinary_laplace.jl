@@ -313,7 +313,7 @@ function _ordinary_laplace_grad_hessian(grad!, θ; h::Real = 1e-5)
         grad!(gp, θ .+ e); grad!(gm, θ .- e)
         H[:, i] .= (gp .- gm) ./ (2hi)
     end
-    return Symmetric((H .+ H') ./ 2)
+    return Symmetric(_sym_mid.(H, H'))
 end
 
 # Scale-free convergence: the Newton decrement λ² = g′H⁻¹g at θ̂. It does not

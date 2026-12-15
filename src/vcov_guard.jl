@@ -77,7 +77,7 @@ the bootstrap entry points for those targets (see `src/inference.jl`), or the
 """
 function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "")
     Hs = Matrix(H)
-    Hs = Matrix(Symmetric((Hs + Hs') / 2))
+    Hs = Matrix(Symmetric(_sym_mid.(Hs, Hs')))
     isempty(Hs) && return Hs
 
     # #1220: `eigvals` on a non-finite matrix raises LAPACK's bare "matrix contains
@@ -130,7 +130,7 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "")
         V0 = inv(Hs)
     end
 
-    return Matrix(Symmetric((V0 + V0') / 2))
+    return Matrix(Symmetric(_sym_mid.(V0, V0')))
 end
 
 """
@@ -166,7 +166,7 @@ Only a matrix that is not numerically positive definite is passed to
 [`_vcov_from_hessian`](@ref), which warns and falls back.
 """
 function _vcov_from_gram(G::AbstractMatrix; context::AbstractString = "")
-    Gs = Matrix(Symmetric((Matrix(G) + Matrix(G)') / 2))
+    Gm = Matrix(G); Gs = Matrix(Symmetric(_sym_mid.(Gm, Gm')))
     all(isfinite, Gs) || return _vcov_from_hessian(Gs; context = context)
     F = cholesky(Symmetric(Gs); check = false)
     return issuccess(F) ? Matrix(Symmetric(inv(F))) : _vcov_from_hessian(Gs; context = context)
