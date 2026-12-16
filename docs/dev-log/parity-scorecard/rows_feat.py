@@ -112,7 +112,16 @@ F("ft_drm_resolve_priors", "gaussian", "drm_resolve_priors", G, "OUT <- list(ok 
 F("ft_associate_pairs", "gaussian", "associate_pairs(fit1, fit2)", G,
   "f2 <- drmTMB(bf(ybin01 ~ x), family = binomial(), data = d); a <- associate_pairs(fit, f2, kernel = latent_normal(), association = ~ 1); OUT <- list(ok = 1)",
   "f2 = drm(bf(@formula(ybin01 ~ x)), Binomial(); data = d); a = associate_pairs(fit, f2; kernel = latent_normal()); OUT = (ok = 1.0,)", tol="exist")
-F("ft_coevolution", "gaussian", "coevolution_cor/vc/summary", G, "OUT <- list(ok = 1)", "", tol="exist", jcode="", rcode="OUT <- list(ok = 1)", notes="needs a q2/q4 coevolution fit; see ph_* rows for the underlying route")
+# Antigravity 16 Dec (refs #1689): numeric driver for ft_coevolution, on the same q4 phylogenetic fit as bx_coevolution_*.
+# Compares the six among-axis correlations from coevolution_cor, the four axis SDs from coevolution_vc and the six
+# pairwise correlations from coevolution_summary. Julia SDs are on the raw branch-length scale and are multiplied by
+# sqrt(tree height) onto drmTMB's tip-correlation scale, as in bx_coevolution_vc.
+FTC_Q4R = "bf(mu1 = c1 ~ x + phylo(1 | p | species, tree = tree), mu2 = c2 ~ x + phylo(1 | p | species, tree = tree), sigma1 = ~ 1 + phylo(1 | p | species, tree = tree), sigma2 = ~ 1 + phylo(1 | p | species, tree = tree), rho12 = ~ 1)"
+FTC_Q4J = "bf(mu1 = @formula(c1 ~ x + phylo(1 | p | species)), mu2 = @formula(c2 ~ x + phylo(1 | p | species)), sigma1 = @formula(sigma1 ~ 1 + phylo(1 | p | species)), sigma2 = @formula(sigma2 ~ 1 + phylo(1 | p | species)), rho12 = @formula(rho12 ~ 1))"
+feat("ft_coevolution", "biv_gaussian", "coevolution_cor/vc/summary (q4 fit)", "phylo",
+    f"fit <- drmTMB({FTC_Q4R}, family = biv_gaussian(), data = d, control = drm_control(se = FALSE)); cc <- coevolution_cor(fit)$cor; vc <- coevolution_vc(fit)$sd; sm <- coevolution_summary(fit); OUT <- c(list(c12 = cc['mu1', 'mu2'], c13 = cc['mu1', 'sigma1'], c14 = cc['mu1', 'sigma2'], c23 = cc['mu2', 'sigma1'], c24 = cc['mu2', 'sigma2'], c34 = cc['sigma1', 'sigma2']), setNames(as.list(as.numeric(vc)), paste0('sd.', names(vc))), setNames(as.list(as.numeric(sm$correlation)), paste0('sum.', names(sm$correlation))))",
+    f"fit = drm({FTC_Q4J}, Gaussian(); data = d, tree = tree, q4_vcov = false, q4_iterations = 2000, q4_g_tol = 1e-6, q4_f_reltol = 1e-12); cj = coevolution_cor(fit); ix(a) = findfirst(==(a), cj.axes); vcj = coevolution_vc(fit); sj = coevolution_summary(fit); h = sqrt(phylo_tree_height(augmented_phy(tree))); OUT = (c12 = cj.cor[ix(:mu1), ix(:mu2)], c13 = cj.cor[ix(:mu1), ix(:sigma1)], c14 = cj.cor[ix(:mu1), ix(:sigma2)], c23 = cj.cor[ix(:mu2), ix(:sigma1)], c24 = cj.cor[ix(:mu2), ix(:sigma2)], c34 = cj.cor[ix(:sigma1), ix(:sigma2)], sd = Dict(string(k) => v * h for (k, v) in vcj.sd), sum = Dict(string(p[1]) * ':' * string(p[2]) => c for (p, c) in zip(sj.pair, sj.correlation)))",
+    notes="numeric: six coevolution_cor correlations, four coevolution_vc SDs, six coevolution_summary pairwise correlations on the q4 phylo fit; Julia SDs multiplied by sqrt(tree height) onto drmTMB's scale")
 # --- Julia-only exports (R has no counterpart)
 for nm, jc, why in [
     ("bootstrap_summary", "bs = bootstrap_summary(bootstrap_result(bf(@formula(y ~ x + f), @formula(sigma ~ z)), Gaussian(); data = d, B = 10)); OUT = (ok = 1.0,)", "bootstrap summary of replicate estimates"),
