@@ -57,6 +57,12 @@ are found by an outer profile search since that engine has no cutpoint slot.
 Correlated slopes `(1 + x | g)` and `relmat`/`animal`/`spatial` structured
 markers are not implemented.
 
+A fixed-effect fit with (quasi-)complete separation is handled as
+[`Binomial`](@ref): the fit is still returned, a warning names the affected
+mean coefficients, their standard errors are `Inf`, `fit.geometry` is
+`:binomial_separation`, and [`is_converged`](@ref) is `false`. Random-effect
+routes are not screened.
+
 ```julia
 fit = drm(bf(@formula(y ~ x)), CumulativeLogit(); data = dat)          # y coded 1..K
 fit_re = drm(bf(@formula(y ~ x + (1 | g))), CumulativeLogit(); data = dat)
@@ -396,18 +402,21 @@ function _drm_cumulative_fit(f::DrmFormula, fam::CumulativeLogit; data, tree = n
     return _withformula(_fit_cumulative(fam, yi, Xμ, K, nmμ, g_tol; offset = _offset_for_fit(fam, offset_term, data, size(Xμ, 1))), f)
 end
 
-# #1221: separation message for the fixed-effect CumulativeLogit fit, as the Binomial
-# route has (`separation.jl`). With cutpoints θ_1 < … < θ_{K-1} and linear predictor
-# η, the log-likelihood is non-decreasing along (d, δ) iff δ_{y_i - 1} <= x_i·d <= δ_{y_i}
-# for every row, i.e. iff the stacked binary problem (row (i, k): response 1{y_i > k},
-# design [x_i, e_k], k = 1..K-1) has a (quasi-)complete separating direction. The
-# existing exact screen is reused on that stacked design. WARN ONLY: the estimates,
-# SEs, `converged` and `convergence_status` are left exactly as before (whether this
-# route should also set Inf SEs / a degenerate geometry, as Binomial does, is an
-# owner decision; see #1221). Quiet inside bootstrap / profile refits.
-function _cumulative_separation_warn(Xμ, y, K, nmμ)
+# #1221: separation screen for the fixed-effect CumulativeLogit fit, matching
+# the Binomial contract in `separation.jl`. With cutpoints θ_1 < … < θ_{K-1} and
+# linear predictor η, the log-likelihood is non-decreasing along (d, δ) iff
+# δ_{y_i - 1} <= x_i·d <= δ_{y_i} for every row, i.e. iff the stacked binary
+# problem (row (i, k): response 1{y_i > k}, design [x_i, e_k], k = 1..K-1) has a
+# (quasi-)complete separating direction. The existing exact screen is reused on
+# that stacked design. Flagged coordinates get Inf variance (and NaN covariances)
+# so `stderror` / Wald `confint` report Inf / (-Inf, Inf), and the fitter records
+# `geometry = :binomial_separation` so `is_converged` is false even when SEs are
+# off (#1186). Point estimates are unchanged (the MLE does not exist). Quiet
+# inside bootstrap / profile refits. Random-intercept, phylo and crossed routes
+# are not screened, as for Binomial.
+function _cumulative_separation_check(Xμ, y, K, nmμ, V)
     pμ = size(Xμ, 2); n = length(y); nc = K - 1
-    (pμ == 0 || n == 0 || nc < 1) && return String[]
+    (pμ == 0 || n == 0 || nc < 1) && return V, false
     Xs = zeros(n * nc, pμ + nc); s = zeros(n * nc)
     r = 0
     for k in 1:nc, i in 1:n
@@ -420,23 +429,31 @@ function _cumulative_separation_warn(Xμ, y, K, nmμ)
         _detect_separation(Xs, s, ones(length(s)))
     catch err
         _boundary_diagnostic_failed("CumulativeLogit separation", err)
-        return String[]
+        return V, false
     end
-    flagged = [string(nmμ[j]) for j in det.flagged if j <= pμ]
-    (det.separated && !isempty(flagged)) || return String[]
-    get(task_local_storage(), :drm_quiet_boundary, false) === true && return flagged
-    partial = det.conclusive ? "" :
-        "\nThe separation check ran out of its iteration budget, so this list may be incomplete."
-    @warn """
-          CumulativeLogit fixed-effect fit shows (quasi-)complete separation. The
-          maximum-likelihood estimate does not exist (or is not finite): the affected
-          coefficients can grow without bound at little or no cost in likelihood, and
-          their reported estimates are an arbitrary stopping point of the optimiser.
-          Any standard errors printed for this fit (large but finite, or 0) are not
-          meaningful, and `converged` / `convergence_status` do NOT reflect this.
-          Consider removing or collapsing the offending predictor, or a penalised fit.$partial
-          """ separation = :complete_or_quasi flagged_coefficients = flagged
-    return flagged
+    det.separated || return V, false
+    flagged_names = [string(nmμ[j]) for j in det.flagged if 1 <= j <= pμ]
+    quiet = get(task_local_storage(), :drm_quiet_boundary, false) === true
+    if !quiet && !isempty(flagged_names)
+        partial = det.conclusive ? "" :
+            "\nThe separation check ran out of its iteration budget, so this list may be incomplete."
+        @warn """
+              CumulativeLogit fixed-effect fit shows (quasi-)complete separation. The
+              maximum-likelihood estimate does not exist (or is not finite): the affected
+              coefficients can grow without bound at little or no cost in likelihood, and
+              their reported estimates are an arbitrary stopping point of the optimiser.
+              Their standard errors are reported as Inf and their Wald intervals as
+              (-Inf, Inf). Consider removing or collapsing the offending predictor, or a
+              penalised fit.$partial
+              """ separation = :complete_or_quasi flagged_coefficients = flagged_names
+    end
+    V2 = copy(V)
+    pV = size(V2, 1)
+    for j in det.flagged
+        (1 <= j <= pV) || continue
+        V2[j, :] .= NaN; V2[:, j] .= NaN; V2[j, j] = Inf
+    end
+    return V2, true
 end
 
 # Cumulative-logit ordinal GLMM with a group-specific SD for one ordinary
@@ -525,7 +542,7 @@ function _fit_cumulative(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, nmμ, g_t
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
                        θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
     θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
-    _cumulative_separation_warn(Xμ, y, K, nmμ)   # #1221: warn only
+    V, separated = _cumulative_separation_check(Xμ, y, K, nmμ, V)   # #1221: Inf SEs + geometry
     blocks = [:mu => 1:pμ, :cutpoints => (pμ+1):(pμ+nc)]
     names = [:mu => nmμ, :cutpoints => ["theta$k" for k in 1:nc]]
     # fitted = expected category score Σ_k k·P(y=k)
@@ -538,9 +555,10 @@ function _fit_cumulative(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, nmμ, g_t
     score = _cumulative_score(η̂, cuts_hat, K)
     means = Dict(:mu => score); obs = Dict(:mu => Float64.(y))
     scales = Dict(:ordinal_eta => η̂, :ordinal_cuts => Float64.(cuts_hat))
-    return _withiterations(
+    fit = _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
         Optim.iterations(res))
+    return separated ? _withgeometry(fit, :binomial_separation) : fit
 end
 
 # Default AGHQ nodes for the CumulativeLogit `(1 | g)` / `(0 + x | g)` routes. The

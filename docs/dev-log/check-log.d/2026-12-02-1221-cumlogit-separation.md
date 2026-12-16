@@ -1,0 +1,1 @@
+| 2026-12-02 | **CumulativeLogit separation matches Binomial** (#1221 remaining) | `test/test_1221_969_boundary_messages.jl` + `test_binomial_separation.jl` + `test_cumulative.jl` + `test_cumulativelogit_contract.jl` + `test_convergence_status.jl` on Julia 1.10.14, `--threads=1`, `OPENBLAS_NUM_THREADS=1` | ✅ 333/333 in 81 s | Shannon |
