@@ -36,7 +36,7 @@ _family_dpars(::Student) = (:sigma, :nu)
 _family_dpars(::SkewNormal) = (:sigma, :nu)
 _family_dpars(::Tweedie) = (:sigma, :nu)
 _family_dpars(::NegBinomial2) = (:sigma, :zi, :hu)
-_family_dpars(::Poisson) = (:zi, :hu)
+_family_dpars(::Poisson) = (:zi,)
 _family_dpars(::ZeroOneBeta) = (:sigma, :zoi, :coi)
 _family_dpars(::CumulativeLogit) = ()
 
