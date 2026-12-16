@@ -37,10 +37,13 @@ Returns a `NamedTuple` with
   `coevolution_cor`, now with CIs. A correlation whose axis collapses is
   unidentified and comes back with a wide interval (e.g. ρ_a(μ1,μ2) spanning the
   sign when a σ-axis pins).
-- `status` — `"bootstrap"` when every replicate is kept, `"bootstrap_incomplete"`
-  when any is dropped and at least two remain, `"bootstrap_at_boundary"` when the
-  retained draws also sit on an SD or correlation bound, or
-  `"bootstrap_unavailable"` when fewer than two remain. A dropped replicate warns.
+- `status` — `"bootstrap"` when `used >= max(10, attempted ÷ 2)` retained refits
+  and every replicate is kept (same floor as `_finish_bootstrap_status` /
+  `_mf_boot_status`, #1051), `"bootstrap_incomplete"` when the floor is met but
+  any replicate is dropped, `"bootstrap_at_boundary"` when the floor is met and
+  retained draws sit on an SD or correlation bound, or `"bootstrap_unavailable"`
+  when fewer than `max(10, attempted ÷ 2)` refits were retained. A dropped
+  replicate warns.
 - `attempted`, `used`, `failed`, `failures`, `level`, `draws` (the `used × 4`
   matrix of replicate SDs), `cor_draws` (`used × 6`), `axes`, `cor_pairs`, `elapsed`.
 - `prior_ridge` — the absolute ridge added to `Σ_a` before the replicate random
