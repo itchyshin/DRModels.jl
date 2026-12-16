@@ -45,7 +45,7 @@ distributional parameter (`sigma` defaults to `~ 1`).
 | `gaussian()` | `Gaussian()` | `sigma` |
 | `student()` | `Student()` | `sigma`, `nu` |
 | `skew_normal()` | `SkewNormal()` | `sigma`, `nu` (slant `alpha`; moment form on both sides) |
-| `poisson()` | `Poisson()` | — (mean only); `zi` on both sides; `hu` (hurdle Poisson) in Julia only |
+| `poisson()` | `Poisson()` | — (mean only); `zi` on both sides; no `hu` (hurdle Poisson) on either side |
 | `nbinom2()` | `NegBinomial2()` | `sigma` (dispersion `θ = 1/σ²`); `zi` on both sides; Julia also accepts `hu` here (the R hurdle is the next row) |
 | `truncated_nbinom2()` | `TruncatedNegBinomial2()` | `sigma` (dispersion `θ = 1/σ²`); add `hu` for the hurdle NB2 model on both sides |
 | `beta_family()` | `Beta()` | `sigma` (precision `φ = 1/σ²`) |

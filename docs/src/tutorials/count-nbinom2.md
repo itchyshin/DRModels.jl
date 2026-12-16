@@ -4,8 +4,9 @@
     Mirrors drmTMB's [Count abundance and extra zeros](https://itchyshin.github.io/drmTMB/articles/count-nbinom2.html).
     **In DRModels.jl today:** the **Poisson** family `Poisson()`, the
     **negative-binomial** family `NegBinomial2()` (overdispersed counts), and both
-    the **`zi` zero-inflation** and **`hu` hurdle** modifiers on either count
-    family (ZIP / ZINB and hurdle-Poisson / hurdle-NB).
+    the **`zi` zero-inflation** modifier on either count family (ZIP / ZINB) and
+    the **`hu` hurdle** modifier on `NegBinomial2()` (hurdle-NB; there is no
+    hurdle Poisson, as in drmTMB).
 
 Counts — abundances, visit tallies, event counts — are non-negative integers, so
 a Gaussian model is the wrong shape. The **Poisson** family models the log of the
@@ -97,17 +98,18 @@ A **hurdle** model splits the data in two: a logit "hurdle" decides zero vs
 positive (`π = P(y = 0)`), and the positive counts follow the **zero-truncated**
 count distribution. Unlike `zi`, *all* zeros come from the hurdle — use it when
 "is it present at all?" and "how many, given present?" are distinct processes. Add
-a `hu ~ …` formula (works on `Poisson()` and `NegBinomial2()`):
+a `hu ~ …` formula to `NegBinomial2()`. `hu` on `Poisson()` is refused, because
+drmTMB has no hurdle Poisson:
 
 ```@example count
 Random.seed!(20260620)
 πh = 0.40                                         # 40% structural (hurdle) zeros
-λh = exp.(0.6 .+ 0.4 .* x)
-rtpois(λ) = (while true; k = rand(Distributions.Poisson(λ)); k > 0 && return k; end)
-yh = Float64.([rand() < πh ? 0 : rtpois(λi) for λi in λh])
+μh = exp.(0.6 .+ 0.4 .* x); θh = 2.5
+rtnbh(μ) = (while true; k = rand(Distributions.NegativeBinomial(θh, θh / (θh + μ))); k > 0 && return k; end)
+yh = Float64.([rand() < πh ? 0 : rtnbh(μi) for μi in μh])
 dath = (; y = yh, x)
 
-fith = drm(bf(@formula(y ~ x), @formula(hu ~ 1)), Poisson(); data = dath)
+fith = drm(bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(hu ~ 1)), NegBinomial2(); data = dath)
 1 / (1 + exp(-coef(fith, :hu)[1]))      # recovered hurdle (zero) probability (≈ 0.40)
 ```
 
