@@ -3,6 +3,7 @@ name: CI
 # trigger to `main` only right before a tagged release / CRAN-equivalent.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
   schedule:
     # Nightly full matrix (Julia 1.10 and 1) on main, so 1.10 stays covered
