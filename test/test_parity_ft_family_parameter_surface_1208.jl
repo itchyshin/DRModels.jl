@@ -48,9 +48,9 @@
 using DRModels
 using Test, DelimitedFiles
 
-const _FS_DIR = joinpath(@__DIR__, "fixtures", "parity_1208_family_surface")
+const _FS1208_DIR = joinpath(@__DIR__, "fixtures", "parity_1208_family_surface")
 
-function _fs_table(path)
+function _fs1208_table(path)
     raw, hdr = readdlm(path, ','; header = true)
     hdr = vec(hdr)
     NamedTuple(Symbol(h) => (let c = raw[:, i]
@@ -58,9 +58,9 @@ function _fs_table(path)
                              end) for (i, h) in enumerate(hdr))
 end
 
-function _fs_load_ref()
+function _fs1208_load_ref()
     out = Dict{Tuple{String,String},String}()
-    lines = readlines(joinpath(_FS_DIR, "reference.csv"))
+    lines = readlines(joinpath(_FS1208_DIR, "reference.csv"))
     for line in lines[2:end]
         isempty(strip(line)) && continue
         block, key, value = split(line, ","; limit = 3)
@@ -71,31 +71,31 @@ end
 
 # Both sides must be finite: `Inf <= atol + rtol * Inf` holds, so without the
 # check an infinite Julia value passed against a finite R reference.
-_fs_close(a, b) = isfinite(a) && isfinite(b) &&
+_fs1208_close(a, b) = isfinite(a) && isfinite(b) &&
                   abs(a - b) <= 1e-6 + 1e-4 * max(abs(a), abs(b))
-_fs_close12(a, b) = isfinite(a) && isfinite(b) &&
+_fs1208_close12(a, b) = isfinite(a) && isfinite(b) &&
                     abs(a - b) <= 1e-15 + 1e-12 * max(abs(a), abs(b))
-_fs_rel(a, b) = a == b ? 0.0 : abs(a - b) / max(abs(a), abs(b))
-_fs_rel6(a, b) = abs(a - b) / max(abs(a), abs(b), 1e-6)
+_fs1208_rel(a, b) = a == b ? 0.0 : abs(a - b) / max(abs(a), abs(b))
+_fs1208_rel6(a, b) = abs(a - b) / max(abs(a), abs(b), 1e-6)
 
-const _FS_Z = 1.959963984540054   # qnorm(0.975)
+const _FS1208_Z = 1.959963984540054   # qnorm(0.975)
 
 # Name the Julia inverse link by matching it to a closed form on the grid.
-function _fs_jl_link_name(vals, η)
+function _fs1208_jl_link_name(vals, η)
     cands = ("identity" => η, "log" => exp.(η), "logit" => 1 ./ (1 .+ exp.(-η)),
              "logm2" => 2 .+ exp.(η))
     for (nm, c) in cands
-        all(_fs_close12.(vals, c)) && return nm
+        all(_fs1208_close12.(vals, c)) && return nm
     end
     return "unclassified"
 end
 
 @testset "ft_family / ft_plot_parameter_surface: the comparisons refuse non-finite values" begin
-    @test _fs_close(1.0, 1.0 + 5e-5)
-    @test !_fs_close(1.0, 1.0 + 5e-4)
-    @test _fs_close12(1.0, 1.0 + 5e-13)
-    @test !_fs_close12(1.0, 1.0 + 5e-12)
-    for close in (_fs_close, _fs_close12), bad in (Inf, -Inf, NaN)
+    @test _fs1208_close(1.0, 1.0 + 5e-5)
+    @test !_fs1208_close(1.0, 1.0 + 5e-4)
+    @test _fs1208_close12(1.0, 1.0 + 5e-13)
+    @test !_fs1208_close12(1.0, 1.0 + 5e-12)
+    for close in (_fs1208_close, _fs1208_close12), bad in (Inf, -Inf, NaN)
         @test !close(bad, 1.0)
         @test !close(1.0, bad)
         @test !close(bad, bad)
@@ -103,9 +103,9 @@ end
 end
 
 @testset "ft_family / ft_plot_parameter_surface vs drmTMB 0.9.0" begin
-    data = _fs_table(joinpath(_FS_DIR, "data.csv"))
-    grid = _fs_table(joinpath(_FS_DIR, "grid.csv"))
-    ref = _fs_load_ref()
+    data = _fs1208_table(joinpath(_FS1208_DIR, "data.csv"))
+    grid = _fs1208_table(joinpath(_FS1208_DIR, "grid.csv"))
+    ref = _fs1208_load_ref()
     rnum(b, k) = parse(Float64, ref[(b, k)])
     fam_diffs = Float64[]
     pp_diffs = Float64[]
@@ -149,14 +149,14 @@ end
                     rlink = ref[(blk, "link:$ps")]
                     μJ = DRModels._param_response(fam, p, η)
                     dJ = DRModels._link_deriv(fam, p, η)
-                    @test _fs_jl_link_name(μJ, η) == rlink
+                    @test _fs1208_jl_link_name(μJ, η) == rlink
                     if fam isa Binomial
                         @test String(fam.link) == rlink
                     end
                     for k in 1:10
-                        push!(fam_diffs, _fs_rel(μJ[k], μR[k]), _fs_rel(dJ[k], dR[k]))
-                        @test _fs_close12(μJ[k], μR[k])
-                        @test _fs_close12(dJ[k], dR[k])
+                        push!(fam_diffs, _fs1208_rel(μJ[k], μR[k]), _fs1208_rel(dJ[k], dR[k]))
+                        @test _fs1208_close12(μJ[k], μR[k])
+                        @test _fs1208_close12(dJ[k], dR[k])
                     end
                     if p === :mu
                         # Every family here has a location link. If the accessor
@@ -167,8 +167,8 @@ end
                         if lk !== nothing
                             g = lk[1]
                             for k in 1:10
-                                push!(fam_diffs, _fs_rel(g(μR[k]), gR[k]))
-                                @test _fs_close12(g(μR[k]), gR[k])
+                                push!(fam_diffs, _fs1208_rel(g(μR[k]), gR[k]))
+                                @test _fs1208_close12(g(μR[k]), gR[k])
                                 n_forward += 1
                             end
                         end
@@ -176,8 +176,8 @@ end
                     # Julia linkinv applied to R's linkfun(mu) returns R's mu
                     μback = DRModels._param_response(fam, p, gR)
                     for k in 1:10
-                        push!(fam_diffs, _fs_rel(μback[k], μR[k]))
-                        @test _fs_close12(μback[k], μR[k])
+                        push!(fam_diffs, _fs1208_rel(μback[k], μR[k]))
+                        @test _fs1208_close12(μback[k], μR[k])
                     end
                 end
             end
@@ -195,7 +195,7 @@ end
         for p in (:mu, :sigma)
             ps = String(p)
             η, seη = lnk[p].value, lnk[p].se
-            lo_l, hi_l = η .- _FS_Z .* seη, η .+ _FS_Z .* seη
+            lo_l, hi_l = η .- _FS1208_Z .* seη, η .+ _FS1208_Z .* seη
             lo_r, hi_r = inv[p].(lo_l), inv[p].(hi_l)
             for k in 1:n
                 for (a, key) in ((η[k], "link:$ps:estimate:$k"), (seη[k], "link:$ps:std.error:$k"),
@@ -208,8 +208,8 @@ end
                                  (lo_r[k], "$ps:ymin:$k"), (hi_r[k], "$ps:ymax:$k"))
                     blk = startswith(key, "link") || startswith(key, "response") ? "pp" : "plot"
                     b = rnum(blk, key)
-                    push!(pp_diffs, _fs_rel6(a, b))
-                    @test _fs_close(a, b)
+                    push!(pp_diffs, _fs1208_rel6(a, b))
+                    @test _fs1208_close(a, b)
                 end
             end
         end
@@ -223,8 +223,8 @@ end
         for (a, b) in ((loglik(fit), rnum("surf", "loglik_hat")),
                        (-nll(θ̂), -rnum("surf", "nll_at_hat")),
                        (θ̂[1], rnum("surf", "theta_hat:1")), (θ̂[2], rnum("surf", "theta_hat:2")))
-            push!(surf_diffs, _fs_rel6(a, b))
-            @test _fs_close(a, b)
+            push!(surf_diffs, _fs1208_rel6(a, b))
+            @test _fs1208_close(a, b)
         end
         # (a) explicit grid of absolute points (the values written by make_reference.R)
         ex_mu = [-0.2, 0.2, 0.6]
@@ -232,8 +232,8 @@ end
         for i in 1:3, j in 1:3
             a = -nll([ex_mu[i], ex_ls[j]])
             b = rnum("surf", "explicit:loglik:$i:$j")
-            push!(surf_diffs, _fs_rel6(a, b))
-            @test _fs_close(a, b)
+            push!(surf_diffs, _fs1208_rel6(a, b))
+            @test _fs1208_close(a, b)
         end
         # (b) parameter_surface's own grid against drmTMB's deviance on its grid
         s = parameter_surface(fit, 1, 2; npoints = 5, span = 3.0)
@@ -242,13 +242,13 @@ end
         nllhat = nll(θ̂)
         for i in 1:5
             for (a, b) in ((s.x[i], rnum("surf", "grid:x:$i")), (s.y[i], rnum("surf", "grid:y:$i")))
-                push!(surf_diffs, _fs_rel6(a, b))
-                @test _fs_close(a, b)
+                push!(surf_diffs, _fs1208_rel6(a, b))
+                @test _fs1208_close(a, b)
             end
             for j in 1:5
                 a, b = s.z[i, j], rnum("surf", "grid:dev:$i:$j")
-                push!(surf_diffs, _fs_rel6(a, b))
-                @test _fs_close(a, b)
+                push!(surf_diffs, _fs1208_rel6(a, b))
+                @test _fs1208_close(a, b)
                 # no nuisance parameter here: z is 2 (nll - nll_hat) at the grid node
                 @test s.z[i, j] ≈ 2 * (nll([s.x[i], s.y[j]]) - nllhat) atol = 1e-8
             end
