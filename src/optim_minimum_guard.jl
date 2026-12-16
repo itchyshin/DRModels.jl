@@ -71,6 +71,16 @@ near a variance boundary are not switched to this predicate.
 drm_optim_converged(res) = Optim.converged(res) && Optim.g_converged(res)
 
 """
+    _optim_capped(res) -> Bool
+
+True when the optimizer was stopped by its iteration limit: the limit was reached
+and none of Optim's own stopping rules fired on that last iteration. Optim sets
+`iteration_limit_reached` whenever the iteration count equals the limit, so a fit
+that converges on its last allowed iteration is not capped.
+"""
+_optim_capped(res) = Optim.iteration_limit_reached(res) && !Optim.converged(res)
+
+"""
     _SCALE_RUNOFF_LOG_SPREAD
 
 Unit-free bound on the spread of fitted `log σ_i` across observations used by
