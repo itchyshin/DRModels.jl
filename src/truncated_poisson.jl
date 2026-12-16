@@ -1,8 +1,5 @@
-# truncated_poisson.jl — zero-truncated Poisson family and the shared hurdle
-# Poisson spelling. Twin of drmTMB's `truncated_poisson()`. Mirrors
-# `TruncatedNegBinomial2` (negbinomial.jl): without an `hu` part it fits the plain
-# zero-truncated Poisson to strictly-positive counts; with an `hu` part it IS the
-# hurdle Poisson and delegates to the existing `Poisson()` + `hu` route.
+# truncated_poisson.jl — zero-truncated Poisson family (strictly-positive counts).
+# There is no hurdle Poisson: `hu` is refused (#726), as drmTMB refuses it.
 
 """
     TruncatedPoisson()
@@ -36,21 +33,16 @@ multiplied by the row-level value of `x` in the linear predictor.
 Missing or `NaN` responses are dropped with a warning, following the package's
 observed-row policy; missing predictors still error.
 
-Adding an `hu` part fits the HURDLE Poisson instead: `P(0) = logistic(X_huᵀβ)` and
-the positive counts follow this zero-truncated Poisson. Zeros are then allowed in
-the response. This is the shared `drmTMB` / `DRModels.jl` spelling of the hurdle
-Poisson, and it fits the same likelihood as [`Poisson`](@ref) with `hu`, which is
-what the call delegates to (so the returned fit reports `Poisson` as its family).
-`Poisson()` + `hu` keeps working.
-
-```julia
-fit = drm(bf(@formula(y ~ x), @formula(hu ~ w)), TruncatedPoisson(); data = dat)
-```
+There is no hurdle Poisson: a `hu` part is refused with
+`Poisson models only support mu and optional zi. Unsupported parameter: "hu".`,
+exactly as `drmTMB` refuses it (#726). For hurdle counts use `NegBinomial2()` with
+`hu`, or `TruncatedNegBinomial2()`.
 """
 struct TruncatedPoisson end
 
 @drm_entry function drm(f::DrmFormula, fam::TruncatedPoisson; data, g_tol::Real = 1e-8,
              se::Bool = true, nAGQ::Union{Nothing,Int} = nothing)
+    _refuse_poisson_hu(f)            # #726: no hurdle Poisson (drmTMB has none)
     _drm_entry_guard(f, fam, data)   # #1027 #1022
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
         drm(f, fam; data = data_observed, g_tol = g_tol, se = se, nAGQ = nAGQ)
@@ -80,16 +72,12 @@ struct TruncatedPoisson end
     # real `sigma` model is refused.
     for (pname, rhs_p) in f.forms
         pname === :sigma && rhs_p isa ConstantTerm && continue
-        pname in (:mu, :hu) ||
-            error("TruncatedPoisson() supports `mu` and an optional `hu` hurdle " *
-                  "part (no dispersion parameter); got an unsupported formula part `$pname`. A `zi` " *
+        pname === :mu ||
+            error("TruncatedPoisson() supports `mu` only " *
+                  "(no dispersion parameter); got an unsupported formula part `$pname`. A `zi` " *
                   "zero-inflation part belongs to Poisson(), whose count " *
                   "component is untruncated -- a different model, not a spelling.")
     end
-    # Hurdle Poisson: the likelihood `Poisson()` + `hu` already fits (P(0) =
-    # logistic(X_huᵀβ), positive counts zero-truncated Poisson); delegate rather
-    # than duplicate it. The fit reports `Poisson` as its family.
-    haskey(rhs, :hu) && return drm(f, Poisson(); data = data, g_tol = g_tol, se = se)
     mu_fixed, offset_term = _extract_offset(rhs[:mu])   # #938: offset(z), coefficient fixed at 1
     y, Xμ, nmμ = _design(f.response, mu_fixed, data)
     all(yi -> yi ≥ 1 && isinteger(yi), y) ||

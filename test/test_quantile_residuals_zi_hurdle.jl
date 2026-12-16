@@ -76,8 +76,15 @@ end
 
 @testset "ZI / hurdle quantile residuals use the mixture CDF (#922)" begin
     n = 2000
+    # #726: Poisson()+hu is refused outright (drmTMB parity), so no hurdle-Poisson fit.
+    @testset "hu pois is refused" begin
+        dat = _qzh_simulate(:hu, :pois, 200, 9223)
+        e = try; _qzh_fit(:hu, :pois, dat); nothing; catch err; err; end
+        @test e isa ArgumentError
+        @test occursin("Unsupported parameter", sprint(showerror, e))
+    end
     for (kind, fam, seed) in ((:zi, :pois, 9221), (:zi, :nb2, 9222),
-                              (:hu, :pois, 9223), (:hu, :nb2, 9224))
+                              (:hu, :nb2, 9224))
         @testset "$kind $fam" begin
             dat = _qzh_simulate(kind, fam, n, seed)
             fit = _qzh_fit(kind, fam, dat)
