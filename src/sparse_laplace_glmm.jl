@@ -933,13 +933,15 @@ function _poisson_laplace_polish(nll, grad!, res_fast, g_tol, polish_iterations)
     opts = Optim.Options(g_tol = g_tol, iterations = polish_iterations)
     rp = try
         Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θp), θp, Optim.LBFGS(), opts)
-    catch
+    catch err
+        err isa InterruptException && rethrow(err)
         nothing
     end
     rp !== nothing && Optim.minimum(rp) <= Optim.minimum(res_fast) && return rp
     return try
         Optim.optimize(nll, θp, Optim.LBFGS(), opts)
-    catch
+    catch err
+        err isa InterruptException && rethrow(err)
         res_fast
     end
 end
