@@ -135,6 +135,8 @@ end
 # diagnostic failed and why, then let the caller carry on with `nothing`.
 function _boundary_diagnostic_failed(name::AbstractString, err)
     err isa InterruptException && rethrow(err)
+    err isa Union{KeyError, BoundsError, DimensionMismatch} ||
+        rethrow(err)
     @warn "drm: the $(name) diagnostic failed and was skipped, so this fit has NOT " *
           "been checked for that boundary (absence of a warning is not a clean bill)." error =
         sprint(showerror, err)
