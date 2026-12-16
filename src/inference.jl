@@ -267,6 +267,11 @@ function confint(
     throw(ArgumentError("confint: method must be :wald or :profile (got :$method)"))
 end
 
+# Case-insensitive `method` spelling for drmTMB parity (:Wald, :Profile, …).
+_normalize_confint_method(method::Symbol) =
+    lowercase(String(method)) == "wald" ? :wald :
+    lowercase(String(method)) == "profile" ? :profile : method
+
 # DRModels.jl#631: a failed endpoint arm must NEVER leave the user-facing interval
 # routine as a bound. `profile_result` is the AUDITABLE surface -- it keeps the
 # ±Inf convention alongside `lower_endpoint_failed` / `upper_endpoint_failed` so
