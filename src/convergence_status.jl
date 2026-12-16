@@ -156,6 +156,10 @@ the penalized objective for MAP fits and the data objective otherwise.
    none is below 50).
 6. `:converged` otherwise.
 
+A q=2 structured REML fit whose final finite-difference gradient replaced a
+non-finite probe with 0 is `:boundary` before these rules run (refs #946).
+That 0 is not a real score, so it is not treated as stationarity.
+
 A skipped or unavailable Hessian is not evidence of positive definiteness.
 For a prior fit the penalized Hessian determines convergence. The
 unpenalized Hessian is reported separately by [`check_drm`](@ref) to identify
@@ -383,6 +387,12 @@ function convergence_status(fit::DrmFit)
     end
     objective_ok = isfinite(objective) && isfinite(fit.loglik) &&
         fit.loglik > _TWIN_SENTINEL_LOGLIK
+    # q=2 structured REML: a non-finite finite-difference probe was filled with
+    # 0, which is not a score. Report that fit as `:boundary` (refs #946).
+    # The raw optimiser flag stays `fit.converged`.
+    if objective_ok && haskey(fit.scales, :reml_fd_zero_fill)
+        return :boundary
+    end
     active_bounds = _twin_active_logsd_bounds(fit)
     at_boundary = haskey(fit.scales, :cond_logsd_wall) ||
         !isempty(active_bounds.lower) || !isempty(active_bounds.upper) ||
