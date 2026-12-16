@@ -30,6 +30,14 @@ using Test, Random
     @testset "aicc" begin
         @test aicc(full) > aic(full)        # correction is strictly positive
         @test isfinite(aicc(full))
+
+        # Prior weights: n is the number of rows with weight > 0; nobs is unchanged.
+        w = ones(n); w[1:100] .= 0.0
+        fw = drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1 + x)), Gaussian();
+                 data = data, weights = w)
+        k = dof(fw)
+        @test nobs(fw) == n
+        @test aicc(fw) ≈ aic(fw) + 2 * k * (k + 1) / (sum(w .> 0) - k - 1)
     end
 
     @testset "weights" begin
