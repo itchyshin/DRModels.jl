@@ -50,9 +50,11 @@ drmTMB's `drm_control()`.
   of every univariate family. This includes the main Gaussian location-scale
   route. A model with random, structured (`phylo`, `relmat`, `spatial`, …) or
   `meta_V` terms, or a bivariate model, refuses these fields with an
-  `ArgumentError` before fitting. A route that does not honour a field it was
-  given never ignores it silently: it throws an `ArgumentError` that names the
-  field.
+  `ArgumentError` before fitting (#1219 tracks mixed-model multi-start; drmTMB's
+  `drm_control(multi_start =)` accepts them there). A route that does not honour
+  a field it was given never ignores it silently: it throws an `ArgumentError`
+  that names the field and cites #1219 when the refusal is for a random-effect
+  route.
 * `optimizer = :lbfgs` and `optimizer = :bfgs` work on the fixed-effect ML
   routes above and Gaussian ML with one mean random intercept `(1 | g)`.
   That random-intercept route uses its own conditional two-start restart;
@@ -349,11 +351,11 @@ function _ctl_preflight(scope::_ControlScope, f, fam)
             "weights ignored."))
     end
     throw(ArgumentError("drm: " * join(what, " and ") * " is supported only on the " *
-        "fixed-effect routes of univariate families for now (#948, #994, #931). This is " *
+        "fixed-effect routes of univariate families (#948 and #994 closed on those routes; " *
+        "mixed-model support is #1219). This is " *
         kind * " ($(typeof(fam))), so the fit was refused before it started, not run " *
         "with the field ignored. drmTMB's `drm_control(multi_start =)` does accept these " *
-        "fields on mixed models; the gap here is tracked in #1219. " *
-        "`control = DRMControl(se = false)` works on every route."))
+        "fields on mixed models. `control = DRMControl(se = false)` works on every route."))
 end
 
 # ---------------------------------------------------------------------------
@@ -546,8 +548,8 @@ function _ctl_finish(fit, scope::_ControlScope, fam)
     route = "$(typeof(fam)) route"
     if _ctl_optim_requested(c) && !scope.used_optim
         throw(ArgumentError("drm: this $route does not honour `control = DRMControl(maxit, " *
-            "start, multi_start, optimizer)` yet (#948, #994); the fit was not returned. Drop those " *
-            "fields or use a fixed-effect model."))
+            "start, multi_start, optimizer)` (#1219 for mixed and structured routes). " *
+            "The fit was not returned. Drop those fields or use a fixed-effect model."))
     end
     if scope.weights !== nothing && !scope.used_weights
         throw(ArgumentError("drm: this $route does not support prior `weights` yet (#931); " *
