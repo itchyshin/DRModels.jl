@@ -1726,7 +1726,7 @@ end
 
 function bootstrap_ci(
     fit::DrmFit;
-    data,
+    data=nothing,
     B::Real=300,
     level::Real=0.95,
     rng=default_rng(),
@@ -1741,6 +1741,7 @@ function bootstrap_ci(
     check_converged::Bool=true,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_ci")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_ci")
     rows = bootstrap_summary(
         fit; data, B, level, rng, K, A, tree, tree1, tree2, coords, threads, failures, check_converged
     )
@@ -1750,7 +1751,7 @@ end
 
 function bootstrap_ci(
     fit::DrmFit{<:Gaussian};
-    data,
+    data=nothing,
     B::Real=300,
     level::Real=0.95,
     rng=default_rng(),
@@ -1765,6 +1766,7 @@ function bootstrap_ci(
     g_tol::Real=1e-8,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_ci")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_ci")
     rows = bootstrap_summary(
         fit;
         data,
@@ -1872,7 +1874,7 @@ end
 
 function bootstrap_summary(
     fit::DrmFit;
-    data,
+    data=nothing,
     B::Real=300,
     level::Real=0.95,
     rng=default_rng(),
@@ -1887,6 +1889,7 @@ function bootstrap_summary(
     check_converged::Bool=true,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_summary")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_summary")
     result = bootstrap_result(
         fit; data, B, level, rng, K, A, tree, tree1, tree2, coords, threads, failures, check_converged
     )
@@ -1895,7 +1898,7 @@ end
 
 function bootstrap_summary(
     fit::DrmFit{<:Gaussian};
-    data,
+    data=nothing,
     B::Real=300,
     level::Real=0.95,
     rng=default_rng(),
@@ -1910,6 +1913,7 @@ function bootstrap_summary(
     g_tol::Real=1e-8,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_summary")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_summary")
     result = bootstrap_result(
         fit;
         data,
@@ -2037,7 +2041,7 @@ end
 
 function bootstrap_result(
     fit::DrmFit{<:Gaussian};
-    data,
+    data=nothing,
     B::Real=300,
     level::Real=0.95,
     rng=default_rng(),
@@ -2052,6 +2056,7 @@ function bootstrap_result(
     g_tol::Real=1e-8,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_result")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_result")
     # Bivariate q=4 phylogenetic fit (also a DrmFit{<:Gaussian}): no scalar SD
     # block to refit-and-recoef — the quantities of interest are the among-axis
     # SDs sqrt.(diag(Σ_a)). Route to the dedicated parametric bootstrap, which
@@ -2157,7 +2162,7 @@ end
 
 function bootstrap_result(
     fit::DrmFit;
-    data,
+    data=nothing,
     B::Real=300,
     level::Real=0.95,
     rng=default_rng(),
@@ -2174,6 +2179,7 @@ function bootstrap_result(
     g_tol::Real=1e-8,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_result")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_result")
     # Bivariate q=4 phylogenetic fit: there is no scalar SD block to refit-and-
     # recoef; the quantities of interest are the among-axis SDs sqrt.(diag(Σ_a)).
     # Route to the dedicated parametric bootstrap (boundary-honest percentile CIs).
@@ -4511,6 +4517,14 @@ function _bootstrap_result(
         boundary_params=boundary_params,
     )
     return prior_fit ? merge(result, (penalised=true, interval_estimand=:penalized_estimator)) : result
+end
+
+function _require_postfit_bootstrap_data(data, entrypoint::AbstractString)
+    data === nothing && throw(ArgumentError(
+        "$(entrypoint): pass `data =` with the table used to fit the model " *
+        "(and `tree` / `K` / `A` / `coords` for structured random effects when needed). " *
+        "The fit object does not retain grouping columns."))
+    return data
 end
 
 function _check_bootstrap_failure_mode(failures::Symbol)
