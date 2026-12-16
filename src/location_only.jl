@@ -3448,7 +3448,8 @@ function _loconly_em_vcov(prob::LocOnlyProblem, θ̂::AbstractVector, pμ::Int, 
         V[1:pμ, (pμ + 1):(pμ + 2)] .= Gβ * Vvv
         V[(pμ + 1):(pμ + 2), 1:pμ] .= (Gβ * Vvv)'
         return all(isfinite, V) ? V : nanV
-    catch
+    catch err
+        err isa InterruptException && rethrow(err)
         return nanV
     end
 end
