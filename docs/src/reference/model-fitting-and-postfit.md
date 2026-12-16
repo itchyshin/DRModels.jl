@@ -54,6 +54,7 @@ re_sd
 vc
 coeftable
 coef
+coefnames
 vcov
 nobs
 ```
