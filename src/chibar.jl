@@ -137,10 +137,10 @@ marginal approximations, a penalized MAP fit, and fits on different
 observation rows (not only a different `nobs`).
 
 These guards are the same set `lrtest` runs (#1002; pinned in
-`test/test_lrt_boundary_guards_1002.jl`). They only warn (not refuse) on `converged = false` (a boundary fit is not
-called unconverged), and
-`lrt_boundary` does not check the family or that `fit_reduced` is truly nested in
-`fit_full`; a non-converged fit that is not a sentinel still gets a p-value.
+`test/test_lrt_boundary_guards_1002.jl` and `test/test_compare_unconverged_rows_1002.jl`).
+They warn (not refuse) when a compared fit did not pass the shared convergence checks (#1002).
+`lrt_boundary` still does not check the family, verify nesting of `fit_reduced` in
+`fit_full`, or match `q` to the number of differing variance components (#1002).
 
 # Finite-sample behaviour: Poisson vs NegBinomial2
 The 50:50 mixture is the asymptotic null law, and it is accepted as is for the

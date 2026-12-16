@@ -47,6 +47,16 @@ not actually nested, or one did not converge) is still returned as-is, but the
 p-value clamps the statistic at zero (so `pvalue` stays in `[0, 1]`); inspect
 `statistic` directly in that case.
 
+Before forming the statistic, `lrtest` refuses pairs whose REML fixed-effect structures
+differ, that carry a sentinel log-likelihood, use different marginal approximations
+(`:LA` vs `:Laplace` vs `:VA`), include a penalized MAP fit, or were estimated on
+different observation rows (not only a different `nobs`; #1053). A fit that did not pass
+the shared convergence checks still returns a p-value but emits a **warning** naming the
+fit (#1002); inspect [`convergence_status`](@ref) before relying on the result. Neither
+`lrtest` nor [`lrt_boundary`](@ref) checks that both fits share the same
+[`family`](@ref), and `lrt_boundary` does not verify that `q` matches the number of
+variance-component parameters that differ (#1002).
+
 !!! warning "Variance components and Poisson ⊂ NB2 are a boundary null"
     The `χ²(dof)` reference is only valid when the extra parameters in `full` are
     interior (regular). When `full` adds a **variance component** that `reduced`
