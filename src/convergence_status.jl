@@ -65,11 +65,31 @@ function _twin_floor_fixed_coords(fit::DrmFit)
                all(isnan, @view(V[k, :])) && all(isnan, @view(V[:, k]))]
 end
 
+# Decision D3 (W16D-05-F2): the [-8, 3] log-SD wall is a property of the ROUTE, not of
+# every :resd coordinate. The sparse-Laplace routes record the wall values they end on in
+# `scales[:optimizer_logsd_bound]` (`_warn_laplace_clamp`); a route that does not bound
+# its log SD (the ordinary Gaussian `(1 | g)` route, say) records nothing, so a fitted
+# log SD of 4 there is an ordinary interior value, as in drmTMB (which checks only the
+# clamp fields it configured). The small-SD test (`_twin_re_sd_below_boundary`, SD below
+# 1e-4) is separate and unchanged.
+# The marker is written only when a sparse-Laplace route ends on a log-SD wall,
+# and the stored numbers are the wall values, not coordinate indices. Presence of
+# the key therefore means this route imposed the [-8, 3] bounds. Matching a
+# stored value to theta would miss the opposite wall (a recorded -8 with theta
+# later at 3).
+# The gate is per fit, which matches the coordinates: every sparse-Laplace route that
+# records the marker clamps its whole `:resd` block to [-8, 3], and the writer and the
+# classifier use the same `_CLAMP_ACTIVE_TOL`, so a wall the old rule counted is recorded.
+function _route_records_logsd_bound(fit::DrmFit)
+    return haskey(fit.scales, :optimizer_logsd_bound)
+end
+
 function _twin_active_logsd_bounds(fit::DrmFit)
     lower = _twin_floor_fixed_coords(fit)
     upper = Int[]
     if any(p -> first(p) === :resd, fit.blocks)
         for i in _block_range(fit, :resd)
+            _route_records_logsd_bound(fit) || continue
             if fit.theta[i] <= -8.0 + _CLAMP_ACTIVE_TOL
                 push!(lower, i)
             elseif fit.theta[i] >= 3.0 - _CLAMP_ACTIVE_TOL
