@@ -346,9 +346,14 @@ end
     @test replay_rows == seed_rows
     rows=f.penalty.sd_rows
     @test all(r -> DRModels._sd_prior_interior(f.theta[r.index]) && abs(f.theta[r.index]) < 30, rows)
-    @test !DRModels._multi_sd_prior_converged(true,fill(1e-3,6),f.theta,rows)
-    @test !DRModels._multi_sd_prior_converged(true,zeros(6),[f.theta[1:4]; -30.; f.theta[6]],rows)
-    @test !DRModels._multi_sd_prior_converged(true,fill(NaN,6),f.theta,rows)
+    obj=f.nll(f.theta)
+    # Above the shared scale-relative cut. `fill(1e-3)` was the absolute 1e-6
+    # rejection; that magnitude can pass once |NLL| is large.
+    bad=fill(max(1.0, abs(obj)), length(f.theta))
+    @test DRModels._scale_relative_gradient(bad, f.theta, obj) > DRModels._TWIN_RELATIVE_GRADIENT_TOLERANCE
+    @test !DRModels._multi_sd_prior_converged(true, bad, f.theta, rows, obj)
+    @test !DRModels._multi_sd_prior_converged(true, zeros(length(f.theta)), [f.theta[1:4]; -30.; f.theta[6]], rows, obj)
+    @test !DRModels._multi_sd_prior_converged(true, fill(NaN, length(f.theta)), f.theta, rows, obj)
     q=[.6,.3,-.4,.1,-1.2,-.3]
     actual=f.nll(q); base=f.penalty.data_nll(q)
     values=[DRModels._sd_prior_value(r,q) for r in rows]
