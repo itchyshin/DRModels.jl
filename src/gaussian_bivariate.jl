@@ -859,11 +859,16 @@ function _split_bivariate_q4_rhs(rhs, param::Symbol)
                 "drmTMB fits it (`drmTMB(bf(mu1 = y1 ~ x + (1|p|g), mu2 = y2 ~ x + (1|p|g), ...), family = biv_gaussian())`)."))
         elseif t isa FunctionTerm && t.f === meta_V
             error("bivariate q=4 structured fits do not support `meta_V` markers")
-        elseif t isa FunctionTerm && (t.f === relmat || t.f === animal || t.f === phylo || t.f === spatial)
+        elseif t isa FunctionTerm && _is_structured_or_temporal_marker(t)
             structured === nothing ||
                 error("`$param` contains multiple structured markers; the q=4 front end accepts exactly one structured intercept marker per predictor")
-            grp, tag = _q4_marker_group(t, param)
-            structured = (_structured_marker_kind(t), grp, tag)
+            if t.f === temporal
+                tt = _parse_temporal_term(t)
+                structured = (:temporal, tt.group, nothing)
+            else
+                grp, tag = _q4_marker_group(t, param)
+                structured = (_structured_marker_kind(t), grp, tag)
+            end
         else
             push!(fixed, t)
         end
@@ -901,14 +906,6 @@ function _q4_marker_group(t, param::Symbol)
     (lhs isa ConstantTerm && lhs.n == 1) ||
         error("`$param` uses `$kind`, but the bivariate q=4 front end supports only intercept markers (`$kind(1 | group)`)")
     return inner.args[2].sym, nothing
-end
-
-function _structured_marker_kind(t)
-    t.f === relmat && return :relmat
-    t.f === animal && return :animal
-    t.f === phylo && return :phylo
-    t.f === spatial && return :spatial
-    error("unsupported structured marker")
 end
 
 # Reorder the ML driver's retained coordinates instead of re-factorizing Λ:
@@ -986,12 +983,12 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     else
         0.0
     end
-    fit_q2 = if method === :REML
+    fit_from(Λstart) = if method === :REML
         fit_coevolution_q2_reml(
             prob,
             Q_cond;
             β0 = β0,
-            Λ0 = Matrix(Symmetric([0.25 0.02; 0.02 0.25])),
+            Λ0 = Λstart,
             σ0 = [std(r1) + eps(), std(r2) + eps()],
             rho0 = ρ0,
             g_tol = g_tol,
@@ -1002,12 +999,27 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             prob,
             Q_cond;
             β0 = β0,
-            Λ0 = Matrix(Symmetric([0.25 0.02; 0.02 0.25])),
+            Λ0 = Λstart,
             σ0 = [std(r1) + eps(), std(r2) + eps()],
             rho0 = ρ0,
             g_tol = g_tol,
             iterations = 300,
         )
+    end
+    fit_q2 = fit_from(Matrix(Symmetric([0.25 0.02; 0.02 0.25])))
+    # Second start on the rank-1 boundary (Cholesky L22 near zero, structured
+    # correlation near +-1, sign taken from the first fit). The q2 likelihood can
+    # be multimodal: on the phylo_t2b scorecard fixture the default start lands
+    # in an interior optimum 1.13 logLik below drmTMB's boundary optimum, which
+    # this start reaches. The second fit is kept only if its objective (ML or
+    # REML, whichever the route maximises) is strictly higher and it is not less
+    # converged, so the result is never worse than the default start alone.
+    s = fit_q2.Λ[1, 2] < 0 ? -1.0 : 1.0
+    Lr = [0.5 0.0; 0.5s 0.005]
+    fit_r1 = fit_from(Matrix(Symmetric(Lr * Lr')))
+    if isfinite(fit_r1.loglik) && fit_r1.loglik > fit_q2.loglik &&
+       (fit_r1.converged || !fit_q2.converged)
+        fit_q2 = fit_r1
     end
 
     k = size(X1, 2)

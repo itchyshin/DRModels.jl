@@ -1,0 +1,37 @@
+# Regression: Gaussian bivariate phylo(1 | p | species) on mu1 and mu2 (q = 2), scorecard
+# fixture phylo_t2b (60-tip tree, 240 rows; row bx_biv_phylo_q2_s2 of the parity scorecard).
+# The q2 likelihood is multimodal here. The default start Lambda0 = [0.25 0.02; 0.02 0.25]
+# lands in an interior local optimum, ML logLik -520.7544319932, while drmTMB reaches the
+# boundary optimum (phylo correlation 0.999999), logLik -519.625841195884. The route now also
+# fits from a rank-1 start (Cholesky L22 near zero) and keeps that fit only if its objective
+# is strictly higher. Under REML the default start already wins, so the REML fit is unchanged.
+using DRModels, Test, DelimitedFiles
+
+function _q2r1_data()
+    dir = joinpath(@__DIR__, "fixtures", "q2_phylo_rank1")
+    m, h = readdlm(joinpath(dir, "data.csv"), ',', Any; header = true)
+    c = Dict(String(h[j]) => m[:, j] for j in eachindex(vec(h)))
+    d = (; species = String.(c["species"]), x = Float64.(c["x"]),
+         y = Float64.(c["y"]), y2 = Float64.(c["y2"]))
+    tree = strip(read(joinpath(dir, "tree.nwk"), String))
+    return d, tree
+end
+
+@testset "Gaussian q2 phylo: rank-1 second start reaches the boundary optimum" begin
+    d, tree = _q2r1_data()
+    f = bf(mu1 = @formula(y ~ x + phylo(1 | p | species)),
+           mu2 = @formula(y2 ~ x + phylo(1 | p | species)),
+           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
+           rho12 = @formula(rho12 ~ 1))
+    fit = drm(f, Gaussian(); data = d, tree = tree)
+    # drmTMB (parity scorecard, R tsv of bx_biv_phylo_q2_s2): logLik and mean coefficients
+    @test isapprox(loglikelihood(fit), -519.625841195884; atol = 1e-6)
+    ref = [-0.273896075224645, 0.571012463042564, -0.245448166439189, -0.306468229216721,
+           -0.117629592674929, -0.62454511816188]
+    se = [0.959639669929383, 0.0572009087681411, 0.047139558972286, 0.0333201472800105,
+          0.0505399065368734, 0.0456619848058658]
+    @test maximum(abs.(fit.theta[1:6] .- ref) ./ se) < 1e-3
+    # REML: the second start is not better, so the default-start fit is kept (value on main).
+    fr = drm(f, Gaussian(); data = d, tree = tree, method = :REML)
+    @test isapprox(loglikelihood(fr), -524.4687675097103; atol = 1e-6)
+end

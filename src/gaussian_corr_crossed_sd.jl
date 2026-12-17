@@ -369,11 +369,7 @@ function _drm_gaussian_indep_sd(f::DrmFormula, fam::Gaussian, re, re_kinds, sdpp
     for i in eachindex(re)
         grp = re[i][2]; m = mem[i]
         gidx, G = _group_index(getproperty(data, grp); col = grp)
-        hit = findall(targets) do item
-            t = item.target
-            t.group === grp && (t.member === m ||
-                (t.member === nothing && m === :intercept))
-        end
+        hit = findall(item -> _sd_target_binds(item.target, grp, m, ids), targets)
         length(hit) ≤ 1 || throw(ArgumentError(
             "drm: one `sd($grp, coef($m)) ~ …` formula per term."))
         if isempty(hit)

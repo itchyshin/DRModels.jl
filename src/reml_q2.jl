@@ -169,7 +169,7 @@ function _q2_profile_and_schur(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
         C[:, j] = chH \ H_ub[:, j]
     end
     S_raw = H_bb - H_ub' * C
-    S = Symmetric((S_raw + S_raw') / 2)
+    S = Symmetric(_sym_mid.(S_raw, S_raw'))
 
     # Exact joint Newton step from (u0 = 0, beta0 = β0): jn(u, beta_mu) is
     # exactly quadratic at fixed (Λ, D), so this lands exactly on the joint
