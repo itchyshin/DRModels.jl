@@ -546,7 +546,7 @@ function _fit_student(fam::Student, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol; o
     θ0[pμ+1] = log(std(yo - Xμ * βμ0) + eps())       # σ init
     θ0[pμ+pσ+1] = log(10.0)                          # ν init (mildly heavy-tailed)
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
+                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
     θ̂ = Optim.minimizer(res)
     # #961: a non-finite Hessian on finite data is a degenerate fit, not a crash.
     # The Hessian is always formed: the unit-free converged flag needs it even when

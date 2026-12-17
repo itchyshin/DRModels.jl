@@ -128,7 +128,12 @@ _mf_disp_v(fam::Binomial, slot, μ̂) = link_residual(fam, μ̂)
 # natural dispersion as in `_mf_obs_ll`.
 _mf_rand(::Gaussian, η, trials, d, rng) = η + d * randn(rng)
 function _mf_rand(::Poisson, η, trials, d, rng)
-    λ = exp(clamp(η, -20.0, 20.0))
+    # Same ±30 η clamp as _mf_obs_ll (and drmTMB), so draws follow the fitted law (W16X-3).
+    λ = exp(clamp(η, -30.0, 30.0))
+    # Knuth's product sampler needs exp(-λ) to be a normal Float64. Past
+    # λ ≈ 700 it underflows and the draws pile up near 745 whatever λ is,
+    # so large rates go to Distributions' Poisson sampler (W10D-05-F1).
+    λ > 700.0 && return Float64(rand(rng, Distributions.Poisson(λ)))
     L = exp(-λ); k = 0; p = 1.0
     while true
         k += 1
@@ -145,15 +150,21 @@ function _mf_rand(::Binomial, η, trials, d, rng)
     return Float64(s)
 end
 function _mf_rand(::NegBinomial2, η, trials, d, rng)
-    μ = exp(clamp(η, -20.0, 20.0)); θ = inv(d^2); p = θ / (θ + μ)   # d is σ, θ = 1/σ²
-    return Float64(rand(rng, Distributions.NegativeBinomial(θ, p)))
+    # Same η and σ clamps as _mf_obs_ll, so the draws follow the fitted law (W10D-05-F6).
+    μ = exp(clamp(η, -30.0, 30.0)); θ = inv(clamp(d, 3.1e-7, 3.3e6)^2)   # d is σ, θ = 1/σ²
+    # NB2 as its Gamma-Poisson mixture, drawn in Float64: an Int Poisson draw
+    # overflows once the mixing rate passes typemax(Int), which a large μ/θ
+    # reaches. Rates that large use the normal limit of the Poisson.
+    λ = rand(rng, Distributions.Gamma(θ, μ / θ))
+    λ < 1.0e15 && return Float64(rand(rng, Distributions.Poisson(λ)))
+    return max(0.0, round(λ + sqrt(λ) * randn(rng)))
 end
 function _mf_rand(::Beta, η, trials, d, rng)
-    μ = _logistic(clamp(η, -30.0, 30.0)); φ = inv(d^2)
+    μ = _logistic(clamp(η, -30.0, 30.0)); φ = inv(clamp(d, 3.1e-7, 3.3e6)^2)   # as _mf_obs_ll
     return rand(rng, Distributions.Beta(μ * φ, (1 - μ) * φ))
 end
 function _mf_rand(::Gamma, η, trials, d, rng)
-    μ = exp(clamp(η, -20.0, 20.0)); α = inv(d^2)
+    μ = exp(clamp(η, -30.0, 30.0)); α = inv(clamp(d, 3.1e-7, 3.3e6)^2)   # as _mf_obs_ll
     return rand(rng, Distributions.Gamma(α, μ / α))
 end
 
@@ -191,8 +202,9 @@ function _mf_profile_ci(objfn, rho_of, θ̂, ρ, level)
                 nothing
             end
         end
+        # r1 === nothing (the first solve threw): any usable rescue is better.
         better(r2, r1) = usable(r2) && (ok(r2) || !ok(r1)) &&
-                         Optim.g_residual(r2) <= Optim.g_residual(r1)
+                         (r1 === nothing || Optim.g_residual(r2) <= Optim.g_residual(r1))
         r = run(θ̂)
         # The 1e4 penalty makes this solve stiff: from a far start (dev >> q)
         # L-BFGS can stall at a gradient residual of 1e-9 .. 1e-3 because trial
@@ -232,6 +244,9 @@ function _mf_profile_ci(objfn, rho_of, θ̂, ρ, level)
         # A solve that stopped short of ρ0 (penalty constraint unmet, e.g. at a
         # cliff edge) while showing a deviance below q is also unresolved: it cannot
         # certify "not crossed". A large deviance is still a valid "crossed".
+        # Checked before reading the minimizer: r is nothing when every inner
+        # solve threw (W10D-05-F7), and that is unresolved, not an error.
+        inner_ok || return NaN
         θm = Optim.minimizer(r)
         fmin = objfn(θm)
         (inner_ok && isfinite(fmin) && fmin < 1e9) || return NaN
@@ -372,6 +387,12 @@ function fit_mixed_family(; y1, X1, fam1, y2, X2, fam2,
                            context="fit_mixed_family")
     _require_finite_inputs(; predictors=(X1, "X1"), context="fit_mixed_family")
     _require_finite_inputs(; predictors=(X2, "X2"), context="fit_mixed_family")
+    # The objective reads trials1[i]/trials2[i] for every pair under @inbounds,
+    # so a short or long trial vector must be refused up front (W10D-05-F3).
+    length(trials1) == n ||
+        throw(DimensionMismatch("trials1 must have one entry per observation ($n), got $(length(trials1))"))
+    length(trials2) == n ||
+        throw(DimensionMismatch("trials2 must have one entry per observation ($n), got $(length(trials2))"))
     _require_finite_inputs(; predictors=(trials1, "trials1"), context="fit_mixed_family")
     _require_finite_inputs(; predictors=(trials2, "trials2"), context="fit_mixed_family")
     _require_finite_inputs(; predictors=(Xsigma1, "Xsigma1"), context="fit_mixed_family")
