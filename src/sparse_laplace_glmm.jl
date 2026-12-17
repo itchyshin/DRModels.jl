@@ -1024,11 +1024,12 @@ function _fit_poisson_general_laplace(fam::Poisson, y, Xμ, Q, leaf_node, nmμ, 
     grad_fn = θ -> (g = zeros(length(θ)); grad!(g, θ); g)
     θ̂, conv, ml_nll, reml_nll, _ =
         _glsp_reml_refit_clean(nll, grad_fn, θ̂, pμ; ml_converged = converged)
+    reml_obj, reml_grad! = _glsp_reml_objective_and_gradient(nll, grad_fn, pμ)
     V = _glsp_reml_vcov(grad_fn, θ̂, pμ)
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ]))
     record_modes && _record_laplace_modes!(scales, mode_at, θ̂, last_b, leaf_node)   # at the REML θ̂
     fit = DrmFit(fam, blocks, names, θ̂, Matrix(V), -ml_nll, n, conv, means, obs, scales)
-    return _withreml(_withnll(fit, nll, grad!), -reml_nll, -ml_nll)
+    return _withreml(_withnll(fit, reml_obj, reml_grad!), -reml_nll, -ml_nll)
 end
 
 function _phylo_mean_mode(kind, aux, η0, leaf_node, Q, logσ; b0 = nothing,
@@ -4180,6 +4181,40 @@ function _fit_crossed_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, gi
     # the re-fit is adopted only if it strictly lowers the objective. Fits that stay inside
     # the box take exactly the path they took before.
     disp_bound = _dispersion_clamp(kind)
+    # A first pass that ends with a log SD at (or past) its lower clamp -8 can be a run-off
+    # rather than a boundary optimum: from the default start both SDs can shrink together
+    # along a ridge and overshoot to the clamp, where the gradient in log SD vanishes (Gamma
+    # (1|g)+(1|h) on the parity scorecard's main2 data ended 0.198 logLik below drmTMB). Like
+    # the #1088 re-fit below, re-fit once from log SD = -2 for both terms and adopt the re-fit
+    # only if it strictly lowers the objective; otherwise the inner-mode warm start is restored.
+    # Fits with no log SD at the lower clamp take exactly the path they took before.
+    if recover_runoff && !isempty(_clamped_logsd_coords(θ̂, (pμ + 2):(pμ + 3); hi = Inf))
+        nll_low = nll(θ̂)
+        b_keep = copy(last_b)
+        θr0 = copy(θ0)
+        θr0[pμ+2] = -2.0
+        θr0[pμ+3] = -2.0
+        rlow = try
+            r = Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θr0), θr0, method,
+                               Optim.Options(g_tol = g_tol, iterations = 250))
+            if polish_iterations > 0
+                θp = Optim.minimizer(r)
+                r = Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θp), θp, Optim.LBFGS(),
+                                   Optim.Options(g_tol = g_tol, iterations = polish_iterations))
+            end
+            r
+        catch err
+            err isa InterruptException && rethrow()
+            nothing
+        end
+        θrl = rlow === nothing ? nothing : copy(Optim.minimizer(rlow))
+        if θrl !== nothing && isfinite(nll(θrl)) && nll(θrl) < nll_low
+            res = rlow
+            θ̂ = θrl
+        else
+            last_b .= b_keep
+        end
+    end
     if recover_runoff && _nuisance_runoff(θ̂, pμ, disp_bound) !== nothing
         nll_runoff = nll(θ̂)
         rec = _crossed_nuisance_box_refit(nll, grad!, θ0, pμ, disp_bound, g_tol)

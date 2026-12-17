@@ -175,6 +175,7 @@ struct DRMControlReport
     optimizer_runs::Tuple
     selected_optimizer_stage::Symbol
     native_controls::NamedTuple
+    discarded_curvature::Union{Nothing,NamedTuple}
 end
 
 _ctl_control_snapshot(c::DRMControl) =
@@ -185,6 +186,15 @@ _ctl_control_snapshot(c::DRMControl) =
 _ctl_native_controls(c::DRMControl) =
     (maxit = c.maxit, start = c.start === nothing ? nothing : Tuple(c.start),
      multi_start = c.multi_start, seed = c.seed, jitter = c.jitter, se = c.se)
+
+# Preserve the solver-trace constructor used before discarded curvature was recorded.
+function DRMControlReport(c::DRMControl, lls::Vector{Float64}, kept::Int,
+                          agree::Bool, se::Symbol, weights::Union{Nothing,Vector{Float64}},
+                          requested::Symbol, actual::Symbol, runs::Tuple,
+                          stage::Symbol, native::NamedTuple)
+    return DRMControlReport(c, lls, kept, agree, se, weights, requested, actual,
+                            runs, stage, native, nothing)
+end
 
 # Retain the report constructor exported by the original six-field control API.
 # It has no solver trace, so the actual method must remain unrecorded.
@@ -548,11 +558,16 @@ function _ctl_finish(fit, scope::_ControlScope, fam)
         "on this $route, which returns a $(typeof(fit))"))
     se = :computed
     V = fit.vcov
+    discarded_curvature = nothing
     if !c.se
         if scope.used_se || all(isnan, V)
             se = :skipped
         else
             se = :discarded
+            prior_se = _twin_standard_errors(V)
+            discarded_curvature = (positive_definite=_twin_vcov_positive_definite(V),
+                finite_se=!isempty(prior_se) && all(isfinite, prior_se),
+                inflated_se=_twin_inflated_se(prior_se))
             V = fill(NaN, size(V))
         end
     end
@@ -574,7 +589,7 @@ function _ctl_finish(fit, scope::_ControlScope, fam)
     report = DRMControlReport(_ctl_control_snapshot(c), copy(lls), scope.kept, agree, se,
                               scope.weights === nothing ? nothing : copy(scope.weights),
                               c.optimizer, actual, Tuple(scope.optimizer_runs),
-                              scope.selected_optimizer_stage, _ctl_native_controls(c))
+                              scope.selected_optimizer_stage, _ctl_native_controls(c), discarded_curvature)
     return _withcontrolinfo(fit, V, report)
 end
 
@@ -589,14 +604,19 @@ _withcontrolinfo(fit, V, report) = DrmFit(fit.family, fit.blocks, fit.coefnames,
 # ---------------------------------------------------------------------------
 
 """
-    _ctl_optimize(run, θ0; g_tol) -> Optim result
+    _ctl_optimize(run, θ0; g_tol, objective = nothing) -> Optim result
 
 Run the outer optimiser of a fixed-effect route. `run(x0, options, method)` must call
 `Optim.optimize` from `x0` with `options`. Without an active `maxit` / `start` /
 `multi_start` or explicit selector, this uses the route's original LBFGS
 method and `Optim.Options(g_tol = g_tol)`.
+
+`objective`, when given, is the function `run` minimises. The multi-start picker then
+scores each start by `objective(Optim.minimizer(res))` instead of the cached
+`Optim.minimum(res)`, which holds a rejected trial's value after a failed line
+search (see `optim_minimum_guard.jl`). For a converged run the two are identical.
 """
-function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real)
+function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objective = nothing)
     s = _active_control_scope()
     if s === nothing || !_ctl_optim_requested(s.control)
         res = run(θ0, Optim.Options(g_tol = g_tol), Optim.LBFGS())
@@ -622,7 +642,7 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real)
                                  Optim.Options(g_tol = g_tol, iterations = c.maxit)
     rng = Xoshiro(c.seed)
     nll = fill(NaN, c.multi_start)
-    best = nothing; kept = 0
+    best = nothing; kept = 0; best_v = nothing
     for k in 1:c.multi_start
         xk = k == 1 ? x0 : x0 .+ c.jitter .* max.(abs.(x0), 1.0) .* randn(rng, length(x0))
         res = try
@@ -638,12 +658,12 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real)
                                      g_tol = Float64(g_tol), maxit = c.maxit, status = :error))
             continue
         end
-        push!(s.optimizer_runs, _ctl_run_record(method, :start, k, xk, res, g_tol, c.maxit))
-        v = Optim.minimum(res)
+        v = _ctl_start_score(objective, res)
+        push!(s.optimizer_runs, _ctl_run_record(method, :start, k, xk, res, g_tol, c.maxit; objective = v))
         isfinite(v) || continue
         nll[k] = v
-        if best === nothing || v < Optim.minimum(best)
-            best = res; kept = k
+        if best === nothing || v < best_v
+            best = res; kept = k; best_v = v
         end
     end
     best === nothing &&
@@ -653,12 +673,26 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real)
     return best
 end
 
-_ctl_run_record(method, stage, k, start, res, g_tol, maxit) =
+# Score of one start: the objective evaluated at the returned minimizer when the route
+# supplies it (W16D-03-F1), else the cached `Optim.minimum(res)`.
+function _ctl_start_score(objective, res)
+    objective === nothing && return Optim.minimum(res)
+    # An objective that cannot be evaluated at the returned point leaves that start unscorable
+    # (NaN); the stale cached value is not used as a stand-in.
+    return try
+        objective(Optim.minimizer(res))
+    catch e
+        e isa InterruptException && rethrow()
+        NaN
+    end
+end
+
+_ctl_run_record(method, stage, k, start, res, g_tol, maxit; objective = Optim.minimum(res)) =
     (method = method, stage = stage, start_index = k, start = Tuple(Float64.(start)),
      iterations = Optim.iterations(res), converged = Optim.converged(res),
-     objective = Optim.minimum(res), gradient_inf = Optim.g_residual(res),
+     objective = objective, gradient_inf = Optim.g_residual(res),
      g_tol = Float64(g_tol), maxit = maxit,
-     status = isfinite(Optim.minimum(res)) && all(isfinite, Optim.minimizer(res)) ?
+     status = isfinite(objective) && all(isfinite, Optim.minimizer(res)) ?
               :finite : :nonfinite)
 
 """
