@@ -495,6 +495,52 @@ end
 # protocol (N ≈ 50–500) fit instantly. The whole-tree scope (~10⁴ species) uses
 # the sparse O(p) augmented-state spine, selected automatically by the public
 # router above 500 species or explicitly with `sparse = true`.
+
+# Stable evaluation of the structured Gaussian marginal when V = D + B*S*B' rounds
+# to singular (W16D-11-F1). With S = L*L', the augmented least-squares matrix
+# [D^-1/2 * B; L^-1] has R'R = S^-1 + B' D^-1 B, and appending the whitened
+# residual [D^-1/2 * r; 0] as one more column puts r' V^-1 r on the next diagonal
+# entry of R, with no subtraction of large terms. log|V| = log|D| + log|S| + log|R'R|.
+# Returns `nothing` when it cannot be evaluated (S not PD, non-finite), so the
+# caller keeps its 1e18 penalty.
+function _lss_aug_base(S, B, sig2)
+    T = promote_type(eltype(S), eltype(B), eltype(sig2))
+    G = size(S, 1)
+    chS = cholesky(Symmetric(Matrix{T}(S)); check = false)
+    issuccess(chS) || return nothing
+    all(v -> isfinite(v) && v > 0, sig2) || return nothing
+    winv = 1 ./ sqrt.(sig2)
+    Linv = chS.L \ Matrix{T}(I, G, G)
+    return vcat(winv .* B, Linv), winv, chS, G
+end
+
+function _lss_woodbury_nll(S, B, sig2, r, n)
+    base = _lss_aug_base(S, B, sig2)
+    base === nothing && return nothing
+    A0, winv, chS, G = base
+    A = hcat(A0, vcat(winv .* r, zeros(eltype(A0), G)))
+    R = qr(A).R
+    q = abs2(R[G + 1, G + 1])
+    ld = sum(log, sig2) + logdet(chS) + 2 * sum(k -> log(abs(R[k, k])), 1:G)
+    val = 0.5 * (ld + q) + 0.5 * n * log(2 * pi)
+    return isfinite(val) ? val : nothing
+end
+
+# log|X' V^-1 X| from the same augmented QR: append the whitened columns [D^-1/2 * X; 0];
+# the trailing block of R satisfies R22' R22 = X' V^-1 X. `nothing` if it cannot be evaluated.
+function _lss_woodbury_xtvinvx(S, B, sig2, X)
+    base = _lss_aug_base(S, B, sig2)
+    base === nothing && return nothing
+    A0, winv, chS, G = base
+    p = size(X, 2)
+    A = hcat(A0, vcat(winv .* X, zeros(eltype(A0), G, p)))
+    R = qr(A).R
+    size(R, 1) >= G + p || return nothing
+    R22 = R[G + 1:G + p, G + 1:G + p]
+    ld = 2 * sum((log(abs(R22[k, k])) for k in 1:p); init = 0.0)
+    return isfinite(ld) ? ld : nothing
+end
+
 function _fit_structured_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, K,
                                       nmμ, nmσ, nmsd, grp, g_tol;
                                       block::Symbol = :sd_phylo, reml::Bool = false,
@@ -533,7 +579,17 @@ function _fit_structured_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, K
             Vm[i, i] += exp(2 * ησ[i])                    # + σ_e,i²
         end
         Vfac = cholesky(Symmetric(Vm); check = false)
-        issuccess(Vfac) || return convert(T, 1e18)
+        if !issuccess(Vfac)
+            # V rounded to singular because the residual variance vanished next to a
+            # huge structured term: evaluate through Woodbury, keeping it separate (W16D-11-F1).
+            Bw = Matrix{T}(undef, n, G)
+            @inbounds for j in 1:G, i in 1:n
+                Bw[i, j] = gidx[i] == j ? w[i] : zero(T)
+            end
+            alt = _lss_woodbury_nll(Σa, Bw, exp.(2 .* ησ), y .- ημ, n)
+            alt === nothing && return convert(T, 1e18)
+            return alt
+        end
         r = y .- ημ
         return 0.5 * (logdet(Vfac) + dot(r, Vfac \ r)) + const_2pi
     end
@@ -552,10 +608,34 @@ function _fit_structured_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, K
             Vm[i, i] += exp(2 * ησ[i])
         end
         Vfac = cholesky(Symmetric(Vm); check = false)
-        issuccess(Vfac) || return convert(T, 1e18)
+        if !issuccess(Vfac)
+            # V rounded to singular because the residual variance vanished next to a
+            # huge structured term: evaluate through Woodbury, keeping it separate (W16D-11-F1).
+            Bw = Matrix{T}(undef, n, G)
+            @inbounds for j in 1:G, i in 1:n
+                Bw[i, j] = gidx[i] == j ? w[i] : zero(T)
+            end
+            alt = _lss_woodbury_nll(Σa, Bw, exp.(2 .* ησ), y .- ημ, n)
+            alt === nothing && return convert(T, 1e18)
+            nll_ml_θ = alt
+        end
         r = y .- ημ
-        nll_ml_θ = 0.5 * (logdet(Vfac) + dot(r, Vfac \ r)) + const_2pi
-        A = Vfac \ Xμ
+        if issuccess(Vfac)
+            nll_ml_θ = 0.5 * (logdet(Vfac) + dot(r, Vfac \ r)) + const_2pi
+            A = Vfac \ Xμ
+            XtVinvX = Xμ' * A
+        else
+            # Woodbury solve V^-1 Xμ = D^-1 Xμ - D^-1 B M^-1 B' D^-1 Xμ (W16D-11-F1).
+            Bw = Matrix{T}(undef, n, G)
+            @inbounds for j in 1:G, i in 1:n
+                Bw[i, j] = gidx[i] == j ? w[i] : zero(T)
+            end
+            fb = _lss_woodbury_xtvinvx(Σa, Bw, exp.(2 .* ησ), Xμ)
+            fb === nothing && return nll_ml_θ + convert(T, REML_NONPD_PENALTY)
+            # log|X' V^-1 X| from the triangular factor, so a small direction kept by
+            # the QR is not rounded away by forming the Gram matrix.
+            return nll_ml_θ + 0.5 * fb - const_pμ
+        end
         XtVinvX = Xμ' * A
         chX = cholesky(Symmetric(XtVinvX); check = false)
         issuccess(chX) || return nll_ml_θ + convert(T, REML_NONPD_PENALTY)
