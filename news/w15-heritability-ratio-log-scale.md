@@ -1,0 +1,1 @@
+- **Variance ratios (heritability, repeatability, ICC) are computed on the log scale (W15D-01-F5).** Component variances are normalised by the largest log variance before exponentiating, so equal very large or very small variances give 0.5 instead of Inf/Inf or 0/0. Ordinary values and derivatives are unchanged.

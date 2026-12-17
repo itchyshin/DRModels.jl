@@ -334,7 +334,7 @@ function _joint_hessian_covariance(nll, theta::Vector{Float64})
     if !all(isfinite, H)
         return fill(NaN, length(theta), length(theta)), :hessian_unavailable
     end
-    Hs = Matrix(Symmetric((H + H') / 2))
+    Hs = Matrix(Symmetric(_sym_mid.(H, H')))
     factor = cholesky(Symmetric(Hs); check = false)
     if !issuccess(factor)
         return fill(NaN, length(theta), length(theta)), :hessian_not_positive_definite
@@ -345,7 +345,7 @@ function _joint_hessian_covariance(nll, theta::Vector{Float64})
         fill(NaN, length(theta), length(theta))
     end
     all(isfinite, covariance) || return fill(NaN, length(theta), length(theta)), :hessian_unavailable
-    return Matrix(Symmetric((covariance + covariance') / 2)), :observed_information_inverse
+    return Matrix(Symmetric(_sym_mid.(covariance, covariance'))), :observed_information_inverse
 end
 
 function _joint_copy_model(model::PreparedJointModel)

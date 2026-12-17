@@ -1,0 +1,1 @@
+- **The mixed-family Poisson bootstrap sampler uses the same ±30 linear-predictor clamp as the likelihood and drmTMB (W16X-3).** It clamped at ±20, so bootstrap draws for a linear predictor between 20 and 30 came from a smaller rate than the fitted model. Draws for predictors within ±20 are unchanged.
