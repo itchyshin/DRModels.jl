@@ -4276,8 +4276,12 @@ Random effects (`re`, #1092):
   fit does not keep the grouping columns. Without `data`, or for a
   random-effect structure the marginal simulator does not cover, `simulate`
   throws an `ArgumentError` rather than fall back to `b = 0`. `data` must hold
-  the same rows in the same order as the data used for the fit. This is not
-  checked: rows in a different order give wrong draws without an error.
+  the rows used for the fit, and the draws come back in the row order of
+  `data`. The rows may be in another order: the mean, the random-effect groups
+  and the per-row scales (`sigma`, `nu`, `zi`, ...) are all taken from the rows
+  of `data` (#1506). Two things still follow the fit's own row order and are
+  not checked: Binomial trial counts, and which rows are dropped for a missing
+  response. For those fits, pass `data` in the fitting order.
 - `re = :zero` draws with every random effect set to zero (population level),
   which was the only behaviour before #1092. It needs no `data`. drmTMB has no
   such mode; its `re.form = NULL` (conditional on the fitted modes) has no
