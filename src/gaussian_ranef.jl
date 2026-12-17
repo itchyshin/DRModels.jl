@@ -1338,6 +1338,8 @@ Random-effect covariance summary per grouping factor.
 - Correlated random-effect block (`(1 + x | g)`): a 2×2 covariance matrix —
   `sqrt.(diag(vc(fit)[:g]))` are the intercept/slope SDs, the off-diagonal their
   covariance.
+- Independent slope (`(0 + x | g)`) exported as one `:recov` log-SD
+  (`<group>:L11`): a 1×1 matrix holding that slope's variance `L11²`.
 - Scalar / structured variance components (`(1 | g)`, `relmat`/`animal`/`phylo`):
   a 1×1 matrix holding that component's variance `σ²`. A fit with two structured
   components (e.g. `phylo(1|species) + relmat(1|id)`) reports both, keyed by
@@ -1363,7 +1365,10 @@ function vc(fit::DrmFit)
     end
     for (p, r) in fit.blocks
         split_logsd !== nothing && p === :recov && continue
-        if p === :recov && _recov_is_sd_corr(fit)
+        if p === :recov && (scalar = _recov_scalar_logsd(fit, r)) !== nothing
+            # One estimated slope log-SD. Var(b) = L11²; the pinned axis is not exported.
+            d[Symbol(scalar.group)] = fill(scalar.sd^2, 1, 1)
+        elseif p === :recov && _recov_is_sd_corr(fit)
             grp, _, _, Σ = _recov_sd_corr_decode(fit, r)
             d[Symbol(grp)] = Σ
         elseif p === :recov
