@@ -132,7 +132,7 @@ function _unitfree_converged(H::AbstractMatrix, g::AbstractVector)
     # A non-finite Hessian is not converged for any caller (#1114, #983).
     all(isfinite, H) || return false
     Hs = Matrix{Float64}(H)
-    Hs = (Hs .+ Hs') ./ 2
+    Hs = _sym_mid.(Hs, Hs')
     gs = collect(Float64, g)
     # #983: judge singularity on the correlation form D H D, D = diag(H)^(-1/2).
     # The raw eigenvalue ratio moves with the units of each parameter (a mean
