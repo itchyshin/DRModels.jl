@@ -1,0 +1,1 @@
+- **`mstep_beta` in the sparse EM fit now uses every data row (W13D-04-F4).** The M-step for the fixed effects looped over the number of levels instead of the number of rows, so with replicate observations per level only the first rows were used and the update depended on row order. When rows equal levels (one observation per level) the result is bit-identical.
