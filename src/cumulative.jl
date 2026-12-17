@@ -963,6 +963,7 @@ function _fit_cumulative_phylo_laplace(fam::CumulativeLogit, y::Vector{Int}, Xμ
     means = Dict(:mu => score); obs = Dict(:mu => Float64.(y))
     scales = Dict(:ordinal_eta => η̂, :ordinal_cuts => Float64.(cuts_hat))
     fit = DrmFit(fam, blocks, names, θ̂, Matrix(V), -nllhat, n, converged, means, obs, scales)
+    _warn_laplace_clamp(fit)   # #959 / D3: record a log-SD wall this sparse-Laplace route ends on
     return _withnll(fit, nll, grad!)
 end
 
@@ -1082,7 +1083,8 @@ function _fit_cumulative_crossed_laplace(fam::CumulativeLogit, y::Vector{Int}, X
     obs = Dict(:mu => Float64.(y))
     scales = Dict(:ordinal_eta => η̂, :ordinal_cuts => Float64.(cuts_hat))
     # fitted-row modes from the inner crossed engine at the final cutpoints (conditional `fitted`)
-    for k in (:cond_fit_eta_re, :cond_fit_failed)
+    # D3: keep the inner crossed engine's record of a log-SD wall it ended on.
+    for k in (:cond_fit_eta_re, :cond_fit_failed, :optimizer_logsd_bound)
         haskey(fit.scales, k) && (scales[k] = fit.scales[k])
     end
 
