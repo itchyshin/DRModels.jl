@@ -192,7 +192,7 @@ function _fit_sigma_axis_re(fam, kind, y, Xμ, Xψ, gidx, G, nmμ, nmσ, grp::St
             # boundary the raw H is asymmetric/indefinite; `Symmetric(H)` alone
             # would silently discard the lower triangle. Guard PD: any non-positive
             # diagonal in the resulting covariance becomes NaN (not a fabricated SE).
-            Hs = Symmetric((H .+ H') ./ 2)
+            Hs = Symmetric(_sym_mid.(H, H'))
             V = inv(Hs)
             @inbounds for i in 1:np
                 V[i, i] > 0 || (V[i, i] = NaN)

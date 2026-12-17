@@ -1,0 +1,1 @@
+- **More symmetrisation sites no longer overflow (W16X-1).** The covariance and information guards, the Laplace and location-scale Hessian builders, the joint missing-predictor Hessian and the REML Schur complement now symmetrise with the halve-first helper from #1778 instead of (H + H') / 2, so finite entries above floatmax / 2 stay finite. Ordinary matrices are bit-identical.

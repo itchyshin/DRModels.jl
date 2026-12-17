@@ -456,6 +456,18 @@ function _indep_sd_shape(f::DrmFormula; min_terms::Int = 2)
     return (; fixed_mu, re, kinds, targets)
 end
 
+# Does the `sd()` target `t` belong to the random-effect coefficient `m` on grouping `grp`?
+# A bare `sd(grp) ~ …` (no `coef(·)`) names the intercept when the grouping carries one, and
+# otherwise the grouping's only random-effect coefficient — the binding the single-term
+# `marginal = :LA` SD routes already use (#1677). With two or more terms on one grouping the
+# bare form stays intercept-only, so no model that fits today changes meaning.
+function _sd_target_binds(t, grp::Symbol, m::Symbol, ids)
+    t.group === grp || return false
+    t.member === m && return true
+    t.member === nothing || return false
+    return m === :intercept || count(id -> id[1] === grp, ids) == 1
+end
+
 # Build the components `(w, gidx, G, label, Zg, nmsd)` of an `sd()` model on independent terms.
 function _indep_sd_comps(f::DrmFormula, shape, data, famname::AbstractString)
     re, kinds, targets = shape.re, shape.kinds, shape.targets
@@ -471,10 +483,7 @@ function _indep_sd_comps(f::DrmFormula, shape, data, famname::AbstractString)
         hasproperty(data, grp) || throw(ArgumentError(
             "drm ($famname): grouping variable `$grp` of the random-effect term is not a column of `data`."))
         gidx, G = _group_index(getproperty(data, grp); col = grp)
-        hit = findall(targets) do item
-            t = item.target
-            t.group === grp && (t.member === m || (t.member === nothing && m === :intercept))
-        end
+        hit = findall(item -> _sd_target_binds(item.target, grp, m, ids), targets)
         length(hit) ≤ 1 || throw(ArgumentError(
             "drm ($famname): one `sd($grp, coef($m)) ~ …` formula per term."))
         if isempty(hit)
