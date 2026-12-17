@@ -1,5 +1,7 @@
 # drmTMB (R) vs DRModels.jl (Julia) parity scorecard, 2026-12-03
 
+> 17 Dec 2026: this page is the 3 Dec snapshot. Current totals are in SUMMARY-auto-2026-12-16.md (472 rows; ft_make_mesh and ft_coevolution relabelled KNOWN_GAP, see DECISIONS.md D20).
+
 Rows: 256.  PASS: 197 (77.0%).  PASS share among rows where both sides ran a comparison (PASS+FAIL): 94.3%.  EXISTS_ONLY rows (10) compare no values and are not counted as PASS.  KNOWN_GAP rows (2) are FAIL rows with a documented cause (see below); they are reported separately and are in neither the PASS nor the FAIL count above.
 
 ## Status counts

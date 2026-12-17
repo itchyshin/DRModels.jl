@@ -320,8 +320,10 @@ def load_known_gaps():
     if not os.path.exists(f): return {}
     return {l.split("\t")[0]: l.rstrip("\n").split("\t", 1)[1] for l in list(open(f))[1:] if "\t" in l}
 KNOWN_GAPS = load_known_gaps()
+# 17 Dec 2026 (Shinichi 6:49 AM MT, ft_make_mesh): a listed MISSING_IN_JULIA row is relabelled the same way, so an
+# accepted no-counterpart gap can be labelled; once Julia gains the feature the row reverts to its own status.
 def apply_known_gap(rec):
-    if rec["status"] == "FAIL" and rec["row_id"] in KNOWN_GAPS:
+    if rec["status"] in ("FAIL", "MISSING_IN_JULIA") and rec["row_id"] in KNOWN_GAPS:
         rec["status"] = "KNOWN_GAP"; rec["notes"] = "KNOWN_GAP: " + KNOWN_GAPS[rec["row_id"]] + (" ; " + rec["notes"] if rec["notes"] else "")
     return rec
 

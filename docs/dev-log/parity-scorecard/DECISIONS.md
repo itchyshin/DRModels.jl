@@ -171,3 +171,11 @@ Both rows go into `known_gaps.tsv`, one line each. No tolerance, driver or packa
 2. `ph_gaussian_reml` (decision card 15 Dec, D13; filed under this file's D1). Keeping the plug-in REML standard errors was decided on 3 Dec. The coefficients and the REML logLik agree to 1e-9, and the worst SE difference is `se:mu:x` at 0.00392.
 
 The committed `scorecard-2026-12-15.csv` was not re-run here, so both rows still read FAIL in it. The next run of `compare.py` relabels them KNOWN_GAP. Not checked: whether R or Julia is nearer the true optimum along the flat q4 direction.
+## D20. Scorecard labels decided 17 Dec 2026 (Shinichi, 6:49 AM MT, via Brian in the Engine team; design approval, not a merge)
+
+Applied by Antigravity (lane antigravity-scorecard-labels-1217) on the committed 16 Dec scorecard (`scorecard-2026-12-16.csv`, `SUMMARY-auto-2026-12-16.md` regenerated with `summarize.py`). No re-run, no tolerance, driver or package change.
+
+- `ft_coevolution`: FAIL -> **KNOWN_GAP** (under decision-card item D12, 15 Dec, as for `bx_coevolution_cor` in D19), added to `known_gaps.tsv`. Same flat q4 ridge as `bx_coevolution_cor`: both fits stop non-converged on the small q4 set and `val:c24` differs by 0.0948 on main dab56d10; the row duplicates the `bx_coevolution_*` rows.
+- `ft_make_mesh`: MISSING_IN_JULIA -> **KNOWN_GAP**, added to `known_gaps.tsv`. No Julia counterpart to drmTMB's INLA-style `make_mesh`; accepted, not chased. Because the label mechanism relabelled only FAIL rows, `compare.py` now also relabels a listed MISSING_IN_JULIA row (one-line change; a row whose Julia feature appears reverts to its own status). `summarize.py` wording updated to say KNOWN_GAP can be FAIL or accepted MISSING_IN_JULIA.
+
+Totals (472 rows): before PASS 416, FAIL 11, MISSING_IN_JULIA 10, KNOWN_GAP 3; after PASS 416, FAIL 10, MISSING_IN_JULIA 9, KNOWN_GAP 5. PASS share among PASS+FAIL rows 97.4% -> 97.7%. Other statuses unchanged (MISSING_IN_R 18, EXISTS_ONLY 10, REFUSED_BOTH 4).
