@@ -58,3 +58,17 @@ end
     @test_throws ArgumentError fit(bf(two, @formula(sd(g) ~ x_g)))
     @test is_converged(fit(bf(two, @formula(sd(g, coef(intercept)) ~ x_g))))
 end
+
+@testset "#2018 bare sd(h) with two coefficients on h beside a correlated block" begin
+    d = _sim_2018(2020)
+    ctl = DRMControl(se = false)
+    fit(fm) = drm(fm, Gaussian(); data = d, control = ctl)
+    form = @formula(y ~ x + (1 + x | g) + (1 | h) + (0 + x | h))
+    @test_throws r"ambiguous `sd\(h\)` target.*coefficients: intercept, x" fit(
+        bf(form, @formula(sd(h) ~ z_h)))
+    m = fit(bf(form, @formula(sd(h, coef(intercept)) ~ z_h)))
+    @test is_converged(m)
+    @test isfinite(loglik(m))
+    # correlated block g also refuses bare sd(g)
+    @test_throws ArgumentError fit(bf(form, @formula(sd(g) ~ z_h)))
+end

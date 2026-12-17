@@ -158,6 +158,8 @@ function _drm_gaussian_corr_crossed(f::DrmFormula, fam::Gaussian, split, re, sdp
         end
         push!(blocks_, (; grp, q, members, U, Zgs, gidx, G, nmsds, keys = keys_))
     end
+    ext_ids = [(e.grp, e.mem) for e in ext]
+    _refuse_bare_sd_multi_coef(targets, ext_ids, "drm")
     extras = NamedTuple[]
     for e in ext
         gi2, G2 = _group_index(getproperty(data, e.grp); col = e.grp)
