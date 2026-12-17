@@ -18,6 +18,24 @@ const _TWIN_RHO12_BOUNDARY = 0.98
 const _TWIN_SENTINEL_LOGLIK = -1e15
 const _TWIN_RELATIVE_GRADIENT_TOLERANCE = 1e-4
 
+# One scale-relative stationarity rule, shared with drmTMB
+# `drm_convergence_relative_gradient(gradient, par, objective) <= 1e-4`:
+#
+#     maximum(|g| .* max(1, |θ|)) / max(1, |objective|)
+#
+# The retired absolute rule `max |g| <= 1e-6` disagrees when `max |g| = 1e-5`,
+# every `|θ_i| <= 1` and `|objective| = 100`: this ratio is `1e-7`.
+function _scale_relative_gradient(g::AbstractVector, θ::AbstractVector, objective::Real)
+    length(g) == length(θ) || return NaN
+    all(isfinite, g) && all(isfinite, θ) && isfinite(objective) || return NaN
+    return maximum(abs.(g) .* max.(1.0, abs.(θ))) / max(1.0, abs(Float64(objective)))
+end
+
+function _scale_relative_stationary(g::AbstractVector, θ::AbstractVector, objective::Real)
+    relative = _scale_relative_gradient(g, θ, objective)
+    return isfinite(relative) && relative <= _TWIN_RELATIVE_GRADIENT_TOLERANCE
+end
+
 # drmTMB `drm_standard_errors_from_vcov`: sqrt of each finite, non-negative
 # variance; NaN for any other diagonal entry.
 function _twin_standard_errors(V::AbstractMatrix)
@@ -246,7 +264,7 @@ function _relative_objective_gradient(fit::DrmFit)
         return NaN
     end
     isfinite(objective) && all(isfinite, θ) || return NaN
-    return maximum(abs.(g) .* max.(1.0, abs.(θ))) / max(1.0, abs(objective))
+    return _scale_relative_gradient(g, θ, objective)
 end
 
 struct _FitObjectiveGradient{F,G,P}
@@ -328,7 +346,7 @@ function _relative_projected_gradient(fit::DrmFit, g, constraints)
         NaN
     end
     isfinite(objective) || return NaN
-    return maximum(abs.(pg) .* max.(1.0, abs.(fit.theta))) / max(1.0, abs(objective))
+    return _scale_relative_gradient(pg, fit.theta, objective)
 end
 
 # Check curvature only when requested for a fit that deliberately skipped SEs.
