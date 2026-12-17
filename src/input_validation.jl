@@ -639,12 +639,16 @@ function _ainv_as_labelled_A(f::DrmFormula, data, A, Ainv, ids)
         "drm: animal `Ainv` must be a $(G)×$(G) precision matrix ordered by the first-seen levels of `$(grp)`."))
     M = Matrix{Float64}(Ainv)
     all(isfinite, M) || throw(ArgumentError("drm: animal `Ainv` must contain only finite values."))
-    isapprox(M, M'; atol = 1e-8 * max(1.0, maximum(abs, M))) || throw(ArgumentError(
+    # The same absolute tolerance as isapprox(M, M'; atol), written out: isapprox
+    # also forms 0 * norm(M), which is NaN when norm(M) overflows on finite entries.
+    norm(M .- M') <= 1e-8 * max(1.0, maximum(abs, M)) || throw(ArgumentError(
         "drm: animal `Ainv` must be symmetric."))
-    ch = cholesky(Symmetric((M .+ M') ./ 2); check = false)
+    # (M .+ M') ./ 2 overflows for finite entries above floatmax / 2, e.g. the
+    # inverse of a 1e-308 precision (W10D-04-F2); _sym_mid avoids that.
+    ch = cholesky(Symmetric(_sym_mid.(M, M')); check = false)
     issuccess(ch) || throw(ArgumentError("drm: animal `Ainv` must be positive definite."))
     Acov = Matrix(inv(ch))
-    return Matrix(Symmetric((Acov .+ Acov') ./ 2)), levels
+    return Matrix(Symmetric(_sym_mid.(Acov, Acov'))), levels
 end
 
 """

@@ -2794,6 +2794,11 @@ function _bridge_xlate(e::Expr, ctx::_BridgeXlateCtx;
     nested_scope = atom_scope === nothing ? source_label : atom_scope
     translated = Expr(:call, f, (_bridge_xlate(a, ctx;
         scalar_context = scalar_child, atom_scope = nested_scope) for a in e.args[2:end])...)
+    # R's log(x, base) is Julia's log(base, x): swap the arguments so the column is
+    # log_base(x), not its reciprocal. The public label stays R's spelling (W13D-11-F1).
+    if f === :log && length(translated.args) == 3
+        translated.args[2], translated.args[3] = translated.args[3], translated.args[2]
+    end
     return _bridge_record_scalar_label!(ctx, translated, source_label)
 end
 
