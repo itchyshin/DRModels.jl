@@ -4689,6 +4689,13 @@ function _bootstrap_boundary_params(fit0, draws)
     size(draws, 1) < _BOOTSTRAP_BOUNDARY_MIN_DRAWS && return names
     for ((pp, r), (_, nms)) in zip(fit0.blocks, fit0.coefnames)
         if pp === :recov || pp === :phylocov
+            # Independent slope: one exported log-SD, not a Cholesky triple.
+            # Score it on the same log-SD boundary as a `:resd` coefficient.
+            if pp === :recov && length(nms) == 1 && endswith(String(nms[1]), ":L11")
+                _bootstrap_param_at_boundary(:resd, @view draws[:, first(r)]) &&
+                    push!(names, string(pp, ":", nms[1]))
+                continue
+            end
             append!(names, _bootstrap_cholesky_boundary_names(pp, r, nms, draws))
             continue
         end
