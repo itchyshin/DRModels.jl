@@ -63,14 +63,24 @@ end
 _tw_value(x::ForwardDiff.Dual) = _tw_value(ForwardDiff.value(x))
 _tw_value(x::Real) = Float64(x)
 
+# Log-sum-exp over the series window without collecting terms into a new `Vector`
+# (the old comprehension allocated on every density evaluation inside ForwardDiff).
 function _tweedie_logW(y, λ, α, γ)
     z = log(λ) - α * log(y) + α * log(γ)
     win = _tweedie_window(_tw_value(z), _tw_value(α))
     win === nothing && return z * NaN
     jl, jh = win
-    terms = [j * z - loggamma(j + 1.0) - loggamma(-j * α) for j in jl:jh]
-    m = maximum(terms)
-    return m + log(sum(exp(t - m) for t in terms))
+    @inline logWj(j) = j * z - loggamma(j + 1.0) - loggamma(-j * α)
+    m = -Inf
+    @inbounds for j in jl:jh
+        t = logWj(j)
+        m = t > m ? t : m
+    end
+    s = zero(m)
+    @inbounds for j in jl:jh
+        s += exp(logWj(j) - m)
+    end
+    return m + log(s)
 end
 
 # Tweedie log-density at one point (1 < p < 2, y ≥ 0, μ,φ > 0).
@@ -460,6 +470,26 @@ function _tweedie_validate_observed_relmat_sd_design(f::DrmFormula, data,
     descriptor.level === :relmat || return nothing
 
     group = descriptor.group
+    # #1659: the design schema is built from observed rows only, so a level carried only by
+    # groups without observed responses no longer shows up as an all-zero column below.
+    cols = _rhs_columns(target.rhs)
+    if cols !== nothing
+        for c in cols
+            full_col = _table_column(data, c)
+            obs_col = _table_column(data_observed, c)
+            (full_col isa AbstractVector && obs_col isa AbstractVector) || continue
+            # Only categorical columns carry levels; the reference (first sorted) level has no
+            # dummy column, so losing it is not an error.
+            eltype(full_col) <: Union{Missing, Real} && continue
+            seen = Set(v for v in obs_col if !ismissing(v))
+            full_levels = sort!(collect(Set(v for v in full_col if !ismissing(v))); by = string)
+            lost = [string(v) for v in full_levels[2:end] if !(v in seen)]
+            isempty(lost) || throw(ArgumentError(
+                "Tweedie `sd($group)` design coefficient(s) `$(c): $(join(lost, ", "))` " *
+                "occur only in groups with no observed responses and cannot be estimated. " *
+                "Remove those levels or provide observed responses for them."))
+        end
+    end
     full_index, full_groups = _group_index(getproperty(data, group))
     _, full_names = _sd_group_design(f.response, target.rhs, data, full_index,
         full_groups, group; schema_cache = f.schema_cache,
@@ -982,7 +1012,7 @@ function _fit_tweedie(fam::Tweedie, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol; o
     θ0[i1+1] = 0.0                     # p = 1.5
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
+                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
     θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :nu => (i1+1):i2]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν]

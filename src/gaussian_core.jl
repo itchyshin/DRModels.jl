@@ -124,6 +124,15 @@ function bf(mu::FormulaTerm, dpars::FormulaTerm...)
     lhs = mu.lhs
     if lhs isa FunctionTerm && lhs.f === cbind        # cbind(successes, failures) ~ …
         response = lhs.args[1].sym; response2 = lhs.args[2].sym
+    elseif lhs isa FunctionTerm && lhs.f === (/) && length(lhs.args) == 2
+        # drmTMB-style `y / trials ~ x` parses as a FunctionTerm; reading `.sym` leaked
+        # "type FunctionTerm has no field sym" (#1538, same failure class as #1336).
+        throw(ArgumentError("bf: the response `$(lhs.exorig) ~ …` uses a proportion spelling " *
+            "(`successes / trials`) that is not supported. For Binomial() trial counts use " *
+            "`cbind(successes, failures) ~ …` or `cbind(y, trials - y) ~ …` instead."))
+    elseif lhs isa FunctionTerm
+        throw(ArgumentError("bf: the response must be a plain column or `cbind(successes, failures)`; " *
+            "got `$(lhs.exorig)`."))
     else
         response = lhs.sym; response2 = nothing
     end
@@ -378,6 +387,13 @@ _withformula(fit::DrmFit, f) = DrmFit(fit.family, fit.blocks, fit.coefnames, fit
     fit.vcov, fit.loglik, fit.nobs, fit.converged, fit.means, fit.obs, fit.scales, f, fit.nll, fit.nllgrad, fit.ranef,
     fit.estim_method, fit.reml_loglik, fit.ml_loglik, fit.marginal, fit.phylo_penalty, fit.penalty, fit.iterations, fit.phylo_scale,
     fit.uncertainty, fit.geometry)
+
+# REML fits that store the ML objective in `fit.nll` make the stationarity gate of
+# `convergence_status` differentiate the wrong function at the REML optimum (#1706).
+# Keep both roles: calling the wrapper gives the ML objective (profile / inference),
+# `.objective` and `.gradient!` give the restricted objective that was optimised.
+_reml_fit_nll(nll_reml, nll_ml) =
+    _FitObjectiveGradient(nll_reml, (g, θ) -> ForwardDiff.gradient!(g, nll_reml, θ), nll_ml)
 
 # Attach the (negative) log-likelihood closure so profile intervals can re-optimise
 # the nuisance parameters at each fixed value. nll(θ) must accept the full θ vector.
@@ -798,6 +814,36 @@ function _replace_table_column(data, name::Symbol, replacement)
     return NamedTuple{names}(Tuple(vals))
 end
 
+# #1659: does a categorical term of `sch` miss a level that only unobserved rows carry?
+function _levels_only_on_unobserved_rows(sch, rhs, data, observed)
+    sch isa StatsModels.Schema || return false
+    cols = _rhs_columns(rhs)
+    cols === nothing && return false
+    for (_, t) in pairs(sch.schema)
+        t isa StatsModels.CategoricalTerm && t.sym in cols || continue
+        col = _table_column(data, t.sym)
+        col isa AbstractVector || continue
+        seen = Set(v for v in col[observed] if !ismissing(v))
+        any(l -> !(l in seen), t.contrasts.levels) && return true
+    end
+    return false
+end
+
+# Rows whose categorical values are all levels of `sch`.
+function _rows_with_schema_levels(sch, rhs, data, n)
+    known = trues(n)
+    sch isa StatsModels.Schema || return known
+    cols = _rhs_columns(rhs)
+    cols === nothing && return known
+    for (_, t) in pairs(sch.schema)
+        t isa StatsModels.CategoricalTerm && t.sym in cols || continue
+        col = _table_column(data, t.sym)
+        col isa AbstractVector || continue
+        known .&= [ismissing(v) || v in t.contrasts.levels for v in col]
+    end
+    return known
+end
+
 # Build a design matrix for one parameter's RHS. We reuse the response as a
 # dummy LHS so the formula is valid for `schema`/`modelcols`, then keep only the
 # predictor matrix. If the real response contains `missing` / `NaN`, the formula
@@ -863,6 +909,12 @@ function _design(response::Symbol, rhs, data; schema_cache = nothing, schema_key
         _catalogue_schema(ft, design_data, level_hints)
     else
         s = schema(ft, design_data)
+        # #1659: a factor level seen only on rows with a missing response is not part of the
+        # fit (complete cases first, then the level set, as in R's `model.frame`).
+        if !all(observed)
+            lost = _levels_only_on_unobserved_rows(s, rhs, design_data, observed)
+            lost && (s = schema(ft, _subset_rows_narrowed(Tables.columntable(design_data), observed)))
+        end
         (store_schema && schema_cache !== nothing) && (schema_cache[][schema_key] = s)
         s
     end
@@ -874,8 +926,19 @@ function _design(response::Symbol, rhs, data; schema_cache = nothing, schema_key
     reused_training_schema && _check_newdata_against_schema(rhs, sch, design_data, response, schema_key)
     predict_build = reused_training_schema || level_hints !== nothing
     ft = apply_schema(ft, sch, StatisticalModel)
+    # Rows whose factor level the schema lacks (#1659) are all unobserved rows; they get NaN
+    # design rows, which the observed-rows fit never reads.
+    known = predict_build ? trues(length(y_response)) : _rows_with_schema_levels(sch, rhs, design_data, length(y_response))
     _, X = try
-        modelcols(ft, design_data)
+        if all(known)
+            modelcols(ft, design_data)
+        else
+            _, Xk = modelcols(ft, _subset_rows_narrowed(Tables.columntable(design_data), known))
+            Xk = Xk isa AbstractMatrix ? Matrix{Float64}(Xk) : reshape(Float64.(collect(Xk)), :, 1)
+            Xf = fill(NaN, length(known), size(Xk, 2))
+            Xf[known, :] = Xk
+            (nothing, Xf)
+        end
     catch e
         if predict_build
             throw(ArgumentError("predict: could not build the `$(schema_key)` design matrix " *
@@ -1421,8 +1484,17 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             tree=tree, coords=coords, profile_ci=profile_ci,
             phylo_coupled=phylo_coupled, penalty=penalty, sparse=sparse)
     end
-    (impute === nothing && missing === nothing) ||
-        throw(ArgumentError("drm: `impute` and `missing` controls currently require an additive mi(x) joint-model formula; they are not ignored on other routes"))
+    if impute !== nothing || missing !== nothing
+        if missing isa JointMissingControl
+            throw(ArgumentError(
+                "drm: `miss_control(...)` applies only to bivariate fits (drmTMB's `miss_control(response = ...)` " *
+                "policy); univariate models drop rows with a missing response automatically"))
+        else
+            throw(ArgumentError(
+                "drm: `impute` and `missing` controls currently require an additive mi(x) joint-model formula; " *
+                "they are not ignored on other routes"))
+        end
+    end
     priors === nothing || _reject_sd_missing_predictors(f, data, priors)
     original_rows = priors === nothing ? 0 : length(_table_column(data, f.response))
     data = _drop_missing_predictor_rows(f, data)   # #1089: R's na.omit, with a count
@@ -2401,7 +2473,7 @@ function _fit_fixed_gaussian(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol; prio
     θ0[1:pμ] .= βμ0
     θ0[pμ+1] = log(std(y - Xμ * βμ0) + eps())
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
+                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
     θ̂ = Optim.minimizer(res)
     # #968: a (near-)constant response sends log σ → -∞ and the Hessian overflows.
     # The Hessian is always formed: the unit-free converged flag needs it even when
@@ -2619,8 +2691,28 @@ function _full_means_and_scales(fit::DrmFit, data)
     return means, scales
 end
 
+# #1659: rows whose factor level the fit never saw (it occurs only on missing-response rows) have
+# no prediction; they stay NaN in the full-length means instead of raising the `predict` error.
+function _full_means_and_scales_known_levels(fit::DrmFit, f::DrmFormula, data)
+    levs = get(f.schema_cache[], _FACTOR_LEVELS_KEY, nothing)
+    levs isa Dict || return _full_means_and_scales(fit, data)
+    cols = Tables.columntable(data)
+    n = length(_table_column(data, f.response))
+    known = trues(n)
+    for (c, lv) in levs
+        haskey(cols, c) || continue
+        known .&= [ismissing(v) || v in lv for v in cols[c]]
+    end
+    all(known) && return _full_means_and_scales(fit, data)
+    means, scales = _full_means_and_scales(fit, _subset_rows_narrowed(cols, known))
+    expand(v) = (v isa AbstractVector && length(v) == count(known)) ?
+        (out = fill(NaN, n); out[known] = v; out) : v
+    return Dict(k => expand(v) for (k, v) in means),
+           Dict(k => (k === :ordinal_cuts ? v : expand(v)) for (k, v) in scales)
+end
+
 function _with_full_response_rows(fit::DrmFit, f::DrmFormula, data)
-    means, scales = _full_means_and_scales(fit, data)
+    means, scales = _full_means_and_scales_known_levels(fit, f, data)
     # Rebuild rowwise predictions on the original data, while retaining
     # family-specific fit metadata that is not a distributional parameter
     # (e.g. group-level SDs, group indices, and quadrature settings).
@@ -2839,7 +2931,19 @@ vcov(fit::DrmFit) = _wald_withheld(fit) ? _homtoep_refuse_wald("vcov") : fit.vco
 """
     nobs(fit::DrmFit)
 
-Number of observations. Extends `StatsAPI.nobs`.
+Number of observations. Extends `StatsAPI.nobs`. Counts every row that entered
+the likelihood after missing-value drops, **including rows whose prior weight
+is zero**.
+
+This is not `sum(weights(fit))`. Prior weights are not frequency weights:
+`weights = 2` on every row doubles each log-likelihood contribution and leaves
+`nobs` at the row count, so [`bic`](@ref) can differ from a physically
+replicated dataset even when [`loglik`](@ref) and [`aic`](@ref) match (drmTMB
+[itchyshin/drmTMB#1863](https://github.com/itchyshin/drmTMB/issues/1863),
+[itchyshin/drmTMB#1878](https://github.com/itchyshin/drmTMB/issues/1878)).
+[`bic`](@ref) uses the number of rows with prior weight `> 0`, which is
+smaller than `nobs` when some weights are zero. [`aicc`](@ref) keeps using
+`nobs`.
 """
 nobs(fit::DrmFit) = fit.nobs
 
@@ -3463,12 +3567,34 @@ response scale multiplies by the inverse-link derivative `|dμ/dη|` at `η̂`
 (identity → 1, exp → `exp(η)`, logistic → `μ(1−μ)`). It carries the uncertainty
 in `β̂` only; the random-effect variance is not added.
 """
+# Row count from the first vector column (scalar metadata fields are ignored, as at
+# fit time in `_require_formula_column_lengths`).
+function _predict_table_nrows(nd::NamedTuple)
+    isempty(nd) && return 0
+    for v in values(nd)
+        v isa AbstractVector && return length(v)
+    end
+    return 0
+end
+
+# Drop non-vector columns from a prediction table so StatsModels / Tables row
+# iteration sees only per-row fields (#1548; same ergonomics as extra `data`
+# metadata at `drm()` fit time).
+function _predict_prepare_newdata(data)
+    nd = data isa NamedTuple ? data : NamedTuple(pairs(data))
+    keep = Pair{Symbol,Any}[]
+    for (k, v) in pairs(nd)
+        v isa AbstractVector && push!(keep, k => v)
+    end
+    return NamedTuple(keep)
+end
+
 # Keep a response column that is already in `newdata`, so a missing response
 # still marks that row as unobserved and a NaN predictor there is dropped with
 # it. A prediction table that omits the response gets a finite dummy, and every
 # row is checked — `predict(newdata)` with a NaN predictor is an error.
 function _predict_data(nd::NamedTuple, responses::Symbol...)
-    nrows = isempty(nd) ? 0 : length(first(values(nd)))
+    nrows = _predict_table_nrows(nd)
     extras = Pair{Symbol,Vector{Float64}}[]
     for r in responses
         haskey(nd, r) || push!(extras, r => zeros(nrows))
@@ -3511,8 +3637,8 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
     # drmTMB's `predict(type = "response")` for lognormal is the log-scale `mu`
     # (the "response scale" of the location parameter), i.e. the link scale.
     fit.family isa LogNormal && type === :response && (type = :link)
-    nd = NamedTuple(pairs(newdata))
-    nrows = length(first(values(nd)))
+    nd = _predict_prepare_newdata(newdata)
+    nrows = _predict_table_nrows(nd)
     V = se ? vcov(fit) : nothing
     if f isa DrmFormula
         # allow_phylo_slope: a fitted Gaussian `phylo(1 + x | g)` formula (#620)
@@ -3853,11 +3979,11 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
             p in (:zoi, :coi) && !haskey(forms, p) && (forms[p] = ConstantTerm(1))
         end
     end
-    nd = NamedTuple(pairs(newdata))
+    nd = _predict_prepare_newdata(newdata)
     # Same label-response handling as `predict` (CumulativeLogit univariate fits only).
     fit.family isa CumulativeLogit && f isa DrmFormula &&
         (nd = _predict_ignore_label_response(nd, f.response))
-    nrows = length(first(values(nd)))
+    nrows = _predict_table_nrows(nd)
     V = se ? vcov(fit) : nothing
     # A real LHS to dummy into `_design` for each parameter's RHS. The univariate
     # form has one response; the bivariate form has two (use response1 for the
@@ -4150,8 +4276,12 @@ Random effects (`re`, #1092):
   fit does not keep the grouping columns. Without `data`, or for a
   random-effect structure the marginal simulator does not cover, `simulate`
   throws an `ArgumentError` rather than fall back to `b = 0`. `data` must hold
-  the same rows in the same order as the data used for the fit. This is not
-  checked: rows in a different order give wrong draws without an error.
+  the rows used for the fit, and the draws come back in the row order of
+  `data`. The rows may be in another order: the mean, the random-effect groups
+  and the per-row scales (`sigma`, `nu`, `zi`, ...) are all taken from the rows
+  of `data` (#1506). Two things still follow the fit's own row order and are
+  not checked: Binomial trial counts, and which rows are dropped for a missing
+  response. For those fits, pass `data` in the fitting order.
 - `re = :zero` draws with every random effect set to zero (population level),
   which was the only behaviour before #1092. It needs no `data`. drmTMB has no
   such mode; its `re.form = NULL` (conditional on the fitted modes) has no
@@ -4181,17 +4311,26 @@ Tweedie, and CumulativeLogit.
 
 # Example
 ```julia
+# No random effects: `simulate(fit)` draws on the training rows (length `nobs`).
 fit = drm(bf(@formula(y ~ x), @formula(sigma ~ x)), Gaussian(); data)
-y1  = simulate(fit)               # Vector, length nobs (rows with a missing response are not drawn)
-Y   = simulate(fit; nsim = 100)   # 100 columns, one per draw
-ys  = simulate(fit; newdata = (x = [0.0, 1.0],))  # one row per newdata row
+y1  = simulate(fit)
+Y   = simulate(fit; nsim = 100)   # `nobs × nsim` matrix
+
+# `(1 | g)` (and any other random effect): pass the fitting table for the
+# default marginal training-row draw (`re = :marginal`). Without `data`, bare
+# `simulate(fit)` throws rather than fall back to `re = :zero`.
+fit_re = drm(bf(@formula(y ~ x + (1 | g))), Poisson(); data = dat)
+y2 = simulate(fit_re; data = dat)
+y0 = simulate(fit_re; re = :zero)  # population level, no `data` needed
+
+ys = simulate(fit; newdata = (x = [0.0, 1.0],))  # one row per `newdata` row
 ```
 
 `newdata` (optional) is a NamedTuple / column table. Draws are population-level
-(random / structured effects set to zero, whatever `re` says), one row per
-`newdata` row, using [`predict_parameters`](@ref) for the distributional
-parameters. Omit it to draw for the training design. Temporal fits refuse
-`newdata`.
+(random / structured effects set to zero per `re`), one row per `newdata` row,
+using [`predict_parameters`](@ref). Omit `newdata` to use the training design
+(or `re = :zero` without `data` when random effects should be set to zero).
+Temporal fits refuse `newdata`.
 """
 function simulate(fit::DrmFit; nsim::Integer = 1, rng = default_rng(), newdata = nothing,
                   kwargs...)
@@ -4745,11 +4884,25 @@ function aic(fit::DrmFit)
     return -2 * fit.loglik + 2 * length(fit.theta)
 end
 
+# Rows that carry a positive prior weight. Unweighted fits use `fit.nobs`, which
+# already counts every row. Zero-weight rows stay in [`nobs`](@ref) and drop out
+# of this count only (decision A, 29 Nov 2026; refs #1552, #931).
+function _bic_effective_n(fit::DrmFit)
+    w = fit.control_info === nothing ? nothing : fit.control_info.weights
+    w === nothing && return fit.nobs
+    return count(>(0), w)
+end
+
 """
     bic(fit) -> Float64
 
-Bayesian (Schwarz) information criterion, `-2·loglik + dof·log(nobs)`.
+Bayesian (Schwarz) information criterion, `-2·loglik + k·log(n)` with
+`k = dof(fit)` and `n` the number of rows whose prior weight is `> 0` (every
+row when the fit is unweighted). This `n` is not `sum(weights(fit))` and is
+not [`nobs`](@ref) when some prior weights are zero: `nobs` counts those rows.
 
+Prior weights are **not** frequency weights: a weighted fit and a row-expanded
+dataset can share `loglik` and `aic` but not `bic` (drmTMB #1863, #1878).
 On a **REML** fit this carries the same variance-only-comparison caveat as
 [`aic`](@ref) and emits a one-time warning.
 
@@ -4762,7 +4915,7 @@ function bic(fit::DrmFit)
     _va_infocrit_guard(fit, "bic")
     _reml_infocrit_warn(fit, "bic")
     _sentinel_infocrit_nan(fit, "bic") && return NaN
-    return -2 * fit.loglik + length(fit.theta) * log(fit.nobs)
+    return -2 * fit.loglik + length(fit.theta) * log(_bic_effective_n(fit))
 end
 
 # A predictor-dependent random-effect SD block: `:sd` / `:sd_phylo` (Gaussian and the

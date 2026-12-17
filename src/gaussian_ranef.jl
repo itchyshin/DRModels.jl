@@ -2081,7 +2081,15 @@ function _gaussian_laplace_validate(f::DrmFormula, fam::Gaussian, data, algorith
     isempty(extra) || rej(
         "additional formula parts ($(join(sort(String.(collect(extra))), ", "))), such as `sd(g) ~ …`")
     _, re, metav, structured, _ = _split_ranef(rhs[:mu]; allow_phylo_slope = true)
-    isempty(re) || rej("a random effect on the mean")
+    _, sigma_re_pre, _, _ = _split_ranef(rhs[:sigma])
+    # `:Laplace` only: one plain mean `(1 | g)` beside one plain sigma `(1 | h)` is
+    # already fitted by a Laplace engine (same factor: 2-D Laplace per group; different
+    # factors: dense Laplace), so admit it. `:AGHQ` has no such route and keeps refusing.
+    mean_sigma_laplace = requested == "Laplace" && length(re) == 1 &&
+        length(sigma_re_pre) == 1 &&
+        _re_kind(re[1][1])[1] === :intercept && _re_kind(sigma_re_pre[1][1])[1] === :intercept &&
+        _gsl_re_label(re[1][1]) === nothing && _gsl_re_label(sigma_re_pre[1][1]) === nothing
+    isempty(re) || mean_sigma_laplace || rej("a random effect on the mean")
     metav === nothing || rej("`meta_V(...)`")
     (structured === nothing && isempty(_collect_structured(rhs[:mu]))) ||
         rej("a structured (phylo/relmat/animal/spatial) term on the mean")
