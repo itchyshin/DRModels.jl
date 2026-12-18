@@ -1,0 +1,1 @@
+- **corpairs_data flags residual correlations constant only when they are exactly equal (W16D-01-F1).** The check used approximate equality, so correlations that differ but stay within the default tolerance were reported as constant. It now uses exact equality. No fitting change.
