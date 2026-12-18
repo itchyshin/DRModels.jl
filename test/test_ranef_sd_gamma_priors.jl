@@ -226,3 +226,11 @@ end
     fit.penalty.specs[1]=DRModels.SDGammaPrior(:sigma,"g","(Intercept)",2.,3.)
     @test_throws ArgumentError update(fit,fit.formula;data=dat)
 end
+
+@testset "drm_resolve_priors mirrors resolve_priors (drmTMB R/fixed-priors-workflow.R)" begin
+    f = bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1))
+    dat = (y = ORACLE_CASES[1], x = ORACLE_X, g = ORACLE_GROUP)
+    p = drm_priors(drm_prior_sd_gamma(dpar = "mu", group = "g", shape = 2.0, rate = 3.0))
+    @test drm_resolve_priors(f, Gaussian(), dat, p) ==
+          resolve_priors(f, Gaussian(); data = dat, priors = p)
+end
