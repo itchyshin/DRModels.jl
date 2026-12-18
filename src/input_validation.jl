@@ -549,7 +549,20 @@ function _require_symmetric_finite_covariance(C::AbstractMatrix, label::Abstract
                 "$(I[1]), column $(I[2])."))
     end
     Cm = Matrix{Float64}(C)
-    isapprox(Cm, Cm'; rtol = sqrt(eps(Float64))) ||
+    # A finite entry outside the Float64 range (e.g. BigFloat 1e400) becomes Inf
+    # on conversion, so the returned matrix is checked too (W10D-04-F5).
+    for I in CartesianIndices(Cm)
+        isfinite(Cm[I]) ||
+            throw(ArgumentError("drm: $label has a value at row $(I[1]), column $(I[2]) " *
+                "that is outside the Float64 range ($(C[I]))."))
+    end
+    # Compare on a power-of-two-scaled matrix: norm(Cm) can overflow for finite
+    # entries near floatmax and make the tolerance infinite (W10D-04-F3). The
+    # scaling is exact (ldexp) and the tolerance relative, so ordinary matrices
+    # get the same verdict.
+    s = maximum(abs, Cm; init = 0.0)
+    Cs = s > 0 ? ldexp.(Cm, -exponent(s)) : Cm
+    isapprox(Cs, Cs'; rtol = sqrt(eps(Float64))) ||
         throw(ArgumentError("drm: $label is not symmetric (outside a sqrt(eps) relative " *
             "tolerance); only one triangle would be used. Check how the matrix was built."))
     return Cm
