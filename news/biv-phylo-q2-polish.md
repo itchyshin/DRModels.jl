@@ -1,0 +1,1 @@
+- Bivariate Gaussian `q = 2` structured (phylogenetic/relmat/animal/spatial) fits (`fit_coevolution_q2_residual`, `fit_coevolution_q2_reml`) now polish with BFGS when L-BFGS halts early on `f_reltol` with gradient above `g_tol`, and evaluate the final ML log-likelihood from the Cholesky factor directly (`lc_to_chol`) rather than re-factoring `L * L'`.
