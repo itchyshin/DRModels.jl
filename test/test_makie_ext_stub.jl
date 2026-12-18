@@ -36,4 +36,5 @@ using Test
     @test plot_profile isa Function
     @test plot_parameter_surface isa Function
     @test plot_corpairs isa Function
+    @test worm_plot isa Function && qq_plot isa Function && centile_chart isa Function
 end

@@ -84,3 +84,67 @@ using Test, Random
         @test isempty(corpairs_data(ufit).rho)
     end
 end
+
+# worm_data / qq_data / centile_data vs drmTMB 0.9.0 (lane plots-1204n; Refs #1689).
+# Fixtures: test/fixtures/adequacy_plots (README). Gaussian quantile residuals are
+# deterministic, so every realization is compared. atol = 1e-3 is the existing
+# Julia-vs-drmTMB fit-parity tolerance (test_parity_*.jl); grid x values and the
+# ppoints/qnorm abscissa are exact up to floating point.
+using DelimitedFiles: readdlm
+@testset "worm/qq/centile data vs drmTMB (#1689)" begin
+    dir = joinpath(@__DIR__, "fixtures", "adequacy_plots")
+    readcsv(f) = (r = readdlm(joinpath(dir, f), ','; header=true);
+                  Dict(Symbol(strip(h, '"')) => Float64.(r[1][:, j]) for (j, h) in enumerate(r[2])))
+    d1 = readcsv("data.csv")
+    fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian(); data=(; y=d1[:y], x=d1[:x]))
+    @test coef(fit, :mu) ≈ [0.5532539860, 0.7345589598] atol = 1e-3
+
+    rq = readcsv("qq_data.csv")
+    w = worm_data(fit; seed=1, nsim=3)
+    q = qq_data(fit; seed=1, nsim=3)
+    @test w.kind === :worm && q.kind === :qq
+    @test w.sim == Int.(rq[:sim]) && w.rank == Int.(rq[:rank])
+    @test w.theoretical ≈ rq[:theoretical]
+    @test w.sample ≈ rq[:sample] atol = 1e-3
+    @test w.deviation ≈ rq[:deviation] atol = 1e-3
+    @test q.sample == w.sample && q.deviation == w.deviation
+    @test DRModels._ppoints(5) ≈ ((1:5) .- 3 / 8) ./ (5 + 1 - 3 / 4)   # m <= 10 branch
+    @test_throws ArgumentError worm_data(fit; response=1)
+    @test_throws ArgumentError qq_data(fit; nsim=0)
+
+    rc = readcsv("centile_data.csv")
+    c = centile_data(fit, (; y=d1[:y], x=d1[:x]); covariate=:x)
+    @test c.kind === :centile && c.covariate === :x && isempty(keys(c.reference))
+    @test c.x ≈ rc[:x]          # 60 unique x <= n = 100: the sorted unique values
+    @test c.prob == rc[:prob]
+    @test c.value ≈ rc[:value] atol = 1e-3
+    @test_throws ArgumentError centile_data(fit, (; y=d1[:y], x=d1[:x]); covariate=:nope)
+    @test_throws ArgumentError centile_data(fit, (; y=d1[:y], x=d1[:x]); covariate=:x, prob=[0.0, 0.5])
+
+    d2 = readcsv("data2.csv")
+    data2 = (; y=d2[:y], x=d2[:x], z=d2[:z])
+    fit2 = drm(bf(@formula(y ~ x + z), @formula(sigma ~ x)), Gaussian(); data=data2)
+    @test vcat(coef(fit2, :mu), coef(fit2, :sigma)) ≈
+          [0.9688436969, 0.4476987918, -0.1211589261, -0.2894610089, 0.3519553618] atol = 1e-3
+    rc2 = readcsv("centile_data2.csv")
+    c2 = centile_data(fit2, data2; covariate="x", n=25)
+    @test c2.x ≈ rc2[:x]        # 80 unique x > n = 25: an equally spaced range
+    @test c2.reference.z ≈ rc2[:z][1]
+    @test c2.prob == rc2[:prob]
+    @test c2.value ≈ rc2[:value] atol = 1e-3
+    rq2 = readcsv("qq_data2.csv")
+    w2 = worm_data(fit2)
+    @test w2.theoretical ≈ rq2[:theoretical]
+    @test w2.deviation ≈ rq2[:deviation] atol = 1e-3
+
+    # 11 Dec audit: a one-point grid over a covariate with more than one value threw
+    # (`range(a, b; length = 1)`). drmTMB uses seq(min, max, length.out = 1), the lower endpoint.
+    c1 = centile_data(fit2, data2; covariate=:x, n=1, prob=[0.5])
+    @test c1.x == [minimum(data2.x)]
+    @test length(c1.value) == 1 && isfinite(c1.value[1])
+    @test DRModels._centile_focal_values([3.0, 1.0, 2.0], 1) == [1.0]
+    @test DRModels._centile_focal_values([2.0, 2.0], 1) == [2.0]            # one unique value: as before
+    @test DRModels._centile_focal_values([3.0, 1.0, 2.0], 2) == [1.0, 3.0]  # n >= 2: as before
+    # drmTMB's predict(type = "quantile") refuses an empty `prob`.
+    @test_throws ArgumentError centile_data(fit2, data2; covariate=:x, prob=Float64[])
+end
