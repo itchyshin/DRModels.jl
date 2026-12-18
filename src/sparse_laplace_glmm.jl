@@ -2829,10 +2829,12 @@ function _fit_poisson_crossed_laplace(fam::Poisson, y, Xμ, comps, nmμ, g_tol; 
     # from the O(nnz) Takahashi selected inverse (#326) instead of a dense Hinv.
     offs = cumsum([0; Gks])
     obscol = Matrix{Int}(undef, n, K)
+    obsw = Matrix{Float64}(undef, n, K)   # zᵢₖ, the loading of row i on its column for k
     @inbounds for k in 1:K
-        gidx_k = comps[k][2]
+        w_k = comps[k][1]; gidx_k = comps[k][2]
         for i in 1:n
             obscol[i, k] = offs[k] + gidx_k[i]
+            obsw[i, k] = w_k[i]
         end
     end
 
@@ -2891,8 +2893,9 @@ function _fit_poisson_crossed_laplace(fam::Poisson, y, Xμ, comps, nmμ, g_tol; 
             lever = Vector{Float64}(undef, n)
             @inbounds for i in 1:n
                 acc = 0.0
+                # zᵢ' H⁻¹ zᵢ = Σ zᵢₖ zᵢₗ S[.,.]: a random-slope loading is not 1 (W12D-06-F1)
                 for k in 1:K, l in 1:K
-                    acc += S[obscol[i, k], obscol[i, l]]
+                    acc += obsw[i, k] * S[obscol[i, k], obscol[i, l]] * obsw[i, l]
                 end
                 lever[i] = acc
             end
