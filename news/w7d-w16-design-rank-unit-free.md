@@ -1,0 +1,1 @@
+- **The fixed-effect rank check is unit-free (W7D-W16-F1).** `_design_rank` now takes the rank of the column-normalised design, so rescaling an orthogonal predictor (e.g. by 1e12) no longer drops the intercept as aliased and masks its covariance. Exact aliases and zero columns are still found and named as before.
