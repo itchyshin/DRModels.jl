@@ -1,0 +1,11 @@
+r_version = "4.6.0"
+drmtmb_version = "0.9.0"
+drmtmb_git_sha = "8d950ba76517d6edf189fdf96404626fcf546e21"
+drmtmb_git_dirty = false
+seed = 121222
+convergence = 0
+positive_definite_hessian = true
+max_abs_gradient = 4.9589620237277075e-09
+loglik = -403.66968161756392
+coefficient_names = ["mu:(Intercept)", "mu:x", "sigma:(Intercept)", "sigma:z"]
+coefficients = [0.3829658138977719, 0.51420303265336198, -0.82990650397291532, 0.44013593719583749]
