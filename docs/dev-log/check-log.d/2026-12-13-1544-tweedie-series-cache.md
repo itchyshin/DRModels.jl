@@ -1,0 +1,1 @@
+| 2026-12-13 | **Tweedie series cache** (#1544) | 14 `test/*tweedie*` files, Julia 1.11.7, 1 thread | ✅ 327/327 passed. Warm n=25 `nu ~ 1`: 82.9 s → 4.66 s. Warm n=240 `sigma ~ x`, `nu ~ x`: 24.4 s, 205 MB. Series value/gradient/order-4 match an independent sum. | Shannon |
