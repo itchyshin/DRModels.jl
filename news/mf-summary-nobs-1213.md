@@ -1,0 +1,1 @@
+- **`mf_summary` checks `nobs` before printing.** An invalid `nobs` printed most of the summary and then failed inside `mf_bic`: a `MethodError` for `1.5` or `NaN`, and a late `ArgumentError` for `0` or a negative value. It now throws an `ArgumentError` up front with nothing printed. A valid `nobs`, or none, gives the same output. `test/test_mf_summary_nobs_1213.jl` covers it.
