@@ -254,7 +254,8 @@ function _parse_structured_slope(rhs)
             struct_kind = _structured_marker_kind_symbol(t)
             struct_kind === nothing && continue
             return (struct_kind, var, grp_term.sym)
-        catch
+        catch _e
+            _e isa InterruptException && rethrow()
             continue
         end
     end
