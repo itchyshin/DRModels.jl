@@ -359,6 +359,26 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
                          Optim.LBFGS(linesearch = Optim.LineSearches.MoreThuente()),
                          Optim.Options(g_tol = g_tol, iterations = iterations,
                                        f_reltol = 1e-10, successive_f_tol = 2))
+    total_iters = Optim.iterations(res)
+    rem_iters = iterations - total_iters
+    g1 = Optim.g_residual(res)
+    if Optim.f_converged(res) && isfinite(Optim.minimum(res)) &&
+       isfinite(g1) && g1 > g_tol && rem_iters > 0
+        phi_pol = Optim.minimizer(res)
+        res2 = Optim.optimize(negreml, g!, phi_pol,
+                              Optim.BFGS(linesearch = Optim.LineSearches.MoreThuente()),
+                              Optim.Options(g_tol = g_tol,
+                                            iterations = rem_iters,
+                                            f_reltol = 0.0))
+        total_iters += Optim.iterations(res2)
+        g2 = Optim.g_residual(res2)
+        if isfinite(Optim.minimum(res2)) && isfinite(g2) &&
+           (Optim.converged(res2) || !Optim.converged(res)) &&
+           (Optim.minimum(res2) < Optim.minimum(res) ||
+            (Optim.minimum(res2) == Optim.minimum(res) && g2 < g1))
+            res = res2
+        end
+    end
     phî = Optim.minimizer(res)
     Λ̂, D̂, chΛ̂ = _q2_reml_unpack_phi(phî)
     reml_ll, β̂, û = _q2_reml_ll(prob, Q_cond, Λ̂, D̂, chΛ̂, β_cache[])
@@ -386,6 +406,6 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     reml_ll_norm = _reml_normalise(reml_ll, length(β̂))
     return (; β = β̂, Λ = Λ̂, residual_cov = D̂, σ_res = σ̂, rho12 = ρ̂,
             reml_loglik = reml_ll_norm, ml_loglik = ml_ll, loglik = reml_ll_norm,
-            converged = Optim.converged(res), iterations = Optim.iterations(res),
+            converged = Optim.converged(res), iterations = total_iters,
             u_hat = û)
 end

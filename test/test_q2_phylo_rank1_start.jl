@@ -35,3 +35,26 @@ end
     fr = drm(f, Gaussian(); data = d, tree = tree, method = :REML)
     @test isapprox(loglikelihood(fr), -524.4687675097103; atol = 1e-6)
 end
+
+@testset "Gaussian q2 phylo: BFGS polish reaches gradient tolerance at rank-1 boundary" begin
+    d, tree = _q2r1_data()
+    f = bf(mu1 = @formula(y ~ x + phylo(1 | p | species)),
+           mu2 = @formula(y2 ~ x + phylo(1 | p | species)),
+           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
+           rho12 = @formula(rho12 ~ 1))
+    fit = drm(f, Gaussian(); data = d, tree = tree)
+    θ = coef(fit)
+    h = 1e-6
+    g = [(fit.nll(let t = copy(θ); t[k] += h; t end) -
+          fit.nll(let t = copy(θ); t[k] -= h; t end)) / (2h) for k in eachindex(θ)]
+    @test maximum(abs, g) / length(d.y) < 1e-6
+    ref = [-0.273896075224645, 0.571012463042564, -0.245448166439189, -0.306468229216721,
+           -0.117629592674929, -0.62454511816188]
+    @test maximum(abs.(θ[1:6] .- ref) ./ max.(abs.(ref), 1e-6)) < 1e-4
+    # Final log-likelihood matches direct Cholesky evaluation (lc_to_chol, not Λ = L*L')
+    @test isapprox(loglikelihood(fit), -fit.nll(θ); atol = 1e-12)
+    # REML path also stays converged within the requested iteration budget
+    fr = drm(f, Gaussian(); data = d, tree = tree, method = :REML)
+    @test fr.converged
+    @test isapprox(loglikelihood(fr), -524.4687675097103; atol = 1e-6)
+end
