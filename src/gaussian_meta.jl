@@ -43,9 +43,11 @@ function _fit_meta_gaussian(fam::Gaussian, y, Xμ, Xσ, vv, nmμ, nmσ, g_tol; r
         ημ = Xμ * βμ; ησ = Xσ * βσ                 # ησ = log σ_i
         s = zero(eltype(θ))
         @inbounds for i in 1:n
+            wi = pw === nothing ? 1.0 : pw[i]
+            iszero(wi) && continue
             var = vv[i] + exp(2 * ησ[i])           # known sampling var + heterogeneity σ²
             r = y[i] - ημ[i]
-            s += (pw === nothing ? 1.0 : pw[i]) * (log(var) + r * r / var)
+            s += wi * (log(var) + r * r / var)
         end
         return 0.5 * s + 0.5 * sw * log(2π)
     end
