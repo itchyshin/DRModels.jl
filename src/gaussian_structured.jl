@@ -203,7 +203,9 @@ function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, 
     function nll_reml(θ)
         val = nll(θ)
         σs = exp(θ[pμ+pσ+1])
-        sdinv = fill(exp(-θ[pμ+1]), n)
+        # Row-wise 1/σ_e from the scale design: its one column need not be an
+        # intercept (sigma ~ 0 + x), and nll uses exp(Xσ βσ) per row (W12D-10-F1).
+        sdinv = exp.(-(Xσ * θ[pμ+1:pμ+pσ]))
         return _reml_add_restriction(val, _reml_xtvinvx_qr(σs .* Zs, sdinv, Xμ), pμ)
     end
     nll_opt = reml ? nll_reml : nll
