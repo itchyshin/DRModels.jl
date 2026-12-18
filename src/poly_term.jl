@@ -160,11 +160,13 @@ function _record_poly_bases!(f, data)
                 col = tbl[sym]
                 col isa AbstractVector && nonmissingtype(eltype(col)) <: Real || continue
                 bases[_poly_key(sym, degree)] = _poly_fit(Float64.(col[ok]), sym, degree)
-            catch
+            catch _e
+                _e isa InterruptException && rethrow()
             end
         end
         f.schema_cache[][_POLY_BASES_KEY] = bases
-    catch
+    catch _e
+        _e isa InterruptException && rethrow()
     end
     return nothing
 end

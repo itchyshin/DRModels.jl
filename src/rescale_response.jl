@@ -55,7 +55,8 @@ function _y_rescale_plan(f::DrmFormula, fam, kwargs, allowed::Tuple)
         (isfinite(s) && s > 0) || return nothing
         _RESCALE_WINDOW[1] <= s <= _RESCALE_WINDOW[2] && return nothing
         return (; s, n = length(yv), data = _replace_table_column(data, f.response, yv ./ s))
-    catch
+    catch _e
+        _e isa InterruptException && rethrow()
         return nothing
     end
 end
