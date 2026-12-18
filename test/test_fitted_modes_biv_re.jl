@@ -183,7 +183,23 @@ let tag = VERSION >= v"1.13" && VERSION < v"1.14" ? "113" : VERSION >= v"1.10" &
                     @test fit.loglik == ll0
                     @test Matrix(fit.vcov) == V0
                 else
-                    @test maximum(abs.(fit.theta .- θ0)) < 1e-6
+                    # Shinichi, 18 Dec 2026 (Option 1): these cells sit on the boundary where the group
+                    # covariance is singular. Its third log-Cholesky coordinate, log L22 (the last entry of
+                    # theta), is then flat: it moves by whole units between platforms while the fit does not.
+                    # Only when the reference is at that flat boundary (log L22 <= -15, so its contribution
+                    # exp(2 log L22) <= 9.4e-14 to the covariance is negligible at the 1e-6 tolerance), compare
+                    # every other theta coordinate strictly and compare the reconstructed 2x2 group covariance.
+                    # A reference away from that boundary keeps the original full-theta comparison.
+                    gc = last(first(b for b in fit.blocks if first(b) === :groupcov))
+                    if length(gc) == 3 && last(gc) == length(θ0) == length(fit.theta) && θ0[last(gc)] <= -15
+                        @test all(isfinite, fit.theta)
+                        ident = [i for i in eachindex(θ0) if i != last(gc)]
+                        @test maximum(abs.(fit.theta[ident] .- θ0[ident])) < 1e-6
+                        Σg = DRModels.lc_to_cov(fit.theta[gc], 2); Σg0 = DRModels.lc_to_cov(θ0[gc], 2)
+                        @test maximum(abs.(Σg .- Σg0)) < 1e-6 * max(1.0, maximum(abs.(Σg0)))
+                    else
+                        @test maximum(abs.(fit.theta .- θ0)) < 1e-6
+                    end
                     @test abs(fit.loglik - ll0) < 1e-8
                     @test maximum(abs.(Matrix(fit.vcov) .- V0)) < 1e-6 * max(1.0, maximum(abs.(V0)))
                 end
