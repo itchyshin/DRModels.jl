@@ -1,0 +1,1 @@
+- **Quantile residuals: the structured-mean formula probes rethrow `InterruptException`.** `_structured_mean_re` and `_dense_gls_phylo_pit_exact` used a bare `catch`, so a Ctrl-C while the mean formula was parsed was swallowed and the fit treated as ordinary. They now rethrow it, as `_mean_re_has_slope` already did; other parse errors still fall back as before.
