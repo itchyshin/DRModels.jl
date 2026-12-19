@@ -18,6 +18,24 @@ const _TWIN_RHO12_BOUNDARY = 0.98
 const _TWIN_SENTINEL_LOGLIK = -1e15
 const _TWIN_RELATIVE_GRADIENT_TOLERANCE = 1e-4
 
+# One scale-relative stationarity rule, shared with drmTMB
+# `drm_convergence_relative_gradient(gradient, par, objective) <= 1e-4`:
+#
+#     maximum(|g| .* max(1, |θ|)) / max(1, |objective|)
+#
+# The retired absolute rule `max |g| <= 1e-6` disagrees when `max |g| = 1e-5`,
+# every `|θ_i| <= 1` and `|objective| = 100`: this ratio is `1e-7`.
+function _scale_relative_gradient(g::AbstractVector, θ::AbstractVector, objective::Real)
+    length(g) == length(θ) || return NaN
+    all(isfinite, g) && all(isfinite, θ) && isfinite(objective) || return NaN
+    return maximum(abs.(g) .* max.(1.0, abs.(θ))) / max(1.0, abs(Float64(objective)))
+end
+
+function _scale_relative_stationary(g::AbstractVector, θ::AbstractVector, objective::Real)
+    relative = _scale_relative_gradient(g, θ, objective)
+    return isfinite(relative) && relative <= _TWIN_RELATIVE_GRADIENT_TOLERANCE
+end
+
 # drmTMB `drm_standard_errors_from_vcov`: sqrt of each finite, non-negative
 # variance; NaN for any other diagonal entry.
 function _twin_standard_errors(V::AbstractMatrix)
@@ -65,11 +83,31 @@ function _twin_floor_fixed_coords(fit::DrmFit)
                all(isnan, @view(V[k, :])) && all(isnan, @view(V[:, k]))]
 end
 
+# Decision D3 (W16D-05-F2): the [-8, 3] log-SD wall is a property of the ROUTE, not of
+# every :resd coordinate. The sparse-Laplace routes record the wall values they end on in
+# `scales[:optimizer_logsd_bound]` (`_warn_laplace_clamp`); a route that does not bound
+# its log SD (the ordinary Gaussian `(1 | g)` route, say) records nothing, so a fitted
+# log SD of 4 there is an ordinary interior value, as in drmTMB (which checks only the
+# clamp fields it configured). The small-SD test (`_twin_re_sd_below_boundary`, SD below
+# 1e-4) is separate and unchanged.
+# The marker is written only when a sparse-Laplace route ends on a log-SD wall,
+# and the stored numbers are the wall values, not coordinate indices. Presence of
+# the key therefore means this route imposed the [-8, 3] bounds. Matching a
+# stored value to theta would miss the opposite wall (a recorded -8 with theta
+# later at 3).
+# The gate is per fit, which matches the coordinates: every sparse-Laplace route that
+# records the marker clamps its whole `:resd` block to [-8, 3], and the writer and the
+# classifier use the same `_CLAMP_ACTIVE_TOL`, so a wall the old rule counted is recorded.
+function _route_records_logsd_bound(fit::DrmFit)
+    return haskey(fit.scales, :optimizer_logsd_bound)
+end
+
 function _twin_active_logsd_bounds(fit::DrmFit)
     lower = _twin_floor_fixed_coords(fit)
     upper = Int[]
     if any(p -> first(p) === :resd, fit.blocks)
         for i in _block_range(fit, :resd)
+            _route_records_logsd_bound(fit) || continue
             if fit.theta[i] <= -8.0 + _CLAMP_ACTIVE_TOL
                 push!(lower, i)
             elseif fit.theta[i] >= 3.0 - _CLAMP_ACTIVE_TOL
@@ -164,6 +202,12 @@ parameters held by prior curvature.
 [`is_converged`](@ref) and [`converged`](@ref) are `true` only for
 `:converged`. The raw optimiser flag is `fit.converged`.
 """
+function _diagnostic_objective(nll::_AGHQDiagnosticObjective)
+    snapshot = copy(nll.bcache)
+    return θ -> nll.diagnostic(θ, copy(snapshot))
+end
+_diagnostic_objective(nll) = nll
+
 function _fit_objective_gradient(fit::DrmFit)
     nll = fit.nll
     nll === nothing && return nothing
@@ -188,12 +232,7 @@ function _fit_objective_gradient(fit::DrmFit)
         return all(isfinite, g) ? g : nothing
     end
 
-    objective = if nll isa _AGHQDiagnosticObjective && fit.nllgrad === nothing
-        snapshot = copy(nll.bcache)
-        x -> nll.diagnostic(x, copy(snapshot))
-    else
-        nll
-    end
+    objective = _diagnostic_objective(nll)
     if fit.nllgrad !== nothing
         g = zeros(length(θ))
         try
@@ -237,7 +276,7 @@ function _relative_objective_gradient(fit::DrmFit)
     # Some REML fitters keep the full ML objective in `fit.nll` for profile
     # inference, while the optimizer targeted the profiled restricted objective.
     # Their callback carries the actual fitting objective as well as its score.
-    objective_fn = nll isa _FitObjectiveGradient ? nll.objective : nll
+    objective_fn = nll isa _FitObjectiveGradient ? nll.objective : _diagnostic_objective(nll)
     objective = try
         fit.estim_method === :MAP ? _map_objective_nll(fit, θ) : Float64(objective_fn(θ))
     catch err
@@ -245,7 +284,7 @@ function _relative_objective_gradient(fit::DrmFit)
         return NaN
     end
     isfinite(objective) && all(isfinite, θ) || return NaN
-    return maximum(abs.(g) .* max.(1.0, abs.(θ))) / max(1.0, abs(objective))
+    return _scale_relative_gradient(g, θ, objective)
 end
 
 struct _FitObjectiveGradient{F,G,P}
@@ -320,14 +359,14 @@ function _relative_projected_gradient(fit::DrmFit, g, constraints)
     pg = _projected_kkt_gradient(g, constraints.lower, constraints.upper)
     pg === nothing && return NaN
     pg === false && return Inf
-    objective_fn = fit.nll isa _FitObjectiveGradient ? fit.nll.objective : fit.nll
+    objective_fn = fit.nll isa _FitObjectiveGradient ? fit.nll.objective : _diagnostic_objective(fit.nll)
     objective = try
         fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(objective_fn(fit.theta))
     catch
         NaN
     end
     isfinite(objective) || return NaN
-    return maximum(abs.(pg) .* max.(1.0, abs.(fit.theta))) / max(1.0, abs(objective))
+    return _scale_relative_gradient(pg, fit.theta, objective)
 end
 
 # Check curvature only when requested for a fit that deliberately skipped SEs.
@@ -335,7 +374,7 @@ end
 function _twin_objective_curvature(fit::DrmFit)
     fit.nll === nothing && return nothing
     try
-        objective = fit.estim_method === :MAP ? t -> _map_objective_nll(fit, t) : fit.nll
+        objective = fit.estim_method === :MAP ? t -> _map_objective_nll(fit, t) : _diagnostic_objective(fit.nll)
         H = try
             ForwardDiff.hessian(objective, fit.theta)
         catch err
@@ -374,7 +413,7 @@ function convergence_status(fit::DrmFit)
     objective = NaN
     if fit.nll !== nothing
         objective = try
-            fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(fit.nll(fit.theta))
+            fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(_diagnostic_objective(fit.nll)(fit.theta))
         catch err
             err isa InterruptException && rethrow()
             NaN

@@ -1,0 +1,1 @@
+- **Julia 1.10 test shard 3 no longer redefines `Main.D`.** `test_binomial_sd_quantile_cond_1394.jl` imported `Distributions` as `D` at top level, and Julia 1.10 then rejected `const D = DRModels` in `test_cox_reid_poisson_phylo.jl` in the same process. The import now lives in a module. The assertions are unchanged (#1656).
