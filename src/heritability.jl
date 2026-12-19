@@ -209,7 +209,12 @@ function _ratio_delta(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real,
     bc = bias_correct(fit, g; level = level)
     # #1007: a non-finite SE means "no uncertainty estimate". Clamping its (-Inf, Inf)
     # interval would report a finite, valid-looking (0, 1), so the interval is NaN.
-    ci = isfinite(bc.se) ? _clamp01_ci(bc.ci) : (lower = NaN, upper = NaN)
+    # D11: the Wald interval is centred on the PLUG-IN estimate (drmTMB's construction),
+    # not on the bias-corrected value; `corrected` is still returned separately.
+    z = -quantile(Normal(), (1 - bc.level) / 2)
+    ci = isfinite(bc.se) ?
+         _clamp01_ci((lower = bc.estimate - z * bc.se, upper = bc.estimate + z * bc.se)) :
+         (lower = NaN, upper = NaN)
     return (estimate = bc.estimate, corrected = bc.corrected, bias = bc.bias,
             se = bc.se, ci = ci, level = bc.level)
 end
@@ -393,7 +398,10 @@ Returns a `NamedTuple`:
 - `estimate`  — the plug-in ratio `g(θ̂)` (exactly in `[0, 1]`);
 - `corrected` — the bias-corrected estimate `g(θ̂) + ½·tr(H_g·V)` (delta only);
 - `se`        — the delta-method standard error (delta only);
-- `ci`        — the `(lower, upper)` CI, **clamped to `[0, 1]`** (when the
+- `ci`        — the `(lower, upper)` CI — for `method = :delta`, the Wald
+  interval `estimate ± z·se` centred on the plug-in `estimate` (not on
+  `corrected`; this is drmTMB's construction; `:profile` is unchanged),
+  **clamped to `[0, 1]`** (when the
   delta-method SE is not finite the bounds are `(NaN, NaN)` (an all-NaN covariance
   or a finite but non-positive-definite one that gives a negative variance); read
   `status`, which is then `:vcov_unavailable`);
