@@ -142,7 +142,9 @@ function _gsl_mode(joint, v0::Vector{Float64}; tol::Float64 = 1e-10, maxit::Int 
         step = if issuccess(C)
             C \ g
         else
-            lam = 1e-3 * (sum(abs, diag(H)) / size(H, 1) + 1.0)
+            lam = prior_prec > 0 ?
+                1e-3 * (sum(i -> abs(H[i, i] - prior_prec), 1:size(H, 1)) / size(H, 1) + 1.0) :
+                1e-3 * (sum(abs, diag(H)) / size(H, 1) + 1.0)
             local s
             while true
                 C2 = cholesky(Symmetric(H + lam * I); check = false)
@@ -150,8 +152,8 @@ function _gsl_mode(joint, v0::Vector{Float64}; tol::Float64 = 1e-10, maxit::Int 
                     s = C2 \ g
                     break
                 end
-                lam *= 10
-                lam > 1e12 && return v, false
+                !(lam < 1e12) && return v, false
+                lam = min(lam * 10, 1e12)
             end
             s
         end
