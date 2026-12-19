@@ -150,14 +150,15 @@ end
 # scale and, when the scale carries random intercepts with log SDs θ[omega], the
 # marginal residual variance E[σ²] = exp(2 b₀ + 2 Σ_k exp(2 θ_ωk)) (log σ ~
 # N(b₀, Σ ω²) ⇒ E[exp(2 log σ)] = exp(2 b₀ + 2 Σ ω²)).
-@inline function _vc_var(θ, idx::Int, resid::Int, omega::Vector{Int})
-    (idx == resid && !isempty(omega)) || return _var_from_log(θ, idx)
+@inline function _vc_logvar(θ, idx::Int, resid::Int, omega::Vector{Int})
+    (idx == resid && !isempty(omega)) || return 2 * θ[idx]
     s = 2 * θ[idx]
     @inbounds for w in omega
         s += 2 * exp(2 * θ[w])
     end
-    return exp(s)
+    return s
 end
+@inline _vc_var(θ, idx::Int, resid::Int, omega::Vector{Int}) = exp(_vc_logvar(θ, idx, resid, omega))
 
 # σ²_k(θ) = exp(2 θ_k) on the working scale. Kept as a one-liner so ForwardDiff
 # differentiates exactly through it.
@@ -171,12 +172,25 @@ end
 function _ratio_closure(focal::Int, denom::Vector{Int}; resid::Int = 0,
                         omega::Vector{Int} = Int[])
     return θ -> begin
-        num = _var_from_log(θ, focal)
-        den = zero(num)
+        # Normalise by the largest log variance before exponentiating, so equal very large
+        # or very small variances give the ratio, not Inf/Inf or 0/0 (W15D-01-F5).
+        lnum = 2 * θ[focal]
+        m = lnum
         @inbounds for idx in denom
-            den += _vc_var(θ, idx, resid, omega)
+            m = max(m, _vc_logvar(θ, idx, resid, omega))
         end
-        num / den
+        if !isfinite(m)                     # an infinite log variance: keep the plain ratio
+            pden = zero(lnum)
+            @inbounds for idx in denom
+                pden += exp(_vc_logvar(θ, idx, resid, omega))
+            end
+            return exp(lnum) / pden
+        end
+        den = zero(lnum)
+        @inbounds for idx in denom
+            den += exp(_vc_logvar(θ, idx, resid, omega) - m)
+        end
+        exp(lnum - m) / den
     end
 end
 
@@ -195,7 +209,12 @@ function _ratio_delta(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real,
     bc = bias_correct(fit, g; level = level)
     # #1007: a non-finite SE means "no uncertainty estimate". Clamping its (-Inf, Inf)
     # interval would report a finite, valid-looking (0, 1), so the interval is NaN.
-    ci = isfinite(bc.se) ? _clamp01_ci(bc.ci) : (lower = NaN, upper = NaN)
+    # D11: the Wald interval is centred on the PLUG-IN estimate (drmTMB's construction),
+    # not on the bias-corrected value; `corrected` is still returned separately.
+    z = -quantile(Normal(), (1 - bc.level) / 2)
+    ci = isfinite(bc.se) ?
+         _clamp01_ci((lower = bc.estimate - z * bc.se, upper = bc.estimate + z * bc.se)) :
+         (lower = NaN, upper = NaN)
     return (estimate = bc.estimate, corrected = bc.corrected, bias = bc.bias,
             se = bc.se, ci = ci, level = bc.level)
 end
@@ -379,7 +398,10 @@ Returns a `NamedTuple`:
 - `estimate`  — the plug-in ratio `g(θ̂)` (exactly in `[0, 1]`);
 - `corrected` — the bias-corrected estimate `g(θ̂) + ½·tr(H_g·V)` (delta only);
 - `se`        — the delta-method standard error (delta only);
-- `ci`        — the `(lower, upper)` CI, **clamped to `[0, 1]`** (when the
+- `ci`        — the `(lower, upper)` CI — for `method = :delta`, the Wald
+  interval `estimate ± z·se` centred on the plug-in `estimate` (not on
+  `corrected`; this is drmTMB's construction; `:profile` is unchanged),
+  **clamped to `[0, 1]`** (when the
   delta-method SE is not finite the bounds are `(NaN, NaN)` (an all-NaN covariance
   or a finite but non-positive-definite one that gives a negative variance); read
   `status`, which is then `:vcov_unavailable`);

@@ -217,8 +217,7 @@ end
 function _joint_validate_fixed_term(term, label::AbstractString)
     if term isa FunctionTerm
         forbidden = term.f === mi || term.f === (|) || term.f === meta_V ||
-            term.f === phylo || term.f === relmat || term.f === animal || term.f === spatial ||
-            nameof(term.f) === :offset
+            _is_structured_or_temporal_marker(term) || nameof(term.f) === :offset
         forbidden && throw(ArgumentError("joint missing-predictor frontend: $label cannot contain mi(), offset(), random effects, structured effects, or meta_V()"))
         foreach(arg -> _joint_validate_fixed_term(arg, label), term.args)
     elseif hasproperty(term, :terms)
@@ -1186,6 +1185,11 @@ function _joint_finite_prediction_se(X::AbstractMatrix, V::AbstractMatrix,
         "joint missing-predictor frontend: new-data standard errors are non-finite"))
     return result
 end
+
+# No-data call: named refusal rather than a MethodError (#1381).
+predict(fit::JointFiniteDrmFit; kwargs...) = throw(ArgumentError(
+    "predict: new data are required; call `predict(fit, data)` to predict at given rows, " *
+    "or `fitted(fit)` for the fitted values of the fitting data"))
 
 """
     predict(fit::JointFiniteDrmFit, newdata; dpar = :mu, type = :response, se = false)

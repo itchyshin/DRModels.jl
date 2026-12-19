@@ -245,7 +245,7 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
     println(io, "Distributional regression fit (", fam, ")")
     fixed_map && println(io, "  MAP fit; standard errors are local penalized curvature, and z/p values are withheld.")
     status = convergence_status(fit)
-    println(io, "  nobs = ", fit.nobs,
+    println(io, "  nobs = ", nobs(fit),
                 "   logLik = ", @sprintf("%.4f", _display_loglik(fit)),
                 "   convergence_status = ", status,
                 "   converged = ", status === :converged)
@@ -283,7 +283,9 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
         sg = fit.scales[:sigma]
         if !isempty(sg) && all(isfinite, sg)
             lo, hi = extrema(sg)
-            if hi - lo <= 1e-8 * max(one(hi), abs(hi))
+            # A single residual SD only when the fitted SDs are identical; a relative
+            # tolerance collapsed small but genuinely varying SDs to the first row (W16D-07-F1).
+            if hi == lo
                 println(io, "  Residual SD (response scale) = ", @sprintf("%.4f", first(sg)),
                             "   dof_residual = ", dof_residual(fit))
             else
