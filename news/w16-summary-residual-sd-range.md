@@ -1,0 +1,1 @@
+- **The Gaussian summary shows a residual SD range whenever the fitted SDs differ (W16D-07-F1).** The text summary printed one residual SD when the fitted SDs agreed within a relative tolerance of 1e-8, which hid small but genuinely varying SDs behind the first row. It now prints a single value only when all fitted SDs are exactly equal. Display only; no fitting change.

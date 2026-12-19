@@ -81,4 +81,36 @@ end
         end
         @test err !== nothing
     end
+
+    # D05-F1 (main parity audit, 12 Dec 2026): `sigma ~ 0 + z` is a one-column design, so the
+    # column-count check let it through and the crossed fitter, which takes no `sigma` / `nu`
+    # design, fitted a constant and returned it under the name `z`. drmTMB fits the regression
+    # `z` asks for; this route cannot, so it must refuse as it does for `sigma ~ x`.
+    # Red on main ffe6b6f33: both calls returned a fit instead of throwing.
+    @testset "refuses a one-column sigma/nu regression alongside crossed REs" begin
+        Random.seed!(20261212)
+        G = 8; H = 6; n = 100
+        g = rand(1:G, n); h = rand(1:H, n); x = randn(n); z = randn(n)
+        y = abs.(randn(n)) .+ 0.1
+        dat = (; y, x, z, g, h)
+        mu = @formula(y ~ x + (1 | g) + (1 | h))
+        err_sigma = try
+            drm(bf(mu, @formula(sigma ~ 0 + z)), Tweedie(); data = dat)
+        catch e
+            e
+        end
+        @test err_sigma isa ErrorException
+        @test occursin("constant `sigma` formula", sprint(showerror, err_sigma))
+        err_nu = try
+            drm(bf(mu, @formula(nu ~ 0 + z)), Tweedie(); data = dat)
+        catch e
+            e
+        end
+        @test err_nu isa ErrorException
+        @test occursin("constant `nu` formula", sprint(showerror, err_nu))
+        # The check reads the column values: a genuine intercept still passes it.
+        @test DRModels._tweedie_intercept_only(ones(5, 1))
+        @test !DRModels._tweedie_intercept_only(reshape(z, :, 1))
+        @test !DRModels._tweedie_intercept_only(ones(5, 2))
+    end
 end

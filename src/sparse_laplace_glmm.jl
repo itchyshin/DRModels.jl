@@ -918,6 +918,34 @@ function _fit_poisson_relmat_laplace(fam::Poisson, y, Xμ, C, labels, nmμ, grp,
                                         reml = reml)
 end
 
+# Second L-BFGS pass of the structured Poisson sparse-Laplace fit, from the first stop `res_fast`.
+# Polish with the analytic gradient: a finite-difference gradient of this flat objective can
+# fall under g_tol at the BackTracking stop and end the polish at iteration 0 (sp_poisson_s2:
+# analytic |g| 6e-5 there, intercept 2.5e-4 off). Keep it only if it does not raise the
+# objective. On a zero-SD boundary fixture (test_bootstrap_*_structured, branch_length = 0.2)
+# its first L-BFGS step runs log SD far into the flat region and ends at a higher nll; there,
+# fall back to the earlier finite-difference polish, so boundary fits behave as before.
+# The same fallback runs when the analytic polish throws (a failed inner solve returns a NaN
+# gradient, which the default line search rejects with an error). `res_fast` is returned only
+# when the finite-difference polish throws as well.
+function _poisson_laplace_polish(nll, grad!, res_fast, g_tol, polish_iterations)
+    θp = Optim.minimizer(res_fast)
+    opts = Optim.Options(g_tol = g_tol, iterations = polish_iterations)
+    rp = try
+        Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θp), θp, Optim.LBFGS(), opts)
+    catch err
+        err isa InterruptException && rethrow(err)
+        nothing
+    end
+    rp !== nothing && Optim.minimum(rp) <= Optim.minimum(res_fast) && return rp
+    return try
+        Optim.optimize(nll, θp, Optim.LBFGS(), opts)
+    catch err
+        err isa InterruptException && rethrow(err)
+        res_fast
+    end
+end
+
 # Shared body: Poisson sparse-Laplace fit for an arbitrary precision `Q` and
 # observation→latent map `leaf_node`. Driven by the tree route
 # (`_fit_poisson_phylo_laplace`) and the general-covariance route
@@ -977,16 +1005,8 @@ function _fit_poisson_general_laplace(fam::Poisson, y, Xμ, Q, leaf_node, nmμ, 
     od = Optim.OnceDifferentiable(nll, grad!, θ0)
     method = Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking())
     res_fast = Optim.optimize(od, θ0, method, Optim.Options(g_tol = g_tol, iterations = 250))
-    res = if polish_iterations > 0
-        try
-            Optim.optimize(nll, Optim.minimizer(res_fast), Optim.LBFGS(),
-                           Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
-            res_fast
-        end
-    else
-        res_fast
-    end
+    res = polish_iterations > 0 ?
+        _poisson_laplace_polish(nll, grad!, res_fast, g_tol, polish_iterations) : res_fast
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)
     θ̂, nllhat = _laplace_boundary_polish(nll, grad!, θ̂, nllhat)   # issue #422
@@ -4181,6 +4201,40 @@ function _fit_crossed_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, gi
     # the re-fit is adopted only if it strictly lowers the objective. Fits that stay inside
     # the box take exactly the path they took before.
     disp_bound = _dispersion_clamp(kind)
+    # A first pass that ends with a log SD at (or past) its lower clamp -8 can be a run-off
+    # rather than a boundary optimum: from the default start both SDs can shrink together
+    # along a ridge and overshoot to the clamp, where the gradient in log SD vanishes (Gamma
+    # (1|g)+(1|h) on the parity scorecard's main2 data ended 0.198 logLik below drmTMB). Like
+    # the #1088 re-fit below, re-fit once from log SD = -2 for both terms and adopt the re-fit
+    # only if it strictly lowers the objective; otherwise the inner-mode warm start is restored.
+    # Fits with no log SD at the lower clamp take exactly the path they took before.
+    if recover_runoff && !isempty(_clamped_logsd_coords(θ̂, (pμ + 2):(pμ + 3); hi = Inf))
+        nll_low = nll(θ̂)
+        b_keep = copy(last_b)
+        θr0 = copy(θ0)
+        θr0[pμ+2] = -2.0
+        θr0[pμ+3] = -2.0
+        rlow = try
+            r = Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θr0), θr0, method,
+                               Optim.Options(g_tol = g_tol, iterations = 250))
+            if polish_iterations > 0
+                θp = Optim.minimizer(r)
+                r = Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θp), θp, Optim.LBFGS(),
+                                   Optim.Options(g_tol = g_tol, iterations = polish_iterations))
+            end
+            r
+        catch err
+            err isa InterruptException && rethrow()
+            nothing
+        end
+        θrl = rlow === nothing ? nothing : copy(Optim.minimizer(rlow))
+        if θrl !== nothing && isfinite(nll(θrl)) && nll(θrl) < nll_low
+            res = rlow
+            θ̂ = θrl
+        else
+            last_b .= b_keep
+        end
+    end
     if recover_runoff && _nuisance_runoff(θ̂, pμ, disp_bound) !== nothing
         nll_runoff = nll(θ̂)
         rec = _crossed_nuisance_box_refit(nll, grad!, θ0, pμ, disp_bound, g_tol)

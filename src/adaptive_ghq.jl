@@ -364,7 +364,19 @@ repeated evaluations depend on that starting state.
 """
 # Number of group modes reset to 0 because they were not finite. `_record_cond_fit_aghq!` reads
 # it around one objective evaluation: a reset group would silently get its population value.
-const _AGHQ_MODE_RESETS = Threads.Atomic{Int}(0)
+# The count must belong to the fit being recorded, not to the process: `_record_cond_fit_aghq!`
+# installs a fresh counter in task-local storage for the duration of its one objective call, and
+# the writers (`atomic_add!`) and readers (`[]`) of `_AGHQ_MODE_RESETS` use that counter when one
+# is installed. Outside a record step they use the process-wide counter, as before. Task-local
+# storage is not inherited by child tasks; no objective evaluates its groups on spawned tasks.
+struct _AGHQResetCounter end
+const _AGHQ_PROCESS_RESETS = Threads.Atomic{Int}(0)
+const _AGHQ_RESETS_KEY = :DRModels_aghq_mode_resets
+_aghq_reset_target() = get(task_local_storage(), _AGHQ_RESETS_KEY, _AGHQ_PROCESS_RESETS)::Threads.Atomic{Int}
+Base.getindex(::_AGHQResetCounter) = _aghq_reset_target()[]
+Threads.atomic_add!(::_AGHQResetCounter, v::Int) = Threads.atomic_add!(_aghq_reset_target(), v)
+Threads.atomic_xchg!(::_AGHQResetCounter, v::Int) = Threads.atomic_xchg!(_aghq_reset_target(), v)
+const _AGHQ_MODE_RESETS = _AGHQResetCounter()
 
 function _aghq_update_cache!(bcache, gi, bhat; count_resets::Bool=true)
     if all(isfinite, bhat)

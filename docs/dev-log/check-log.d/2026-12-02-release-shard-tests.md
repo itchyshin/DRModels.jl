@@ -1,0 +1,1 @@
+| 2026-12-02 | **Release blocker test portability** (#1679) | Julia 1.10.12 focused aliases + shard-4 target test | ✅ focused alias tests 36/36 and 38/38; exact shard-4 target file 201/201. ⚠️ full shard 3 replay timed out at its 30-minute stop; full shard 4 replay timed out at 15 minutes (exit 124). PR rerun required for package-suite acceptance. | Codex |
