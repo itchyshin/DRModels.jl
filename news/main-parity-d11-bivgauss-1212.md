@@ -1,0 +1,1 @@
+- **The bivariate q=2 structured route refuses a one-column `sigma1` / `sigma2` / `rho12` regression.** `sigma1 ~ 0 + x` has one design column, so the route's column-count guard let it through, fitted a constant and returned it under the name `x`. The guard now requires a column of ones; the message is the one `sigma1 ~ x` already gets. Fits with `~ 1` are unchanged.

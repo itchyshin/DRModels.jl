@@ -87,8 +87,14 @@ function hessian(fit::DrmFit)
                                          (x -> (g = zeros(length(x)); o = fit.nllgrad(g, x); o === nothing ? g : o))
         _fd_jacobian(gfun, θ)
     end
-    return Matrix{Float64}((H + H') / 2)
+    # (H + H') / 2 overflows for finite entries above floatmax / 2 (W10D-03-F2);
+    # _sym_mid halves first only then, so ordinary Hessians are bit-identical.
+    return Matrix{Float64}(_sym_mid.(H, H'))
 end
+
+# Midpoint of a and b: the plain (a + b) / 2 when the sum is finite, else halve
+# each first (finite operands whose sum overflows), W10D-03-F2 / W10D-04-F2.
+_sym_mid(a, b) = (s = a + b; isfinite(s) ? s / 2 : a / 2 + b / 2)
 
 function _fit_objective(fit::DrmFit, what::AbstractString)
     fit.nll === nothing && throw(ArgumentError(

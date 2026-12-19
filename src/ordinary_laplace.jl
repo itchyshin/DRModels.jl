@@ -98,7 +98,7 @@ function _ordinary_laplace_reject(fam, what)
     throw(ArgumentError(
         "marginal = :Laplace is not available for $(nameof(typeof(fam)))() with $what. " *
         "This route covers exactly one ordinary random intercept `(1 | g)` on the mean for " *
-        "Poisson, Binomial, NegBinomial2, Gamma and Beta (fixed-effect `sigma` formulas " *
+        "Poisson, Binomial, NegBinomial2, Gamma, Beta and BetaBinomial (fixed-effect `sigma` formulas " *
         "for the three scale families), fitted by maximum likelihood. Omit `marginal` (the default `:LA`) for " *
         "other models."))
 end
@@ -313,7 +313,7 @@ function _ordinary_laplace_grad_hessian(grad!, θ; h::Real = 1e-5)
         grad!(gp, θ .+ e); grad!(gm, θ .- e)
         H[:, i] .= (gp .- gm) ./ (2hi)
     end
-    return Symmetric((H .+ H') ./ 2)
+    return Symmetric(_sym_mid.(H, H'))
 end
 
 # Scale-free convergence: the Newton decrement λ² = g′H⁻¹g at θ̂. It does not
