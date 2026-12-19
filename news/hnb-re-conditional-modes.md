@@ -1,0 +1,1 @@
+- Recorded per-row conditional random-effect modes for hurdle `NegBinomial2` / `TruncatedNegBinomial2` `(1 | g)` Laplace fits (`Val(:hnb)` in `_indep_records_modes`, `src/indep_slopes_laplace.jl`), so default `fitted(fit)` (`re = :conditional`) and `residuals(fit)` work identically to sibling ZIP, ZINB, and truncated NB2 routes (`#1598`).

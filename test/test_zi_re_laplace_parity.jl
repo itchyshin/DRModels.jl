@@ -244,3 +244,30 @@ end
     err = try drm(bf(@formula(y ~ x + (1 | a) + (1 | b) + (1 | c))), Binomial(); data = big); nothing catch e; e end
     @test err isa ArgumentError && occursin("limited to 600 latent coordinates", sprint(showerror, err))
 end
+
+@testset "Hurdle NB2 (1 | g): conditional fitted() and residuals() (#1598)" begin
+    d = _zr_data("hnb_g")
+    f = bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1), @formula(hu ~ 1))
+    for fam in (NegBinomial2(), TruncatedNegBinomial2())
+        fit = drm(f, fam; data = d)
+        @test is_converged(fit)
+        @test haskey(fit.scales, :cond_fit_eta_re)
+        fc = fitted(fit)
+        fz = fitted(fit; re = :zero)
+        rc = residuals(fit)
+        rz = residuals(fit; re = :zero)
+        @test length(fc) == length(fz) == length(rc) == length(rz) == length(d.y)
+        @test all(isfinite, fc) && all(>(0.0), fc)
+        @test rc ≈ d.y .- fc
+        @test rz ≈ d.y .- fz
+        # Exact conditional hurdle NB2 expectation: (1 - pi) * mu_cond / (1 - P0(r, mu_cond))
+        eta_re = fit.scales[:cond_fit_eta_re]
+        mu_cond = fit.means[:mu] .* exp.(eta_re)
+        sig2 = fit.scales[:sigma] .^ 2
+        log_p0 = -log1p.(mu_cond .* sig2) ./ sig2
+        expected_fc = (1.0 .- fit.scales[:hu]) .* (mu_cond ./ (-expm1.(log_p0)))
+        @test fc ≈ expected_fc atol = 1e-12 rtol = 1e-12
+        # Conditional modes are non-zero on this fixture, so re = :conditional differs from re = :zero
+        @test maximum(abs.(fc .- fz)) > 0.1
+    end
+end
