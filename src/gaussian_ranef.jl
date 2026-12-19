@@ -783,8 +783,13 @@ function _re_lbfgs_with_restart(nll, θ0::AbstractVector, θ0_restart::AbstractV
     return finish(res, :primary)
 end
 
-_sd_prior_stationary(score) = all(isfinite, score) && maximum(abs, score) <= 1e-6
-_multi_sd_prior_converged(optim_ok, score, theta, rows) = optim_ok && _sd_prior_stationary(score) &&
+# MAP stationarity for a Gamma SD prior is the shared scale-relative rule
+# (`_scale_relative_stationary`), not `max |score| <= 1e-6`. `score` is the
+# gradient of `objective` (the penalized negative log-likelihood that was scored).
+_sd_prior_stationary(score, theta, objective) =
+    _scale_relative_stationary(score, theta, objective)
+_multi_sd_prior_converged(optim_ok, score, theta, rows, objective) =
+    optim_ok && _sd_prior_stationary(score, theta, objective) &&
     all(row -> _sd_prior_interior(theta[row.index]) && abs(theta[row.index]) < 30.0, rows)
 # Reject a numerically zero or overflowing variance even when a nearly flat
 # Gamma density makes the score alone look small. This is not an optimizer bound.
@@ -1027,9 +1032,11 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
     # scaled-predictor bootstrap in test/test_triage_g_twin_inputs.jl.
     # #1114: a non-finite Hessian also means not converged.
     score = ForwardDiff.gradient(nll, θ̂)
+    map_objective = nll(θ̂)
     converged = hess_finite &&
         _unitfree_converged(H, score) &&
-        (sd_prior === nothing || (_sd_prior_interior(θ̂[end]) && _sd_prior_stationary(score)))
+        (sd_prior === nothing || (_sd_prior_interior(θ̂[end]) &&
+            _sd_prior_stationary(score, θ̂, map_objective)))
     # Profile intervals use the full ML objective, while stationarity for an
     # unpenalized REML fit is assessed against the restricted objective that was
     # optimized. Keep both roles in a callable objective so inference still sees
@@ -1631,7 +1638,9 @@ function _fit_multi_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ
     converged = drm_optim_converged(res)
     if penalized && !isempty(sd_priors)
         score = zeros(length(θ̂)); grad!(score, θ̂)
-        converged = _multi_sd_prior_converged(converged, score, θ̂, sd_priors)
+        # `grad!` differentiates the penalized `nll`, including under REML,
+        # where the optimiser itself targets `nll_opt`.
+        converged = _multi_sd_prior_converged(converged, score, θ̂, sd_priors, nll(θ̂))
     end
     fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, converged, means, obs, scales), nll, grad!), blup)
     if penalized
