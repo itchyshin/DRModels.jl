@@ -457,7 +457,7 @@ function _fit_binomial(fam::Binomial, s, ntr, Xμ, nmμ, g_tol; offset = nothing
     n = length(s); pμ = size(Xμ, 2)
     active_prior = prior_rows !== nothing && !all(r -> r.kind === :ridge && r.precision == 0, prior_rows)
     if active_prior
-        penalized = Set(r.index for r in prior_rows if r.precision > 0)
+        penalized = Set(r.index for r in prior_rows if r.kind === :student_t || r.precision > 0)
         length(penalized) < pμ && @warn "Binomial prior leaves some coefficients unpenalized; a finite optimum requires every separating direction to be regularized. Check convergence and sensitivity."
     end
     sint = round.(Int, s); nint = round.(Int, ntr)
@@ -476,7 +476,7 @@ function _fit_binomial(fam::Binomial, s, ntr, Xμ, nmμ, g_tol; offset = nothing
     θ0 = zeros(pμ); θ0[1] = _binomial_start(fam, p̄)
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
+                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
     θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
     blocks = [:mu => 1:pμ]; names = [:mu => nmμ]
     means = Dict(:mu => _binomial_mean.(Ref(fam), _eta_with_offset(Xμ, θ̂, offset)))                # fitted success probability

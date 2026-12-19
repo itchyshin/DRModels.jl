@@ -1,0 +1,1 @@
+| 2026-12-17 | **Scale-relative stationarity** (refs #1689 / D4) | Targeted Julia tests, `OPENBLAS_NUM_THREADS=1` | ✅ 1186/1186 passed across the new twin test, convergence status, prior-fit convergence, and both SD-prior suites | Shannon |

@@ -180,6 +180,13 @@ mean. `comps` is a vector of `(w, gidx, G, label)` (the Gaussian multi-RE
 convention; `w` is the slope covariate or ones). θ = [β_μ; β_σ; (β_ν;) log σ_k].
 Blocks `:mu`, `:sigma`, (`:nu`,) `:resd`. Tagged `marginal = :Laplace`.
 """
+# Callable `nll` passed to `DrmFit`, plus `.cold` for reproducibility checks (inner mode from b = 0).
+struct _IndepReNll{F,G}
+    warm::F
+    cold::G
+end
+(f::_IndepReNll)(θ) = f.warm(θ)
+
 function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol;
                                start = nothing)
     n = length(y); yv = _indep_response(kind, y)
@@ -247,13 +254,13 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
             # is decided by rounding), halves it to nothing and loops to `maxiter`, which
             # reported a failed inner solve at a benign point (Gamma `(1 | g) + (0 + x | g)`
             # wave-10 cell: |step| stalled at 1.4e-8, |grad| at 2.6e-7). Take the step and stop.
-            if 0.5 * dot(grad, step) <= 1e-13 * (1 + abs(J0))
+            if _newton_decrement_floor(grad, step, J0)
                 return b .- step, true
             end
             # Rounding floor: Newton converges in well under 25 iterations; a step that is still
             # at 1e-6 relative after that is stuck at the noise floor of the objective (NB2 with
             # heavy-tailed counts stalls at about 2e-8), not diverging.
-            it > 25 && norm(step) <= 1e-6 * (1 + norm(b)) && return b, true
+            _newton_stall_floor(it, step, b) && return b, true
             α = 1.0; accepted = false
             while α >= 1e-10
                 trial = b .- α .* step
@@ -269,7 +276,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     end
 
     last_b = zeros(q)
-    function nll(θ)
+    function nll_at(θ, binit; update_last::Bool)
         T = eltype(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
         lsg = vcat([Zs[k] * θ[sdoffs[k]+1:sdoffs[k+1]] for k in 1:K]...)   # log SD of every effect
@@ -279,10 +286,10 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         any(l -> abs(_indep_primal(l)) > _INDEP_LOGSD_GUARD, ησ) && return T(1e18)
         invs = exp.(-2 .* lsg)
         f0 = (_indep_primal.(η0), _indep_primal.(ησ), _indep_primal.(ην), _indep_primal.(invs))
-        b̂, ok = inner_mode(f0..., last_b)
+        b̂, ok = inner_mode(f0..., binit)
         ok || ((b̂, ok) = inner_mode(f0..., zeros(q)))
         ok || return T(1e18)
-        T === Float64 && (last_b .= b̂)
+        T === Float64 && update_last && (last_b .= b̂)
         b = Vector{T}(b̂)
         for _ in 1:2                                   # lift b̂ to b̂(θ) in dual arithmetic
             _, grad, H = joint_terms(b, η0, ησ, ην, invs)
@@ -297,6 +304,8 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         isfinite(val) || return T(1e18)
         return val
     end
+    nll(θ) = nll_at(θ, last_b, update_last = true)
+    nll_cold(θ) = nll_at(θ, zeros(q), update_last = false)
 
     # Interior start. Gamma: the fixed-effects fit (shape and mean are well behaved).
     # Student: OLS mean, sigma at half the residual spread, nu = 2 + e^eta at 12 — NOT the
@@ -384,7 +393,8 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
               "mixture). Profile intervals may not converge at the wall."
     end
     fit = DrmFit(fam, blocks, names, θ̂, V, -nllhat, n, converged, means, obs, scales)
-    return _withiterations(_withmarginal(_withnll(fit, nll), :Laplace), Optim.iterations(res))
+    nll_out = _IndepReNll(nll, nll_cold)
+    return _withiterations(_withmarginal(_withnll(fit, nll_out), :Laplace), Optim.iterations(res))
 end
 
 # Build `(w, gidx, G, label)` components for a mean made only of `(1 | g)` and
@@ -446,6 +456,35 @@ function _indep_sd_shape(f::DrmFormula; min_terms::Int = 2)
     return (; fixed_mu, re, kinds, targets)
 end
 
+# Does the `sd()` target `t` belong to the random-effect coefficient `m` on grouping `grp`?
+# A bare `sd(grp) ~ …` (no `coef(·)`) names the grouping's only random-effect coefficient — the
+# binding the single-term `marginal = :LA` SD routes already use (#1677). On a grouping with
+# two or more coefficients the bare form is ambiguous and is refused up front by
+# `_refuse_bare_sd_multi_coef` (drmTMB#2018), so it never reaches this predicate there.
+function _sd_target_binds(t, grp::Symbol, m::Symbol, ids)
+    t.group === grp || return false
+    t.member === m && return true
+    t.member === nothing || return false
+    return count(id -> id[1] === grp, ids) == 1
+end
+
+# drmTMB#2018: a bare `sd(grp) ~ …` on a grouping with two or more random-effect coefficients
+# (e.g. `(1 | grp) + (0 + x | grp)`) used to bind silently to the intercept. drmTMB aborts on
+# that shape; so does this, naming the coefficients and the explicit spellings.
+function _refuse_bare_sd_multi_coef(targets, ids, prefix::AbstractString)
+    for item in targets
+        t = item.target
+        t.member === nothing || continue
+        coefs = [id[2] for id in ids if id[1] === t.group]
+        length(coefs) ≥ 2 || continue
+        grp = t.group
+        throw(ArgumentError(
+            "$prefix: ambiguous `sd($grp)` target. Group `$grp` has multiple random-effect " *
+            "coefficients: " * join(string.(coefs), ", ") * ". Name one with " *
+            join(("`sd($grp, coef($c)) ~ …`" for c in coefs), " or ") * "."))
+    end
+end
+
 # Build the components `(w, gidx, G, label, Zg, nmsd)` of an `sd()` model on independent terms.
 function _indep_sd_comps(f::DrmFormula, shape, data, famname::AbstractString)
     re, kinds, targets = shape.re, shape.kinds, shape.targets
@@ -454,6 +493,7 @@ function _indep_sd_comps(f::DrmFormula, shape, data, famname::AbstractString)
     ids = [(re[i][2], mem[i]) for i in eachindex(re)]
     allunique(ids) || throw(ArgumentError(
         "drm ($famname): repeated random-effect term on one grouping in the mean formula."))
+    _refuse_bare_sd_multi_coef(targets, ids, "drm ($famname)")
     used = Set{Int}()
     comps = Any[]
     for i in eachindex(re)
@@ -461,10 +501,7 @@ function _indep_sd_comps(f::DrmFormula, shape, data, famname::AbstractString)
         hasproperty(data, grp) || throw(ArgumentError(
             "drm ($famname): grouping variable `$grp` of the random-effect term is not a column of `data`."))
         gidx, G = _group_index(getproperty(data, grp); col = grp)
-        hit = findall(targets) do item
-            t = item.target
-            t.group === grp && (t.member === m || (t.member === nothing && m === :intercept))
-        end
+        hit = findall(item -> _sd_target_binds(item.target, grp, m, ids), targets)
         length(hit) ≤ 1 || throw(ArgumentError(
             "drm ($famname): one `sd($grp, coef($m)) ~ …` formula per term."))
         if isempty(hit)
