@@ -103,7 +103,11 @@ end
     @test !DRModels._twin_re_sd_below_boundary(_cs_fit(resd = 1e-4))
     @test DRModels._twin_re_sd_below_boundary(_cs_fit(resd = prevfloat(1e-4)))
     @test !DRModels._twin_re_sd_below_boundary(_cs_fit(resd = nextfloat(1e-4)))
-    @test convergence_status(_cs_fit(resd = 1e-4)) === :boundary
+    # D3: a hand-built fit records no sparse-Laplace wall, so log(1e-4) < -8
+    # is not an optimizer boundary. SD = 1e-4 is not strictly below the
+    # separate small-SD cut either, so the status is :converged.
+    @test convergence_status(_cs_fit(resd = 1e-4)) === :converged
+    @test convergence_status(_cs_fit(resd = 1e-4, scales = Dict(:optimizer_logsd_bound => [-8.0]))) === :boundary
     @test convergence_status(_cs_fit(resd = 0.5)) === :converged
     @test convergence_status(_cs_fit(rho12 = [0.5, 0.981])) === :boundary
     @test convergence_status(_cs_fit(rho12 = [-0.99, 0.0])) === :boundary
