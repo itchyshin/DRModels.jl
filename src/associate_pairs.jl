@@ -584,3 +584,35 @@ function association(a::PairAssociation)
             nobs = a.nobs, loglik = a.loglik,
             uncertainty = "conditional on frozen margins; experimental")
 end
+
+
+"""
+    biv_associate(formula_1, formula_2, family; data,
+                  kernel = latent_normal(), association = nothing,
+                  control_1 = nothing, control_2 = nothing,
+                  marginal::Symbol = :LA) -> PairAssociation
+
+Convenience wrapper mirroring drmTMB's `biv_associate()`: fits the two margins
+separately via [`drm`](@ref) (`formula_1` with `family[1]`, `formula_2` with
+`family[2]`) and passes them to [`associate_pairs`](@ref). `family` must be a
+two-element tuple or vector of families, for example `(Gaussian(), Binomial())`.
+"""
+function biv_associate(formula_1, formula_2, family;
+                       data,
+                       kernel = latent_normal(),
+                       association = nothing,
+                       control_1 = nothing,
+                       control_2 = nothing,
+                       marginal::Symbol = :LA)
+    (family isa Tuple || family isa AbstractVector) && length(family) == 2 ||
+        throw(ArgumentError(
+            "biv_associate: `family` must be a two-element tuple or vector, e.g. `(Gaussian(), Binomial())`."))
+    fit_1 = control_1 === nothing ?
+        drm(formula_1, family[1]; data = data) :
+        drm(formula_1, family[1]; data = data, control = control_1)
+    fit_2 = control_2 === nothing ?
+        drm(formula_2, family[2]; data = data) :
+        drm(formula_2, family[2]; data = data, control = control_2)
+    return associate_pairs(fit_1, fit_2; kernel = kernel,
+                           association = association, marginal = marginal)
+end
