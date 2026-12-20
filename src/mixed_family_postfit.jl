@@ -198,6 +198,9 @@ end
 
 Extract the latent-scale correlation `ρ` from a cross-family fit returned by
 `fit_mixed_family` (`fit.rho_latent`), mirroring drmTMB's `rho_latent(object)`.
+
+Unlike the sibling `mf_*` functions, which also accept a `DrmFit`,
+`rho_latent` accepts only the `NamedTuple` returned by `fit_mixed_family`.
 """
 function rho_latent(fit::NamedTuple)
     hasproperty(fit, :rho_latent) || throw(ArgumentError(

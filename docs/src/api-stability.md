@@ -31,8 +31,8 @@ include:
 - `r2_constant_sigma()`, while broader definitions of marginal and conditional
   R² for random-effect models are still being designed;
 - the R bridge (`drm_bridge`, `drm_bridge_inference`, and `drm_listwise`);
-- cross-family and staged-pair tools (`mf_*`, `associate_pairs`,
-  `latent_normal`, `association`, `PairAssociation`, and
+- cross-family and staged-pair tools (`mf_*`, `rho_latent`, `associate_pairs`,
+  `biv_associate`, `latent_normal`, `association`, `PairAssociation`, and
   `integration_diagnostics`);
 - fixed-effect and random-effect SD prior specifications, including
   `drm_priors()`, `drm_prior_sd_gamma()`, and `AbstractDrmPrior`;

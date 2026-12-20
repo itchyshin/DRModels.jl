@@ -604,6 +604,12 @@ function biv_associate(formula_1, formula_2, family;
                        control_1 = nothing,
                        control_2 = nothing,
                        marginal::Symbol = :LA)
+    for (nm, fml) in (("formula_1", formula_1), ("formula_2", formula_2))
+        fml isa DrmFormula || fml isa BivariateDrmFormula || throw(ArgumentError(
+            "biv_associate: `$nm` must be created with `bf()` or `drm_formula()` " *
+            "(got $(typeof(fml))). Wrap it, e.g. `bf(@formula(y ~ x))`; a bare `@formula(...)` " *
+            "is not a formula bundle."))
+    end
     (family isa Tuple || family isa AbstractVector) && length(family) == 2 ||
         throw(ArgumentError(
             "biv_associate: `family` must be a two-element tuple or vector, e.g. `(Gaussian(), Binomial())`."))

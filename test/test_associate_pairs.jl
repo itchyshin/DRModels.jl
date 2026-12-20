@@ -201,4 +201,16 @@ end
 
     @test_throws ArgumentError biv_associate(f1, f2, (Gaussian(),); data = data)
     @test_throws ArgumentError biv_associate(f1, f2, Gaussian(); data = data)
+
+    # Bare @formula(...) inputs are refused by name before either margin is fitted.
+    err1 = try biv_associate(@formula(y ~ x), f2, (Gaussian(), Binomial()); data = data); nothing catch e; e end
+    @test err1 isa ArgumentError
+    @test occursin("formula_1", sprint(showerror, err1)) && occursin("bf()", sprint(showerror, err1))
+    err2 = try biv_associate(f1, @formula(z ~ x), (Gaussian(), Binomial()); data = data); nothing catch e; e end
+    @test err2 isa ArgumentError
+    @test occursin("formula_2", sprint(showerror, err2))
+    # The drm_formula alias is accepted like bf.
+    a_alias = biv_associate(drm_formula(@formula(y ~ x), @formula(sigma ~ 1)), drm_formula(@formula(z ~ x)),
+                            (Gaussian(), Binomial()); data = data)
+    @test isapprox(a_alias.eta, a_ref.eta; atol = 1e-10)
 end
