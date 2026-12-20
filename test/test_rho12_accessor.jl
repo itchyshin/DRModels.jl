@@ -37,4 +37,19 @@ using Test, Random
     datu = (; y = yu, x)
     fit_uni = drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1 + x)), Gaussian(); data = datu)
     @test_throws ArgumentError rho12(fit_uni)
+    @test_throws ArgumentError rho12(fit_uni, datu)
+
+    # D20 parity: type = :response / :link and newdata prediction
+    @test rho12(fit; type = :response) == r
+    @test rho12(fit, nothing; type = :response) == r
+    r_link = rho12(fit; type = :link)
+    @test length(r_link) == n
+    @test isapprox(r_link, predict_parameters(fit, data; type = :link)[:rho12]; atol = 1e-10)
+    @test isapprox(rho12(fit, nothing; type = :link), r_link; atol = 1e-12)
+
+    nd = (x = [-1.0, 0.0, 1.0],)
+    @test isapprox(rho12(fit, nd), predict_parameters(fit, nd; type = :response)[:rho12]; atol = 1e-12)
+    @test isapprox(rho12(fit, nd; type = :link), predict_parameters(fit, nd; type = :link)[:rho12]; atol = 1e-12)
+    @test_throws ArgumentError rho12(fit; type = :invalid)
+    @test_throws ArgumentError rho12(fit, nd; type = :invalid)
 end

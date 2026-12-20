@@ -5,6 +5,11 @@
 using Test, DRModels, Logging
 @testset "Gamma prior on a named random intercept SD" begin
     @test isdefined(DRModels, :drm_prior_sd_gamma)
+    p_def = drm_prior_sd_gamma(; group = "g", shape = 2.5, rate = 1.2)
+    p_sym = drm_prior_sd_gamma(; dpar = :mu, group = "g", shape = 2.5, rate = 1.2)
+    p_str = drm_prior_sd_gamma(; dpar = "mu", group = "g", shape = 2.5, rate = 1.2)
+    @test p_def == p_sym
+    @test p_def == p_str
 end
 
 using LinearAlgebra, ForwardDiff
