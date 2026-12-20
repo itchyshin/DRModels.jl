@@ -134,7 +134,8 @@ corpairs(fit)  # log-residual rho12
     gfit = drm(f, Gaussian(); data = logdata, tree = tree, K = K, A = A,
                coords = coords, spatial_range = spatial_range, g_tol = g_tol,
                q4_g_tol = q4_g_tol, q4_f_reltol = q4_f_reltol, q4_iterations = q4_iterations,
-               q4_n_newton = q4_n_newton, q4_vcov = q4_vcov, method = method)
+               q4_n_newton = q4_n_newton, q4_vcov = q4_vcov, method = method,
+               missing = missing)
     return _lognormal_jacobian_shift(fam, gfit, y1, y2, obs1, obs2, prior_weights)
 end
 
