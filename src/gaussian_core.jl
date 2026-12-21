@@ -2795,13 +2795,16 @@ function _fit_fixed_gaussian_reml(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol)
         # the line search backs off, as for the indefinite case below (data seed 20261221).
         all(isfinite, XtW) && all(isfinite, XtWy) ||
             return zeros(eltype(XtW), pμ), y .- zero(eltype(XtW)), ησ, oftype(XtW[1], Inf)
-        βμ = XtW \ XtWy
+        # A line-search trial with a huge β_σ makes Xμ' W Xμ numerically singular or
+        # indefinite, and an LU solve / `logdet` then throws (SingularException,
+        # DomainError). Xμ' W Xμ is SPD wherever the objective is defined, so one
+        # Cholesky factor gates the trial and serves both the solve and the logdet.
+        F = cholesky(Symmetric(XtW); check = false)
+        issuccess(F) ||
+            return zeros(eltype(XtW), pμ), y .- zero(eltype(XtW)), ησ, oftype(XtW[1], Inf)
+        βμ = F \ XtWy
         r = y .- Xμ * βμ
-        # A line-search trial with a huge β_σ makes Xμ' W Xμ numerically indefinite and
-        # `logdet` throws a DomainError. Report an infinite objective instead, so the
-        # line search backs off (gap map v2: `y ~ f * x1`, `sigma ~ x1 + f`).
-        ld, sgn = logabsdet(XtW)
-        return βμ, r, ησ, sgn > 0 ? ld : oftype(ld, Inf)
+        return βμ, r, ησ, logdet(F)
     end
 
     # Restricted NEGATIVE log-likelihood over β_σ alone (β_μ profiled out).
@@ -2830,7 +2833,9 @@ function _fit_fixed_gaussian_reml(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol)
     βσ0 = zeros(pσ)
     βμ_ols = Xμ \ y
     βσ0[1] = log(std(y - Xμ * βμ_ols) + eps())
-    res = Optim.optimize(nll_reml, βσ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    # HagerZhang asserts a finite value and slope inside its bracketing steps; map an
+    # infinite objective or overflowing ForwardDiff partial to the finite sentinel.
+    res = Optim.optimize(_safe_objective(nll_reml), βσ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     βσ̂ = Optim.minimizer(res)
     βμ̂, r̂, ησ̂, _ = profile_bmu(βσ̂)
     θ̂ = vcat(βμ̂, βσ̂)
