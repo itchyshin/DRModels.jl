@@ -699,8 +699,19 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
 
     # Restricted NEGATIVE log-likelihood over phi alone.
     function nll_reml(φ)
-        β, a, b, c, logdetS, H = _profile(φ)
-        return _ml_nll(β, a, b, c, logdetS) + 0.5 * logdet(H) - 0.5 * pβ * log(2π)
+        a, b, c, logdetS = _weights(φ)
+        H, rhsv = _hessian_rhs(a, b, c)
+        # A line-search trial with an extreme log-sigma overflows or underflows the S^-1
+        # weights: H is then non-finite (the solve threw `matrix contains Infs or NaNs`)
+        # or numerically not positive definite (an LU `logdet` threw a DomainError).
+        # Report an infinite objective there; the optimiser sees it through
+        # `_safe_objective` below. H is SPD wherever the objective is defined, so one
+        # Cholesky factor serves the GLS solve and the log-determinant.
+        (all(isfinite, H) && all(isfinite, rhsv)) || return oftype(logdetS, Inf)
+        F = cholesky(Symmetric(H); check = false)
+        issuccess(F) || return oftype(logdetS, Inf)
+        β = F \ rhsv
+        return _ml_nll(β, a, b, c, logdetS) + 0.5 * logdet(F) - 0.5 * pβ * log(2π)
     end
 
     # Keep the full ML closure for profile inference, and report stationarity
@@ -724,7 +735,10 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
     φ0[1] = _seed_ls(y1_obs - X1_obs * β1_ols, y1_obs)
     φ0[ps1+1] = _seed_ls(y2_obs - X2_obs * β2_ols, y2_obs)
 
-    res = Optim.optimize(nll_reml, φ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    # `_safe_objective` maps a non-finite value OR ForwardDiff partial (an overflowing
+    # trial can keep the value finite while its partials overflow) to the finite
+    # sentinel, since HagerZhang asserts finiteness inside its bracketing steps.
+    res = Optim.optimize(_safe_objective(nll_reml), φ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     φ̂ = Optim.minimizer(res)
     β̂, â, b̂, ĉ, logdetŜ, Ĥ = _profile(φ̂)
     θ̂ = vcat(β̂, φ̂)
