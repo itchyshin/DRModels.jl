@@ -36,3 +36,22 @@ end
     θ = copy(fit.theta); θ[5] = -400.0
     @test fit.nll.objective(θ) == Inf
 end
+
+# Datasets (n = 300, `sigma1 ~ z`, `sigma2 ~ z`) on which an overflowing line-search trial
+# keeps the value finite but overflows its ForwardDiff partials; HagerZhang then asserts.
+# Without `_safe_objective` around `nll_reml` these throw (found by a 240-fit sweep: 7 threw,
+# none with the wrapper).
+@testset "bivariate REML: _safe_objective keeps the line search from asserting" begin
+    for s in (39, 90)
+        L = readlines(joinpath(@__DIR__, "fixtures", "biv_reml_safeobj_s$(s).csv"))
+        rows = [parse.(Float64, split(l, ',')) for l in L[2:end]]
+        d = (y1 = getindex.(rows, 1), y2 = getindex.(rows, 2),
+             x = getindex.(rows, 3), z = getindex.(rows, 4))
+        fo = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
+                sigma1 = @formula(sigma1 ~ z), sigma2 = @formula(sigma2 ~ z),
+                rho12 = @formula(rho12 ~ 1))
+        fit = drm(fo, Gaussian(); data = d, method = :REML)
+        @test isfinite(loglik(fit))
+        @test isapprox(fit.theta[2], 0.6; atol = 0.25)             # mu1 slope, generated at 0.6
+    end
+end
