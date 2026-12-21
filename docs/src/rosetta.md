@@ -243,6 +243,15 @@ distributional parameters:
   in R makes the likelihood and named parameter blocks comparable for
   the unweighted fixed-effect examples.
 
+With a compatible DRModels.jl backend, drmTMB's `engine = "julia"`
+can retain one-sided observations in unweighted fixed-effect
+bivariate Lognormal and Student-t models. Set
+`missing = miss_control(response = "include")` and supply the original
+data. The fitted model reports the number of rows with at least one measured
+response on this Julia-backed route. Older Julia backends may require
+complete pairs for Lognormal. Use the complete-pair filter when
+comparing with the native TMB engine.
+
 drmTMB's exact R spelling for per-parameter prediction is not asserted here.
 The response-scale `predict` calls name the intended comparable operation; parity
 is established only for the specific outputs and fixtures listed in the

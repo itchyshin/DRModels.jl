@@ -1,3 +1,6 @@
+# The R bridge checks this before forwarding an incomplete Lognormal pair.
+const _BRIDGE_BIVARIATE_LOGNORMAL_PARTIAL_PAIRS_V1 = true
+
 # bivariate_lognormal.jl — bivariate lognormal model, the Julia twin of
 # drmTMB's `biv_lognormal()`.
 #
