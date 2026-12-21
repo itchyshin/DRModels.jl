@@ -223,12 +223,14 @@ distributional parameters:
   same rule per response (`Dict(:mu1 => …, :mu2 => …)`; drmTMB returns an `n × 2`
   matrix), and its `predict(type = :response)` is the log-scale location.
   `fit.means[:mu]` keeps the component mean.
-- Missing responses in a bivariate fit: both packages drop a row with either
-  response missing by default (drmTMB `miss_control(response = "drop")`, silent;
-  DRModels.jl warns with the count). `missing = miss_control(response = "include")`
-  keeps partly observed rows and fits the marginal likelihood of the observed
-  response in both. Before this default was aligned, DRModels.jl kept those rows
-  unasked and its logLik differed from drmTMB's by 15 to 30 units on the same data.
+- For the residual-only bivariate Gaussian example, both packages drop
+  partly observed pairs by default. Set
+  `missing = miss_control(response = "include")` to retain their measured
+  responses and use the corresponding marginal likelihood.
+- For native bivariate Lognormal and Student-t fits, drmTMB requires
+  complete response pairs. DRModels.jl can retain partly observed
+  pairs for unweighted fixed-effect fits with `response = "include"`.
+  For these examples, use complete pairs to compare the two native fits.
 
 drmTMB's exact R spelling for per-parameter prediction is not asserted here.
 The response-scale `predict` calls name the intended comparable operation; parity
