@@ -2790,6 +2790,11 @@ function _fit_fixed_gaussian_reml(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol)
         w = exp.(-2 .* ησ)                 # σ_i^{-2}
         XtW = Xμ' * (w .* Xμ)              # pμ × pμ, Xμ' W Xμ
         XtWy = Xμ' * (w .* y)
+        # A trial with a very negative ησ overflows w = exp(-2 ησ) to Inf, and the solve
+        # below would throw on the non-finite Xμ' W Xμ. Report an infinite objective so
+        # the line search backs off, as for the indefinite case below (data seed 20261221).
+        all(isfinite, XtW) && all(isfinite, XtWy) ||
+            return zeros(eltype(XtW), pμ), y .- zero(eltype(XtW)), ησ, oftype(XtW[1], Inf)
         βμ = XtW \ XtWy
         r = y .- Xμ * βμ
         # A line-search trial with a huge β_σ makes Xμ' W Xμ numerically indefinite and
@@ -2802,6 +2807,7 @@ function _fit_fixed_gaussian_reml(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol)
     # Restricted NEGATIVE log-likelihood over β_σ alone (β_μ profiled out).
     function nll_reml(βσ)
         _, r, ησ, ld = profile_bmu(βσ)
+        isinf(ld) && return oftype(ld, Inf)
         s = zero(eltype(βσ))
         @inbounds for i in 1:n
             s += ησ[i] + 0.5 * r[i] * r[i] * exp(-2 * ησ[i])
