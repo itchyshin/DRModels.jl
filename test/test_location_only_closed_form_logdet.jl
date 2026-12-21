@@ -118,3 +118,65 @@ end
         @test isapprox(collect(fit.theta), th; atol = 5e-5)
     end
 end
+
+# A tree with polytomies: the root has 4 leaf children and two nested 3-child clades.
+# Q_cond has fewer than 2p-2 kept nodes here, so nothing may assume a bifurcating tree.
+const _CF_POLY = "(A:0.30,B:0.50,C:0.20,D:0.70,(E:0.40,F:0.10,G:0.60):0.35,(H:0.25,I:0.45,J:0.15):0.50);"
+
+@testset "polytomy tree: closed-form logdet P, scale 1e3 oracle, ML and REML fits" begin
+    Random.seed!(21)
+    phy = augmented_phy(_CF_POLY)
+    p = phy.n_leaves
+    @test p == 10
+    species = repeat(1:p, inner = 4)
+    n = length(species)
+    x = randn(n)
+    u = 0.6 .* randn(p)
+    y0 = 0.4 .+ 0.7 .* x .+ u[species] .+ 0.5 .* randn(n)
+    X = hcat(ones(n), x)
+
+    # (1) the cached closed form equals the exact logdet of Q_cond / s
+    prob0 = D.make_loc_problem(phy, y0, X; species = species)
+    @test prob0.n_keep < 2p - 2                          # genuinely multifurcating
+    @test isnan(prob0.ldQ_cache[])
+    ldQ = logdet(cholesky(Symmetric(prob0.Q_cond)))
+    for s in (1e-3, 0.1, 1.0, 30.0, 1e6)
+        exact = logdet(cholesky(Symmetric((1 / s) * prob0.Q_cond)))
+        @test isapprox(D._logdet_P(prob0, s), exact; rtol = 1e-11)
+        @test isapprox(D._logdet_P(prob0, s), -prob0.n_keep * log(s) + ldQ; rtol = 1e-12)
+    end
+    @test prob0.ldQ_cache[] == ldQ
+
+    # (2) dense Gaussian log-density oracle at data scale 1e3. There P = Q_cond / σ²_phy
+    # has entries near 1e-6, so the old 1e-10 ridge is a relative 1e-4 perturbation and
+    # the old formula is visibly biased; the closed form must match the dense density.
+    scale = 1e3
+    ys = scale .* y0
+    probs = D.make_loc_problem(phy, ys, X; species = species)
+    # Leaf covariance C = (Q_cond^{-1})[leaves, leaves] (root-conditioned, so root path
+    # lengths): the covariance the augmented precision encodes.
+    C = inv(Matrix(probs.Q_cond))[probs.leaf_pos, probs.leaf_pos]
+    Cobs = C[species, species]
+    β = scale .* [0.4, 0.7]
+    for (sp, se) in ((0.36 * scale^2, 0.25 * scale^2), (scale^2, 0.1 * scale^2))
+        V = sp .* Cobs + se * I
+        r = ys .- X * β
+        ll_dense = -0.5 * (n * log(2π) + logdet(cholesky(Symmetric(V))) + dot(r, V \ r))
+        ll = D.marginal_loglik(probs, β, sp, se)
+        @test isapprox(ll, ll_dense; rtol = 1e-10)
+        # the old ridged formula, for the record: it must be farther from the oracle
+        _, _, chM, _ = D.build_M(probs, sp, se)
+        quad = dot(r, D.Vinv_mul(probs, chM, se, r))
+        ldV_old = n * log(se) + logdet(chM) - logdet(cholesky(Symmetric((1 / sp) * probs.Q_cond + 1e-10 * I)))
+        ll_old = -0.5 * (n * log(2π) + ldV_old + quad)
+        @test abs(ll - ll_dense) < abs(ll_old - ll_dense)
+    end
+
+    # (3) ML and REML fits are finite (data at scale 1e3 and at unit scale)
+    f = bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ 1))
+    for yy in (y0, ys), m in (:ML, :REML)
+        fit = drm(f, Gaussian(); data = (y = yy, x = x, species = species), tree = phy, method = m)
+        @test isfinite(loglik(fit))
+        @test all(isfinite, collect(fit.theta))
+    end
+end
