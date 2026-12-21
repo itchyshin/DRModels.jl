@@ -231,6 +231,17 @@ distributional parameters:
   complete response pairs. DRModels.jl can retain partly observed
   pairs for unweighted fixed-effect fits with `response = "include"`.
   For these examples, use complete pairs to compare the two native fits.
+  For a named tuple of response and predictor columns, select the shared
+  rows before fitting.
+
+  ```julia
+  keep = .!ismissing.(data.y1) .& .!ismissing.(data.y2)
+  complete_data = map(column -> column[keep], data)
+  ```
+
+  Use `complete_data` with the bivariate formula. The same filtering
+  in R makes the likelihood and named parameter blocks comparable for
+  the unweighted fixed-effect examples.
 
 drmTMB's exact R spelling for per-parameter prediction is not asserted here.
 The response-scale `predict` calls name the intended comparable operation; parity
