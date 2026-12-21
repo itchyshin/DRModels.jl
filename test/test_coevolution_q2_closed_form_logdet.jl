@@ -89,6 +89,19 @@ end
     @test D._coevo_logdet_Q(c.prob, c.Q) == ld                   # back to the original
 end
 
+@testset "cache: the SAME Q_cond object edited in place is not served stale" begin
+    # The cache stores copies. A cache that kept a reference (or compared object identity)
+    # would return the old logdet here, because the passed object is unchanged as an object.
+    c = _q2_case(:unequal; seed = 23)
+    Q = copy(c.Q)
+    ld0 = D._coevo_logdet_Q(c.prob, Q)
+    nonzeros(Q) .*= 1.3                                          # same object, new values
+    @test isapprox(D._coevo_logdet_Q(c.prob, Q), logdet(cholesky(Symmetric(Q))); rtol = 1e-12)
+    @test !isapprox(D._coevo_logdet_Q(c.prob, Q), ld0; rtol = 1e-6)
+    nonzeros(Q) ./= 1.3
+    @test isapprox(D._coevo_logdet_Q(c.prob, Q), ld0; rtol = 1e-12)
+end
+
 @testset "cache: an edit is detected on a tree with more than 8192 stored entries" begin
     # Julia's `hash` of a long array reads only a sample of its elements, so a hash key
     # would miss most single-element edits here. The cache compares every element.

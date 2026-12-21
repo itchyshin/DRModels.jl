@@ -115,14 +115,6 @@ end
 # Problem container.
 # ---------------------------------------------------------------------------
 
-"""
-    CoevoProblem
-
-A general-q coevolution dataset bound to a tree. `Y[i, :]` is the q-trait vector
-for data row `i`; `X` is the shared `n × k` fixed-effect design (same β columns
-per trait — the common comparative-biology setup); `leaf_node[i]` maps row `i`
-to its column in the root-conditioned augmented node set.
-"""
 # logdet(Q_cond), cached per problem. An immutable record holding COPIES of Q_cond's
 # arrays: the cache is valid only if the passed Q_cond is element-for-element equal
 # (an O(nnz) comparison, far below one factorisation). A hash is not enough: Julia's
@@ -138,6 +130,14 @@ struct _CoevoQLogdet
     ld::Float64              # Inf = Q_cond is not positive definite
 end
 
+"""
+    CoevoProblem
+
+A general-q coevolution dataset bound to a tree. `Y[i, :]` is the q-trait vector
+for data row `i`; `X` is the shared `n × k` fixed-effect design (same β columns
+per trait — the common comparative-biology setup); `leaf_node[i]` maps row `i`
+to its column in the root-conditioned augmented node set.
+"""
 struct CoevoProblem
     q::Int                       # number of traits / axes
     N::Int                       # n_keep = 2p - 2 augmented (non-root) nodes
