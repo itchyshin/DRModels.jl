@@ -131,7 +131,14 @@ struct CoevoProblem
     leaf_node::Vector{Int}       # data row i -> node column in 1:N
     Y::Matrix{Float64}           # n × q observations
     X::Matrix{Float64}           # n × k fixed-effect design
+    # (fingerprint of Q_cond, logdet Q_cond), filled on first use by `_coevo_logdet_Q`.
+    # Q_cond is fixed by the tree, so its logdet is factored once per problem rather
+    # than once per objective call. Inf = Q_cond is not positive definite.
+    ldQ_cache::Base.RefValue{Tuple{UInt,Float64}}
 end
+
+CoevoProblem(q, N, p, k, leaf_node, Y, X) =
+    CoevoProblem(q, N, p, k, leaf_node, Y, X, Ref((UInt(0), NaN)))
 
 """
     make_coevo_problem(phy, Y, X; species) -> (prob::CoevoProblem, Q_cond)
@@ -303,6 +310,19 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     return coevo_marginal_cov(prob, Q_cond, β, chΛ, D)
 end
 
+# logdet(Q_cond), cached on the problem. The cache is checked against a hash of
+# Q_cond's sparse structure and values, so a different or edited Q_cond refactors
+# rather than returning a stale number (hashing is O(nnz), far below one factorisation).
+function _coevo_logdet_Q(prob::CoevoProblem, Q_cond::SparseMatrixCSC)
+    key = hash(Q_cond.nzval, hash(Q_cond.rowval, hash(Q_cond.colptr)))
+    cached_key, cached = prob.ldQ_cache[]
+    (cached_key == key && !isnan(cached)) && return cached
+    ch = cholesky(Symmetric(Q_cond); check = false)
+    ld = issuccess(ch) ? logdet(ch) : Inf
+    prob.ldQ_cache[] = (key, ld)
+    return ld
+end
+
 function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
                             β::AbstractMatrix, chΛ::Cholesky, D::AbstractMatrix)
     q = prob.q
@@ -378,25 +398,38 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     jn = quad_prior + quad_data + 0.5 * n * (q * log(2π) + logdetD)
 
     logdetH = logdet(chH)                         # logdet H̃ (Σ log Lᵢᵢ cancels)
-    # (I⊗L')(P + εI)(I⊗L) = Q ⊗ I + ε I ⊗ L'L: the historical ridge, whitened.
-    # Pw stores every q×q diagonal block in full (prior_precision), so add the
-    # ridge straight into its nonzeros: the block's q rows are contiguous.
-    Pr = copy(Pw)
-    ridge = 1e-10 * (Lt * L)
-    rv = rowvals(Pr); nz = nonzeros(Pr)
-    @inbounds for t in 1:prob.N, b in 1:q
-        r = nzrange(Pr, q * (t - 1) + b)
-        k = first(r) - 1 + searchsortedfirst(view(rv, r), q * (t - 1) + 1)
-        for a in 1:q
-            nz[k + a - 1] += ridge[a, b]
+    # logdet P = logdet(Q ⊗ Λ⁻¹) = q logdet Q + N logdet Λ⁻¹, and the whitened form
+    # drops the Λ part (it cancels against logdet H_uu's), leaving q logdet(Q_cond):
+    # exact, and fixed by the tree, so it is factored once per problem. This replaces a
+    # per-call factorisation of Q ⊗ I + 1e-10 I ⊗ L'L, which carried the ridge's bias
+    # (about 1e-10 relative in ℓ) and rounding noise into the finite-difference gradient.
+    ldQ = _coevo_logdet_Q(prob, Q_cond)
+    local logdetP
+    if isfinite(ldQ)
+        logdetP = q * ldQ
+    else
+        # Q_cond is not positive definite: keep the historical ridged per-call
+        # factorisation, and the explicit -Inf barrier when it fails.
+        # (I⊗L')(P + εI)(I⊗L) = Q ⊗ I + ε I ⊗ L'L: the historical ridge, whitened.
+        # Pw stores every q×q diagonal block in full (prior_precision), so add the
+        # ridge straight into its nonzeros: the block's q rows are contiguous.
+        Pr = copy(Pw)
+        ridge = 1e-10 * (Lt * L)
+        rv = rowvals(Pr); nz = nonzeros(Pr)
+        @inbounds for t in 1:prob.N, b in 1:q
+            r = nzrange(Pr, q * (t - 1) + b)
+            k = first(r) - 1 + searchsortedfirst(view(rv, r), q * (t - 1) + 1)
+            for a in 1:q
+                nz[k + a - 1] += ridge[a, b]
+            end
         end
+        chP = cholesky(Symmetric(Pr); check = false)
+        # A failed factorisation leaves an incomplete factor whose `logdet` returns a
+        # finite-but-wrong value; that poisons ℓ and `fit_coevolution`'s isfinite
+        # guard lets it through. Treat non-PD as an explicit barrier instead.
+        issuccess(chP) || return (-Inf, û, chH, P)
+        logdetP = logdet(chP)
     end
-    chP = cholesky(Symmetric(Pr); check = false)
-    # A failed factorisation leaves an incomplete factor whose `logdet` returns a
-    # finite-but-wrong value; that poisons ℓ and `fit_coevolution`'s isfinite
-    # guard lets it through. Treat non-PD as an explicit barrier instead.
-    issuccess(chP) || return (-Inf, û, chH, P)
-    logdetP = logdet(chP)
     ℓ = -jn - 0.5 * logdetH + 0.5 * logdetP
     return ℓ, û, chH, P
 end
