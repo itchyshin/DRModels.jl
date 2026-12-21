@@ -54,3 +54,13 @@ end
         @test isapprox(coef(fit), cf; atol = 1e-5)
     end
 end
+
+@testset "a rank-deficient mean design is an error, not a NaN fit" begin
+    d = _fgr_read(_FGR_CSV)
+    d2 = (y = d.y, x = d.x, x2 = copy(d.x), z = d.z)             # x2 duplicates x
+    @test_throws Exception drm(bf(@formula(y ~ x + x2), @formula(sigma ~ z)), Gaussian();
+                               data = d2, method = :REML)
+    # a full-rank design is unaffected
+    fit = drm(bf(@formula(y ~ x), @formula(sigma ~ z)), Gaussian(); data = d2, method = :REML)
+    @test isfinite(loglik(fit))
+end

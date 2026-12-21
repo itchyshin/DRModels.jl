@@ -2833,6 +2833,12 @@ function _fit_fixed_gaussian_reml(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol)
     βσ0 = zeros(pσ)
     βμ_ols = Xμ \ y
     βσ0[1] = log(std(y - Xμ * βμ_ols) + eps())
+    # At the starting scale Xμ' W Xμ is a constant multiple of Xμ' Xμ, so a failed factor
+    # here means the mean design is rank deficient (a duplicated or constant-aliased column),
+    # not a line-search overflow. Say so, as the previous LU solve did by throwing, instead
+    # of returning NaN estimates from the guarded objective below.
+    isfinite(profile_bmu(βσ0)[4]) ||
+        throw(ArgumentError("REML needs a full-rank mean design: Xμ' W Xμ is singular at the starting values (duplicated or aliased columns in the mu formula?)"))
     # HagerZhang asserts a finite value and slope inside its bracketing steps; map an
     # infinite objective or overflowing ForwardDiff partial to the finite sentinel.
     res = Optim.optimize(_safe_objective(nll_reml), βσ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
