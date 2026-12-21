@@ -227,12 +227,13 @@ distributional parameters:
   partly observed pairs by default. Set
   `missing = miss_control(response = "include")` to retain their measured
   responses and use the corresponding marginal likelihood.
-- For native bivariate Lognormal and Student-t fits, drmTMB requires
-  complete response pairs. DRModels.jl can retain partly observed
-  pairs for unweighted fixed-effect fits with `response = "include"`.
-  For these examples, use complete pairs to compare the two native fits.
-  For a named tuple of response and predictor columns, select the shared
-  rows before fitting.
+- For unweighted fixed-effect bivariate Lognormal and Student-t fits,
+  use `missing = miss_control(response = "include")` with the original
+  data in both R and Julia. A complete pair contributes the joint
+  density. When one response is missing, the measured response
+  contributes its marginal density. Use complete predictors and at
+  least one complete pair to estimate the residual correlation.
+  To fit complete pairs only, select the same rows in both packages.
 
   ```julia
   keep = .!ismissing.(data.y1) .& .!ismissing.(data.y2)
@@ -249,8 +250,7 @@ bivariate Lognormal and Student-t models. Set
 `missing = miss_control(response = "include")` and supply the original
 data. The fitted model reports the number of rows with at least one measured
 response on this Julia-backed route. Older Julia backends may require
-complete pairs for Lognormal. Use the complete-pair filter when
-comparing with the native TMB engine.
+complete pairs for Lognormal on this bridge route.
 
 drmTMB's exact R spelling for per-parameter prediction is not asserted here.
 The response-scale `predict` calls name the intended comparable operation; parity

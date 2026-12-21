@@ -35,12 +35,15 @@ coef(fit, :mu)
 ```
 
 For a bivariate model, the default drops a row when either response
-is missing. Use `missing = miss_control(response = "include")` to
-retain the measured half in residual-only Gaussian fits and in the
-unweighted fixed-effect Lognormal and Student-t fits described in
-the [R and Julia guide](../rosetta.md). For a comparison with drmTMB's
-native Lognormal or Student-t fit, use the same complete response
-pairs in both packages.
+is missing.
+
+For unweighted fixed-effect bivariate Lognormal and Student-t fits,
+use `missing = miss_control(response = "include")` with the original
+data in both R and Julia. A complete pair contributes the joint
+density. When one response is missing, the measured response
+contributes its marginal density. Use complete predictors and at
+least one complete pair to estimate the residual correlation.
+The [R and Julia guide](../rosetta.md) also shows a complete-pair filter.
 
 ## Missing predictors
 
