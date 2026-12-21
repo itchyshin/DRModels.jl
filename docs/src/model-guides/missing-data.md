@@ -3,11 +3,10 @@
 !!! note "Status — Partial"
     Related drmTMB article: [Handling missing data](https://itchyshin.github.io/drmTMB/articles/missing-data.html).
     drmTMB's missing-data routes are much broader than DRModels.jl's today.
-    **In DRModels.jl today:** rows with a missing response are dropped with a
-    warning; `drm_listwise` drops incomplete rows explicitly; and an
-    experimental `mi()` route models one or two missing predictors for a
-    Gaussian response. There is no general multiple imputation and no
-    full-information route for missing responses in bivariate models.
+    DRModels.jl drops rows with a missing response by default.
+    `drm_listwise` drops incomplete rows explicitly. The experimental
+    `mi()` route handles one or two missing predictors for a Gaussian
+    response. Some bivariate fits can retain the measured half of a pair.
 
 Real data sets have gaps. What DRModels.jl does with them depends on whether
 the gap is in the **response** (the variable on the left of `~`) or in a
@@ -35,8 +34,13 @@ fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian();
 coef(fit, :mu)
 ```
 
-For a bivariate model, a row is dropped when either response is missing. That
-discards the observed half of each incomplete pair.
+For a bivariate model, the default drops a row when either response
+is missing. Use `missing = miss_control(response = "include")` to
+retain the measured half in residual-only Gaussian fits and in the
+unweighted fixed-effect Lognormal and Student-t fits described in
+the [R and Julia guide](../rosetta.md). For a comparison with drmTMB's
+native Lognormal or Student-t fit, use the same complete response
+pairs in both packages.
 
 ## Missing predictors
 
