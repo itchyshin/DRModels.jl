@@ -64,3 +64,20 @@ end
     fit = drm(bf(@formula(y ~ x), @formula(sigma ~ z)), Gaussian(); data = d2, method = :REML)
     @test isfinite(loglik(fit))
 end
+
+# Datasets (n = 300, `sigma ~ z`, steep scale slope) on which the objective returns a finite
+# value but an overflowing ForwardDiff partial inside the line search; HagerZhang then
+# asserts. Without `_safe_objective` around `nll_reml` these two throw an AssertionError
+# (found by a 630-fit sweep: 13 threw, none with the wrapper).
+@testset "Gaussian REML: _safe_objective keeps the line search from asserting" begin
+    for s in (78, 112)
+        L = readlines(joinpath(@__DIR__, "fixtures", "fe_gaussian_reml_safeobj_s$(s).csv"))
+        rows = [parse.(Float64, split(l, ',')) for l in L[2:end]]
+        d = (y = getindex.(rows, 1), x = getindex.(rows, 2), z = getindex.(rows, 3))
+        fit = drm(bf(@formula(y ~ x), @formula(sigma ~ z)), Gaussian(); data = d, method = :REML)
+        @test isfinite(loglik(fit))
+        # coefficients near the generating values (mu: 0.4, 0.6; log sigma slope: 1.0)
+        @test isapprox(fit.theta[2], 0.6; atol = 0.2)
+        @test isapprox(fit.theta[4], 1.0; atol = 0.2)
+    end
+end
