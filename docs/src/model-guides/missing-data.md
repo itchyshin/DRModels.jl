@@ -43,6 +43,9 @@ data in both R and Julia. A complete pair contributes the joint
 density. When one response is missing, the measured response
 contributes its marginal density. Use complete predictors and at
 least one complete pair to estimate the residual correlation.
+In Julia, `residuals(fit; type = :response)` returns observed minus fitted
+responses in the `:mu1` and `:mu2` entries. Missing cells remain `NaN`.
+For Lognormal fits, the subtraction uses the original response units.
 The [R and Julia guide](../rosetta.md) also shows a complete-pair filter.
 
 ## Missing predictors
