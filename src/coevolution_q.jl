@@ -123,6 +123,21 @@ for data row `i`; `X` is the shared `n × k` fixed-effect design (same β column
 per trait — the common comparative-biology setup); `leaf_node[i]` maps row `i`
 to its column in the root-conditioned augmented node set.
 """
+# logdet(Q_cond), cached per problem. An immutable record holding COPIES of Q_cond's
+# arrays: the cache is valid only if the passed Q_cond is element-for-element equal
+# (an O(nnz) comparison, far below one factorisation). A hash is not enough: Julia's
+# `hash` of an array longer than 8192 samples a few elements, so an edited Q_cond could
+# return a stale logdet. The record is replaced as one object, so concurrent readers
+# see either the old or the new record, never a mixture.
+struct _CoevoQLogdet
+    m::Int
+    n::Int
+    colptr::Vector{Int}
+    rowval::Vector{Int}
+    nzval::Vector{Float64}
+    ld::Float64              # Inf = Q_cond is not positive definite
+end
+
 struct CoevoProblem
     q::Int                       # number of traits / axes
     N::Int                       # n_keep = 2p - 2 augmented (non-root) nodes
@@ -131,14 +146,13 @@ struct CoevoProblem
     leaf_node::Vector{Int}       # data row i -> node column in 1:N
     Y::Matrix{Float64}           # n × q observations
     X::Matrix{Float64}           # n × k fixed-effect design
-    # (fingerprint of Q_cond, logdet Q_cond), filled on first use by `_coevo_logdet_Q`.
-    # Q_cond is fixed by the tree, so its logdet is factored once per problem rather
-    # than once per objective call. Inf = Q_cond is not positive definite.
-    ldQ_cache::Base.RefValue{Tuple{UInt,Float64}}
+    # logdet Q_cond, filled on first use by `_coevo_logdet_Q`. Q_cond is fixed by the
+    # tree, so it is factored once per problem rather than once per objective call.
+    ldQ_cache::Base.RefValue{Union{Nothing,_CoevoQLogdet}}
 end
 
 CoevoProblem(q, N, p, k, leaf_node, Y, X) =
-    CoevoProblem(q, N, p, k, leaf_node, Y, X, Ref((UInt(0), NaN)))
+    CoevoProblem(q, N, p, k, leaf_node, Y, X, Ref{Union{Nothing,_CoevoQLogdet}}(nothing))
 
 """
     make_coevo_problem(phy, Y, X; species) -> (prob::CoevoProblem, Q_cond)
@@ -288,9 +302,16 @@ Numerics (#857 site K). `Λ⁻¹` is never formed. With `L L' = Λ` and whitened
 effects `v = (I ⊗ L⁻¹) u`, the prior is `v'(Q ⊗ I)v`, the Hessian is
 `H̃ = Q ⊗ I + Σₜ cₜ eₜeₜ' ⊗ L'D⁻¹L`, and the `Σ log Lᵢᵢ` terms of `logdet H_uu`
 and `logdet P` cancel analytically, so
-`ℓ = −jn − ½ logdet H̃ + ½ logdet(Q ⊗ I + ε I ⊗ L'L)`. The last term is exactly
-the historical `½ logdet(P + εI)` (ε = 1e-10 ridge, kept for identity), up to
-the cancelled `Σ log Lᵢᵢ`. Identical in exact arithmetic to the former
+`ℓ = −jn − ½ logdet H̃ + ½ q logdet(Q_cond)`. The last term is exact and fixed by
+the tree, so it is factored once per problem (cached on `prob`, checked against
+`Q_cond` element by element). It replaced `½ logdet(Q ⊗ I + ε I ⊗ L'L)`, the
+historical `½ logdet(P + εI)` with a 1e-10 ridge, which biased `ℓ` upward by about
+`½ ε tr(Q⁻¹) tr(Λ)`: around 1e-9 on unit-scale data, but growing with the scale of
+`Λ` and the size and depth of the tree (measured 0.5 nats for data scaled by 1e3 on
+512 tips with branch length 3). If `Q_cond`
+is not positive definite the ridged per-call factorisation is still used. The q = 4
+engine (`fit_q4_sparse_tmb`) keeps its own ridge, so q = 2 and q = 4 values of `ℓ` now
+differ by that bias. Identical in exact arithmetic to the former
 `P = Q ⊗ Λ⁻¹` form; it stays accurate as `Λ` approaches singularity, where the
 former form lost every digit (l22 = −17: +0.03 nats; ≤ −18: `-Inf`).
 """
@@ -310,16 +331,19 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     return coevo_marginal_cov(prob, Q_cond, β, chΛ, D)
 end
 
-# logdet(Q_cond), cached on the problem. The cache is checked against a hash of
-# Q_cond's sparse structure and values, so a different or edited Q_cond refactors
-# rather than returning a stale number (hashing is O(nnz), far below one factorisation).
+# logdet(Q_cond) through the per-problem cache (see `_CoevoQLogdet`): a hit needs the
+# same size and element-for-element equal sparse structure and values.
 function _coevo_logdet_Q(prob::CoevoProblem, Q_cond::SparseMatrixCSC)
-    key = hash(Q_cond.nzval, hash(Q_cond.rowval, hash(Q_cond.colptr)))
-    cached_key, cached = prob.ldQ_cache[]
-    (cached_key == key && !isnan(cached)) && return cached
+    c = prob.ldQ_cache[]
+    if c !== nothing && c.m == size(Q_cond, 1) && c.n == size(Q_cond, 2) &&
+       c.nzval == Q_cond.nzval && c.rowval == Q_cond.rowval && c.colptr == Q_cond.colptr
+        return c.ld
+    end
     ch = cholesky(Symmetric(Q_cond); check = false)
     ld = issuccess(ch) ? logdet(ch) : Inf
-    prob.ldQ_cache[] = (key, ld)
+    prob.ldQ_cache[] = _CoevoQLogdet(size(Q_cond, 1), size(Q_cond, 2),
+                                     Vector{Int}(Q_cond.colptr), Vector{Int}(Q_cond.rowval),
+                                     Vector{Float64}(Q_cond.nzval), ld)
     return ld
 end
 
