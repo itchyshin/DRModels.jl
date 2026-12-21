@@ -5128,6 +5128,22 @@ Fixed-effect coefficients per distributional parameter, with their names.
 fixef(fit::DrmFit) =
     [p => (names = ns, estimate = coef(fit, p)) for ((p, _), (_, ns)) in zip(fit.blocks, fit.coefnames)]
 
+
+"""
+    fixef(fit, param::Symbol)
+
+Return the coefficient names and estimates for the named distributional
+parameter as a named tuple. For example, `fixef(fit, :sigma)` extracts
+the scale coefficients when the model has a `:sigma` block. Use
+`fixef(fit)` to inspect all available blocks.
+"""
+function fixef(fit::DrmFit, param::Symbol)
+    for (block, names) in fit.coefnames
+        block === param && return (names = copy(names), estimate = coef(fit, param))
+    end
+    throw(ArgumentError("no fixed-effect block $param in fit (have $(first.(fit.coefnames)))"))
+end
+
 function Base.show(io::IO, fit::DrmFit)
     print(io, "DrmFit (", _family_name(fit.family), ", ", fit.nobs, " obs, ",
         fit.converged ? "converged" : "NOT converged",
