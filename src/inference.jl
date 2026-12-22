@@ -1660,7 +1660,8 @@ Julia Binomial `phylo_interaction()` SD route.
 The fit-based form refuses a fit with an explicit `DRMControl.optimizer`
 before any bootstrap refit; the formula-based form keeps its default solver.
 
-The intervals are plain percentile intervals. For a `sigma` coefficient in a mixed
+The intervals are plain percentile intervals, with Hyndman-Fan type 8 percentiles
+(`quantile(v, p; alpha = 1/3, beta = 1/3)`) as drmTMB uses. For a `sigma` coefficient in a mixed
 model (a model with random effects) they are too narrow, and `bootstrap_ci` warns
 and recommends `confint(fit, method = :profile)` (percentile covered 83 to 90% at a
 nominal 95% in a simulated Gaussian location-scale model with a mean random
@@ -4717,6 +4718,16 @@ function _bootstrap_boundary_params(fit0, draws)
     return names
 end
 
+# Bootstrap percentile endpoint: Hyndman-Fan type 8 (median-unbiased), the
+# convention drmTMB uses (`stats::quantile(..., type = 8)` in
+# `bootstrap_percentile_interval`, R/profile.R). `Statistics.quantile`'s default
+# is type 7; type 8 is `alpha = beta = 1/3`. Every bootstrap percentile path goes
+# through this helper: `_bootstrap_summary_rows` (bootstrap_ci /
+# bootstrap_summary / bootstrap_result, all methods), `_q4_boot_row`
+# (q4 phylo bootstrap) and `_mf_boot_ci` (mixed-family latent rho). Held
+# decision D18, #1689.
+_bootstrap_percentile(v, p::Real) = Statistics.quantile(v, p; alpha = 1 / 3, beta = 1 / 3)
+
 function _bootstrap_summary_rows(fit0, draws, est, level)
     α = (1 - level) / 2
     rows = _BootstrapSummaryRow[]
@@ -4735,8 +4746,8 @@ function _bootstrap_summary_rows(fit0, draws, est, level)
                     coef=nms[j],
                     estimate=est[col],
                     std_error=Statistics.std(v),
-                    lower=Statistics.quantile(v, α),
-                    upper=Statistics.quantile(v, 1 - α),
+                    lower=_bootstrap_percentile(v, α),
+                    upper=_bootstrap_percentile(v, 1 - α),
                 ),
             )
         end

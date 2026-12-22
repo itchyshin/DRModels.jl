@@ -328,7 +328,7 @@ function _mf_boot_ci(fits, B, level)
     filter!(isfinite, ρs)
     if length(ρs) >= max(10, B ÷ 2)
         α = (1 - level) / 2
-        return (Statistics.quantile(ρs, α), Statistics.quantile(ρs, 1 - α)), length(ρs)
+        return (_bootstrap_percentile(ρs, α), _bootstrap_percentile(ρs, 1 - α)), length(ρs)
     end
     return (NaN, NaN), length(ρs)
 end

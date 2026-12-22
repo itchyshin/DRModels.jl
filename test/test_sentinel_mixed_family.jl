@@ -88,7 +88,9 @@ end
         @test f.rho_latent ≈ 0.4652924608401332 atol = 1e-8
         @test all(isapprox.(f.rho_ci_wald, (0.3367448322273234, 0.5768132074484522); atol = 1e-8))
         @test all(isapprox.(f.rho_ci_profile, (0.33480741489124444, 0.5770895967286014); atol = 1e-8))
-        @test all(isapprox.(f.rho_ci_boot, (0.33588692279269083, 0.5249108628415716); atol = 1e-8))
+        # rho_ci_boot re-pinned for D18 (17 Dec 2026): bootstrap percentiles are Hyndman-Fan type 8, as drmTMB
+        # (was type 7: (0.33588692279269083, 0.5249108628415716)). Same 12 retained draws; only the percentile rule moved.
+        @test all(isapprox.(f.rho_ci_boot, (0.3203178362064753, 0.5351638878026166); atol = 1e-8))
         @test f.loglik ≈ -581.4048758300801 atol = 1e-8
         @test f.n_boot_kept == 12
     end
