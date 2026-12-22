@@ -1,4 +1,4 @@
-# Regression for #1582: update() on Gaussian mean + sigma RE must not force σ-only :Laplace.
+# Regression for #1582: update() on a Gaussian fit with (1 | g) on both mu and sigma repeats `marginal = :Laplace` and must refit.
 using DRModels, Random, Test
 
 @testset "#1582 update Gaussian location–scale with RE on mu" begin
