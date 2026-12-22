@@ -342,20 +342,35 @@ function _ctl_preflight(scope::_ControlScope, f, fam)
     wants_w && push!(what, "`weights`")
     kind = f isa DrmFormula ? "a model with random, structured, `meta_V` or `sd()` terms" :
                               "a bivariate or multi-response model"
+    meta_mix = ""
+    if wants_w && f isa DrmFormula && fam isa Gaussian
+        try
+            for (axis, rhs) in f.forms
+                axis === :mu || continue
+                _, re_mu, mv_mu, st_mu = _split_ranef(rhs; allow_phylo_slope = true, allow_temporal = true)
+                (mv_mu !== nothing && (!isempty(re_mu) || st_mu !== nothing)) &&
+                (meta_mix = " `weights` together with `meta_V(...)` and a random effect on the mean is not " *
+                            "supported (drmTMB fits it, but no Julia implementation is checked against it). " *
+                            "Try `meta_V(...)` with `weights` and no random effect (ML or `method = :REML`), " *
+                            "or drop `weights`.")
+            end
+        catch
+        end
+    end
     if wants_w && !wants_optim
         throw(ArgumentError("drm: `weights` is supported on fixed-effect routes of univariate " *
             "families, on a Gaussian or Poisson mean with one random intercept `(1 | g)`, and " *
             "on a Gaussian mean with `meta_V`, and on a residual-only bivariate Gaussian model " *
             "(no random terms). This is " * kind * " of another shape " *
             "($(typeof(fam))), so the fit was refused before it started, not run with the " *
-            "weights ignored."))
+            "weights ignored." * meta_mix))
     end
     throw(ArgumentError("drm: " * join(what, " and ") * " is supported only on the " *
         "fixed-effect routes of univariate families (#948 and #994 closed on those routes; " *
         "mixed-model support is #1219). This is " *
         kind * " ($(typeof(fam))), so the fit was refused before it started, not run " *
         "with the field ignored. drmTMB's `drm_control(multi_start =)` does accept these " *
-        "fields on mixed models. `control = DRMControl(se = false)` works on every route."))
+        "fields on mixed models. `control = DRMControl(se = false)` works on every route." * meta_mix))
 end
 
 # ---------------------------------------------------------------------------
