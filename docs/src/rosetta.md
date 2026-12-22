@@ -101,6 +101,12 @@ fit = drm(
 
 ## Post-fit accessors
 
+For the Gaussian model in [The fit call](#The-fit-call), read the
+residual standard-deviation coefficients with `fixef(fit, dpar = "sigma")`
+in R and `fixef(fit, :sigma)` in Julia. R returns a named coefficient
+vector. Julia returns a named tuple with `names` and `estimate`.
+These coefficients are on the log residual standard-deviation scale.
+
 | drmTMB (R) | DRModels.jl (Julia) |
 |---|---|
 | `coef(fit)` / `fixef(fit)` | `coef(fit)` / `fixef(fit)` |
