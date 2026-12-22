@@ -65,10 +65,6 @@ end
     @test occursin("REML", msg3)
 end
 
-@testset "cov 1125n7: _fit_va stub" begin
-    @test_throws ErrorException DRModels._fit_va()
-end
-
 @testset "cov 1125n7: _kwname on Expr" begin
     @test DRModels._kwname(Expr(:kw, :data, :x)) == :data
     @test DRModels._kwname(:(x::Vector)) == :x

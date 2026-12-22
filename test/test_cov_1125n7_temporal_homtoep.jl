@@ -31,18 +31,17 @@ end
     @test isempty(ρ0)
 end
 
-@testset "cov 1125n7: _homtoep_series NLL" begin
+@testset "cov 1125n7: _homtoep_series against a dense Toeplitz covariance" begin
     κ = [0.3, 0.1]
     Φ, logv = DRModels._homtoep_levinson(κ)
-    r = [1.2, -0.4, 0.7]
-    ll1 = DRModels._homtoep_series(Φ, logv, log(0.5), r)
-    r_alt = [0.1, 0.5, -0.2]
-    ll2 = DRModels._homtoep_series(Φ, logv, log(0.5), r_alt)
-    @test isfinite(ll1) && isfinite(ll2)
-    @test ll1 != ll2
-    r1 = [0.0, 0.0, 0.0]
-    ll0 = DRModels._homtoep_series(Φ, logv, 0.0, r1)
-    @test isfinite(ll0)
+    # Lag correlations from the partial autocorrelations (Durbin-Levinson, order 2).
+    ρ1 = tanh(κ[1])
+    ρ2 = ρ1^2 + tanh(κ[2]) * (1 - ρ1^2)
+    R = [1 ρ1 ρ2; ρ1 1 ρ1; ρ2 ρ1 1]
+    for r in ([1.2, -0.4, 0.7], [0.1, 0.5, -0.2]), σ2 in (1.0, 0.5)
+        V = σ2 .* R
+        @test DRModels._homtoep_series(Φ, logv, log(σ2), r) ≈ logdet(V) + dot(r, V \ r) rtol = 1e-12
+    end
 end
 
 @testset "cov 1125n7: _parse_temporal_term" begin
@@ -54,19 +53,15 @@ end
     lbl = DRModels._temporal_label(tt)
     @test occursin("subject", lbl)
     @test occursin("ar1", lbl)
-    for bad in (
-        "temporal(x, time, ar1)",
-        "temporal(1 | subject)",
-        "temporal(1 | subject, time, bad)",
-        "temporal(0 + x | subject, time, ou)",
+    for (bad, fragment) in (
+        ("temporal(x, time, ar1)", "random-effect bar"),
+        ("temporal(1 | subject)", "requires a bar term"),
+        ("temporal(1 | subject, time, bad)", "`ar1`, `ou` or `homtoep`"),
+        ("temporal(0 + x | subject, time, ou)", "intercept-only"),
     )
-        term = try
-            _temporal_rhs(bad)
-        catch
-            nothing
-        end
-        term === nothing && continue
+        term = _temporal_rhs(bad)
         @test_throws ArgumentError DRModels._parse_temporal_term(term)
+        @test occursin(fragment, _msg(() -> DRModels._parse_temporal_term(term)))
     end
 end
 
@@ -87,10 +82,10 @@ end
     @test all(length.(lay.rows) .== 3)
     bad_frac = (; id = [1, 1, 1], occ = [1, 1.5, 2], y = zeros(3))
     msg = _msg(() -> DRModels._temporal_layout(tt, bad_frac; has_ordinary = false))
-    @test occursin("integer", msg) || occursin("HOMTOEP", msg)
+    @test occursin("cannot be fractional", msg)
     dup = (; id = [1, 1, 1], occ = [1, 1, 2], y = zeros(3))
     msg2 = _msg(() -> DRModels._temporal_layout(tt, dup; has_ordinary = false))
-    @test !isempty(msg2)
+    @test occursin("series-time keys must be unique", msg2)
 end
 
 @testset "cov 1125n7: _temporal_smooth" begin

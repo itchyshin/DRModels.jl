@@ -1,6 +1,6 @@
 # cov lane 1125n7 — student logpdf, R² markers, gamma SD targets (src/student.jl, r2.jl, gamma.jl).
 using DRModels
-using Test, StatsModels, Random
+using Test, StatsModels, Random, Logging
 using Distributions: TDist, Normal, logpdf  # qualified — a bare `using Distributions` exports Poisson into the shared runner
 
 @testset "cov 1125n7: _student_logpdf_std limits" begin
@@ -80,7 +80,9 @@ end
     fit = DrmFit(Student(), [:mu => 1:1], [:mu => ["(Intercept)"]], [0.0], [1.0;;],
                  -1.0, 5, true, Dict(:mu => ones(3)), Dict(:mu => ones(3)),
                  Dict(:sigma => ones(3), :nu => fill(1e4, 3)))
-    out = DRModels._without_boundary_warnings() do
+    # Positive control: this fit does warn outside the quiet scope.
+    @test_logs (:warn, r"Gaussian limit") match_mode = :any DRModels._warn_student_nu_boundary(fit)
+    out = @test_logs min_level = Logging.Warn DRModels._without_boundary_warnings() do
         DRModels._warn_student_nu_boundary(fit)
     end
     @test out === fit

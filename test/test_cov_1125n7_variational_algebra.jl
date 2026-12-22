@@ -54,17 +54,15 @@ end
     end
 end
 
-@testset "cov 1125n7: _binom_group_kernel shape" begin
-    b = 0.2
+@testset "cov 1125n7: _binom_group_kernel against the direct formula" begin
     η0idx = [0.1, -0.3]
     sidx = [3, 7]
     nidx = [10, 12]
-    val = DRModels._binom_group_kernel(b, η0idx, sidx, nidx)
-    @test isfinite(val)
-    val0 = DRModels._binom_group_kernel(0.0, η0idx, sidx, nidx)
-    @test isfinite(val0)
-    val_hi = DRModels._binom_group_kernel(5.0, η0idx, sidx, nidx)
-    @test val_hi <= val0
+    for b in (-3.0, 0.0, 0.2, 5.0)
+        η = η0idx .+ b
+        ref = sum(sidx .* η .- nidx .* log1p.(exp.(η)))
+        @test DRModels._binom_group_kernel(b, η0idx, sidx, nidx) ≈ ref rtol = 1e-12
+    end
 end
 
 @testset "cov 1125n7: _va_inner_converged" begin
