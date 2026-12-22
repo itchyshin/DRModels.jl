@@ -3659,12 +3659,24 @@ response scale multiplies by the inverse-link derivative `|dμ/dη|` at `η̂`
 (identity → 1, exp → `exp(η)`, logistic → `μ(1−μ)`). It carries the uncertainty
 in `β̂` only; the random-effect variance is not added.
 """
-# Row count from the first vector column (scalar metadata fields are ignored, as at
-# fit time in `_require_formula_column_lengths`).
-function _predict_table_nrows(nd::NamedTuple)
+# Row count from the first non-empty vector column the formula reads.
+# Scalar metadata and vector columns the formula does not name (a group-level
+# covariate stored on the fit table, such as `zgroup`) are not prediction rows —
+# the same columns `_require_formula_column_lengths` checks at fit time (#1022).
+# `used === nothing` keeps the historical "first vector in the table" count for
+# callers that have not named the formula columns.
+function _predict_table_nrows(nd::NamedTuple, used::Union{Nothing,AbstractSet{Symbol}} = nothing)
     isempty(nd) && return 0
-    for v in values(nd)
-        v isa AbstractVector && return length(v)
+    if used === nothing
+        for v in values(nd)
+            v isa AbstractVector && return length(v)
+        end
+        return 0
+    end
+    for (k, v) in pairs(nd)
+        v isa AbstractVector || continue
+        k in used || continue
+        length(v) > 0 && return length(v)
     end
     return 0
 end
@@ -3691,12 +3703,39 @@ function _predict_prepare_newdata(f, data; context::AbstractString = "predict")
     return NamedTuple(keep)
 end
 
+# Refuse zero-row tables and formula columns that disagree on length before
+# design construction (#1559, #1560). Scalar metadata is already stripped by
+# `_predict_prepare_newdata` (#1548). A vector the formula does not read is not
+# a prediction row: fit tables legally carry a group-level column (for example
+# `zgroup`) beside the observation-length columns, and `predict(fit, data)`
+# must keep accepting that table.
+function _require_predict_newdata_row_lengths(f, nd::NamedTuple;
+                                            context::AbstractString = "predict")
+    used = Set{Symbol}(_formula_column_symbols(f))
+    nrows = _predict_table_nrows(nd, used)
+    nrows > 0 || throw(ArgumentError(
+        "$context: `newdata` has no rows; every vector column is empty or only scalar fields were supplied."))
+    mismatches = String[]
+    for (k, v) in pairs(nd)
+        v isa AbstractVector || continue
+        k in used || continue
+        nv = length(v)
+        nv == nrows || push!(mismatches, "`$k` has $nv")
+    end
+    isempty(mismatches) || throw(ArgumentError(
+        "$context: `newdata` has $nrows row(s) but column(s) " *
+        join(mismatches, ", ") *
+        "; every column the formula uses must have one value per row."))
+    return _require_formula_column_lengths(f, nd; context = context)
+end
+
 # Keep a response column that is already in `newdata`, so a missing response
 # still marks that row as unobserved and a NaN predictor there is dropped with
 # it. A prediction table that omits the response gets a finite dummy, and every
 # row is checked — `predict(newdata)` with a NaN predictor is an error.
-function _predict_data(nd::NamedTuple, responses::Symbol...)
-    nrows = _predict_table_nrows(nd)
+function _predict_data(nd::NamedTuple, responses::Symbol...;
+                       used::Union{Nothing,AbstractSet{Symbol}} = nothing)
+    nrows = _predict_table_nrows(nd, used)
     extras = Pair{Symbol,Vector{Float64}}[]
     for r in responses
         haskey(nd, r) || push!(extras, r => zeros(nrows))
@@ -3815,7 +3854,9 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
     # (the "response scale" of the location parameter), i.e. the link scale.
     fit.family isa LogNormal && type === :response && (type = :link)
     nd = _predict_prepare_newdata(f, newdata)
-    nrows = _predict_table_nrows(nd)
+    used = Set{Symbol}(_formula_column_symbols(f))
+    _require_predict_newdata_row_lengths(f, nd)
+    nrows = _predict_table_nrows(nd, used)
     V = se ? vcov(fit) : nothing
     if f isa DrmFormula
         # allow_phylo_slope: a fitted Gaussian `phylo(1 + x | g)` formula (#620)
@@ -3857,7 +3898,7 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
         # CumulativeLogit fit accepted labels, so a table that still carries the label column
         # (as drmTMB's ordered factor does) must not reach the numeric response reader.
         fit.family isa CumulativeLogit && (nd = _predict_ignore_label_response(nd, f.response))
-        ndr = _predict_data(nd, f.response)
+        ndr = _predict_data(nd, f.response; used)
         Xnew, η = _predict_design(fit, f.response, fixed_mu, ndr, :mu, f.schema_cache, off;
                                   drop_intercept = fit.family isa CumulativeLogit)
         pred = type === :link ? η : _mean_response(fit.family, η)
@@ -3869,8 +3910,8 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
         fm = Dict(f.forms)
         fixed1, _, _, _ = _split_ranef(fm[:mu1])
         fixed2, _, _, _ = _split_ranef(fm[:mu2])
-        nd1 = _predict_data(nd, f.response1)
-        nd2 = _predict_data(nd, f.response2)
+        nd1 = _predict_data(nd, f.response1; used)
+        nd2 = _predict_data(nd, f.response2; used)
         # #1000: reuse the training schema so a factor-level subset of newdata
         # keeps the fitted contrasts (same cache as the univariate path).
         X1, η1 = _predict_design(fit, f.response1, fixed1, nd1, :mu1, f.schema_cache, nothing)
@@ -4159,10 +4200,12 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
         end
     end
     nd = _predict_prepare_newdata(f, newdata; context = "predict_parameters")
+    used = Set{Symbol}(_formula_column_symbols(f))
+    _require_predict_newdata_row_lengths(f, nd; context = "predict_parameters")
     # Same label-response handling as `predict` (CumulativeLogit univariate fits only).
     fit.family isa CumulativeLogit && f isa DrmFormula &&
         (nd = _predict_ignore_label_response(nd, f.response))
-    nrows = _predict_table_nrows(nd)
+    nrows = _predict_table_nrows(nd, used)
     V = se ? vcov(fit) : nothing
     # A real LHS to dummy into `_design` for each parameter's RHS. The univariate
     # form has one response; the bivariate form has two (use response1 for the
@@ -4171,8 +4214,8 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
     # function is not reliably bound in local scope).
     bivar = !(f isa DrmFormula)
     ndr = bivar ?
-        _predict_data(nd, f.response1, f.response2) :
-        _predict_data(nd, f.response)
+        _predict_data(nd, f.response1, f.response2; used) :
+        _predict_data(nd, f.response; used)
     out = se ? Dict{Symbol,NamedTuple}() : Dict{Symbol,Vector{Float64}}()
     for (p, r) in fit.blocks
         if (p === :sd || startswith(String(p), "sdtarget_")) &&
