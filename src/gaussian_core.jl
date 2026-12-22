@@ -3270,6 +3270,15 @@ Model residuals. `type` selects the kind:
   `u_i` is the (randomized, for discrete families) probability-integral
   transform of `y_i`. Univariate only.
 
+  **Marginal default vs drmTMB conditional (#1101, decisions 25 Oct and 17 Nov 2026).** The
+  default reference distribution integrates ordinary mean random intercepts out
+  (marginal / population-level PIT). drmTMB's `residuals(type = "quantile")`
+  evaluates the conditional distribution at fitted random-effect modes instead,
+  so the two packages differ by design on structured-mean and `(1 | g)` fits
+  even when log-likelihood and coefficients agree. Pass
+  `quantile_reference = :plugin` for the drmTMB-style conditional residual where
+  modes are available; see the *Quantile residuals (PIT)* manual page.
+
 What a correct model implies depends on the route:
 
 - **no random effect**: `F_i` is the fitted distribution, and the `r_i` are
@@ -3570,8 +3579,10 @@ univariate only. `type = :median` is `exp(Xβ̂)` for `LogNormal`
 (the response-scale median that `type = :response` returned before), one vector
 per response for a bivariate fit. A bivariate `LogNormal` fit follows the same
 rule: `type = :response` is the log-scale `μ`, as in drmTMB.
-Grouping columns in `newdata` are not used, so a group level the model never saw
-is predicted exactly like a fitted one. Univariate returns a vector; bivariate
+Grouping columns in `newdata` (the `(1 | g)` labels) are **ignored** for
+population-level prediction: every row gets the fixed-effect linear predictor
+with random effects at zero, so an unseen site ID or integer group code is
+allowed and is **not** an error. Univariate returns a vector; bivariate
 returns `Dict(:mu1 => …, :mu2 => …)`. In-sample, `predict(fit, data) ≈ fitted(fit; re = :zero)`
 on the fixed-effect and ordinary `(1 | g)` routes of the GLM-type families
 (Gaussian, Poisson, NegBinomial2, Gamma, Beta, Binomial); for the other families
@@ -3595,10 +3606,11 @@ GLM-type families above the two packages' predictions compare like with like
 the fitted random-effect modes for the fitted rows; DRModels.jl's `predict` always
 takes `newdata`, and the in-sample conditional value is `fitted(fit)`.
 
-A factor in `newdata` is coded with the levels and contrasts of the fitted data
-(`drm` records them), so `newdata` may hold any subset of the fitted levels, in
-any order, even one row. A level that was not fitted is an `ArgumentError` naming
-the column, the level and the fitted levels, as in drmTMB.
+Fixed-effect factor columns in `newdata` are coded with the levels and contrasts
+of the fitted data (`drm` records them), so `newdata` may hold any subset of the
+fitted levels, in any order, even one row. A fixed-effect level that was not
+fitted is an `ArgumentError` naming the column, the level and the fitted levels,
+as in drmTMB (grouping columns for random intercepts are not checked; see above).
 
 `se = false` (default) is the point prediction above. `se = true` adds
 **delta-method standard errors** for the mean (the glmmTMB `se.fit` convention;
