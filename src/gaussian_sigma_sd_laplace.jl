@@ -67,8 +67,9 @@ end
 #   va = za,   vb = tanh(cor_eta) * za + sech(cor_eta) * zb,
 # so the prior is the identity and g, H are built directly in z (no 1 / (1 - rho^2) factor, whose
 # product with a nearly cancelling sum made F wrong by ~20 units at rho = prevfloat(1.0)). The
-# whitening Jacobian sech(cor_eta)^Ga cancels the correlation's -1/2 log det term, so the caller adds
-# NO log(1 - rho^2) term. The caller maps z back to (va, vb) before reporting modes.
+# whitening Jacobian sech(cor_eta)^Ga enters through 1/2 logdet of the z-Hessian, which supplies exactly the
+# 1/2 Ga log(1 - rho^2) the old coordinates added, so the caller adds NO log(1 - rho^2) term.
+# The caller maps z back to (va, vb) before reporting modes.
 @inline _gsl_sech(x) = (e = exp(-abs(x)); 2 * e / (1 + e * e))
 function _gsl_joint(fam, y, mu0, eta0, ga, c, gb, d, Pb, va, vb, Ga::Int, Gb::Int; deriv::Bool,
                     rho = nothing, cor_eta = nothing)

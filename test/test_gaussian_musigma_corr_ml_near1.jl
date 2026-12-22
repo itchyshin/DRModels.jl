@@ -1,5 +1,5 @@
 # Issue #1366: Gaussian `(1 | p | g)` in mu and sigma, ML, true correlation near 1.
-# At atanh(rho) ~ 8 the prior precision 1 / (1 - rho^2) is ~1e7 to 1e8, so the correlated prior
+# At atanh(rho) ~ 8 to 9 the prior precision 1 / (1 - rho^2) is ~2e6 to 1.6e7, so the correlated prior
 # term (va^2 - 2 rho va vb + vb^2) / (1 - rho^2) subtracts nearly equal numbers and its rounding error
 # is as large as the objective gap the inner Newton solve is trying to close. The mode solve then
 # stalled, reported failure, and the outer objective returned the 1e18 sentinel, ending the fit with

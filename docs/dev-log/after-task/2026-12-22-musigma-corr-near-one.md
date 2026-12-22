@@ -10,7 +10,7 @@ The change is the single commit of PR #1674, cherry-picked so its authorship is 
 `_gsl_mode`, which the earlier #1366 attempt had added.
 
 Why it fails on `main`: the correlated prior `(va^2 - 2 rho va vb + vb^2) / (1 - rho^2)` subtracts nearly
-equal numbers and multiplies their rounding error by `1 / (1 - rho^2)` (about `1e7` at `atanh(rho)` near 9).
+equal numbers and multiplies their rounding error by `1 / (1 - rho^2)` (about `2e6` at `atanh(rho)` 8 and `1.6e7` at 9).
 The inner Newton solve then cannot see the objective decrease it is looking for, stalls just above its
 gradient gate, and the fit returns `-1e18` with `converged = false`. Which side of the gate a run lands on
 depends on last-bit differences between processor kernels, so it fails on some machines only.
@@ -89,4 +89,31 @@ seven non-correlation parameters. Whitened is the best of the four; no other var
 - `method = :REML` for the same model still returns `-1e18` and `converged = false` on the issue data, on
   every processor setting tried (5 of 5, base and this change, Julia 1.13.5). Its route calls the same inner solver
   without the correlated-pair information. It needs its own change and test. Not touched here.
+- Edge fits: at `atanh(rho)` of 14 to 18 the reported standard error of the correlation parameter is meaningless
+  (1e-15 or `Inf`, from the pseudo-inverse printed with the singular-Hessian warning); the code was not changed to report
+  `NaN` there. Reported random effects at the edge were wrong on `main` (largest error 1.66 against a 256-bit mode,
+  `2e-16` now). Fits that converged on `main` with the correlation not at the edge change by at most `7e-8` in the
+  parameters and `2e-9` in the log-likelihood; routes without the correlated pair are bit-identical.
+- Inner mode with several solutions: at strongly negative `eta` the Laplace objective can have two modes per group, and
+  the value of `fit.nll(theta)` then depends on the warm start (on one simulated case 187.760 from a warm start against
+  184.838 from a cold start at `eta = -12`; the algebra is right, the warm start picks the other mode). The 256-bit
+  reference test uses the fitted object's warm state, so it passes only when that state lands in the lowest mode. The test
+  was not changed. The existing mode-uniqueness check at the estimate still compares against a zero start.
+- Outer optimiser, unchanged and not fixed here (so processor dependence is reduced about 3 to 5 times, not removed):
+  on a 300-data-set adversarial campaign the change still stops with `converged = false` where `main` converged on a
+  few data sets (for example `y` scaled by 0.01 with `rho = -0.999`, 3 of 5 processors), stops at a lower
+  log-likelihood than `main` on 26 of 300 (all `converged = false`), and reports `converged = true` at a point
+  worse than one it can itself evaluate on 4 of 300 (R066, R288, R063, R044; gaps 0.02 to 1.1). `main` has the same
+  problem on 14 of 18 such data sets.
+- `-1e18` still returned on some data: 34 of 1500 fits against 250 on `main` (Julia 1.13.5). R264 (`rho = -1`, 40 groups,
+  `y * 100 + 1000`, unbalanced) gives the sentinel 10 of 10 runs where `main` returned `-1521` with
+  `converged = false`. Traced on Totoro: the inner solve at the failing theta stops with a Hessian that is not positive
+  definite although the gradient is about `1e-6` (a slow drift along a direction of negative curvature, minimum diagonal
+  1.01), so a relative gradient gate would not help; the outer optimiser then ends on that point. It is not a scale
+  problem of the gradient gate. All-singleton groups with `rho = 0.99` are not identified and give the sentinel on 2 of 10
+  runs. Not fixed here; no test added because it would fail.
+- The near1 fixture test depends on the processor on `main` (it passes there in 4 of 10 settings); the negative-edge and
+  256-bit tests are the reliable detectors (each fails on `main` 10 of 10).
+- Cherry-picked commit `d94766841` keeps the original trailer (`Claude Opus 5.5`); the follow-up commits use `Claude Code`.
+- Pre-existing, separate: `F_both_tiny_rho0` (both SDs about `e^-7`) converges to -222.310 while drmTMB reaches -222.132; same on `main`.
 - Julia versions other than 1.10.14 and 1.13.5; Windows and macOS runners; processors beyond the five kernel settings.
