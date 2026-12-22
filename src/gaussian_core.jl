@@ -2913,7 +2913,9 @@ coef(fit::DrmFit) = fit.theta
     coefnames(fit::DrmFit)
 
 Coefficient names in the same order as [`coef`](@ref)(`fit`), one string per
-element of `fit.theta`. Extends `StatsAPI.coefnames`.
+element of `fit.theta`. Extends `StatsAPI.coefnames`. Names carry no block
+prefix, so they repeat across blocks (for example `"(Intercept)"` for both `mu`
+and `sigma`).
 """
 function coefnames(fit::DrmFit)
     out = String[]
