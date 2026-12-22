@@ -115,6 +115,11 @@ corpairs(fit)  # log-residual rho12
     y2, _ = _coerce_response_column(getproperty(cols, f.response2); name = String(f.response2))
     obs1 = _observed_response_mask(y1)
     obs2 = _observed_response_mask(y2)
+    # rho12 is estimated from rows that observe both responses; name the family here
+    # rather than let the Gaussian route refuse in its own words.
+    count(obs1 .& obs2) > 0 ||
+        throw(ArgumentError("drm: at least one row must observe both bivariate lognormal " *
+            "responses to estimate rho12"))
     prior_weights = _ctl_weights_or_nothing(length(y1))
     if prior_weights !== nothing && !(all(obs1) && all(obs2))
         throw(ArgumentError("drm: weighted bivariate lognormal fits require complete response pairs. " *
