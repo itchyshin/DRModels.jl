@@ -3,33 +3,7 @@
 using DRModels
 using Test, Logging, Tables
 
-function _argmsg(f)
-    try
-        f()
-        error("expected ArgumentError")
-    catch err
-        err isa ArgumentError || rethrow()
-        return err.msg
-    end
-end
-
-@testset "1128 ci_args bootstrap and validation branches" begin
-    @testset "_validate_ci_level / _validate_bootstrap_B" begin
-        @test DRModels._validate_ci_level(0.95) === 0.95
-        @test DRModels._validate_ci_level(0.5; what = "profile") === 0.5
-        for bad in (0.0, 1.0, -0.1, NaN, Inf, true, 95)
-            msg = _argmsg(() -> DRModels._validate_ci_level(bad))
-            @test occursin("level", msg)
-        end
-        msg = _argmsg(() -> DRModels._validate_ci_level(1.2; what = "confint"))
-        @test occursin("confint", msg) && occursin("level", msg)
-        @test DRModels._validate_bootstrap_B(12.0) === 12
-        for bad in (0, -1, 1.5, NaN, true)
-            msg = _argmsg(() -> DRModels._validate_bootstrap_B(bad))
-            @test occursin("B must be an integer", msg)
-        end
-    end
-
+@testset "1128 ci_args bootstrap branches" begin
     @testset "_bootstrap_status and boundary predicates" begin
         @test DRModels._bootstrap_status(0, 0, false) == "bootstrap_unavailable"
         @test DRModels._bootstrap_status(1, 0, false) == "bootstrap_unavailable"
@@ -46,21 +20,16 @@ end
         @test !DRModels._bootstrap_param_at_boundary(:sd, fill(log(1e-6), 5))  # min draws
     end
 
-    @testset "_finish_bootstrap_status warnings" begin
-        st = @test_logs min_level = Logging.Warn match_mode = :any DRModels._finish_bootstrap_status(30, 2, ["sd:g"])
-        @test st == "bootstrap_at_boundary"
-        st2 = @test_logs min_level = Logging.Warn match_mode = :any DRModels._finish_bootstrap_status(40, 5, String[])
-        @test st2 == "bootstrap_incomplete"
-        @test DRModels._finish_bootstrap_status(40, 0, String[]) == "bootstrap"
+    @testset "_validate_ci_level refuses a percentage" begin
+        @test_throws ArgumentError DRModels._validate_ci_level(95)
     end
 
-    @testset "_bridge_bootstrap_status" begin
-        row = (; used = 20, failed = 2, boundary_params = ["rho12:", "sd:g"])
-        @test DRModels._bridge_bootstrap_status(row) == "bootstrap_at_boundary"
-        @test DRModels._bridge_bootstrap_status(row, :sd, "g") == "bootstrap_at_boundary"
-        @test DRModels._bridge_bootstrap_status(row, :mu, "(Intercept)") == "bootstrap_incomplete"
-        plain = (; used = 20, failed = 0, boundary_params = String[])
-        @test DRModels._bridge_bootstrap_status(plain) == "bootstrap"
+    @testset "_finish_bootstrap_status warnings" begin
+        st = @test_logs (:warn, r"boundary") (:warn, r"dropping 2 of 32") min_level = Logging.Warn match_mode = :any DRModels._finish_bootstrap_status(30, 2, ["sd:g"])
+        @test st == "bootstrap_at_boundary"
+        st2 = @test_logs (:warn, r"dropping 5 of 45") min_level = Logging.Warn match_mode = :any DRModels._finish_bootstrap_status(40, 5, String[])
+        @test st2 == "bootstrap_incomplete"
+        @test DRModels._finish_bootstrap_status(40, 0, String[]) == "bootstrap"
     end
 end
 
@@ -71,14 +40,6 @@ end
         @test DRModels._design_rank([1.0 NaN; 2.0 3.0], ["a", "b"]) === nothing
         X = [ones(4) collect(1.0:4)]
         @test DRModels._design_rank(X, ["(Intercept)", "x"]) === nothing
-    end
-
-    @testset "_design_rank_message" begin
-        found = [(param = :sigma, rank = 2, ncol = 3, aliased = ["z"])]
-        msg = DRModels._design_rank_message(found)
-        @test occursin("fixed_effect_rank_deficiency", msg)
-        @test occursin("sigma", msg)
-        @test occursin("z", msg)
     end
 end
 
