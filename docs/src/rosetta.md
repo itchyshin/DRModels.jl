@@ -208,7 +208,12 @@ distributional parameters:
   Poisson, zero-inflated NB2 and zero-truncated NB2 fits with one `(1 | g)` and the
   `CumulativeLogit` fit with `(1 | g) + (0 + x | g)`: `fitted(fit)` is
   `(1 - zi) * mu`, `mu / (1 - P(0))` or the expected category score, with the modes
-  in `mu` or in the linear predictor, as drmTMB's `fitted()`. A route that does not keep
+  in `mu` or in the linear predictor, as drmTMB's `fitted()`. The Gamma
+  `animal(1 + x | g)` fit with `sigma ~ 1` and one `sd()` formula each for the intercept
+  and the slope keeps them as well (see
+  [Fitted means for a Gamma animal model](#Fitted-means-for-a-Gamma-animal-model)).
+  A Gamma `animal(1 | g)` fit without an `sd()` formula does not, so `fitted(fit)`
+  refuses there unless you pass `re = :zero`. A route that does not keep
   the modes needed for the conditional value (for example a `relmat` or `animal` count
   fit, `ZeroOneBeta` with a structured random effect, bivariate fits with random effects,
   a random effect on `sigma` when the mean depends on `sigma` (except the `LogNormal`
@@ -327,9 +332,14 @@ fit_j = drm(
     bf(@formula(y ~ x + animal(1 + x | id)), @formula(sigma ~ 1),
        @formula(sd(id, animal, coef(intercept)) ~ z0),
        @formula(sd(id, animal, coef(x)) ~ z1)),
-    Gamma(); data, A, ids, se=false,
+    Gamma(); data, A, ids,
 )
+@assert is_converged(fit_j)
 ```
+
+Keep the default `se = true` here. With `se = false`, Julia skips the
+curvature check, so `is_converged(fit_j)` returns `false` even for the
+same estimates.
 
 Compare the same prediction target across packages.
 
@@ -339,8 +349,19 @@ Compare the same prediction target across packages.
 | Fitted means with animal effects set to zero | `predict(fit_r, data, type = "response")` | `fitted(fit_j; re = :zero)` |
 
 The conditional fitted means include the estimated animal effects.
-On the paired example with 512 observations, they agreed within
-`3.79e-8`. The zero-effect fitted means agreed within `1.85e-9`.
+On this one simulated dataset of 512 observations, the two packages
+agreed to about `1e-7` or better for both targets. Other datasets,
+machines or package versions may give different gaps.
+
+`residuals(fit_j)` uses the conditional fitted means. The default
+`residuals(fit_j; type = :quantile)` does not: for this model it still
+judges each response against the Gamma distribution at the zero-effect
+mean. Use `residuals(fit_j; type = :quantile, quantile_reference = :plugin)`
+for quantile residuals at the conditional fitted means.
+
+`fitted(fit_j)` for this model and `fixef(fit, :sigma)` are not in
+the DRModels.jl 0.9.0 release. They need a later development version,
+which may still report its version as 0.9.0.
 
 ## Deliberate difference — the log-scale numerical guard
 
