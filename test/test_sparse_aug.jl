@@ -8,7 +8,9 @@
 using DRModels
 using Test, LinearAlgebra, ForwardDiff, Random
 
-const D = DRModels
+if !isdefined(Main, :D)
+    const D = DRModels
+end
 
 @testset "augmented sparse Laplace E-step matches dense leaf-only oracle (p=8)" begin
     Random.seed!(11)
