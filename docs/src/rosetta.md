@@ -261,7 +261,8 @@ distributional parameters:
   In DRModels.jl, `residuals(fit)` is a `Dict` with the keys `:mu1` and `:mu2`,
   and a cell with no measured response is `NaN`. In drmTMB, the native R engine returns a
   two-column matrix, and `engine = "julia"` returns a list of two numeric
-  vectors named `mu1` and `mu2`. `residuals(fit; type = :pearson)` and
+  vectors named `mu1` and `mu2` (pick them by name; their order can differ
+  between Julia versions). `residuals(fit; type = :pearson)` and
   `residuals(fit; type = :quantile)` are not available for `LogNormal()` or
   `Student()` with a bivariate response, and both throw an `ArgumentError`.
   drmTMB refuses them too, in every route.
