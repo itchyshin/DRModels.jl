@@ -355,29 +355,40 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
         return G
     end
 
-    opts = Optim.Options(g_tol = g_tol, iterations = iterations,
-                         f_reltol = 1e-10, successive_f_tol = 2)
-    # Remember the last point the line search saw with a finite objective. A step
-    # can land beyond the `_q2_lambda_admissible` wall (cond(Λ) > 1e12), where
-    # `negreml` is Inf and `g!` returns 0, which Optim reads as stationary.
+    # Remember the last ACCEPTED iterate with a finite objective. A step can land
+    # beyond the `_q2_lambda_admissible` wall (cond(Λ) > 1e12), where `negreml` is
+    # Inf and `g!` returns 0, which Optim reads as stationary. Trial points the line
+    # search merely evaluated are not safe restart points; accepted iterates are.
     last_finite = Ref(copy(phi0))
-    function tracked(phi)
-        v = negreml(phi)
-        isfinite(v) && (last_finite[] = copy(phi))
-        return v
-    end
-    res = Optim.optimize(tracked, g!, phi0,
-                         Optim.LBFGS(linesearch = Optim.LineSearches.MoreThuente()), opts)
+    track(st) = (isfinite(st.value) && (last_finite[] = copy(st.metadata["x"])); false)
+    opts1 = Optim.Options(g_tol = g_tol, iterations = iterations,
+                          f_reltol = 1e-10, successive_f_tol = 2,
+                          extended_trace = true, callback = track)
+    res = Optim.optimize(negreml, g!, phi0,
+                         Optim.LBFGS(linesearch = Optim.LineSearches.MoreThuente()), opts1)
+    fell_back = false
+    restart_finite = Ref(copy(phi0))
     if !isfinite(Optim.minimum(res))
-        # Restart from the last finite point with a short first step, and map the
-        # inadmissible region to a large finite value so the line search backs off
-        # instead of accepting it. Fits that ended finite never reach this branch.
+        # Restart from that iterate with a short first step, and map the inadmissible
+        # region to a large finite value so the line search backs off instead of
+        # accepting it. Fits that ended finite never reach this branch.
         safe(phi) = (v = negreml(phi); isfinite(v) ? v : 1e18)
+        # The optimum can lie on the admissibility wall itself, so the restart may also
+        # end on the wall. Keep its last accepted iterate with a finite objective; if
+        # the restart ends non-finite, report that iterate with `converged = false`.
+        restart_finite[] = copy(last_finite[])
+        track2(st) = (st.value < 1e17 && (restart_finite[] = copy(st.metadata["x"])); false)
+        opts2 = Optim.Options(g_tol = g_tol, iterations = iterations,
+                              f_reltol = 1e-10, successive_f_tol = 2,
+                              extended_trace = true, callback = track2)
         res = Optim.optimize(safe, g!, copy(last_finite[]),
                              Optim.LBFGS(alphaguess = Optim.LineSearches.InitialStatic(alpha = 0.1),
-                                         linesearch = Optim.LineSearches.MoreThuente()), opts)
+                                         linesearch = Optim.LineSearches.MoreThuente()), opts2)
+        if !isfinite(negreml(Optim.minimizer(res)))
+            fell_back = true
+        end
     end
-    phî = Optim.minimizer(res)
+    phî = fell_back ? restart_finite[] : Optim.minimizer(res)
     Λ̂, D̂, chΛ̂ = _q2_reml_unpack_phi(phî)
     reml_ll, β̂, û = _q2_reml_ll(prob, Q_cond, Λ̂, D̂, chΛ̂, β_cache[])
     # The optimiser can stop at a point where `negreml` is Inf (an inadmissible Λ̂ at the
@@ -409,6 +420,7 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     reml_ll_norm = _reml_normalise(reml_ll, length(β̂))
     return (; β = β̂, Λ = Λ̂, residual_cov = D̂, σ_res = σ̂, rho12 = ρ̂,
             reml_loglik = reml_ll_norm, ml_loglik = ml_ll, loglik = reml_ll_norm,
-            converged = reml_ok && Optim.converged(res), iterations = Optim.iterations(res),
+            converged = reml_ok && !fell_back && Optim.converged(res),
+            iterations = Optim.iterations(res),
             u_hat = û)
 end
