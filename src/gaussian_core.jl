@@ -746,7 +746,8 @@ function _float_response_element(xi, name::AbstractString, i::Integer)
             "got CategoricalValue at row $i. For count models such as Poisson(), pass " *
             "non-negative integer counts, for example `unwrap.(y)` when the category levels " *
             "are counts, or `Vector{Int}(levelcode.(y))` only if those codes are the values " *
-            "you intend. For an ordered categorical outcome use CumulativeLogit()."))
+            "you intend. For an ordered categorical outcome use CumulativeLogit() with the " *
+            "integer codes `levelcode.(y)`."))
     end
     xi isa Real && return Float64(xi)
     throw(ArgumentError(
