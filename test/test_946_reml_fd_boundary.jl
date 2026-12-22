@@ -2,7 +2,7 @@
 # stored as 0 so the line search stays finite, and that fit is reported as
 # :boundary. The 0 is not a score and must not read as an interior optimum.
 
-using Test
+using Test, LinearAlgebra, Random
 using DRModels
 
 @testset "q=2 REML finite-difference zero-fill is :boundary (refs #946)" begin
@@ -43,4 +43,38 @@ using DRModels
     @test flagged.converged
     @test convergence_status(flagged) === :boundary
     @test !is_converged(flagged)
+end
+
+@testset "q=2 REML fits carry the zero-fill status (refs #946)" begin
+    # Fixed data: 10 groups of 4 rows, clear group effects on both responses.
+    rng = MersenneTwister(946)
+    G = 10
+    group = repeat(1:G, inner = 4)
+    n = length(group)
+    x = randn(rng, n)
+    b = 0.6 .* randn(rng, G, 2)
+    y1 = 0.2 .+ 0.3 .* x .+ b[group, 1] .+ 0.4 .* randn(rng, n)
+    y2 = -0.1 .+ 0.2 .* x .+ b[group, 2] .+ 0.4 .* randn(rng, n)
+    K = Matrix(1.0I, G, G)
+    prob, Q = DRModels.make_coevo_problem_from_covariance(K, hcat(y1, y2), hcat(ones(n), x); group)
+
+    ok = DRModels.fit_coevolution_q2_reml(prob, Q; iterations = 300, g_tol = 1e-5)
+    @test ok.converged
+    @test ok.status === :converged
+
+    # A step of 40 on a log-Cholesky diagonal makes the covariance inadmissible, so
+    # those probes of the reported point are non-finite and are stored as 0.
+    walled = DRModels.fit_coevolution_q2_reml(prob, Q; iterations = 0, fd_h = 40.0)
+    @test isfinite(walled.loglik)
+    @test walled.status === :boundary
+
+    # The `drm` route builds its scales with this helper.
+    @test haskey(DRModels._q2_structured_scales(walled, n, :REML), :reml_fd_zero_fill)
+    @test !haskey(DRModels._q2_structured_scales(ok, n, :REML), :reml_fd_zero_fill)
+
+    form = bf(mu1 = @formula(y1 ~ x + relmat(1 | g)), mu2 = @formula(y2 ~ x + relmat(1 | g)),
+              sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
+    fit = drm(form, Gaussian(); data = (; y1, y2, x, g = group), K, g_tol = 1e-4, method = :REML)
+    @test !haskey(fit.scales, :reml_fd_zero_fill)
+    @test sort!(collect(keys(sigma(fit)))) == [:rho12, :sigma1, :sigma2]
 end
