@@ -41,6 +41,8 @@ Returns a `NamedTuple` with
   when any is dropped and at least two remain, `"bootstrap_at_boundary"` when the
   retained draws also sit on an SD or correlation bound, or
   `"bootstrap_unavailable"` when fewer than two remain. A dropped replicate warns.
+- `estimate_outside_interval` — names of the SDs whose estimate lies outside its own
+  interval or is below 1e-4. A warning names them; the interval and `status` are not changed.
 - `attempted`, `used`, `failed`, `failures`, `level`, `draws` (the `used × 4`
   matrix of replicate SDs), `cor_draws` (`used × 6`), `axes`, `cor_pairs`, `elapsed`.
 - `prior_ridge` — the absolute ridge added to `Σ_a` before the replicate random
@@ -209,12 +211,17 @@ function bootstrap_sigma_a(fit::DrmFit; data, B::Real = 300, level::Real = 0.95,
     end
     failed_n = length(failure_rows)
     status = _finish_bootstrap_status(used, failed_n, boundary_params)
+    estimate_outside_interval = String[String(r.param) for r in summary
+                                       if _bootstrap_estimate_outside(r, identity)]
+    _warn_bootstrap_estimate_outside(estimate_outside_interval)
 
     return (summary = summary, cor_summary = cor_summary, failures = failure_rows,
             attempted = B, used = used, failed = failed_n, seeds = seeds,
             level = level, draws = used_sd, cor_draws = used_cor, axes = axes,
             cor_pairs = cor_names, elapsed = elapsed, status = status,
-            boundary_params = boundary_params, check_converged = check_converged,
+            boundary_params = boundary_params,
+            estimate_outside_interval = estimate_outside_interval,
+            check_converged = check_converged,
             prior_ridge = prior_ridge)
 end
 
