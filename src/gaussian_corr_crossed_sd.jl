@@ -161,7 +161,7 @@ function _drm_gaussian_corr_crossed(f::DrmFormula, fam::Gaussian, split, re, sdp
     ext_ids = [(e.grp, e.mem) for e in ext]
     _refuse_bare_sd_multi_coef(targets, ext_ids, "drm")
     extras = NamedTuple[]
-    ids = vcat([(x.grp, x.mem) for x in ext], [(bk.grp, m) for bk in blkinfo for m in bk.members])
+    ids = vcat(ext_ids, [(bk.grp, m) for bk in blkinfo for m in bk.members])
     for e in ext
         gi2, G2 = _group_index(getproperty(data, e.grp); col = e.grp)
         # A bare `sd(grp)` also names a slope-only term when it is the grouping's only random-effect

@@ -4,7 +4,8 @@
 # was refused ("names no random-effect term") while `sd(h, coef(z)) ~ z_h` fitted (#1677
 # fixed the sibling sites). A bare target now names a slope-only term when its grouping
 # carries no other term, counted across the correlated blocks and the independent terms.
-# A grouping in more than one term, or in a block, keeps today's behaviour.
+# A bare target on a grouping with two or more coefficients is refused and must name one
+# (drmTMB#2018), as is a bare target on a block's grouping.
 using DRModels
 using Test, Random
 
@@ -52,11 +53,12 @@ end
         @test isfinite(loglik(named))
     end
 
-    @testset "a grouping with two terms keeps the intercept binding" begin
+    @testset "a bare target on a grouping with two terms is refused as ambiguous" begin
         two = @formula(y ~ x + (1 + x | g) + (1 | h) + (0 + z | h))
-        bare = drm(bf(two, @formula(sd(h) ~ z_h)), Gaussian(); data = d, control = ctl)
+        @test_throws "ambiguous `sd(h)` target" drm(bf(two, @formula(sd(h) ~ z_h)), Gaussian();
+                                                    data = d, control = ctl)
         named = drm(bf(two, @formula(sd(h, coef(intercept)) ~ z_h)), Gaussian();
                     data = d, control = ctl)
-        @test loglik(bare) ≈ loglik(named) atol = 1e-8
+        @test isfinite(loglik(named))
     end
 end
