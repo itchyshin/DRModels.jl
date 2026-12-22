@@ -18,7 +18,7 @@ using Test, Random
     wfit = drm(f_full, Gaussian(); data = data, weights = w)
     ufit = drm(f_full, Gaussian(); data = data)
 
-    # Fails on main: the refit succeeded and silently dropped the weights.
+    # No `weights =`: an error that names both ways to restate the weights.
     err = try
         update(wfit, f_red; data = data)
         nothing
@@ -28,7 +28,7 @@ using Test, Random
     @test err isa ArgumentError
     @test occursin("weights = weights(fit)", sprint(showerror, err))
     @test occursin("weights = nothing", sprint(showerror, err))
-    #  is only right for the same data in the same order: reordered data of
+    # `weights(fit)` is only right for the same data in the same order: reordered data of
     # the same length would be silently misweighted, so the message must say so.
     @test occursin("same row order", sprint(showerror, err))
 
