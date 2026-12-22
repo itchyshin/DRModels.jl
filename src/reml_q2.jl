@@ -300,9 +300,12 @@ while profiling beta, the profile step is an EXACT single Newton step (not an
 iterative/alternating scheme) — see `_q2_profile_and_schur`.
 
 Returns `(; β, Λ, residual_cov, σ_res, rho12, reml_loglik, ml_loglik, loglik,
-converged, iterations, u_hat)`, mirroring `fit_coevolution_q2_residual`'s
-field names (`loglik` is set to `reml_loglik`, matching the q=4 REML fitter's
-convention in `_fit_bivariate_q4_structured`).
+converged, restarted, iterations, u_hat)`, mirroring
+`fit_coevolution_q2_residual`'s field names (`loglik` is set to `reml_loglik`,
+matching the q=4 REML fitter's convention in `_fit_bivariate_q4_structured`).
+`restarted` is true when the first optimiser pass ended at a non-finite
+objective and a second pass was needed; such a fit always has
+`converged = false`. `iterations` counts both passes.
 
 # Normalisation convention (#477)
 
