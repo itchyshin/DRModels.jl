@@ -115,12 +115,13 @@ using Statistics
         d = (; y = randn(40), x = randn(40), g = repeat(1:10, 4))
         f_uni = bf(@formula(y ~ x), @formula(sigma ~ 1))
         dk = (; y = d.y .* 1e6, x = d.x, g = d.g)
+        allowed = (:data, :g_tol, :marginal, :method)
+        # Positive control: the plain ML / Laplace call on the same data is rescaled.
+        @test DRModels._y_rescale_plan(f_uni, Gaussian(), (; data = dk), (:data, :g_tol)) !== nothing
+        @test DRModels._y_rescale_plan(f_uni, Gaussian(), (; data = dk, marginal = :VA), allowed) === nothing
+        @test DRModels._y_rescale_plan(f_uni, Gaussian(), (; data = dk, method = :REML), allowed) === nothing
         @test DRModels._y_rescale_plan(
-            f_uni, Gaussian(), (; data = dk, marginal = :VA), (:data, :g_tol),
-        ) === nothing
-        @test DRModels._y_rescale_plan(f_uni, Gaussian(), (; data = dk, method = :REML), (:data, :g_tol)) === nothing
-        @test DRModels._y_rescale_plan(
-            f_uni, Gaussian(), (; data = (y = [1.0, 2.0], x = [0.0, 1.0])), (:data, :g_tol),
+            f_uni, Gaussian(), (; data = (y = [1e6, 2e6], x = [0.0, 1.0])), (:data, :g_tol),
         ) === nothing
     end
 end
