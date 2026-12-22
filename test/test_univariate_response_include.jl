@@ -96,6 +96,63 @@ const _quiet = Logging.NullLogger()
         @test length(residuals(fq; type = :quantile)) == nobs(fq)
     end
 
+    @testset "the NaN row marker is kept on every route" begin
+        used = .!ismissing.(d.y)
+        full = merge(d, (v = fill(0.2, length(d.y)), sp = "s" .* string.(d.g)))
+        cc = map(col -> identity.(col[used]), full)
+        cc = merge(cc, (y = Float64.(cc.y),))
+        tree = "(((s1:0.25,s2:0.25):0.25,(s3:0.25,s4:0.25):0.25):0.5,((s5:0.25,s6:0.25):0.25,(s7:0.25,s8:0.25):0.25):0.5);"
+        models = (
+            (bf(@formula(y ~ x + (1 | g))), (;)),
+            (bf(@formula(y ~ x + (1 + x | g))), (;)),
+            (bf(@formula(y ~ x), @formula(sigma ~ 1 + (1 | g))), (;)),
+            (bf(@formula(y ~ x + meta_V(v))), (;)),
+            (bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1), @formula(sd(g) ~ 1)), (;)),
+            (bf(@formula(y ~ x + phylo(1 | sp))), (; tree)),
+            (bf(@formula(y ~ x), @formula(sigma ~ 1 + phylo(1 | sp))), (; tree)),
+        )
+        for (fm, kw) in models
+            fi = drm(fm, Gaussian(); data = full, missing = _INC, kw...)
+            fc = drm(fm, Gaussian(); data = cc, kw...)
+            @test isnan.(fi.obs[:mu]) == .!used
+            @test fi.obs[:mu][used] == cc.y
+            @test nobs(fi) == nobs(fc) == count(used)
+            @test loglik(fi) ≈ loglik(fc) atol = 1e-8
+            @test fitted(fi) ≈ fitted(fc) atol = 1e-6
+            @test fitted(fi; re = :zero) ≈ fitted(fc; re = :zero) atol = 1e-6
+            @test residuals(fi) ≈ residuals(fc) atol = 1e-6
+            @test sigma(fi) ≈ sigma(fc) atol = 1e-6
+            @test convergence_status(fi) === convergence_status(fc)
+            @test length(simulate(fi; re = :zero, rng = MersenneTwister(1))) == nobs(fi)
+        end
+    end
+
+    @testset "simulate and bootstrap on a (1 | g) fit with the marker" begin
+        fr = bf(@formula(y ~ x + (1 | g)))
+        fi = drm(fr, Gaussian(); data = d, missing = _INC)
+        ys = simulate(fi; data = d, rng = MersenneTwister(2))
+        @test length(ys) == nobs(fi) && all(isfinite, ys)
+        dh = merge(d, (h = repeat(1:10, 8),))   # two crossed random intercepts
+        f2 = with_logger(() -> drm(bf(@formula(y ~ x + (1 | g) + (1 | h))), Gaussian(); data = dh, missing = _INC), _quiet)
+        y2 = simulate(f2; data = dh, rng = MersenneTwister(2))
+        @test length(y2) == nobs(f2) && all(isfinite, y2)
+        b = with_logger(() -> bootstrap_ci(fi; data = d, B = 10, rng = MersenneTwister(3)), _quiet)
+        @test all(r -> isfinite(r.lower) && isfinite(r.upper) && r.lower < r.upper, b)
+    end
+
+    @testset "REML: a factor level seen only on missing-response rows" begin
+        df = (y = [0.1, 1.0, 0.6, 1.4, 1.7, 2.3, missing], h = ["a", "b", "a", "b", "a", "b", "c"])
+        dfc = (y = Float64.(df.y[1:6]), h = df.h[1:6])
+        fh = bf(@formula(y ~ h))
+        fi = drm(fh, Gaussian(); data = df, method = :REML, missing = _INC)
+        fc = drm(fh, Gaussian(); data = dfc, method = :REML)
+        @test nobs(fi) == nobs(fc) == 6
+        @test coef(fi) ≈ coef(fc) atol = 1e-7
+        @test loglik(fi) ≈ loglik(fc) atol = 1e-9
+        @test isnan.(fi.obs[:mu]) == ismissing.(df.y)
+        @test convergence_status(fi) === convergence_status(fc)
+    end
+
     @testset "default control refused; predictor = \"model\" needs mi(x)" begin
         err = try drm(f, Gaussian(); data = d, missing = miss_control()); nothing catch e; e end
         @test err isa ArgumentError && occursin("response = \"include\"", err.msg)
@@ -105,10 +162,16 @@ const _quiet = Logging.NullLogger()
         @test err2 isa ArgumentError && occursin("mi(x)", err2.msg)
     end
 
-    @testset "a predictor missing on a row is still dropped, with its warning" begin
+    @testset "a missing predictor: error under include, dropped with a warning under drop" begin
         x2 = Vector{Union{Missing,Float64}}(d.x); x2[5] = missing
         d2 = (y = d.y, x = x2, g = d.g)
-        fi = nothing; @test_logs (:warn, r"predictor|missing") match_mode = :any (fi = drm(f, Gaussian(); data = d2, missing = _INC))
-        @test nobs(fi) == length(dc.y) - 1
+        err = try drm(f, Gaussian(); data = d2, missing = _INC); nothing catch e; e end
+        @test err isa ArgumentError
+        @test occursin("1 rows have a missing predictor value (x)", err.msg)
+        dz = merge(d, (z = x2,))   # a missing offset value is a missing predictor too
+        @test_throws ArgumentError drm(bf(@formula(y ~ x + offset(z))), Gaussian(); data = dz, missing = _INC)
+        fd = nothing
+        @test_logs (:warn, r"dropped 1 of 80 rows with a missing predictor value") match_mode = :any (fd = drm(f, Gaussian(); data = d2, missing = miss_control(response = "drop")))
+        @test nobs(fd) == length(dc.y) - 1
     end
 end

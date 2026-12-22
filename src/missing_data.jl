@@ -143,9 +143,10 @@ end
 # shape. A row with a missing response contributes no likelihood term (a Gaussian response with
 # conditionally independent rows integrates out), and the marker is `NaN` in `fit.obs[:mu]`, which
 # `_used_row_mask` reads, so `fitted`, `residuals`, `sigma` and the quantile residuals return the
-# rows used (`nobs(fit)`), as for the default. `"include"` differs from `"drop"` only
-# in being silent (nothing is dropped by accident); the all-default control is refused. The
-# estimates are those of the observed rows.
+# rows used (`nobs(fit)`), as for the default. `"include"` differs from `"drop"` in being silent
+# (nothing is dropped by accident), in keeping the marker on every route, and in refusing a missing
+# predictor, as drmTMB does; the all-default control is refused. The estimates are those of the
+# observed rows.
 const _INCLUDE_RESPONSE_KEY = :DRModels_include_response
 
 function _with_included_response(f, include::Bool)
@@ -168,16 +169,48 @@ function _univariate_response_policy(f::DrmFormula, kwargs)
     (mc isa JointMissingControl && !_has_joint_mi(f) && get(kwargs, :impute, nothing) === nothing) ||
         return kwargs, false
     mc.predictor === :fail || throw(ArgumentError(
-        "drm: `miss_control(predictor = \"model\")` needs an additive `mi(x)` joint-model formula; " *
-        "on this route missing predictor values are dropped row-wise, as in R's `na.omit`."))
+        "drm: `miss_control(predictor = \"model\")` needs an additive `mi(x)` joint-model formula."))
     # The all-default control (response and predictor both "fail") carries no policy for this
     # route and stays refused, as before; name `response = "include"` or `"drop"` to use it.
     mc.response === :fail && throw(ArgumentError(
-        "drm: `miss_control()` without `mi(x)` needs an explicit response policy on this route: " *
-        "`miss_control(response = \"include\")` or `miss_control(response = \"drop\")`. " *
-        "Pass `impute = ...` with an additive `mi(x)` formula to model a missing predictor."))
+        "drm: `miss_control(response = \"fail\")`, the default of `miss_control()`, applies only to " *
+        "bivariate fits. A univariate Gaussian fit takes `miss_control(response = \"include\")` or " *
+        "`miss_control(response = \"drop\")`; without `missing = ...` it drops rows with a missing response."))
     rest = (; (k => v for (k, v) in pairs(kwargs) if k !== :missing)...)
-    return rest, mc.response === :include
+    include_response = mc.response === :include
+    include_response && haskey(kwargs, :data) && _refuse_missing_predictor_rows(f, kwargs[:data])
+    return rest, include_response
+end
+
+# drmTMB stops on a missing predictor under `miss_control(response = "include")`; the default and
+# `"drop"` still drop those rows (`_drop_missing_predictor_rows`).
+function _refuse_missing_predictor_rows(f::DrmFormula, data)
+    Tables.istable(data) || return nothing
+    cols = Tables.columntable(data)
+    bad = filter(c -> haskey(cols, c) && any(ismissing, cols[c]), _predictor_columns(f))
+    isempty(bad) && return nothing
+    nbad = count(i -> any(c -> ismissing(cols[c][i]), bad), eachindex(cols[bad[1]]))
+    throw(ArgumentError("drm: $nbad rows have a missing predictor value ($(join(bad, ", "))), which " *
+        "`miss_control(response = \"include\")` does not accept. Keep the predictors complete, use " *
+        "`miss_control(response = \"drop\")` to drop those rows, or model one missing predictor with `mi(x)`."))
+end
+
+# The routes that fit a table already cut to the observed rows return one value per USED row. Under
+# `response = "include"` put them back on the input rows, with `NaN` at a missing response, so the
+# marker is the same on every route. `include` refuses missing predictors, so the missing responses
+# are the only rows cut. Temporal fits keep their own row record (`fit.ranef.temporal`).
+function _mark_included_response_rows(fit::DrmFit, f::DrmFormula, data)
+    _is_temporal_fit(fit) && return fit
+    observed = _formula_response_observed_mask(f, data)
+    (all(observed) || length(fit.obs[:mu]) != count(observed)) && return fit
+    for (d, k) in ((fit.obs, :mu), (fit.means, :mu), (fit.scales, :sigma),
+                   (fit.scales, :cond_fit_eta_re), (fit.scales, :cond_eta_re))
+        (haskey(d, k) && length(d[k]) == count(observed)) || continue
+        full = fill(NaN, length(observed))
+        full[observed] = d[k]
+        d[k] = full
+    end
+    return fit
 end
 
 # Drop the rows with a missing/NaN response (warning with the count), for the

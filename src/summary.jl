@@ -160,7 +160,7 @@ function _nondegenerate_fit(fit::DrmFit)
     # bootstrap replicate of a boundary temporal fit.
     _is_temporal_fit(fit) && return true
     haskey(fit.scales, :sigma) || return true
-    s = fit.scales[:sigma]
+    s = _on_used_rows(fit, fit.scales[:sigma])   # a row left out of the fit can hold NaN
     smax = maximum(abs, s)
     isfinite(smax) || return false
     # Scale-free bar: a residual SD a millionth of the response SD is

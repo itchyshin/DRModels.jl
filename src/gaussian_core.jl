@@ -1301,7 +1301,8 @@ refits of a `:Laplace` fit use `:Laplace` too.
 Incomplete responses (`missing` or `NaN` in `y`) are supported under the
 observed-rows pattern (matching `response = "include"` in the R bridge).
 `missing = miss_control(response = "include")` is accepted on these routes: the fit is the
-observed-rows fit, reported without the "dropped" notice; `response = "drop"` is accepted too; the all-default
+observed-rows fit, reported without the "dropped" notice, and a `missing` predictor is then an
+`ArgumentError`, as in drmTMB. `response = "drop"` is accepted too and is the default behaviour; the all-default
 `miss_control()` (response `"fail"`) stays refused on a formula without `mi(x)`. `fitted`, `residuals` and `sigma` return the rows
 used, not one value per input row.
 `Inf` and `-Inf` are not missing values: they raise `ArgumentError` naming
@@ -1327,6 +1328,7 @@ warning that gives the count, so the fit uses the complete cases (R's
 `na.omit`, which is what drmTMB does). `nobs(fit)` counts the rows used. A
 `relmat`/`animal`/`spatial` term whose level order the drop would change is
 refused instead, because its matrix is matched to the levels by position.
+Under `miss_control(response = "include")` a `missing` predictor is refused, not dropped.
 An `mi(x)` joint formula models its missing predictors rather than dropping
 them.
 """
@@ -1382,6 +1384,7 @@ them.
     if off !== nothing
         fit = _gaussian_offset_restore(fit, f, off)
     end
+    include_response && (fit = _mark_included_response_rows(fit, f, kwargs[:data]))
     strip_se && (fit = _withuncertainty(fit, kwargs[:se]))
     return _with_prior_table_input(fit, get(kwargs, :priors, nothing))
 end
@@ -1503,15 +1506,10 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             phylo_coupled=phylo_coupled, penalty=penalty, sparse=sparse)
     end
     if impute !== nothing || missing !== nothing
-        if missing isa JointMissingControl
-            throw(ArgumentError(
-                "drm: `miss_control(...)` applies only to bivariate fits (drmTMB's `miss_control(response = ...)` " *
-                "policy); univariate models drop rows with a missing response automatically"))
-        else
-            throw(ArgumentError(
-                "drm: `impute` and `missing` controls currently require an additive mi(x) joint-model formula; " *
-                "they are not ignored on other routes"))
-        end
+        # a `miss_control` without `impute` was resolved by `_univariate_response_policy`
+        throw(ArgumentError(
+            "drm: `impute` and `missing` controls currently require an additive mi(x) joint-model formula; " *
+            "they are not ignored on other routes"))
     end
     priors === nothing || _reject_sd_missing_predictors(f, data, priors)
     original_rows = priors === nothing ? 0 : length(_table_column(data, f.response))
