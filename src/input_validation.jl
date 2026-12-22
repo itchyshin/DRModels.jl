@@ -96,19 +96,21 @@ end
 # Variables named by the formula, walking marker calls such as `(1 | g)`,
 # `phylo(1 | g)`, `meta_V(v)` and `offset(x)`. The third argument of
 # `temporal(1 | id, time, ar1)` is a structure keyword (`ar1`, `ou`,
-# `homtoep`), not a data column, so it is skipped.
-function _formula_data_symbols!(out::Vector{Symbol}, t)
+# `homtoep`), not a data column, so it is skipped. `random = false` leaves out the
+# columns of random-effect terms and `meta_V(v)`, which population-level prediction ignores.
+function _formula_data_symbols!(out::Vector{Symbol}, t; random::Bool = true)
     if t isa Tuple || t isa AbstractVector
         for s in t
-            _formula_data_symbols!(out, s)
+            _formula_data_symbols!(out, s; random)
         end
     elseif t isa FunctionTerm
+        random || !any(m -> t.f === m, (|, temporal, meta_V)) || return out
         args = t.args
         if t.f === temporal && length(args) == 3
             args = args[1:2]
         end
         for a in args
-            _formula_data_symbols!(out, a)
+            _formula_data_symbols!(out, a; random)
         end
     elseif t isa StatsModels.AbstractTerm
         append!(out, StatsModels.termvars(t))
@@ -129,6 +131,15 @@ function _formula_column_symbols(f::BivariateDrmFormula)
     cols = Symbol[f.response1, f.response2]
     for (_, rhs) in f.forms
         _formula_data_symbols!(cols, rhs)
+    end
+    return unique(cols)
+end
+
+# Columns of the fixed-effect predictors, over all parameter formulas.
+function _formula_predictor_symbols(f::Union{DrmFormula,BivariateDrmFormula})
+    cols = Symbol[]
+    for (_, rhs) in f.forms
+        _formula_data_symbols!(cols, rhs; random = false)
     end
     return unique(cols)
 end
