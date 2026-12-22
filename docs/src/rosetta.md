@@ -257,6 +257,14 @@ distributional parameters:
   Use `complete_data` with the bivariate formula. The same filtering
   in R makes the likelihood and named parameter blocks comparable for
   the unweighted fixed-effect examples.
+- Residuals from these two families have a different shape in each route.
+  In DRModels.jl, `residuals(fit)` is a `Dict` with the keys `:mu1` and `:mu2`,
+  and a cell with no measured response is `NaN`. In drmTMB, the native R engine returns a
+  two-column matrix, and `engine = "julia"` returns a list of two numeric
+  vectors named `mu1` and `mu2`. `residuals(fit; type = :pearson)` and
+  `residuals(fit; type = :quantile)` are not available for `LogNormal()` or
+  `Student()` with a bivariate response, and both throw an `ArgumentError`.
+  drmTMB refuses them too, in every route.
 
 With a compatible DRModels.jl backend, drmTMB's `engine = "julia"`
 can retain one-sided observations in unweighted fixed-effect

@@ -258,3 +258,30 @@ end
     y1[1] = 1.5; y2[1] = 1.2
     @test drm(f, LogNormal(); data = (; y1, y2, x), missing = miss_control(response = "include")) isa DRModels.DrmFit
 end
+
+@testset "bivariate lognormal residuals: response only" begin
+    # `residuals(fit)` returns observed minus fitted for each response. Pearson
+    # and quantile residuals are for one response at a time, so both are
+    # refused here with an ArgumentError that says why.
+    rng = MersenneTwister(29)
+    n = 60
+    x = randn(rng, n)
+    y1 = Union{Missing,Float64}[exp.(0.2 .+ 0.3 .* x .+ 0.4 .* randn(rng, n))...]
+    y2 = Union{Missing,Float64}[exp.(-0.1 .- 0.2 .* x .+ 0.6 .* randn(rng, n))...]
+    y1[3] = missing
+    y2[8] = missing
+    f = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
+           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
+           rho12 = @formula(rho12 ~ 1))
+    fit = drm(f, LogNormal(); data = (; y1, y2, x), missing = miss_control(response = "include"))
+    r = residuals(fit; type = :response)
+    @test sort(collect(keys(r))) == [:mu1, :mu2]
+    @test length(r[:mu1]) == length(r[:mu2]) == n
+    pearson = try residuals(fit; type = :pearson); nothing catch e e end
+    @test pearson isa ArgumentError
+    @test pearson.msg ==
+          "residuals(type = :pearson) is univariate only; LogNormal() with a bivariate response is not supported"
+    quantile = try residuals(fit; type = :quantile); nothing catch e e end
+    @test quantile isa ArgumentError
+    @test quantile.msg == "residuals(type=:quantile) is univariate-only"
+end
