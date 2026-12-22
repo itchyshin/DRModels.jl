@@ -162,6 +162,7 @@ function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
     _marginal_compare_guard(reduced, full, "lrtest")
     _map_compare_guard(reduced, full, "lrtest")
     _nobs_compare_guard(reduced, full, "lrtest")
+    _predictor_compare_guard(reduced, full, "lrtest")
     _unconverged_compare_warn(reduced, full, "lrtest")
     Δdof = dof(full) - dof(reduced)
     Δdof > 0 || throw(ArgumentError(
@@ -839,6 +840,22 @@ function _nobs_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
         "($detail). A likelihood-ratio comparison " *
         "requires the same observations, which a missing-response or imputed " *
         "`update` does not guarantee. Refit both on the same rows."))
+end
+
+# Covariate fingerprint (#1562): same response rows but different predictor
+# values (for example two nested fits on the same `y` with perturbed `x`) make
+# an LR statistic meaningless even when `nobs` matches and the masked responses agree.
+function _predictor_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
+    pa = _predictor_fingerprint(a)
+    pb = _predictor_fingerprint(b)
+    (pa isa Dict && pb isa Dict) || return nothing
+    shared = [c for c in keys(pa) if haskey(pb, c) && pa[c] != pb[c]]
+    isempty(shared) && return nothing
+    throw(ArgumentError(
+        "$verb: the two fits were estimated with different predictor values for " *
+        join(string.(shared), ", ") *
+        " on rows that share the same responses. A likelihood-ratio test requires " *
+        "the same design matrix on every shared covariate; refit both on identical data."))
 end
 
 # Convergence caveat (#1002): a finite log-likelihood from a fit that failed the

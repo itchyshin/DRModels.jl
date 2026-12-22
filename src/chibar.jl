@@ -203,6 +203,7 @@ function lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1)
     _marginal_compare_guard(fit_reduced, fit_full, "lrt_boundary")
     _map_compare_guard(fit_reduced, fit_full, "lrt_boundary")
     _nobs_compare_guard(fit_reduced, fit_full, "lrt_boundary")
+    _predictor_compare_guard(fit_reduced, fit_full, "lrt_boundary")
     _unconverged_compare_warn(fit_reduced, fit_full, "lrt_boundary")
     Δdof = dof(fit_full) - dof(fit_reduced)
     Δdof > 0 || throw(ArgumentError(
