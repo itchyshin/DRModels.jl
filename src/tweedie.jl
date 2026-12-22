@@ -717,6 +717,9 @@ function _logpdf_tweedie(y, μ, φ, p)
     α = (2 - p) / (1 - p); γ = φ * (p - 1) * μ^(p - 1)
     return -λ - y / γ - log(y) + _tweedie_logW(y, λ, α, γ)
 end
+# The series cache is a chain of small functions; compile it with the package so
+# the first density call of a session does not pay for it.
+precompile(_logpdf_tweedie, (Float64, Float64, Float64, Float64))
 
 """
     Tweedie()
