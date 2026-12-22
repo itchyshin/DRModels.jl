@@ -92,7 +92,8 @@ end
 end
 
 @testset "coverage go: locscale_infer.jl (degraded Wald vcov)" begin
-  # Near-singular mean–scale Λ (review #870); `_ls_vcov` must warn, not throw.
+  # The Poisson leaf ignores ψ, so a non-empty Xψ adds a coefficient with exactly
+  # zero information; `_ls_vcov` must warn and return nothing, not throw.
   Random.seed!(20261127_03)
   G = 15; n = G * 6
   gidx = repeat(1:G, inner = 6)
@@ -104,13 +105,11 @@ end
   y = Float64.([rand(Distributions.Poisson(exp(0.2 + 0.3x[i] + A[gidx[i]][1]))) for i in 1:n])
   Xψ = ones(n, 1)
   Q = sparse(1.0I, G, G)
-  fit = DRModels._fit_locscale(Val(:poisson), y, Xμ, Xψ, gidx, G, Q; g_tol = 1e-8, se = true)
+  fit = @test_logs (:warn, r"location-scale Wald vcov") match_mode = :any DRModels._fit_locscale(
+      Val(:poisson), y, Xμ, Xψ, gidx, G, Q; g_tol = 1e-8, se = true)
   @test isfinite(fit.nll)
-  if fit.vcov === nothing
-    @test fit.se === nothing
-  else
-  @test all(isfinite, fit.vcov) && all(>(0), fit.se)
-  end
+  @test fit.vcov === nothing
+  @test fit.se === nothing
 end
 
 @testset "coverage go: joint_missing_uncertainty.jl" begin
