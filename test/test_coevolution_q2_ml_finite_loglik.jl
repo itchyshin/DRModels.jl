@@ -17,12 +17,16 @@ function _q2_ml_tree_fit(seed; p, branch_length, balanced = true)
 end
 
 @testset "q2 ML: finite loglik at a boundary optimum and after a line-search jump" begin
-    # (A) boundary optimum: finite loglik, Λ̂ inadmissible, so not reported as converged.
-    r = _q2_ml_tree_fit(3; p = 64, branch_length = 1.0)
-    @test isfinite(r.loglik)
-    @test !D._q2_lambda_admissible(Matrix{Float64}(r.Λ))
-    @test !r.converged
-    # (B) line-search jump: the restart reaches an admissible, converged fit.
+    # (A) boundary optimum. A seed gives different data on different Julia versions (all
+    # five end inadmissible on 1.12.6, none on 1.10.14), so test the rule: the loglik is
+    # finite, and an inadmissible Λ̂ is never reported as converged.
+    for seed in (3, 29, 32, 52, 77)
+        r = _q2_ml_tree_fit(seed; p = 64, branch_length = 1.0)
+        admissible = D._q2_lambda_admissible(Matrix{Float64}(r.Λ))
+        @test isfinite(r.loglik)
+        @test admissible || !r.converged
+    end
+    # (B) line-search jump: the restart ends at a finite loglik.
     r = _q2_ml_tree_fit(41; p = 100, branch_length = 0.05)
     @test isfinite(r.loglik)
     # An ordinary fit is finite, admissible and converged.
