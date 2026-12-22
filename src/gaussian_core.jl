@@ -299,15 +299,21 @@ struct DrmFit{F}
     # the verdict is the same whether or not standard errors were computed. Set
     # by `_withgeometry`.
     geometry::Symbol
+    # `true` when the fit failed: the objective ended on its failure marker or was not
+    # finite, or the log-likelihood ran away (>= 1e15 in magnitude) without convergence
+    # (`_loglik_is_failed`). Every reader asks this flag, not the size of `loglik` (#1769).
+    failed::Bool
 
     # Inner constructor: `converged` is the optimiser flag AND a finite,
     # non-sentinel optimum. A non-finite log-likelihood, a failed-fit sentinel
-    # (`-1e18`, `-floatmax`, anything `≤ -1e15`), or a non-finite coefficient
+    # (`-1e18`, `-floatmax`), or a non-finite coefficient
     # never lands as `converged = true` (#1009, #1012, #1019).
+    # `failed` is worked out here; a caller can only add to it.
     function DrmFit(family, blocks, coefnames, theta, vcov, loglik, nobs, converged,
                     means, obs, scales, formula, nll, nllgrad, ranef, estim_method,
                     reml_loglik, ml_loglik, marginal, phylo_penalty, penalty,
-                    iterations, phylo_scale, control_info, uncertainty, geometry)
+                    iterations, phylo_scale, control_info, uncertainty, geometry,
+                    failed::Bool = false)
         # `new` does not convert. The previous default constructor did, and
         # fitters pass the odd Int log-likelihood or adjoint covariance.
         new{typeof(family)}(
@@ -318,7 +324,7 @@ struct DrmFit{F}
             convert(Matrix{Float64}, vcov),
             convert(Float64, loglik),
             convert(Int, nobs),
-            _report_converged(converged, loglik, theta),
+            !failed && _report_converged(converged, loglik, theta),
             convert(Dict{Symbol,Vector{Float64}}, means),
             convert(Dict{Symbol,Vector{Float64}}, obs),
             convert(Dict{Symbol,Vector{Float64}}, scales),
@@ -330,7 +336,8 @@ struct DrmFit{F}
             penalty,
             convert(Int, iterations),
             phylo_scale,
-            control_info, uncertainty, geometry)
+            control_info, uncertainty, geometry,
+            failed || _loglik_is_failed(loglik, converged))
     end
 end
 
@@ -1345,8 +1352,7 @@ argument. A non-finite predictor on a row whose response is `missing` or
 the response checks every row, so a `NaN` predictor there is an error rather
 than a `NaN` prediction. A returned fit never
 has `converged = true` when its log-likelihood is non-finite or a failed-fit
-sentinel (`≤ -1e15`, including `-1e18` and `-floatmax`) or when any
-coefficient is non-finite.
+sentinel (`-1e18` or `-floatmax`) or when any coefficient is non-finite.
 For Location-Scale-Scale models, the group index and scale design Z_g
 are parameterised over all G levels, while the likelihood is evaluated on
 observed rows. With a `(… | g)` random effect or `meta_V(...)` and no
@@ -4832,13 +4838,14 @@ differs — so do not use them for model selection across mean structures; the
 log-likelihood at the REML estimate) when an ML-comparable value is needed.
 
 A **failed** fit never returns its internal failed-objective sentinel (`-1e18`) or a
-runaway value: when the stored log-likelihood is non-finite, `≤ -1e15`, or `≥ 1e15` in
-magnitude on a fit with `converged = false`, `loglik` returns `NaN` and warns. The raw
-stored number stays available as `fit.loglik`. A converged fit is returned unchanged.
+runaway value: when `fit.failed` is `true` (the stored log-likelihood is the sentinel,
+non-finite, or `≥ 1e15` in magnitude on a fit with `converged = false`), `loglik` returns
+`NaN` and warns. The raw stored number stays available as `fit.loglik`. A converged fit
+is returned unchanged, however large its log-likelihood.
 """
 function loglik(fit::DrmFit)
     ll = fit.loglik
-    _loglik_is_failed(ll, fit.converged) || return ll
+    fit.failed || return ll
     get(task_local_storage(), :drm_quiet_boundary, false) === true && return NaN
     @warn "drm: loglik(fit) is NaN because the fit failed (the stored value is $(ll), " *
           "the optimiser's failed-objective sentinel or a runaway value, and converged = " *

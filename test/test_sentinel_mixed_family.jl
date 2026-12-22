@@ -81,13 +81,17 @@ end
                                       fam2 = DRModels.Poisson(), profile = true, B = 12,
                                       rng = StableRNG(1))
         # The profile endpoints come from a bisection that stops at width < 1e-3, so they
-        # are quantised: every decision had a deviance margin >= 4e-3 (measured), and the
-        # 1e-8 pin is met to ~1e-15 across OPENBLAS_CORETYPE variants. A 1e-8 miss
-        # therefore means a changed bisection path (e.g. an arm lost to NaN), not noise.
-        # Values recorded from the pre-change code (base src, StableRNG data), identical on Julia 1.10 and 1.13.
+        # are quantised. A 1e-8 miss therefore means a changed bisection path (e.g. an
+        # arm lost to NaN), not noise.
+        # Values other than the profile interval were recorded from the pre-change code
+        # (base src, StableRNG data), identical on Julia 1.10 and 1.13. The profile interval
+        # was re-recorded for #1766 (rho held fixed; it was (0.334807, 0.577090) with the
+        # fixed penalty). An independent profile with rho eliminated from the parameters
+        # has deviance 3.850 and 3.842 at the new endpoints (cutoff 3.841), 3.890 and
+        # 3.922 at the old ones.
         @test f.rho_latent ≈ 0.4652924608401332 atol = 1e-8
         @test all(isapprox.(f.rho_ci_wald, (0.3367448322273234, 0.5768132074484522); atol = 1e-8))
-        @test all(isapprox.(f.rho_ci_profile, (0.33480741489124444, 0.5770895967286014); atol = 1e-8))
+        @test all(isapprox.(f.rho_ci_profile, (0.33552240144438883, 0.5760471991911797); atol = 1e-8))
         # rho_ci_boot re-pinned for D18 (17 Dec 2026): bootstrap percentiles are Hyndman-Fan type 8, as drmTMB
         # (was type 7: (0.33588692279269083, 0.5249108628415716)). Same 12 retained draws; only the percentile rule moved.
         @test all(isapprox.(f.rho_ci_boot, (0.3203178362064753, 0.5351638878026166); atol = 1e-8))

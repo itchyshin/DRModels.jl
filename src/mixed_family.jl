@@ -172,6 +172,15 @@ end
 # the cutoff; see `_mf_profile_ci`.
 const _MF_PROFILE_FAR = (0.999, 0.95, 0.9, 0.8)
 
+# The profile holds ρ(θ) = ρ0 as an equality constraint (method of multipliers,
+# #1766). `_MF_PROFILE_PENALTY` is the starting quadratic weight; the constraint
+# counts as met when the atanh gap is below `_MF_PROFILE_CTOL` and what is left of
+# it can move the deviance by at most `_MF_PROFILE_DEVTOL`.
+const _MF_PROFILE_PENALTY = 1.0e4
+const _MF_PROFILE_CTOL = 1.0e-5
+const _MF_PROFILE_DEVTOL = 1.0e-4
+const _MF_PROFILE_MAXOUTER = 25
+
 # Profile-likelihood CI on ρ (extracted from `fit_mixed_family` so it can be
 # tested against a synthetic objective). `objfn` is the negative log-likelihood,
 # `rho_of` maps θ to ρ, `θ̂` the optimum and `ρ` its ρ.
@@ -179,9 +188,9 @@ function _mf_profile_ci(objfn, rho_of, θ̂, ρ, level)
     nllhat = objfn(θ̂)
     q = Distributions.quantile(Distributions.Chisq(1), level)
     warm = Tuple{Float64,Vector{Float64}}[]   # (ρ0, θ) of trusted solves
-    prof_dev = function (ρ0)
-        zr0 = atanh(clamp(ρ0, -0.999999, 0.999999))
-        pobj(θ) = objfn(θ) + 1.0e4 * (atanh(clamp(rho_of(θ), -0.999999, 0.999999)) - zr0)^2
+    # Minimise the penalised objective `pobj` from `start` (used by `prof_dev` for the
+    # trial value ρ0). Returns the most stationary solve found and whether it is trusted.
+    inner = function (pobj, start, ρ0)
         # An inner solve is trusted ("ok") only if it is finite, below the 1e10
         # sentinel AND stationary to 1e-6. Optim's `converged` flag alone is not
         # enough: a failed line search or a flat objective sets x_/f_converged
@@ -206,8 +215,8 @@ function _mf_profile_ci(objfn, rho_of, θ̂, ρ, level)
         # r1 === nothing (the first solve threw): any usable rescue is better.
         better(r2, r1) = usable(r2) && (ok(r2) || !ok(r1)) &&
                          (r1 === nothing || Optim.g_residual(r2) <= Optim.g_residual(r1))
-        r = run(θ̂)
-        # The 1e4 penalty makes this solve stiff: from a far start (dev >> q)
+        r = run(start)
+        # The penalty weight (1e4 or more) makes this solve stiff: from a far start (dev >> q)
         # L-BFGS can stall at a gradient residual of 1e-9 .. 1e-3 because trial
         # objectives differ by less than the ~1e-12 noise floor at nll ~ 600, or
         # burn all 1000 iterations in a narrow valley. Measured: rho0 = 0.999 on
@@ -226,7 +235,7 @@ function _mf_profile_ci(objfn, rho_of, θ̂, ρ, level)
         #   3. L-BFGS warm start from the nearest rho0 whose solve was trusted.
         # Solves that are ok on the first attempt are untouched (bit-identical).
         if !ok(r) && usable(r)
-            r2 = run(θ̂, Optim.BFGS())
+            r2 = run(start, Optim.BFGS())
             better(r2, r) && (r = r2)
         end
         if !ok(r) && usable(r)
@@ -238,24 +247,45 @@ function _mf_profile_ci(objfn, rho_of, θ̂, ρ, level)
             r3 = run(warm[iw][2])
             better(r3, r) && (r = r3)
         end
-        inner_ok = ok(r)
-        # A non-converged, non-finite or sentinel (>= 1e9) inner solve is
-        # UNRESOLVED (NaN), never "crossed": the 1e10 plateau would read as a huge
-        # deviance and pin the endpoint to the cliff edge.
-        # A solve that stopped short of ρ0 (penalty constraint unmet, e.g. at a
-        # cliff edge) while showing a deviance below q is also unresolved: it cannot
-        # certify "not crossed". A large deviance is still a valid "crossed".
-        # Checked before reading the minimizer: r is nothing when every inner
-        # solve threw (W10D-05-F7), and that is unresolved, not an error.
-        inner_ok || return NaN
-        θm = Optim.minimizer(r)
-        fmin = objfn(θm)
-        (inner_ok && isfinite(fmin) && fmin < 1e9) || return NaN
-        dev = 2 * (fmin - nllhat)
-        met = abs(atanh(clamp(rho_of(θm), -0.999999, 0.999999)) - zr0) < 0.05
-        (met || dev >= q) || return NaN
-        push!(warm, (ρ0, copy(θm)))
-        return dev
+        return r, ok(r)
+    end
+    prof_dev = function (ρ0)
+        zr0 = atanh(clamp(ρ0, -0.999999, 0.999999))
+        gap(θ) = atanh(clamp(rho_of(θ), -0.999999, 0.999999)) - zr0
+        lagrangian(mult, weight) = θ -> (c = gap(θ); objfn(θ) + mult * c + weight * c^2)
+        # Method of multipliers: the first solve is the plain quadratic penalty, which
+        # stops short of ρ0 when the likelihood is sharp (#1766); each further solve
+        # updates the multiplier (and the weight, when the gap shrinks slowly) until ρ
+        # is held at ρ0, so the deviance is that of the constrained minimum.
+        mult, weight, cprev, start = 0.0, _MF_PROFILE_PENALTY, Inf, θ̂
+        for _ in 1:_MF_PROFILE_MAXOUTER
+            r, inner_ok = inner(lagrangian(mult, weight), start, ρ0)
+            # A non-converged, non-finite or sentinel (>= 1e9) inner solve is
+            # UNRESOLVED (NaN), never "crossed": the 1e10 plateau would read as a huge
+            # deviance and pin the endpoint to the cliff edge.
+            # Checked before reading the minimizer: r is nothing when every inner
+            # solve threw (W10D-05-F7), and that is unresolved, not an error.
+            inner_ok || return NaN
+            θm = Optim.minimizer(r)
+            fmin = objfn(θm)
+            (isfinite(fmin) && fmin < 1e9) || return NaN
+            dev = 2 * (fmin - nllhat)
+            c = gap(θm)
+            # The minimised Lagrangian is a lower bound for the constrained minimum, so
+            # once it and the deviance here are both past q, ρ0 is past the crossing.
+            crossed = dev >= q && dev + 2 * (mult * c + weight * c^2) >= q
+            mult += 2 * weight * c
+            held = abs(c) <= _MF_PROFILE_CTOL && 2 * abs(mult * c) <= _MF_PROFILE_DEVTOL
+            if crossed || held
+                push!(warm, (ρ0, copy(θm)))
+                return dev
+            end
+            abs(c) > 0.1 * abs(cprev) && (weight *= 10)
+            cprev, start = c, θm
+        end
+        # ρ0 could not be reached (e.g. at a cliff edge): unresolved. It cannot certify
+        # "not crossed".
+        return NaN
     end
     endpoint = function (a, b)   # dev(a), dev(b) straddle q → bisect for dev = q
         fa = prof_dev(a) - q
@@ -269,7 +299,8 @@ function _mf_profile_ci(objfn, rho_of, θ̂, ρ, level)
             else
                 a = mid; fa = fm
             end
-            abs(b - a) < 1e-3 && break
+            # 1e-3, or 2% of the distance to ρ̂ when the interval is itself narrow.
+            abs(b - a) < min(1e-3, 0.02 * abs(mid - ρ)) && break
         end
         (a + b) / 2
     end
@@ -577,8 +608,8 @@ function fit_mixed_family(; y1, X1, fam1, y2, X2, fam2,
         end
     end
 
-    # Profile-likelihood CI on ρ (the recommended interval): penalty-constrained
-    # re-optimisation fixing ρ(θ)=ρ0 on the atanh scale, bisected to a χ²(1, level)
+    # Profile-likelihood CI on ρ (the recommended interval): equality-constrained
+    # re-optimisation holding ρ(θ)=ρ0 on the atanh scale, bisected to a χ²(1, level)
     # deviance drop. Better-calibrated than Wald near the boundary, cheaper than the
     # bootstrap. (objfn/rho_of are reused; nll's/nll_aghq's locals are renamed so
     # no Dual leaks.)
@@ -665,6 +696,8 @@ mf_summary(fit)
 
 Each axis takes its own `mu` and (where the family has one) `sigma` formula.
 `sigma` is ignored for dispersionless families (`Poisson`, `Binomial`).
+`(Gaussian(), Gaussian())` is refused: use the bivariate Gaussian model,
+`drm(bf(...), Gaussian(); data = …)`.
 
 !!! warning "`rho12` is not a formula here"
     In the *Gaussian* bivariate route `rho12 ~ x` models a per-observation
@@ -688,6 +721,14 @@ This route is **experimental** — see the `cross_family_latent` capability row.
             "Beta and Gamma; $(nameof(typeof(fam)))() is not implemented here (drmTMB refuses " *
             "mixed-response pairs altogether, so there is no R reference). Fit the two responses separately, or choose one of those families."))
     end
+    # #1767: two Gaussian axes are the bivariate Gaussian model. Its two loadings and two
+    # residual SDs are only three covariance entries, so this route would count one
+    # parameter too many in AIC and BIC. drmTMB refuses the pair here too.
+    all(fam -> fam isa Gaussian, fams) && throw(ArgumentError(
+        "drm: the cross-family route is for two responses from different families; two " *
+        "Gaussian responses are the bivariate Gaussian model with a residual correlation. " *
+        "Fit `drm(bf(mu1 = …, mu2 = …, rho12 = @formula(rho12 ~ 1)), Gaussian(); data = …)` " *
+        "instead."))
     _require_no_r_minus_one(f)   # #1349: R's `x - 1` is not 'no intercept' here
     _require_simple_bar_groups(f)   # nested `g / h` and other compound groupings: a named refusal
     _require_formula_column_lengths(f, data)   # #1022: no ragged columns under @inbounds

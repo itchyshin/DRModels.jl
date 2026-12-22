@@ -136,15 +136,12 @@ end
 #
 # Sentinel bar. A failed objective evaluation is reported as a 1e18 sentinel nll,
 # so a fit stuck on that plateau has loglik = -1e18: FINITE, and (a zero-gradient
-# plateau) even "converged" per Optim. `_laplace_outer_converged` rejects
-# nll >= 1e17 on the nll scale; loglik <= -1e15 is the same bar taken a couple of
-# decades more conservatively on the loglik scale, so no genuine fit is caught
-# (a real loglik of -1e15 would need ~1e14 observations at O(10) nats each).
+# plateau) even "converged" per Optim. `DrmFit` flags it as `failed`.
 #
-# The same rule as `loglik()` (`_loglik_is_failed`): the sentinel, a non-finite value, OR a runaway
+# The same flag as `loglik()` (set by `_loglik_is_failed`): the sentinel, a non-finite value, OR a runaway
 # magnitude (>= 1e15) on a fit with converged = false (a Gaussian q2 fit with a covariate scaled by
 # 1e6 stored +3.6e76, which would otherwise give the best-looking AIC and a huge LR statistic).
-_sentinel_loglik(fit::DrmFit) = _loglik_is_failed(fit.loglik, fit.converged)
+_sentinel_loglik(fit::DrmFit) = fit.failed
 
 function _nondegenerate_fit(fit::DrmFit)
     _sentinel_loglik(fit) && return false

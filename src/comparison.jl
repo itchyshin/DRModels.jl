@@ -604,7 +604,7 @@ function _matching_variance_labels_guard(reduced::DrmFit, full::DrmFit)
         "Call `lrtest(reduced, full)` for the plain test, or use a parametric bootstrap."))
 end
 
-# A fit stranded on the failed-objective sentinel plateau (loglik <= -1e15, see
+# A fit stranded on the failed-objective sentinel plateau (`fit.failed`, see
 # `_sentinel_loglik`) has a meaningless likelihood: an LR statistic built from it is
 # ~1e18 and its p-value 0 or 1, an AIC ~2e18. Comparison verbs refuse it, like the
 # REML/VA refusals; information criteria return NaN with a warning.

@@ -173,18 +173,21 @@ function _finite_user_matrix(M, name::AbstractString)
     return Matrix{Float64}(M)
 end
 
-# Failed-fit sentinels. A flat objective is reported as nll = 1e18, so the
-# stored log-likelihood is -1e18; `associate_pairs` used to store
-# `-prevfloat(Inf)` (`-floatmax`). Both, and any non-finite log-likelihood,
-# sit at or below -1e15. A genuine log-likelihood of -1e15 would need on the
-# order of 1e14 observations. The same bar is what `is_converged` already uses.
+# Failed-fit markers. A failed objective evaluation returns nll = 1e18 exactly, so a
+# fit that ends there stores a log-likelihood of -1e18 (a penalty or a constant term
+# may be added to it, hence the 1e9 band); `associate_pairs` used to store
+# `-prevfloat(Inf)` (`-floatmax`). Only these values and a non-finite log-likelihood
+# mean failure. A log-likelihood is not failed for being large: prior weights near
+# 1e15 give a valid one below -1e15 (#1769). `DrmFit` records the verdict in `failed`.
+const _FAILED_OBJECTIVE = 1e18
 function _loglik_is_sentinel(loglik)::Bool
     ll = try
         Float64(loglik)
     catch
         return true
     end
-    return !isfinite(ll) || ll <= -1e15
+    return !isfinite(ll) || abs(ll + _FAILED_OBJECTIVE) <= 1e-9 * _FAILED_OBJECTIVE ||
+        ll <= -floatmax(Float64) / 2
 end
 
 # A log-likelihood that must not reach the user: a sentinel or non-finite value, or a
@@ -198,7 +201,7 @@ end
 
 # The value `show` and `summary` print: NaN, not the sentinel, for a failed fit (no warning:
 # printing a fit must not spam).
-_display_loglik(fit) = _loglik_is_failed(fit.loglik, fit.converged) ? NaN : fit.loglik
+_display_loglik(fit) = fit.failed ? NaN : fit.loglik
 
 function _coefficients_finite(theta)::Bool
     for x in theta
@@ -211,8 +214,7 @@ end
     _report_converged(converged, loglik, theta) -> Bool
 
 Optimiser flag cleared when the stored log-likelihood is non-finite or a
-failed-fit sentinel (`-1e18`, `-floatmax`, or any value `≤ -1e15`), or when
-any coefficient is non-finite. Every `DrmFit` constructor uses this, and
+failed-fit sentinel (`-1e18` or `-floatmax`), or when any coefficient is non-finite. Every `DrmFit` constructor uses this, and
 [`is_converged`](@ref) agrees on the same two conditions.
 """
 function _report_converged(converged, loglik, theta)::Bool
