@@ -153,7 +153,7 @@ rq = residuals(fit; type = :quantile)
     about 6e-6 at z = 7 and 8e-3 at z = 8) and caps |r| at about 8.13.
 
 !!! note "Quantile residuals with a structured mean: DRModels.jl vs drmTMB"
-    **Decision (Shinichi, 29 Nov 2026, [#1101](https://github.com/itchyshin/DRModels.jl/issues/1101) option A):**
+    **Decisions (Shinichi, 25 Oct and 17 Nov 2026, [#1101](https://github.com/itchyshin/DRModels.jl/issues/1101)):**
     DRModels.jl keeps **marginal** PIT quantile residuals as the default; drmTMB's
     `residuals(type = "quantile")` stays **conditional** on fitted modes. The
     packages are not meant to match number-for-number. Use
@@ -178,8 +178,7 @@ rq = residuals(fit; type = :quantile)
     correlated, so read the whole set (a QQ plot, the SD) and do not hold each
     row to N(0, 1). Do not compare the two packages' quantile residuals number by number for
     these fits. [`residuals`](@ref) lists the convention for every other kind
-    of fit. Which convention drmTMB should use is an open drmTMB-side decision
-    ([#1101](https://github.com/itchyshin/DRModels.jl/issues/1101)).
+    of fit.
 
 ## Does the extra structure earn its keep?
 

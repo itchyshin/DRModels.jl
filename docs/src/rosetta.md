@@ -214,7 +214,7 @@ distributional parameters:
   and takes the same `re` keyword. `residuals(fit; type = :quantile)` defaults to
   a **marginal** PIT (random intercept integrated out); drmTMB's
   `residuals(type = "quantile")` is **conditional** on fitted modes ([#1101](https://github.com/itchyshin/DRModels.jl/issues/1101),
-  decision 29 Nov 2026). In Julia, `quantile_reference = :plugin` matches drmTMB
+  decisions 25 Oct and 17 Nov 2026). In Julia, `quantile_reference = :plugin` matches drmTMB
   where modes exist. `sigma(fit)` also returns the used rows only, so `fitted`, `residuals` and
   `sigma` all have length `nobs(fit)`, and so does `simulate(fit)` (#1352: rows
   dropped for a missing response are not simulated). drmTMB has a second missing-data policy that returns full-length

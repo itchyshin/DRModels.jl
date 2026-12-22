@@ -1,11 +1,11 @@
 # Quantile residuals (PIT)
 
-!!! note "Owner decision — 29 Nov 2026 ([#1101](https://github.com/itchyshin/DRModels.jl/issues/1101), option A)"
+!!! note "Owner decisions, 25 Oct and 17 Nov 2026 ([#1101](https://github.com/itchyshin/DRModels.jl/issues/1101))"
     **DRModels.jl keeps marginal probability-integral-transform (PIT) quantile
     residuals as the default.** For structured-mean and ordinary random-intercept
     fits, the reference distribution integrates random effects out (or uses the
     closed-form Gaussian marginal on the `phylo()` / `relmat()` / `animal()` sparse
-  route). **drmTMB's `residuals(type = "quantile")` evaluates the conditional
+    route). **drmTMB's `residuals(type = "quantile")` evaluates the conditional
     distribution at fitted-row parameters with random-effect modes plugged in** — it
     does not average effects out. The two engines therefore **differ by design**, not
     because the fits disagree (log-likelihood and fixed parameters match to numerical
@@ -68,8 +68,10 @@ On the measured Gaussian `(1 | g)` fixture, `:plugin` matches drmTMB to about
 
 - **No random effect:** fitted `F_i` at `μ̂_i`, `σ̂_i` — same idea as drmTMB; ≈ N(0, 1) when the model is right.
 - **One mean random intercept** (`(1 | g)`, ultrametric `phylo(1 | g)` on sparse / exact routes): **marginal** — integrate `b ~ N(0, σ̂_b²)` with 32-node GHQ, or closed-form Gaussian marginal on the phylo route.
-- **Random-effect SD regression, crossed / correlated RE, many structured shapes:** **conditional** on Laplace modes (drmTMB-aligned); SD below 1 on fixtures even when the model is true.
-- **`temporal()` AR1 / OU:** conditional temporal residuals, not PIT; use Pearson for drmTMB-aligned whitened checks on homogeneous Toeplitz.
+- **Random-effect SD regression** (`sd(g, …) ~ …` with a slope or correlated block): **conditional** on Laplace modes (drmTMB-aligned); SD below 1 on fixtures even when the model is true.
+- **Crossed random effects, correlated slopes, a lone random slope `(0 + x | g)`:** judged with the random effects set to 0. The group-level variation stays in the residuals, so their SD is above 1 even when the model is true.
+- **`temporal()` AR1 / OU:** conditional temporal residuals, not PIT.
+- **`temporal()` homogeneous Toeplitz:** `type = :quantile` is already whitened, so compare it with drmTMB's `type = "pearson"`. DRModels.jl refuses `type = :pearson` for temporal fits.
 - **Random effect on `sigma`:** marginal integration on log-σ for Gaussian; drmTMB conditions on log-σ modes.
 
 Families: every response family except Tweedie and SkewNormal. Zero-inflated and hurdle counts use the **whole mixture** CDF in the PIT.
