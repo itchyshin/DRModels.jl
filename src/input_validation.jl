@@ -18,7 +18,7 @@
 # Every message names the offending argument.
 
 using StatsModels: StatsModels, AbstractTerm, FormulaTerm, FunctionTerm,
-    InteractionTerm, Term, ConstantTerm
+    InteractionTerm, ConstantTerm
 
 # ── #1027: secondary parameters each family models ──────────────────────────
 #
@@ -783,37 +783,32 @@ function drm(f::FormulaTerm, fam; kwargs...)
         "Wrap your formulas, e.g. `bf(@formula(y ~ x), @formula(sigma ~ 1))`."))
 end
 
+# The top-level terms of a right-hand side, and the factors of an `&` / `*` interaction.
+# Arguments of other calls are not visited: `sum(a:b)` is a valid use of `:`.
 function _each_formula_subterm(t)
-    t isa Term && return AbstractTerm[t]
-    t isa FunctionTerm && return vcat(AbstractTerm[t], mapreduce(_each_formula_subterm, vcat, t.args))
-    t isa InteractionTerm && return AbstractTerm[t]
-    return AbstractTerm[]
+    t isa Tuple && return mapreduce(_each_formula_subterm, vcat, t; init = AbstractTerm[])
+    t isa InteractionTerm && return _each_formula_subterm(Tuple(t.terms))
+    return t isa AbstractTerm ? AbstractTerm[t] : AbstractTerm[]
 end
+
+# The operand the user wrote next to `:`. Julia reads `a + b:c + d` as `(a + b):(c + d)`, so
+# it is the last term of the left side (`pick = last`) and the first of the right side.
+_colon_operand(t, pick) =
+    t isa FunctionTerm && t.f in (+, -, *, |) ? _colon_operand(pick(t.args), pick) : t
 
 # R-style `a:b` in a `@formula` is Julia's `Colon` call, not StatsModels' `&` interaction.
 function _check_r_colon_interactions(rhs, response::Symbol)
-    lhs = String(response)
     for t in _each_formula_subterm(rhs)
-        t isa FunctionTerm{Colon} || continue
-        length(t.args) == 2 || continue
-        a, b = t.args
-        if a isa Term && b isa Term
-            sym = "$(a):$(b)"
-            throw(ArgumentError(
-                "drm: in `$(lhs) ~ …`, Julia parses `$sym` as `Colon()`, not an R-style interaction. " *
-                "Use `$(a) & $(b)` or `$(a) * $(b)` (drmTMB's `$sym` spelling)."))
-        end
-        if a isa FunctionTerm && a.f === Base.:+ && b isa Term
-            preds = Term[x for x in a.args if x isa Term]
-            hint = isempty(preds) ? "…:$(b)" : "$(preds[end]):$(b)"
-            alt = isempty(preds) ? "$(b)" :
-                "$(preds[end]) & $(b) or $(preds[end]) * $(b)"
-            throw(ArgumentError(
-                "drm: in `$(lhs) ~ …`, Julia binds `:` tighter than `+`, so drmTMB-style " *
-                "`$hint` is parsed as `(… + predictor):$(b)`, not an R interaction. " *
-                "Use `&` or `*` instead (e.g. `$alt`)."))
-        end
+        t isa FunctionTerm && t.f === (:) || continue
+        ops = _bar_text.([_colon_operand(first(t.args), last); t.args[2:end-1];
+                          _colon_operand(last(t.args), first)])
+        throw(ArgumentError(
+            "drm: `$(join(ops, ":"))` in a `$response ~ …` formula is R's spelling of an " *
+            "interaction. Julia parses `:` as a range, and it binds looser than `+`. " *
+            "Use `$(join(ops, " & "))` for the interaction alone, or `$(join(ops, " * "))` " *
+            "to add the main effects as well."))
     end
+    return nothing
 end
 
 """R-style `x1:x2` parses as a Julia range and then fails in `modelcols` with a raw `MethodError`."""
