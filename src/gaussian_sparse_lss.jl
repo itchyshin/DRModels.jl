@@ -919,6 +919,12 @@ function _fit_gaussian_lss_sparse_multi(fam::Gaussian, y, Xμ, Xσ, comps::Vecto
     od = Optim.NLSolversBase.only_fg!(fg!)
     res = Optim.optimize(od, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol))
     θ̂ = Optim.minimizer(res)
+    # A failed evaluation (non-PD factor, non-finite objective, or a REML
+    # X'V^-1 X factor that fails because the mean design is collinear) returns an
+    # EMPTY gradient, which `fg!` writes as zeros. A penalised plateau with a zero
+    # gradient passes Optim's gradient test, so such a point reported
+    # `converged = true` with a log-likelihood of about -1e8. It is not an optimum.
+    eval_ok = !isempty(grad_at(θ̂))
 
     # Finite differences on the exact analytic gradient (ML or REML, per
     # `reml`) for the variance-covariance matrix — see the docstring for why
@@ -972,7 +978,7 @@ function _fit_gaussian_lss_sparse_multi(fam::Gaussian, y, Xμ, Xσ, comps::Vecto
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))
 
     fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, Vcov, -nll_ml_only(θ̂), n,
-                                     drm_optim_converged(res), means, obs, scales), nll_ml_only,
+                                     drm_optim_converged(res) && eval_ok, means, obs, scales), nll_ml_only,
                                 reml ? nothing : nllgrad!), re_dict)
     if reml
         return _withreml(fit, -nll_reml_only(θ̂), -nll_ml_only(θ̂))
