@@ -32,6 +32,17 @@ function _quantile_residual_qq_data(fit::DrmFit, seed, nsim::Integer, response, 
     return (; sim, rank, theoretical, sample, deviation = sample .- theoretical)
 end
 
+# drmTMB's drm_adequacy_envelope(): per rank, the abscissa of the first realization that has it and
+# the min and max of `y` over the realizations that have it (realizations can hold different
+# numbers of finite residuals).
+function _adequacy_envelope(d::NamedTuple, y::AbstractVector)
+    ranks = sort(unique(d.rank))
+    x = [Float64(d.theoretical[findfirst(==(r), d.rank)]) for r in ranks]
+    lo = [minimum(y[d.rank .== r]) for r in ranks]
+    hi = [maximum(y[d.rank .== r]) for r in ranks]
+    return (; x, lo, hi)
+end
+
 """
     worm_data(fit; seed = nothing, nsim = 1, response = nothing) -> NamedTuple
 
@@ -72,6 +83,11 @@ _centile_dist(::Student, p, i) = p[:mu][i] + p[:sigma][i] * Distributions.TDist(
 _centile_dist(fam, p, i) = throw(ArgumentError(
     "centile_data: $(nameof(typeof(fam))) is not supported yet (Gaussian and Student only)"))
 
+# Does any parameter's formula carry `meta_V(...)`?
+_has_meta_V(f::DrmFormula) = any(f.forms) do (_, rhs)
+    any(t -> t isa FunctionTerm && t.f === meta_V, rhs isa Tuple ? rhs : (rhs,))
+end
+
 # drmTMB prediction_grid_auto_values() for a numeric focal predictor: the sorted unique
 # finite values when there are at most n of them, else an n-point range over them.
 function _centile_focal_values(x::AbstractVector, n::Integer)
@@ -107,7 +123,9 @@ when there are at most `n`, otherwise `n` equally spaced points over the range.
 Returns `(x, prob, value, covariate, reference)` in drmTMB's long layout (`x`
 repeated for each `prob`); `reference` holds the values of the other predictors.
 `dpar` must be `nothing` or `:mu` (univariate fits). Supported families: Gaussian
-and Student. Model-conditional plug-in centiles, not a population reference standard.
+and Student. A `meta_V(v)` fit is refused: a new response there also needs its own
+known sampling variance, which the grid does not have. Model-conditional plug-in
+centiles, not a population reference standard.
 """
 function centile_data(fit::DrmFit, data; covariate,
                       prob::AbstractVector{<:Real} = [0.03, 0.15, 0.5, 0.85, 0.97],
@@ -116,6 +134,9 @@ function centile_data(fit::DrmFit, data; covariate,
     dpar === nothing || dpar === :mu || throw(ArgumentError(
         "centile_data: `dpar` must be `nothing` or :mu (univariate fits only)"))
     haskey(fit.means, :mu) || throw(ArgumentError("centile_data: univariate fits only"))
+    _has_meta_V(fit.formula) && throw(ArgumentError(
+        "centile_data: `meta_V(...)` fits are not supported. `sigma` leaves out the known sampling " *
+        "variance, so centiles built from it would be too narrow"))
     isempty(prob) && throw(ArgumentError("centile_data: `prob` must hold one or more probabilities"))
     all(p -> 0 < p < 1, prob) || throw(ArgumentError("centile_data: `prob` must lie in (0, 1)"))
     n >= 1 || throw(ArgumentError("centile_data: `n` must be a positive integer"))
@@ -136,4 +157,13 @@ function centile_data(fit::DrmFit, data; covariate,
     end
     return (; x = repeat(xs, length(prob)), prob = repeat(Float64.(prob); inner = m), value,
             covariate, reference, kind = :centile)
+end
+
+# The curves `centile_chart` draws: one per distinct probability, in increasing order. A repeated
+# `prob` repeats the same rows, and drawing them as one line would run it back to the first x.
+function _centile_curves(d::NamedTuple)
+    return map(sort(unique(d.prob))) do p
+        idx = unique(i -> d.x[i], findall(==(p), d.prob))
+        (; prob = p, x = Float64.(d.x[idx]), value = Float64.(d.value[idx]))
+    end
 end

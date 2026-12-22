@@ -8,7 +8,8 @@
     drm_figure(data; kind = <inferred>, kwargs...)
 
 Draw a DRModels plotting-layer figure from a preparer `NamedTuple`
-([`profile_curve`](@ref) / [`parameter_surface`](@ref) / [`corpairs_data`](@ref)).
+([`profile_curve`](@ref) / [`parameter_surface`](@ref) / [`corpairs_data`](@ref) /
+[`worm_data`](@ref) / [`qq_data`](@ref) / [`centile_data`](@ref)).
 **STUB:** the drawing method is provided by the `DRModelsMakieExt` package extension,
 which activates only when a Makie backend and AlgebraOfGraphics are loaded
 (`using CairoMakie, AlgebraOfGraphics` / `using GLMakie, AlgebraOfGraphics`).
@@ -24,6 +25,9 @@ Supported `kind`s:
   heatmap / surface
 - `:corpairs` ← [`corpairs_data`](@ref) — residual `ρ12` summary (constant point
   or per-observation scatter)
+- `:worm` ← [`worm_data`](@ref), `:qq` ← [`qq_data`](@ref) — randomized quantile
+  residuals
+- `:centile` ← [`centile_data`](@ref) — fitted response centiles over one covariate
 
 Drawing only — no estimation, no engine computation. Default CI does **not**
 load Makie; stub tests assert `isempty(methods(drm_figure))` without the weakdeps.

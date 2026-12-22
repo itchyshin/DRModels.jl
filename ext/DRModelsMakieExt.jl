@@ -259,10 +259,7 @@ function _qq_like(d::NamedTuple, kind::Symbol; kwargs...)
         return fig
     end
     if maximum(d.sim) > 1
-        ranks = sort(unique(d.rank))
-        ex = [Float64(d.theoretical[findfirst(==(r), d.rank)]) for r in ranks]
-        lo = [minimum(yall[d.rank .== r]) for r in ranks]
-        hi = [maximum(yall[d.rank .== r]) for r in ranks]
+        ex, lo, hi = DRModels._adequacy_envelope(d, yall)
         band!(ax, ex, lo, hi; color=(:gray75, 0.35))
         lines!(ax, ex, lo; color=:gray45, linewidth=0.8)
         lines!(ax, ex, hi; color=:gray45, linewidth=0.8)
@@ -302,12 +299,8 @@ function _centile(d::NamedTuple; kwargs...)
         xlabel=string(d.covariate),
         ylabel="Fitted response quantile",
     )
-    for p in sort(unique(d.prob))
-        # One curve per distinct probability: a repeated `prob` repeats the same rows, and
-        # drawing them as one line would run it back to the first x.
-        idx = unique(i -> d.x[i], findall(==(p), d.prob))
-        lines!(ax, Float64.(d.x[idx]), Float64.(d.value[idx]); linewidth=1.5,
-               label=@sprintf("%g%%", 100p))
+    for curve in DRModels._centile_curves(d)
+        lines!(ax, curve.x, curve.value; linewidth=1.5, label=@sprintf("%g%%", 100 * curve.prob))
     end
     axislegend(ax, "Centile"; position=:lt)
     return fig

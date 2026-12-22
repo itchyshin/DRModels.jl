@@ -147,4 +147,36 @@ using DelimitedFiles: readdlm
     @test DRModels._centile_focal_values([3.0, 1.0, 2.0], 2) == [1.0, 3.0]  # n >= 2: as before
     # drmTMB's predict(type = "quantile") refuses an empty `prob`.
     @test_throws ArgumentError centile_data(fit2, data2; covariate=:x, prob=Float64[])
+
+    # The known sampling variance is not part of `sigma`, so meta_V centiles would be too narrow.
+    dm = merge(data2, (; v=fill(0.5, 80)))
+    fm = drm(bf(@formula(y ~ x + meta_V(v)), @formula(sigma ~ 1)), Gaussian(); data=dm)
+    err = try centile_data(fm, dm; covariate=:x); nothing catch e; e end
+    @test err isa ArgumentError && occursin("meta_V", err.msg)
+    # Families other than Gaussian and Student are refused by name.
+    dp = (; y=round.(Int, exp.(clamp.(data2.x, -1, 1))), x=data2.x)
+    @test_throws ArgumentError centile_data(drm(bf(@formula(y ~ x)), Poisson(); data=dp), dp; covariate=:x)
+    # Student centiles: mu + sigma * t_nu quantile.
+    ft = drm(bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(nu ~ 1)), Student(); data=data2)
+    ct = centile_data(ft, data2; covariate=:x, prob=[0.5, 0.9], n=3)
+    pt = predict_parameters(ft, (; x=ct.x[1:3]))
+    @test ct.value[1:3] ≈ pt[:mu]
+    @test ct.value[4:6] ≈ pt[:mu] .+ pt[:sigma] .* DRModels.Distributions.quantile.(
+        DRModels.Distributions.TDist.(pt[:nu]), 0.9)
+end
+
+# What the Makie extension draws from the tables above, checked without Makie.
+@testset "worm/qq envelope and centile curves" begin
+    # Realization 1 has two finite residuals, realization 2 has three. drmTMB's rule: x from the
+    # first realization that has the rank, min and max over those that have it.
+    d = (; sim=[1, 1, 2, 2, 2], rank=[1, 2, 1, 2, 3],
+         theoretical=[-0.6, 0.6, -0.9, 0.0, 0.9], sample=[-1.0, 0.4, -0.5, 0.1, 1.2])
+    e = DRModels._adequacy_envelope(d, d.sample)
+    @test e.x == [-0.6, 0.6, 0.9]
+    @test e.lo == [-1.0, 0.1, 1.2]
+    @test e.hi == [-0.5, 0.4, 1.2]
+    c = (; x=repeat([1.0, 2.0], 3), prob=repeat([0.9, 0.5, 0.5]; inner=2),
+         value=[5.0, 6.0, 3.0, 4.0, 3.0, 4.0])
+    @test DRModels._centile_curves(c) ==
+          [(; prob=0.5, x=[1.0, 2.0], value=[3.0, 4.0]), (; prob=0.9, x=[1.0, 2.0], value=[5.0, 6.0])]
 end
