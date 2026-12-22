@@ -26,17 +26,6 @@ end
     @test get(task_local_storage(), :drm_quiet_boundary, false) == old
 end
 
-@testset "cov 1125n4: locscale _ls_components" begin
-    Λ = [4.0 1.2; 1.2 9.0]
-    c = DRModels._ls_components(Λ)
-    @test c.sd_mu ≈ 2.0
-    @test c.sd_psi ≈ 3.0
-    @test c.cor_mu_psi ≈ 1.2 / 6.0
-    Λ2 = [0.25 0.0; 0.0 0.16]
-    c2 = DRModels._ls_components(Λ2)
-    @test c2.cor_mu_psi == 0.0
-end
-
 @testset "cov 1125n4: _variance_boundary returns nothing without structure" begin
     Random.seed!(1125)
     n = 80

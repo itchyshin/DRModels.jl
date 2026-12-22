@@ -42,22 +42,28 @@ end
 end
 
 @testset "cov 1125n4: Gaussian (1+x|g) + sigma (1|g) fit" begin
-    # Match the live #960 / #1260 B1 fingerprint: grouped random mean + σ-RE needs
-    # signal in both fixed and random parts; a flat DGP often hits the 1e18 sentinel.
+    # The data carry a real sigma random intercept (SD 0.4), so the optimum is interior.
+    # With no sigma signal and only 8 groups of 6, the fit can sit on the boundary
+    # (sigma SD -> 0, |rho| -> 1), where this route has a known numerical fault:
+    # `converged` can be false, and near log L22 = -20 the Float64 objective (and so
+    # `loglik`) can be wrong by several units. This test does not cover that case.
     Random.seed!(12602)
-    G, m = 8, 6
+    G, m = 30, 20
     n = G * m
     g = repeat(1:G, inner = m)
     x = randn(n)
     b0 = 0.25 .* randn(G)
     b1 = 0.15 .* randn(G)
-    y = 0.3 .+ 0.4 .* x .+ b0[g] .+ b1[g] .* x .+ 0.35 .* randn(n)
+    δ = 0.4 .* randn(G)
+    y = 0.3 .+ 0.4 .* x .+ b0[g] .+ b1[g] .* x .+ 0.35 .* exp.(δ[g]) .* randn(n)
     d = (; y, x, g)
     fit = drm(bf(@formula(y ~ 1 + x + (1 + x | g)), @formula(sigma ~ 1 + (1 | g))),
               Gaussian(); data = d)
     @test fit.marginal === :Laplace
     @test fit.converged
     @test isfinite(loglik(fit))
+    @test norm(ForwardDiff.gradient(fit.nll, coef(fit)), Inf) < 1e-4
     @test haskey(Dict(fit.blocks), :recov)
     @test any(==(:resd), first.(fit.blocks))
+    @test 0.2 < exp(coef(fit)[end]) < 0.6   # sigma random-intercept SD, truth 0.4
 end

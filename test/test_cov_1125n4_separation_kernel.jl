@@ -9,10 +9,12 @@ using Test, LinearAlgebra, Random
     @test E * z ≈ [1.0, 2.0, 3.0] atol = 1e-10
     z0 = DRModels._sep_lstsq(zeros(0, 3), ones(3))
     @test z0 == zeros(3)
-    # rank-deficient: extra column alias
-    X = [1.0 1.0; 1.0 2.0; 1.0 3.0]
-    z = DRModels._sep_lstsq(X, [1.0, 1.0, 1.0])
-    @test norm(X[:, 1:1] * z[1:1] - ones(3)) < 1e-8 || norm(X * z - ones(3)) < 0.5
+    # rank-deficient: the third column is twice the second, so one of the pair gets 0
+    X = [1.0 1.0 2.0; 1.0 2.0 4.0; 1.0 3.0 6.0]
+    f = [2.0, 3.0, 4.0]
+    z = DRModels._sep_lstsq(X, f)
+    @test X * z ≈ f atol = 1e-10
+    @test count(iszero, z[2:3]) == 1
 end
 
 @testset "cov 1125n4: _sep_constraints scaling invariance" begin

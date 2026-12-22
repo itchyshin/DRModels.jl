@@ -8,7 +8,8 @@ using Test, LinearAlgebra, Random
         θ = 2 .* randn(6) .- 0.5
         C = DRModels.fz_R_chol(θ)
         @test size(C) == (4, 4)
-        @test tril(C, -1) == tril(C, -1)  # lower pattern
+        @test istril(C)
+        @test all(>(0), diag(C))
         for i in 1:4
             row = view(C, i, 1:i)
             @test norm(row) ≈ 1.0 atol = 1e-12

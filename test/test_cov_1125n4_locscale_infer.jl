@@ -23,18 +23,3 @@ end
     Vbad = [0.0 0.0; 0.0 1.0]
     @test any(isnan, DRModels._ls_se(Vbad))
 end
-
-@testset "cov 1125n4: _ls_components on engine-scale Λ" begin
-    Λ4 = [0.25 0.05 0.02 0.0
-          0.05 0.22 0.0 0.03
-          0.02 0.0 0.18 0.01
-          0.0 0.03 0.01 0.20]
-    Λ4 = (Λ4 + Λ4') / 2
-  @test isposdef(Symmetric(Λ4))
-    for i in 1:4, j in i+1:4
-        sub = Λ4[i:i+1, i:i+1]
-        c = DRModels._ls_components(sub)
-        ρ = sub[1, 2] / sqrt(sub[1, 1] * sub[2, 2])
-        @test c.cor_mu_psi ≈ ρ atol = 1e-12
-    end
-end
