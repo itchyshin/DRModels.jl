@@ -281,6 +281,7 @@ deviance
 dof_residual
 r2_constant_sigma
 objective_at
+drm_provenance
 ```
 
 ## Fit summaries and route inventories
