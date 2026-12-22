@@ -8,10 +8,10 @@
 # parameter — `y ~ …` sets the response + μ predictor, `sigma ~ …` sets log σ.
 
 using StatsModels: @formula, FormulaTerm, Term, ConstantTerm, FunctionTerm,
-    schema, apply_schema, modelcols, coefnames
+    schema, apply_schema, modelcols
 using Statistics: std, mean
 using Random: default_rng
-import StatsAPI: coef, vcov, nobs, fitted, residuals, predict, aic, bic, dof, deviance, dof_residual, StatisticalModel, loglikelihood
+import StatsAPI: coef, coefnames, vcov, nobs, fitted, residuals, predict, aic, bic, dof, deviance, dof_residual, StatisticalModel, loglikelihood
 import Tables
 
 """
@@ -874,8 +874,9 @@ function _design(response::Symbol, rhs, data; schema_cache = nothing, schema_key
     # contrasts from those levels instead of from the rows of `newdata`.
     level_hints = (reused_training_schema || store_schema || schema_cache === nothing) ? nothing :
         _catalogue_contrasts(schema_cache, rhs)
+    input_ctx = store_schema ? "drm" : "predict"
     reused_training_schema || level_hints !== nothing ||
-        _require_finite_predictor_columns(rhs, data, response; observed=observed)
+        _require_finite_predictor_columns(rhs, data, response; context=input_ctx, observed=observed)
     # Only rows that stay in the fit. A missing/NaN response is dropped later
     # (`_fit_observed_response_rows`, `_fit_fixed_gaussian_missing_response`);
     # a NaN predictor on that same row is dropped with it.
@@ -954,12 +955,12 @@ function _design(response::Symbol, rhs, data; schema_cache = nothing, schema_key
     catch e
         _rethrow_formula_build_hint(e)
     end
-    names = String.(vec(coefnames(ft.rhs)))
+    names = String.(vec(StatsModels.coefnames(ft.rhs)))
     # Catches a finite column that a transform (`log`, `I(1 / x)`, …) turned
     # non-finite. Plain `NaN`/`Inf` columns are already named above. The same
     # observed-row mask: a transform that is non-finite only on a dropped
     # response row is not an error.
-    _require_finite_inputs(; predictors=(Xm, names), observed=observed)
+    _require_finite_inputs(; predictors=(Xm, names), context=input_ctx, observed=observed)
     return y_response, Xm, names
 end
 
@@ -1164,6 +1165,11 @@ function _check_unseen_levels(hints, rhs, data, key)
     return nothing
 end
 
+# drmTMB 0.8.1 refusal when `predict(fit, newdata)` sees a missing mean-formula predictor
+# (gap-map v2 cells K|*; issue #1498). The R-only emmeans hint is omitted.
+_predict_missing_required_predictor(col::Symbol) =
+    throw(ArgumentError(_predict_missing_required_predictor_msg(col)))
+
 function _check_newdata_against_schema(rhs, sch, data, response::Symbol, key)
     cols = _rhs_columns(rhs)
     cols === nothing && return nothing
@@ -1174,9 +1180,7 @@ function _check_newdata_against_schema(rhs, sch, data, response::Symbol, key)
                                 "from `newdata`."))
         col = _table_column(data, c)
         col isa AbstractVector || continue
-        any(ismissing, col) &&
-            throw(ArgumentError("predict: column `$c` in `newdata` contains `missing` " *
-                                "(used by the `$key` formula); drop or impute those rows first."))
+        any(ismissing, col) && _predict_missing_required_predictor(c)
     end
     sch isa StatsModels.Schema || return nothing
     for (_, t) in pairs(sch.schema)
@@ -2909,6 +2913,23 @@ Estimated coefficients, all parameter blocks concatenated (`coef(fit, :mu)` retu
 one block). Extends `StatsAPI.coef`.
 """
 coef(fit::DrmFit) = fit.theta
+"""
+    coefnames(fit::DrmFit)
+
+Coefficient names in the same order as [`coef`](@ref)(`fit`), one string per
+element of `fit.theta`. Extends `StatsAPI.coefnames`. Names carry no block
+prefix, so they repeat across blocks (for example `"(Intercept)"` for both `mu`
+and `sigma`).
+"""
+function coefnames(fit::DrmFit)
+    out = String[]
+    sizehint!(out, length(fit.theta))
+    for ((_, _), (_, nms)) in zip(fit.blocks, fit.coefnames)
+        append!(out, nms)
+    end
+    length(out) == length(fit.theta) || error("coefnames: internal name/theta length mismatch")
+    return out
+end
 function coef(fit::DrmFit, param::Symbol)
     for (p, r) in fit.blocks
         p === param && return fit.theta[r]
@@ -5008,6 +5029,19 @@ function _split_logsd_decode(fit)
     return grp, ["intercept", "slope"], sds, Σ
 end
 
+# Independent slope `(0 + x | g)` on the location–scale core. The solver pads a
+# pinned axis, and the fit exports one log-SD in `:recov`, named `<group>:L11`.
+# Returns `(; group, sd)` or `nothing` for every other `:recov` layout (the
+# Cholesky triple, an atanh correlation, a partial-correlation block).
+function _recov_scalar_logsd(fit, r)
+    length(r) == 1 || return nothing
+    nms = first(cn[2] for cn in fit.coefnames if cn[1] === :recov)
+    length(nms) == 1 || return nothing
+    nm = nms[1]
+    endswith(nm, ":L11") || return nothing
+    return (; group = first(split(nm, ":")), sd = exp(fit.theta[first(r)]))
+end
+
 # -> (group, labels, sds, covariance) for an SD/partial-correlation `:recov` block.
 function _recov_sd_corr_decode(fit, r)
     nms = first(cn[2] for cn in fit.coefnames if cn[1] === :recov)
@@ -5029,7 +5063,10 @@ Estimated random-effect standard deviations, keyed by grouping factor. A
 mean-axis random intercept (`y ~ x + (1|g)`) or independent slope
 (`y ~ x + (0+x|g)`) is keyed by the bare group name and is on the mean's
 linear-predictor (link) scale, which is the response scale only for an identity
-link such as Gaussian's. A scale-axis random intercept (`sigma ~ 1 + (1|g)`) is keyed
+link such as Gaussian's. An independent slope from the internal location–scale
+core (`_fit_corr_locscale`, which `drm()` does not reach) stores that single log-SD as `:recov` `"<group>:L11"`; this function reports
+`exp` of it under the bare group name, and `vc` reports the 1×1 variance
+`L11²`. A scale-axis random intercept (`sigma ~ 1 + (1|g)`) is keyed
 `<group>_logsigma` because that SD lives on the log-σ scale — the two are NOT
 directly comparable, and the suffix keeps them distinct so a side-by-side read
 is not silently mixing scales. A correlated random intercept+slope block
@@ -5092,6 +5129,8 @@ function re_sd(fit::DrmFit; scale::Symbol = :native, tree = nothing)
             for (j, nm) in enumerate(nms)
                 d[Symbol(nm)] = exp(fit.theta[r[j]])
             end
+        elseif p === :recov && (scalar = _recov_scalar_logsd(fit, r)) !== nothing
+            d[Symbol(scalar.group)] = scalar.sd
         elseif p === :recov && _recov_is_sd_corr(fit)
             # Binomial correlated block on the SD/partial-correlation route: the block
             # holds log SDs and atanh partial correlations, not a Cholesky triple.

@@ -104,6 +104,7 @@ fit = drm(
 | drmTMB (R) | DRModels.jl (Julia) |
 |---|---|
 | `coef(fit)` / `fixef(fit)` | `coef(fit)` / `fixef(fit)` |
+| `lapply(coef(fit), names)` (a list by distributional parameter) | `coefnames(fit)` (one flat vector; names repeat across blocks) |
 | `vcov(fit)` | `vcov(fit)` |
 | `confint(fit, method = "wald")` | `confint(fit; method = :wald)` |
 | `confint(fit, method = "profile")` / `profile(fit)` | `confint(fit; method = :profile)` |
