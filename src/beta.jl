@@ -740,7 +740,9 @@ function _fit_beta(fam::Beta, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset = nothing)
     V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
     # Unit-free stationarity (#1050, #1225): Optim's absolute-tolerance flag reads a
     # stalled LBFGS step as converged even at max|g| ~ 5e4.
-    converged = !Optim.iteration_limit_reached(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    # A fit that meets Optim's criterion on its last allowed iteration is not cut off.
+    converged = (!Optim.iteration_limit_reached(res) || Optim.converged(res)) &&
+                _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     names = [:mu => nmμ, :sigma => nmσ]
     means = Dict(:mu => _logistic.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))  # response-scale μ̂
