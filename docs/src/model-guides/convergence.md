@@ -90,11 +90,10 @@ flagged coordinates are random-effect SDs at zero and the rest of the covariance
 finite, positive definite and not inflated). Older versions inverted the flat
 coordinate with a pseudo-inverse and could report `:converged` for such a fit.
 
-One limit: an aliased column in the fixed-effect design (for example `y ~ x + x2` with
-`x2 = 3x`) is detected only for a Gaussian fit. For Poisson, Binomial and the other
-families the unidentified coefficients are not flagged: they get finite standard errors,
-and `convergence_status` can be `:converged`. Check the design for exactly collinear
-columns before fitting.
+One limit: with an aliased column in the fixed-effect design (for example `y ~ x + x2` with
+`x2 = 3x`) the aliased coefficient is flagged by name, but the standard error of the
+coefficient that is kept comes from a pseudo-inverse and changes with the units of `x`.
+Drop the aliased column before fitting.
 
 On the independent-term Laplace route (`(1 | g) + (0 + x | g)` for the non-Gaussian
 families) the objective rejects any trial point whose log SD is below -30 or above

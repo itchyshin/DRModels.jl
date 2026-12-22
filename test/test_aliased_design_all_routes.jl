@@ -9,8 +9,10 @@ using Test, LinearAlgebra, Logging
 _awarns(f) = (lg = Test.TestLogger(min_level = Logging.Warn); res = with_logger(f, lg);
               (res, [string(r.message) for r in lg.logs if r.level == Logging.Warn]))
 _arank(ws) = filter(w -> occursin("rank-deficient", w), ws)
-_boundary_ix(fit) = Set(get(bridge_diagnostics(fit), :boundary, Int[]))
-# PR #1383: flagged Hessian coordinates are NaN in `vcov`; the unflagged block stays finite.
+# #1383: a coordinate flagged at a boundary is NaN in `vcov`. On these data only the Student
+# `nu` can be one, so only `nu` may be missing; every other coordinate must be finite.
+_boundary_ix(fit) = fit.family isa Student ?
+    Set(reduce(vcat, [collect(r) for (p, r) in fit.blocks if p === :nu]; init = Int[])) : Set{Int}()
 _vcov_unflagged_finite(fit) = begin
     V = vcov(fit)
     keep = setdiff(axes(V, 1), collect(_boundary_ix(fit)))

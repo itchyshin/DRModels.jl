@@ -170,11 +170,16 @@ function _apply_design_rank(fit)
         V[:, c] .= NaN
     end
     out = _withcontrolinfo(fit, V, fit.control_info)
+    _register_design_rank!(out, found)
+    return out
+end
+
+function _register_design_rank!(fit, found)
     lock(_DESIGN_RANK_LOCK) do
         filter!(kv -> kv[2][1].value !== nothing, _DESIGN_RANK_FITS)
-        _DESIGN_RANK_FITS[objectid(out.theta)] = (WeakRef(out.theta), found)
+        _DESIGN_RANK_FITS[objectid(fit.theta)] = (WeakRef(fit.theta), found)
     end
-    return out
+    return nothing
 end
 
 # Indices into `fit.theta` of the aliased coefficients named by `found`.

@@ -98,7 +98,7 @@ function bias_correct(fit::DrmFit, g::Function; level::Real = 0.95)
     _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("bias_correct: intervals are not qualified for $(_prior_kind_label(fit)) MAP fits"))
     θ̂ = coef(fit)
     V = vcov(fit)
-    return _bias_correct(g, θ̂, V; level = level)
+    return _bias_correct(g, θ̂, V; level = level, all_flagged = fit.uncertainty === :boundary_all)
 end
 
 """
@@ -113,7 +113,8 @@ function bias_correct(θ̂::AbstractVector, V::AbstractMatrix, g::Function;
     return _bias_correct(g, θ̂, V; level = level)
 end
 
-function _bias_correct(g, θ̂::AbstractVector, V::AbstractMatrix; level::Real)
+function _bias_correct(g, θ̂::AbstractVector, V::AbstractMatrix; level::Real,
+                       all_flagged::Bool = false)
     level = _validate_ci_level(level; what="bias_correct")
     θ = collect(float.(θ̂))
     n = length(θ)
@@ -135,7 +136,10 @@ function _bias_correct(g, θ̂::AbstractVector, V::AbstractMatrix; level::Real)
     # standard error too. Drop the flagged coordinates when `g` has zero gradient and
     # curvature there; if `g` does depend on one, the NaN stays and so does `se`: no
     # standard error was computed for it (not an unbounded one).
+    # A covariance that is NaN throughout was skipped or failed (`se` is `Inf`), unless the
+    # fit says that every coordinate is flagged.
     flagged = findall(i -> isnan(V[i, i]), 1:n)
+    length(flagged) == n && !all_flagged && empty!(flagged)
     uses_flagged = !isempty(flagged) && !(all(iszero, grad[flagged]) && all(iszero, H[flagged, :]))
     if !isempty(flagged) && !uses_flagged
         V = copy(V)

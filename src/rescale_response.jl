@@ -99,15 +99,19 @@ function _y_rescale_restore(fit, plan)
     nll_s = fit.nll
     nll = nll_s === nothing ? nothing : (θ -> nll_s(to_int(θ)) + n * ls)
     θ = to_orig(fit.theta)
-    V = fit.vcov .* (mscale * mscale')
+    V = _derived_vcov(v -> v .* (mscale * mscale'), fit.vcov, 1:p)
     scl(d) = Dict{Symbol,Vector{Float64}}(k => (k === :nu ? copy(v) : v .* s) for (k, v) in d)
     means = Dict{Symbol,Vector{Float64}}(k => v .* s for (k, v) in fit.means)
     obs = Dict{Symbol,Vector{Float64}}(k => v .* s for (k, v) in fit.obs)
     ranef = fit.ranef === nothing ? nothing :
             Dict{Symbol,Vector{Float64}}(k => v .* s for (k, v) in fit.ranef)
-    return DrmFit(fit.family, fit.blocks, fit.coefnames, θ, V, fit.loglik - n * ls, fit.nobs,
+    out = DrmFit(fit.family, fit.blocks, fit.coefnames, θ, V, fit.loglik - n * ls, fit.nobs,
         fit.converged, means, obs, scl(fit.scales), fit.formula, nll, fit.nllgrad, ranef,
         fit.estim_method, fit.reml_loglik, fit.ml_loglik - n * ls, fit.marginal,
         fit.phylo_penalty, fit.penalty, fit.iterations, fit.phylo_scale, fit.control_info,
         fit.uncertainty, fit.geometry)
+    # The rank finding is keyed by `theta`, which is a new vector here.
+    found = _design_rank_findings(fit)
+    found === nothing || _register_design_rank!(out, found)
+    return out
 end

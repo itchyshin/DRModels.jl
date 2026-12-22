@@ -3435,19 +3435,16 @@ function _loconly_em_vcov(prob::LocOnlyProblem, θ̂::AbstractVector, pμ::Int, 
         β̂ === nothing && return nanV
         σ² = exp(2 * vhat[1])
         VX = Vinv_mul(prob, chM, σ², prob.X)
-        V = zeros(nθ, nθ)
-        V[1:pμ, 1:pμ] .= inv(Symmetric((prob.X' * VX + VX' * prob.X) ./ 2))
+        Vβ = Matrix(inv(Symmetric((prob.X' * VX + VX' * prob.X) ./ 2)))
         fv = v -> _loconly_profile_fg(prob, v[1], v[2])[1]
         Hv = _finite_hessian(fv, vhat; h = _fd_hessian_step(n))
         Vvv = _vcov_from_fd_hessian(Hv; context = "EM phylo-mean variance block")
-        all(isfinite, Vvv) || return nanV
-        V[(pμ + 1):(pμ + 2), (pμ + 1):(pμ + 2)] .= Vvv
+        any(isfinite, Vvv) || return nanV
         Gβ = beta_jacobian(prob, vhat)
         Gβ === nothing && return nanV
-        V[1:pμ, 1:pμ] .+= Gβ * Vvv * Gβ'
-        V[1:pμ, (pμ + 1):(pμ + 2)] .= Gβ * Vvv
-        V[(pμ + 1):(pμ + 2), 1:pμ] .= (Gβ * Vvv)'
-        return all(isfinite, V) ? V : nanV
+        V = _derived_vcov(v -> _joint_vcov(Vβ, Gβ, v), Vvv, (pμ + 1):(pμ + 2))
+        keep = setdiff(1:nθ, pμ .+ _flagged_coords(Vvv))
+        return all(isfinite, V[keep, keep]) ? V : nanV
     catch err
         err isa InterruptException && rethrow(err)
         return nanV
@@ -3668,7 +3665,7 @@ function _fit_structured_gaussian_sparse_lbfgs(
         end
         Hv === nothing && (Hv = _finite_hessian(fv, vhat; h = _fd_hessian_step(n)))
         Vvv = _vcov_from_fd_hessian(Hv; context = "sparse phylo-mean variance block")
-        V[(pμ + 1):(pμ + 2), (pμ + 1):(pμ + 2)] .= Vvv
+        Gβ = zeros(pμ, 2)
         # #978: orthogonality holds in EXPECTATION only. The joint observed
         # information has a β–variance cross block, so the Wald covariance of the
         # mean coefficients is (X'V⁻¹X)⁻¹ + G Vvv Gᵀ with G = dβ̂/dv (the profiled
@@ -3677,14 +3674,12 @@ function _fit_structured_gaussian_sparse_lbfgs(
         # ML only: the REML mean block is (X'V⁻¹X)⁻¹ by construction. Skipped when
         # the variance block or the Jacobian is not finite, keeping the conditional
         # block rather than turning finite mean SEs into NaN.
-        if !reml && all(isfinite, Vvv) && all(isfinite, V[1:pμ, 1:pμ])
-            Gβ = _loconly_beta_jacobian(prob, vhat)
-            if Gβ !== nothing
-                V[1:pμ, 1:pμ] .+= Gβ * Vvv * Gβ'
-                V[1:pμ, (pμ + 1):(pμ + 2)] .= Gβ * Vvv
-                V[(pμ + 1):(pμ + 2), 1:pμ] .= (Gβ * Vvv)'
-            end
+        if !reml && any(isfinite, Vvv) && all(isfinite, V[1:pμ, 1:pμ])
+            Gj = _loconly_beta_jacobian(prob, vhat)
+            Gj === nothing || (Gβ = Gj)
         end
+        Vβ = V[1:pμ, 1:pμ]
+        V = _derived_vcov(v -> _joint_vcov(Vβ, Gβ, v), Vvv, (pμ + 1):(pμ + 2))
     end
     e = prob.y .- prob.X * β̂
     u_post = chM \ (prob.S' * e / σ²)

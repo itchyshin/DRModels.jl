@@ -1072,8 +1072,11 @@ function _fit_cumulative_crossed_laplace(fam::CumulativeLogit, y::Vector{Int}, X
     blocks = vcat(fit.blocks, [:cutpoints => (nblk + 1):(nblk + nc)])
     names = vcat(fit.coefnames, [:cutpoints => ["theta$k" for k in 1:nc]])
     theta = vcat(fit.theta, δ̂)
-    V = fill(NaN, length(theta), length(theta))
-    V[1:nblk, 1:nblk] .= fit.vcov
+    V = _derived_vcov(fit.vcov, 1:nblk) do v
+        out = fill(NaN, length(theta), length(theta))
+        out[1:nblk, 1:nblk] .= v
+        out
+    end
 
     β̂ = fit.theta[1:pμ2]
     cuts_hat = _cumulative_cuts(δ̂)

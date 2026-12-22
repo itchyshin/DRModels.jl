@@ -2869,12 +2869,7 @@ function _fit_fixed_gaussian_reml(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol)
     end
     Hσ = ForwardDiff.hessian(nll_reml, βσ̂)
     Vσ = _vcov_from_hessian(Hσ; context = "Gaussian REML (scale)")
-    V = zeros(pμ + pσ, pμ + pσ)
-    JV = J * Vσ
-    V[1:pμ, 1:pμ] .= Vμ .+ JV * J'
-    V[1:pμ, (pμ+1):(pμ+pσ)] .= JV
-    V[(pμ+1):(pμ+pσ), 1:pμ] .= JV'
-    V[(pμ+1):(pμ+pσ), (pμ+1):(pμ+pσ)] .= Vσ
+    V = _derived_vcov(v -> _joint_vcov(Vμ, J, v), Vσ, (pμ+1):(pμ+pσ))
 
     # Both log-likelihoods at the REML estimate.
     reml_ll = -nll_reml(βσ̂)

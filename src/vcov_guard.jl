@@ -81,9 +81,11 @@ treats every coordinate as dimensionless. Called while a `drm` fit is being buil
 records the flag, and the `drm` entry re-judges it once the coordinates are named: a
 coefficient on a covariate (or an identity-link location coefficient) is not flagged
 for being small next to another coordinate, because its curvature depends on the units
-of the data (see `_flat_units_free`). That step can only remove flags.
+of the data (see `_flat_units_free`). That step can only remove flags. With
+`flag_flat = false` no coordinate is dropped and the pseudo-inverse is used.
 """
-function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "")
+function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "",
+                            flag_flat::Bool = true)
     Hs = Matrix(H)
     Hs = Matrix(Symmetric(_sym_mid.(Hs, Hs')))
     isempty(Hs) && return Hs
@@ -132,7 +134,7 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "")
         # warned about by name; do not also blame a variance boundary.
         warn_singular = !_design_rank_pending()
         rcond = scale == 0 ? 0.0 : minimum(abs, ev) / scale
-        if isempty(flat)
+        if isempty(flat) || !flag_flat
             V0 = pinv(Hs)
             warn_singular && _warn_singular_hessian(context, flat, rcond)
         else
@@ -208,7 +210,10 @@ _flagged_coords(V::AbstractMatrix) = [i for i in axes(V, 1) if isnan(V[i, i])]
 #     flatness. The curvature of a dimensionless coordinate that carries information
 #     is of the order of the number of observations that inform it, and that does not
 #     change with the units of any design column, with the units of the response, or
-#     with the size of sigma. A flat coordinate is far below it.
+#     with the size of sigma. A flat coordinate is far below it. It must also be small
+#     next to another coordinate on that scale (a dimensionless one, or a coefficient per
+#     unit of its own column), when there is one, so that the units of a covariate do not
+#     decide the verdict through the intersection below.
 #   * A random-effect log SD (an SD block or a diagonal Cholesky entry) at or below
 #     `_RE_LOGSD_FLOOR` = -8 keeps the flag the matrix set, whatever its curvature (P48 j),
 #     except in a Gaussian, Student or skew-normal fit, whose SDs carry the response units.
@@ -223,14 +228,52 @@ const _GUARD_RECORDS_KEY = :drm_vcov_guard_records
 const _GuardItem = NamedTuple{(:H, :V, :flat, :context, :rcond, :warn),
     Tuple{Matrix{Float64},Matrix{Float64},Vector{Int},String,Float64,Bool}}
 
+# A covariance a route built from another one after the guard ran (a rescaled response, a
+# REML mean block added to the scale block, a block embedded in a larger matrix). `idx` are
+# the coordinates of `from` in `to`, and `build(from)` gives `to`.
+const _GuardLink = NamedTuple{(:from, :to, :idx, :build),
+    Tuple{Matrix{Float64},Matrix{Float64},Vector{Int},Function}}
+
 mutable struct _GuardRecords
     lock::ReentrantLock
     items::Vector{_GuardItem}
+    links::Vector{_GuardLink}
     # Squared norm of each design column built during the call, by coefficient name
     # (the smallest when a name occurs more than once); see `_note_design_norms!`.
     norms::Dict{String,Float64}
 end
-_GuardRecords() = _GuardRecords(ReentrantLock(), _GuardItem[], Dict{String,Float64}())
+_GuardRecords() = _GuardRecords(ReentrantLock(), _GuardItem[], _GuardLink[], Dict{String,Float64}())
+
+# `build(V)`, noted so that a flag the guard recorded for `V` is found again on the
+# covariance the route finally stores. Outside a `drm` call, or when nothing was flagged,
+# it only computes `build(V)`.
+function _derived_vcov(build::Function, V::AbstractMatrix, idx::AbstractVector{<:Integer})
+    out = build(V)
+    r = get(task_local_storage(), _GUARD_RECORDS_KEY, nothing)
+    r isa _GuardRecords || return out
+    lock(r.lock) do
+        isempty(r.items) || push!(r.links, (from = Matrix{Float64}(V), to = Matrix{Float64}(out),
+                                            idx = Vector{Int}(idx), build = build))
+    end
+    return out
+end
+
+# Covariance of (β̂, θ̂) when β̂ is profiled out: `Vβ` is its covariance at fixed θ, `J` is
+# dβ̂/dθ and `Vθ` the covariance of θ̂. A coordinate of θ flagged at a boundary (NaN in `Vθ`)
+# is held fixed: it adds nothing to the covariance of β̂, and its own row stays NaN.
+function _joint_vcov(Vβ::AbstractMatrix, J::AbstractMatrix, Vθ::AbstractMatrix)
+    p, k = size(J)
+    keep = setdiff(1:k, _flagged_coords(Vθ))
+    all(isfinite, @view Vθ[keep, keep]) || (keep = collect(1:k))
+    Jk = J[:, keep]
+    JV = Jk * Vθ[keep, keep]
+    V = fill(NaN, p + k, p + k)
+    V[1:p, 1:p] .= Vβ .+ JV * Jk'
+    V[1:p, p .+ keep] .= JV
+    V[p .+ keep, 1:p] .= JV'
+    V[(p + 1):(p + k), (p + 1):(p + k)] .= Vθ
+    return V
+end
 
 # Called by `_design` for every design matrix it builds. Inside a `drm` call the squared
 # norm of each column is kept, so that the coefficient on a covariate can be judged
@@ -281,6 +324,10 @@ _identity_location_family(fam) = fam isa Gaussian || fam isa Student || fam isa 
 # Blocks whose non-intercept columns are design columns of a covariate.
 const _COEF_BLOCKS = (:mu, :mu1, :mu2, :sigma, :sigma1, :sigma2, :nu, :zi, :hu, :zoi, :coi, :rho12)
 
+# Blocks of `sd(g) ~ x`: coefficients of a linear predictor for a log SD.
+_is_sd_regression_block(p::Symbol) =
+    p === :sd || startswith(String(p), "sd_") || startswith(String(p), "sdtarget_")
+
 # Off-diagonal entry of a Cholesky factor of a covariance (`g:L21`): in response units.
 _is_offdiag_chol_name(nm::AbstractString) =
     (m = match(r":L(\d)(\d)$", nm)) !== nothing && m.captures[1] != m.captures[2]
@@ -295,7 +342,8 @@ _is_diag_chol_name(nm::AbstractString) =
 const _RE_LOGSD_FLOOR = -8.0
 
 # Coordinates of `fit.theta` that are random-effect log SDs: the SD blocks (`:resd`,
-# `:sd`, `:sd_*`) and the diagonal entries of a covariance Cholesky factor. Empty for a
+# `:sd`, `:sd_*` with one coefficient; the coefficients of `sd(g) ~ x` are not log SDs) and
+# the diagonal entries of a covariance Cholesky factor. Empty for a
 # Gaussian, Student or skew-normal fit: there the SD is in the units of the response, so
 # a log SD below -8 is a response spread of 3e-4, not a boundary, and the floor would
 # undo the unit-free flag (a response with a spread of 1e-6 has log SDs near -14).
@@ -303,8 +351,7 @@ function _re_logsd_coords(fit)
     out = Int[]
     _identity_location_family(fit.family) && return out
     for ((p, rng), (_, nms)) in zip(fit.blocks, fit.coefnames)
-        ps = String(p)
-        sdblock = p in (:resd, :sd) || startswith(ps, "sd_")
+        sdblock = p === :resd || (_is_sd_regression_block(p) && length(rng) == 1)
         for (k, i) in enumerate(rng)
             (1 <= i <= length(fit.theta)) || continue
             nm = k <= length(nms) ? String(nms[k]) : ""
@@ -334,7 +381,7 @@ function _unit_bearing_coords(fit)
             nm = k <= length(nms) ? String(nms[k]) : ""
             if idloc && p in (:mu, :mu1, :mu2)
                 unit[i] = true
-            elseif p in _COEF_BLOCKS && nm != "(Intercept)"
+            elseif (p in _COEF_BLOCKS || _is_sd_regression_block(p)) && !endswith(nm, "(Intercept)")
                 unit[i] = true
             elseif _is_offdiag_chol_name(nm)
                 unit[i] = true
@@ -372,10 +419,15 @@ function _flat_units_free(H::AbstractMatrix, unit::AbstractVector{Bool}, nobs::R
                           colnorm2::Union{Nothing,AbstractVector{<:Real}} = nothing)
     d = abs.(diag(H))
     dmax = maximum(d)
-    ref = Float64(nobs)
     flat = Int[]
+    # Curvature on the dimensionless scale: per unit of its own column for a coefficient
+    # whose column is known, NaN (not comparable) for any other coordinate with units.
+    e = [!unit[i] ? d[i] : colnorm2 !== nothing && colnorm2[i] > 0 ? d[i] / colnorm2[i] * nobs : NaN
+         for i in eachindex(d)]
     for i in eachindex(d)
         if !unit[i]
+            others = [e[j] for j in eachindex(d) if j != i && isfinite(e[j])]
+            ref = isempty(others) ? Float64(nobs) : min(Float64(nobs), max(maximum(others), d[i]))
             d[i] <= _VCOV_RTOL * ref && push!(flat, i)
         elseif colnorm2 !== nothing && isfinite(colnorm2[i]) && colnorm2[i] > 0
             d[i] <= _VCOV_RTOL * colnorm2[i] && push!(flat, i)
@@ -421,34 +473,33 @@ end
 # guard flagged while the fit was being built. The covariance of a fit with an aliased
 # design column was rewritten after the guard (`_apply_design_rank` sets the aliased
 # rows and columns to NaN), so the record is matched ignoring those rows and columns,
-# and they are set to NaN again. A covariance that is not one of the records (the route
-# changed it in another way) is left alone.
+# and they are set to NaN again. A route that builds the covariance it stores from the one
+# the guard returned notes the step (`_derived_vcov`); it is followed back here and
+# repeated on the re-judged covariance. Any other covariance is left alone.
 function _reconcile_guard_flags(fit, recs::_GuardRecords)
     isempty(recs.items) && return fit
     alias = fit isa DrmFit ? _aliased_coords(fit) : Int[]
-    k = fit isa DrmFit ?
-        lock(() -> findlast(r -> _same_except(r.V, fit.vcov, alias), recs.items), recs.lock) : nothing
-    rec = k === nothing ? nothing : recs.items[k]
-    if rec !== nothing && size(rec.H, 1) != length(fit.theta)
-        rec = nothing
-    end
+    rec, idx, builds = fit isa DrmFit ?
+        lock(() -> _find_guard_record(recs, fit.vcov, alias), recs.lock) : (nothing, Int[], Function[])
     # Warnings the guard deferred: the ones of covariances that were not kept as they are.
     for r in recs.items
         (r.warn && r !== rec) && _warn_singular_hessian(r.context, r.flat, r.rcond)
     end
     rec === nothing && return fit
     # The units-free flag can only remove flags the matrix alone set.
+    # `idx` are the coordinates of the record in `fit.theta`; `flat` is in those of the record.
     unit = _unit_bearing_coords(fit)
-    flat = intersect(_flat_units_free(rec.H, unit, fit.nobs; colnorm2 = _column_norms2(fit, recs, unit)),
-                     rec.flat)
+    flat = intersect(_flat_units_free(rec.H, unit[idx], fit.nobs;
+                                      colnorm2 = _column_norms2(fit, recs, unit)[idx]), rec.flat)
     # P48 j: keep the matrix's flag on a random-effect log SD at or below the floor.
-    re_floor = [i for i in _re_logsd_coords(fit) if i in rec.flat && fit.theta[i] <= _RE_LOGSD_FLOOR]
+    relog = _re_logsd_coords(fit)
+    re_floor = [i for i in rec.flat if idx[i] in relog && fit.theta[idx[i]] <= _RE_LOGSD_FLOOR]
     flat = sort!(union(flat, re_floor))
-    rec.warn && !isempty(flat) && _warn_singular_hessian(rec.context, flat, rec.rcond)
+    rec.warn && !isempty(flat) && _warn_singular_hessian(rec.context, idx[flat], rec.rcond)
     V = if flat == rec.flat
         fit.vcov
     else
-        Vn = _vcov_units_free(rec.H, flat)
+        Vn = foldl((v, build) -> build(v), builds; init = _vcov_units_free(rec.H, flat))
         for c in alias
             Vn[c, :] .= NaN
             Vn[:, c] .= NaN
@@ -463,11 +514,31 @@ function _reconcile_guard_flags(fit, recs::_GuardRecords)
     return _withvcov(fit, V, uncertainty)
 end
 
+# The record behind the stored covariance `V`: `(record, idx, builds)`, where `idx` are the
+# coordinates of the record in `V` and `builds` the steps from its covariance to `V`.
+# `record` is `nothing` when there is none.
+function _find_guard_record(recs::_GuardRecords, V::AbstractMatrix, alias::AbstractVector{<:Integer})
+    idx = collect(axes(V, 1))
+    builds = Function[]
+    for _ in 0:length(recs.links)
+        k = findlast(r -> _same_except(r.V, V, alias), recs.items)
+        k === nothing || return recs.items[k], idx, builds
+        l = findlast(r -> _same_except(r.to, V, alias), recs.links)
+        l === nothing && break
+        link = recs.links[l]
+        V = link.from
+        alias = [j for j in eachindex(link.idx) if link.idx[j] in alias]
+        idx = idx[link.idx]
+        pushfirst!(builds, link.build)
+    end
+    return nothing, Int[], Function[]
+end
+
 # `a` and `b` agree (NaN equal to NaN) outside the rows and columns `skip`, and `b` is NaN
 # on them.
 function _same_except(a::AbstractMatrix, b::AbstractMatrix, skip::AbstractVector{<:Integer})
-    isempty(skip) && return isequal(a, b)
     size(a) == size(b) || return false
+    isempty(skip) && return isequal(a, b)
     n = size(a, 1)
     for j in 1:n, i in 1:n
         if i in skip || j in skip
@@ -530,7 +601,10 @@ function _vcov_from_gram(G::AbstractMatrix; context::AbstractString = "")
     Gm = Matrix(G); Gs = Matrix(Symmetric(_sym_mid.(Gm, Gm')))
     all(isfinite, Gs) || return _vcov_from_hessian(Gs; context = context)
     F = cholesky(Symmetric(Gs); check = false)
-    return issuccess(F) ? Matrix(Symmetric(inv(F))) : _vcov_from_hessian(Gs; context = context)
+    # `flag_flat = false`: a small diagonal entry of a Gram is a predictor in small units, not
+    # a flat coordinate, so the pseudo-inverse is used and no row is withheld (#1383).
+    return issuccess(F) ? Matrix(Symmetric(inv(F))) :
+           _vcov_from_hessian(Gs; context = context, flag_flat = false)
 end
 
 _all_finite(xs...) = all(x -> all(isfinite, x), xs)

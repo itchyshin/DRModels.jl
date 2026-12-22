@@ -90,9 +90,98 @@ _quiet(f) = Logging.with_logger(f, Logging.NullLogger())
         @test se[1:2] ≈ 1e3 .* se0[1:2] rtol = 2e-3
         @test se[3:5] ≈ se0[3:5] rtol = 2e-3
         @test is_converged(fit)
-        # both at once
+        # both at once: the response is fitted as y / sd(y) and mapped back, so the stored
+        # covariance is not the one the guard returned; the flag must follow it
         fit = _sf_gaussian(xscale = 1e5, yscale = 1e3)
         @test isempty(bridge_diagnostics(fit).boundary) && all(isfinite, stderror(fit))
+        for u in (1e-5, 1e5), v in (1e-3, 1e3)
+            fit = _sf_gaussian(xscale = u, yscale = v)
+            @test isempty(bridge_diagnostics(fit).boundary)
+            @test stderror(fit) ≈ se0 .* [v, v / u, 1, 1 / u, 1] rtol = 2e-3
+        end
+        # an aliased column on the same rescaled path: only that coefficient is flagged
+        rng = MersenneTwister(3)
+        x0 = randn(rng, 100)
+        y0 = 0.2 .+ 0.4 .* x0 .+ 0.3 .* randn(rng, 100)
+        fit = _quiet() do
+            drm(bf(@formula(y ~ x + z), @formula(sigma ~ 1)), Gaussian();
+                data = (; y = 1e4 .* y0, x = 1e5 .* x0, z = 3e5 .* x0))
+        end
+        @test bridge_diagnostics(fit).boundary == [3]
+        @test stderror(fit)[3] == Inf && all(isfinite, stderror(fit)[[1, 2, 4]])
+        @test check_drm(fit).fixed_effect_rank_deficiency !== nothing
+    end
+
+    @testset "invariance: a REML covariance assembled from two blocks" begin
+        # The guard sees the sigma block only; the stored covariance adds the mean block.
+        rng = MersenneTwister(1503)
+        n = 240
+        x0 = randn(rng, n)
+        y1 = 0.3 .+ 0.5 .* x0 .+ exp.(-0.3 .+ 0.15 .* x0) .* randn(rng, n)
+        y2 = 0.1 .+ 0.3 .* x0 .+ 0.4 .* y1 .+ randn(rng, n)
+        # (Units above about 1e3 stop the REML optimiser itself, so only small ones are read.)
+        uni(u) = _quiet() do
+            drm(bf(@formula(y1 ~ x), @formula(sigma ~ x)), Gaussian(); data = (; y1, x = u .* x0), method = :REML)
+        end
+        biv(u) = _quiet() do
+            drm(bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x), sigma1 = @formula(sigma1 ~ x),
+                   sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1)), Gaussian();
+                data = (; y1, y2, x = u .* x0), method = :REML)
+        end
+        for (fitu, slopes) in ((uni, [2, 4]), (biv, [2, 4, 6]))
+            a, b = fitu(1e-2), fitu(1e-5)
+            @test isempty(bridge_diagnostics(a).boundary) && isempty(bridge_diagnostics(b).boundary)
+            r = ones(length(a.theta)); r[slopes] .= 1e3
+            @test stderror(b) ≈ stderror(a) .* r rtol = 2e-3
+        end
+    end
+
+    @testset "unit: a flagged variance coordinate does not remove the mean block" begin
+        J = [0.1 0.2; 0.3 0.4; 0.0 0.5]
+        Vb = [2.0 0.1 0.0; 0.1 1.0 0.0; 0.0 0.0 3.0]
+        Vt = [0.5 0.1; 0.1 0.7]
+        V = _DVS._joint_vcov(Vb, J, Vt)
+        @test V == [Vb .+ (J * Vt) * J' J * Vt; (J * Vt)' Vt]
+        V = _DVS._joint_vcov(Vb, J, [0.5 NaN; NaN NaN])
+        @test V[1:4, 1:4] ≈ [Vb .+ 0.5 .* J[:, 1] * J[:, 1]' 0.5 .* J[:, 1]; 0.5 .* J[:, 1]' 0.5]
+        @test all(isnan, V[5, :]) && all(isnan, V[:, 5])
+        # nothing computed for the variance block: the mean block is the one at fixed variances
+        V = _DVS._joint_vcov(Vb, J, fill(NaN, 2, 2))
+        @test V[1:3, 1:3] == Vb && all(isnan, V[4:5, :])
+    end
+
+    @testset "unit: the units of another covariate do not flag a coordinate" begin
+        # curvature 1e-6 is below 3e-8 times n = 100 but not small next to the intercept
+        unit = [false, true, false]
+        for u in (1.0, 10.0, 1e5)
+            H = Diagonal([1.0, u^2, 1e-6])
+            @test _DVS._flat_units_free(H, unit, 100) == Int[]
+            @test _DVS._flat_units_free(H, unit, 100; colnorm2 = [NaN, 100 * u^2, NaN]) == Int[]
+        end
+        @test _DVS._flat_units_free(Diagonal([1.0, 1e10, 1e-9]), unit, 100) == [3]
+    end
+
+    @testset "invariance: sd(g) ~ z slope, units of z" begin
+        rng = MersenneTwister(21)
+        G = 60; m = 6; n = G * m
+        g = repeat(1:G, inner = m)
+        z0 = randn(rng, G)
+        x = randn(rng, n)
+        y = 0.3 .+ 0.5 .* x .+ (exp.(-0.2 .+ 0.5 .* z0) .* randn(rng, G))[g] .+ 0.5 .* randn(rng, n)
+        fitz(u) = _quiet() do
+            drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1), @formula(sd(g) ~ z)), Gaussian();
+                data = (; y, x, g, z = u .* z0[g]))
+        end
+        base = fitz(1.0)
+        k = length(base.theta)
+        for u in (1e-5, 1e5)
+            fit = fitz(u)
+            @test isempty(bridge_diagnostics(fit).boundary)
+            @test stderror(fit)[k] * u ≈ stderror(base)[k] rtol = 5e-3
+            @test stderror(fit)[1:(k - 1)] ≈ stderror(base)[1:(k - 1)] rtol = 5e-3
+        end
+        # a slope is not a log SD, whatever its size
+        @test isempty(_DVS._re_logsd_coords(merge((; family = Poisson(), base.blocks, base.coefnames), (; theta = fill(-10.0, k)))))
     end
 
     @testset "invariance: a Poisson random-intercept fit, covariate units" begin
@@ -250,5 +339,7 @@ _quiet(f) = Logging.with_logger(f, Logging.NullLogger())
         end
         @test all(isnan, vcov(fit2))
         @test all(==(Inf), stderror(fit2))
+        @test bias_correct(fit2, th -> th[1]).se == Inf
+        @test isnan(bias_correct(fit, th -> th[1]).se)
     end
 end
