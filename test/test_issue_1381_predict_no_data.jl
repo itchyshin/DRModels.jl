@@ -220,6 +220,37 @@ _msg(f) = try; f(); "" catch e; e isa ArgumentError ? e.msg : rethrow(); end
         end
     end
 
+    @testset "random intercept with a missing response: $(typeof(fam).name.name)" for fam in
+            (CumulativeLogit(), ZeroOneBeta())
+        rng = MersenneTwister(1391)
+        G, m = 12, 20
+        n = G * m
+        g = repeat(1:G, inner = m)
+        x = randn(rng, n)
+        eta = 0.2 .+ 0.5 .* x .+ 0.8 .* randn(rng, G)[g]
+        y = Vector{Union{Missing,Float64}}(undef, n)
+        if fam isa CumulativeLogit
+            y .= [1.0 + (e > 0) + (e > 1.2) for e in eta .+ rand(rng, Distributions.Logistic(), n)]
+        else
+            q = 1 ./ (1 .+ exp.(-eta))
+            y .= [rand(rng) < 0.15 ? Float64(rand(rng) < 0.5) :
+                  rand(rng, Distributions.Beta(8v, 8(1 - v))) for v in q]
+        end
+        y[[3, 50]] .= missing
+        used = .!ismissing.(y)
+        d = (; y, x, g)
+        fit = drm(bf(@formula(y ~ x + (1 | g))), fam; data = d)
+        b = fit.scales[:cond_fit_eta_re]
+        length(b) == n && (b = b[used])
+        @test length(b) == nobs(fit) == n - 2
+        @test maximum(abs, b) > 0.1
+        @test length(predict(fit)) == nobs(fit)
+        link = predict(fit, d; type = :link)[used] .+ b
+        @test predict(fit; type = :link) ≈ link
+        @test predict(fit) ≈ (fam isa CumulativeLogit ? link : 1 ./ (1 .+ exp.(-link)))
+        @test predict(fit; type = :mean) == fitted(fit)
+    end
+
     @testset "bivariate" begin
         rng = MersenneTwister(1389)
         x = randn(rng, 60)

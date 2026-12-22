@@ -3143,6 +3143,17 @@ function _fitted_no_modes_message(fit::DrmFit, who::Symbol)
            "Pass `re = :zero` for the population-level values (random effects at zero)."
 end
 
+# Recorded modes with one entry for each of the `n` input rows. An AGHQ route solves the modes on
+# the rows with an observed response only; the rows with a missing response are dropped again by
+# `_fitted_used_rows`, so their entry is never read.
+function _modes_per_input_row(fit::DrmFit, eta, n::Int)
+    (length(eta) != n && haskey(fit.obs, :mu) && length(fit.obs[:mu]) == n &&
+     count(!isnan, fit.obs[:mu]) == length(eta)) || return eta
+    full = zeros(n)
+    full[.!isnan.(fit.obs[:mu])] .= eta
+    return full
+end
+
 # The component mean `μ` (the stored `means[:mu]`) at the requested random-effect
 # level: `:zero` is the stored population value (or `Xβ̂` on a route that stores the
 # conditional mean); `:conditional` adds the recorded modes on the link scale.
@@ -3179,13 +3190,7 @@ function _fitted_component_mu(fit::DrmFit, re::Symbol, who::Symbol)
         _fit_mean_has_random_term(fit) && throw(ArgumentError(_fitted_no_modes_message(fit, who)))
         return mu                                   # no random effect on the mean: nothing to add
     end
-    if length(eta) != length(mu) && haskey(fit.obs, :mu) && length(fit.obs[:mu]) == length(mu) &&
-       count(!isnan, fit.obs[:mu]) == length(eta)
-        # an AGHQ route solves the modes on the rows with an observed response only; the rows with
-        # a missing response are dropped again by `_fitted_used_rows`, so their entry is never read
-        full = zeros(length(mu)); full[.!isnan.(fit.obs[:mu])] .= eta
-        eta = full
-    end
+    eta = _modes_per_input_row(fit, eta, length(mu))
     length(eta) == length(mu) || throw(ArgumentError(
         "$who: internal error, the recorded conditional contribution has $(length(eta)) rows but the fit has $(length(mu))."))
     if fit.family isa CumulativeLogit
@@ -3686,6 +3691,8 @@ function _predict_fitted_rows(fit::DrmFit, mu, type::Symbol)
         # `means[:mu]` is E[Y] here; the location parameter is kept in `scales`
         key = fam isa CumulativeLogit ? :ordinal_eta : :beta_mu
         modes = get(sc, :cond_fit_eta_re, get(sc, :cond_eta_re, nothing))
+        haskey(sc, key) && modes !== nothing &&
+            (modes = _modes_per_input_row(fit, modes, length(sc[key])))
         haskey(sc, key) && (modes === nothing || length(modes) == length(sc[key])) ||
             throw(ArgumentError(_fitted_no_modes_message(fit, :predict)))
         mu = copy(sc[key])
