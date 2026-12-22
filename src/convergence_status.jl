@@ -534,13 +534,12 @@ converged(fit) = is_converged(fit)   # untyped: the joint missing-data wrappers 
 # profile refits, frozen margins, heritability, the bridge's `converged` key).
 _converged_nondegenerate(fit::DrmFit) = fit.converged && _nondegenerate_fit(fit)
 
-# Parametric-bootstrap refit gate (DRModels.jl#1570). Same as
-# [`_converged_nondegenerate`](@ref) on `main`, plus a drop when the fitter set
-# `geometry === :binomial_separation` (the fixed-effect screen can leave
-# `fit.converged = true`). Does not widen drops to other `:degenerate` FX3b cases.
-function _bootstrap_refit_ok(fit::DrmFit)
-    fit.geometry === :binomial_separation && return false
-    return _converged_nondegenerate(fit)
-end
+# The bootstrap's refit gate (#1570): also drops a separated binomial refit, whose
+# estimates ran off to infinity while the optimiser reported success. Boundary
+# refits are kept (FX3b). The untyped methods serve the joint missing-data fits.
+_bootstrap_refit_ok(fit) = _converged_nondegenerate(fit)
+_bootstrap_refit_ok(fit::DrmFit) =
+    !_bootstrap_binomial_separation_fit(fit) && _converged_nondegenerate(fit)
 
+_bootstrap_binomial_separation_fit(fit) = false
 _bootstrap_binomial_separation_fit(fit::DrmFit) = fit.geometry === :binomial_separation

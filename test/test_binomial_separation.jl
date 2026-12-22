@@ -284,5 +284,18 @@ end
         _, brecs, _ = _sep_capture(() -> bootstrap_result(fit; data = (; y = y, x = x), B = 3,
                                                           failures = :skip, check_converged = false))
         @test isempty(brecs)
+        # default: one warning about the original fit, none per refit, and no usable refit
+        logger = Test.TestLogger(min_level = Logging.Warn)
+        err = with_logger(logger) do
+            try
+                bootstrap_result(fit; data = (; y = y, x = x), B = 3, failures = :skip); nothing
+            catch e
+                e
+            end
+        end
+        @test err isa ErrorException && occursin("all 3 bootstrap replicates failed", err.msg)
+        @test count(r -> occursin("separation", string(r.message)), logger.logs) == 1
+        @test count(r -> occursin("seed fit has (quasi-)complete binomial separation", string(r.message)), logger.logs) == 1
+        @test !any(r -> haskey(r.kwargs, :separation), logger.logs)
     end
 end

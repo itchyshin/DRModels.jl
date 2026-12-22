@@ -15,20 +15,18 @@ using LinearAlgebra: Symmetric, cholesky, issuccess, I, PosDefException
 using SparseArrays: sparse
 using StableRNGs: StableRNG
 
-if !isdefined(Main, :D)
-    const D = DRModels
-end
+const DCG = DRModels   # own name: other test files bind `D` to Distributions
 
 _cg_msg(f) = try f(); "" catch e; sprint(showerror, e) end
 
 @testset "_pd_chol_or_throw: PD identical, near-singular refused clearly" begin
     A = [4.0 1.0; 1.0 3.0]
-    @test D._pd_chol_or_throw(A, "A").L == cholesky(Symmetric(A)).L          # bit-identical
+    @test DCG._pd_chol_or_throw(A, "A").L == cholesky(Symmetric(A)).L          # bit-identical
     S = [1.0 1.0; 1.0 1.0]                                                    # singular
-    @test_throws ArgumentError D._pd_chol_or_throw(S, "the test matrix")
-    @test occursin("the test matrix", _cg_msg(() -> D._pd_chol_or_throw(S, "the test matrix")))
-    @test occursin("positive definite", _cg_msg(() -> D._pd_chol_or_throw(S, "the test matrix")))
-    @test_throws ArgumentError D._pd_chol_or_throw([1.0 NaN; NaN 1.0], "NaN matrix")
+    @test_throws ArgumentError DCG._pd_chol_or_throw(S, "the test matrix")
+    @test occursin("the test matrix", _cg_msg(() -> DCG._pd_chol_or_throw(S, "the test matrix")))
+    @test occursin("positive definite", _cg_msg(() -> DCG._pd_chol_or_throw(S, "the test matrix")))
+    @test_throws ArgumentError DCG._pd_chol_or_throw([1.0 NaN; NaN 1.0], "NaN matrix")
     @test_throws PosDefException cholesky(Symmetric(S))                       # what it used to do
 end
 
@@ -40,24 +38,24 @@ end
     n = length(species)
     X = hcat(ones(n), collect(range(-1.0, 1.0; length = n)))
     y = X * [0.25, -0.4] .+ 0.5 .* randn(rng, G)[species] .+ 0.4 .* randn(rng, n)
-    prob = D.make_loc_problem(phy, y, X; species = species)
+    prob = DCG.make_loc_problem(phy, y, X; species = species)
     β = [0.25, -0.4]; lσ = log(0.4); lσ_phy = log(0.5)
 
     # PD problem: unchanged, finite, equals -marginal_loglik.
-    nll = D._loconly_marginal_nll(prob, β, lσ, lσ_phy)
-    @test isfinite(nll) && nll < D._LOCONLY_PENALTY
-    @test nll == -D.marginal_loglik(prob, β, exp(2lσ_phy), exp(2lσ))
+    nll = DCG._loconly_marginal_nll(prob, β, lσ, lσ_phy)
+    @test isfinite(nll) && nll < DCG._LOCONLY_PENALTY
+    @test nll == -DCG.marginal_loglik(prob, β, exp(2lσ_phy), exp(2lσ))
 
     # A problem whose tip precision is negative definite: `build_M`'s last-resort
     # ridge retry cannot rescue it. (Real probes reach this only through extreme
     # scales / a broken precision; constructing it directly is the only
     # deterministic way to exercise the guard.)
-    bad = D.LocOnlyProblem(prob.phy, prob.n_keep, prob.p, prob.n, -prob.Q_cond,
+    bad = DCG.LocOnlyProblem(prob.phy, prob.n_keep, prob.p, prob.n, -prob.Q_cond,
                            prob.leaf_pos, prob.species, prob.y, prob.X, prob.k,
                            prob.S, prob.STS_diag)
-    @test_throws PosDefException D.marginal_loglik(bad, β, exp(2lσ_phy), exp(2lσ))  # public contract kept
-    @test D._loconly_marginal_nll(bad, β, lσ, lσ_phy) == D._LOCONLY_PENALTY
-    @test isfinite(D._loconly_marginal_nll(bad, β, lσ, lσ_phy))
+    @test_throws PosDefException DCG.marginal_loglik(bad, β, exp(2lσ_phy), exp(2lσ))  # public contract kept
+    @test DCG._loconly_marginal_nll(bad, β, lσ, lσ_phy) == DCG._LOCONLY_PENALTY
+    @test isfinite(DCG._loconly_marginal_nll(bad, β, lσ, lσ_phy))
 end
 
 # Small q = 4 coevolution problem (hand-rolled draws, StableRNG).
@@ -77,39 +75,39 @@ end
 @testset "fit_ml_q4 Λ objective: non-PD Λ scores -Inf; PD value unchanged" begin
     prob, Q_cond, β = _cg_q4_problem(StableRNG(20261108))
     Λ = Matrix(0.3 * I(4))
-    ll = D.L_given_Λ(prob, Q_cond, β, Λ)
+    ll = DCG.L_given_Λ(prob, Q_cond, β, Λ)
     # reference: the pre-guard formula, inline
-    W = D.whitened_prior(Q_cond, cholesky(Symmetric(Λ)).L)
-    v, ch, _ = D.estep_mode(prob, W, β; n_newton = 60)
-    @test ll == D.laplace_ll(prob, W, β, v, ch)
+    W = DCG.whitened_prior(Q_cond, cholesky(Symmetric(Λ)).L)
+    v, ch, _ = DCG.estep_mode(prob, W, β; n_newton = 60)
+    @test ll == DCG.laplace_ll(prob, W, β, v, ch)
     @test isfinite(ll)
 
-    @test D.L_given_Λ(prob, Q_cond, β, ones(4, 4)) == -Inf                    # singular
-    @test D.L_given_Λ(prob, Q_cond, β, fill(NaN, 4, 4)) == -Inf               # non-finite
-    @test D.L_given_Λ(prob, Q_cond, β, Matrix(-1.0 * I(4))) == -Inf           # indefinite
+    @test DCG.L_given_Λ(prob, Q_cond, β, ones(4, 4)) == -Inf                    # singular
+    @test DCG.L_given_Λ(prob, Q_cond, β, fill(NaN, 4, 4)) == -Inf               # non-finite
+    @test DCG.L_given_Λ(prob, Q_cond, β, Matrix(-1.0 * I(4))) == -Inf           # indefinite
 
     # Line search from a near-singular (PD) start must not throw.
-    Λnear = D.lc_to_Λ([fill(-20.0, 4); zeros(6)])
-    Λn, Ln = D.lambda_ml_step(prob, Q_cond, β, Λnear)
+    Λnear = DCG.lc_to_Λ([fill(-20.0, 4); zeros(6)])
+    Λn, Ln = DCG.lambda_ml_step(prob, Q_cond, β, Λnear)
     @test size(Λn) == (4, 4)
     @test !(Ln > 0 && !isfinite(Ln))                                          # a number or -Inf, no exception
 
-    @test_throws ArgumentError D.fit_ml(prob, Q_cond, β, ones(4, 4); verbose = false)
+    @test_throws ArgumentError DCG.fit_ml(prob, Q_cond, β, ones(4, 4); verbose = false)
 end
 
 @testset "set-up / summary steps refuse a near-singular matrix clearly" begin
     # sparse precision square-root factor (two-structured objective set-up)
-    @test_throws ArgumentError D._prec_sqrt_factor(sparse([1.0 1.0; 1.0 1.0]))
+    @test_throws ArgumentError DCG._prec_sqrt_factor(sparse([1.0 1.0; 1.0 1.0]))
     Qpd = sparse([2.0 -0.5; -0.5 2.0])
-    B = D._prec_sqrt_factor(Qpd)
+    B = DCG._prec_sqrt_factor(Qpd)
     @test Matrix(B' * B) ≈ Matrix(Qpd) atol = 1e-12
 
     # Fisher-z q = 4 wrapper: a fully collapsed Σ_a (all axis SDs underflow to 0)
     φ_collapsed = vcat(fill(-400.0, 4), zeros(6))
-    @test_throws ArgumentError D.fz_phi_to_lc(φ_collapsed)
-    @test occursin("among-axis covariance", _cg_msg(() -> D.fz_phi_to_lc(φ_collapsed)))
+    @test_throws ArgumentError DCG.fz_phi_to_lc(φ_collapsed)
+    @test occursin("among-axis covariance", _cg_msg(() -> DCG.fz_phi_to_lc(φ_collapsed)))
     φ_ok = vcat(log.([0.5, 0.4, 0.3, 0.3]), 0.1 .* ones(6))
-    @test all(isfinite, D.fz_phi_to_lc(φ_ok))
+    @test all(isfinite, DCG.fz_phi_to_lc(φ_ok))
 
     # coevolution simulator: non-PD Λ
     phy = random_balanced_tree(5; branch_length = 0.2)
@@ -137,9 +135,9 @@ end
 
 @testset "_blup_vinv_r: PD identical, non-PD gives NaN BLUPs plus a warning, not a throw" begin
     A = [4.0 1.0; 1.0 3.0]; r = [1.0, 2.0]
-    @test D._blup_vinv_r(A, r) == cholesky(Symmetric(A)) \ r                  # bit-identical
+    @test DCG._blup_vinv_r(A, r) == cholesky(Symmetric(A)) \ r                  # bit-identical
     S = [1.0 1.0; 1.0 1.0]
-    v = @test_logs (:warn, r"BLUPs\) are NaN") match_mode = :any D._blup_vinv_r(S, r)
+    v = @test_logs (:warn, r"BLUPs\) are NaN") match_mode = :any DCG._blup_vinv_r(S, r)
     @test length(v) == 2 && all(isnan, v)
-    @test all(isnan, D._blup_vinv_r([1.0 NaN; NaN 1.0], r))                   # no throw on non-finite V
+    @test all(isnan, DCG._blup_vinv_r([1.0 NaN; NaN 1.0], r))                   # no throw on non-finite V
 end
