@@ -2983,7 +2983,10 @@ where the modes are the BLUPs or the inner Laplace modes at the fitted parameter
 zero-inflated Poisson, zero-inflated NB2 and zero-truncated NB2 fits with one `(1 | g)`
 and the `CumulativeLogit` fit with `(1 | g) + (0 + x | g)` keep them too: the zero
 inflation, the truncation and the category scores are applied at the conditional `μ`
-(or linear predictor), as drmTMB does.
+(or linear predictor), as drmTMB does. The Gamma `animal(1 + x | g)` fit with `sigma ~ 1`
+and one `sd()` formula each for the intercept and the slope keeps them as well. A Gamma
+`animal(1 | g)` fit without an `sd()` formula does not, so the default throws there and
+`re = :zero` gives the population value.
 
 **Rows.** Only the rows used in the fit are returned, as in drmTMB: a row whose
 response is missing (`missing` / `NaN`) is not in the vector, so `length(fitted(fit))
@@ -3260,7 +3263,10 @@ What a correct model implies depends on the route:
   the fitted-row parameters, modes included). The residuals are therefore not
   marginally standard normal: their SD is below 1 (about 0.8-1 on the test
   fixtures). `fitted(fit)` is conditional where the route keeps the modes (see
-  [`fitted`](@ref));
+  [`fitted`](@ref)). Exception: the Gamma `animal(1 + x | g)` fit with one `sd()` formula
+  each for the intercept and the slope has conditional `fitted(fit)`, but its default
+  quantile residuals are judged with the random effects set to 0, as in the next item;
+  `quantile_reference = :plugin` uses the modes;
 - **other random-effect shapes** (crossed, correlated slopes, a lone random slope
   `(0 + x | g)`, a mean and a
   `sigma` intercept together) and CumulativeLogit fits: judged with the
