@@ -84,6 +84,8 @@ predict
 predict_parameters
 marginal_parameters
 prediction_grid
+fitted_distribution
+FittedDistribution
 simulate
 fitted
 residuals

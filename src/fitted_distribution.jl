@@ -42,6 +42,11 @@ the fields documented for drmTMB's `fitted_distribution()`:
 to use the rows the model was fitted on. `response` must be omitted: it is
 the bivariate marginal index, and this function covers the univariate model.
 
+Only fixed-effect fits are covered. A fit with a random or structured term on
+`mu` or `sigma`, or with [`meta_V`](@ref), is refused with an `ArgumentError`:
+its stored per-row values are not on the same footing as those computed for
+`newdata`.
+
 # Example
 ```julia
 data = (; y = [0.2, 0.5, 1.1, 1.4], x = [-1.0, -0.5, 0.0, 0.5])
@@ -73,11 +78,28 @@ function _fitted_gaussian_parameters(fit::DrmFit, newdata, response)
         "(got $response)."))
     fit.family isa Gaussian || throw(ArgumentError(
         "fitted_distribution: only Gaussian() is implemented (got $(typeof(fit.family)))."))
+    _require_fixed_effect_gaussian(fit, "fitted_distribution")
     if newdata === nothing
         return copy(fit.means[:mu]), copy(fit.scales[:sigma])
     end
     pred = predict_parameters(fit, newdata; type = :response)
     return pred[:mu], pred[:sigma]
+end
+
+# With a random or structured term, `fit.means` / `fit.scales` hold conditional values on
+# some routes and population values on others; a `meta_V` fit stores sqrt(v + sigma^2) there
+# while `predict_parameters` returns sigma. Refuse both, so that the fitted rows and the same
+# rows passed as `newdata` always give one distribution.
+function _require_fixed_effect_gaussian(fit::DrmFit, who::AbstractString)
+    for (p, rhs) in fit.formula.forms
+        _rhs_has_random_term(rhs) && throw(ArgumentError(
+            "$who: a fit with a random or structured term on `$p` is not implemented; " *
+            "only fixed-effect Gaussian() fits are."))
+        _, _, metav = _split_ranef(rhs)
+        metav === nothing || throw(ArgumentError(
+            "$who: a `meta_V(...)` fit is not implemented; only fixed-effect Gaussian() fits are."))
+    end
+    return nothing
 end
 
 function _fitted_normal_map(mu, sigma, x, f)
