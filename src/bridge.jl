@@ -2896,8 +2896,8 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
         # parity unless the engine reports it (Arc 2).
         "marginal" => String(fit.marginal),
         # `fitted()`/`residuals()`: DRModels.jl's own population-level values,
-        # except a zero-inflated count fit, which ships drmTMB's unconditional
-        # mean -- see `_bridge_fitted_marginal`. They are not drmTMB's values in
+        # except a zero-inflated, hurdle or zero-truncated count fit, which ships
+        # drmTMB's E[Y] -- see `_bridge_fitted_marginal`. They are not drmTMB's values in
         # general. In particular, for ordinary random-effect, phylogenetic,
         # covariance-block and AR1 / OU `temporal()` fits drmTMB's `fitted()`
         # adds the fitted modes and this payload does not. The structured
@@ -3925,8 +3925,8 @@ end
     _bridge_fitted_marginal(fit) -> (fitted, residuals)
 
 `fitted()` and `residuals()` for the bridge payload. Returns DRModels.jl's own
-values unchanged for every fit except a zero-inflated count fit, whose mean is
-replaced by drmTMB's unconditional one (below).
+values unchanged for every fit except a zero-inflated, hurdle or zero-truncated
+count fit, whose mean is replaced by drmTMB's E[Y] (below).
 
 **Not drmTMB's values for every fit.** The payload is population level (`Xβ̂`,
 mapped to E[Y] since #1282) for every model, i.e. `fitted(fit; re = :zero)`.
@@ -3975,6 +3975,8 @@ zero-inflated count fits (`src/poisson.jl` `_fit_poisson_zi` stores
 and `scales[:zi]`). Hurdle fits store `scales[:hu]` instead and are
 repaired the same way (drmTMB's hurdle mean divides by `1 - P(0)` as well as
 scaling), through `_fitted_mean`, which is the E[Y] formula `fitted(fit)` uses.
+A zero-truncated Poisson or NB2 fit without a hurdle ships the truncated mean
+`mu / (1 - P(0))` through the same function (#1791).
 """
 function _bridge_fitted_marginal(fit::DrmFit)
     # Built on the stored component mean, not `fitted(fit)`: `fitted` is E[Y] for
@@ -3984,8 +3986,10 @@ function _bridge_fitted_marginal(fit::DrmFit)
     fit_vals = fit.means[:mu]
     fit_vals isa AbstractVector || return (fit_vals, residuals(fit; re = :zero))
     plain_resid = fit.obs[:mu] .- fit_vals
-    if haskey(fit.scales, :hu) && haskey(fit.obs, :mu)
+    if (haskey(fit.scales, :hu) || fit.family isa Union{TruncatedPoisson,TruncatedNegBinomial2}) &&
+            haskey(fit.obs, :mu)
         # Hurdle count fit: drmTMB's fitted() is E[Y] = (1 - hu) * mu / (1 - P(0)).
+        # Zero-truncated fit without a hurdle: E[Y] = mu / (1 - P(0)) (#1791).
         marginal = collect(float.(_fitted_mean(fit)))
         length(marginal) == length(fit.obs[:mu]) &&
             return (marginal, collect(float.(fit.obs[:mu])) .- marginal)
