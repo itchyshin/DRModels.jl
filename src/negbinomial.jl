@@ -887,13 +887,13 @@ function _fit_negbin2_hu_sd_regression(fam::NegBinomial2, y, Xmu, Xsigma,
         alpha = @view theta[(pmu+psigma+phu+1):(pmu+psigma+phu+psd)]
         eta_mu = Xmu * beta_mu
         eta_sigma = clamp.(Xsigma * beta_sigma, -20.0, 20.0)
-        eta_hu = clamp.(Xhu * beta_hu, -30.0, 30.0)
+        eta_hu = Xhu * beta_hu
         sdgroup = exp.(Zg * alpha)
         cache = bcache[Threads.threadid()]
         ll = function (i, eta)
-            log_pi = _log_logistic(eta_hu[i])
+            log_pi = _log_hurdle(eta_hu[i])
             zero_y[i] && return log_pi
-            log_one_minus_pi = _log1m_logistic(eta_hu[i])
+            log_one_minus_pi = _log1m_hurdle(eta_hu[i])
             mu = exp(clamp(eta, -20.0, 20.0))
             r = exp(-2 * eta_sigma[i])
             log_nb = _nb2_logpmf(r, mu, yint[i])
@@ -903,7 +903,7 @@ function _fit_negbin2_hu_sd_regression(fam::NegBinomial2, y, Xmu, Xsigma,
         for gi in 1:G
             rows = members[gi]
             if all(i -> zero_y[i], rows)
-                total -= sum(i -> _log_logistic(eta_hu[i]), rows)
+                total -= sum(i -> _log_hurdle(eta_hu[i]), rows)
                 cache[1, gi] = 0.0
                 continue
             end
@@ -1427,10 +1427,10 @@ function _fit_negbin2_hu(fam::NegBinomial2, y, Xμ, Xσ, Xhu, nmμ, nmσ, nmhu, 
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; βh = θ[pμ+pσ+1:pμ+pσ+ph]
         ημ = clamp.(_eta_with_offset(Xμ, βμ, offset), -20.0, 20.0); ησ = clamp.(Xσ * βσ, -20.0, 20.0)
-        ηh = clamp.(Xhu * βh, -30.0, 30.0)
+        ηh = Xhu * βh
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            lπ = _log_logistic(ηh[i]); l1mπ = _log1m_logistic(ηh[i])
+            lπ = _log_hurdle(ηh[i]); l1mπ = _log1m_hurdle(ηh[i])
             if iszero_y[i]
                 s -= w[i] * (lπ)
             else

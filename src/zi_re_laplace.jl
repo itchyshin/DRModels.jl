@@ -64,8 +64,7 @@ function _indep_obs_terms(::Val{:tnb}, y, η, lσ, ην)
 end
 
 function _indep_obs_terms(::Val{:hnb}, y, η, lσ, ηh)
-    ηhc = clamp(ηh, -30, 30)
-    lπ = _log_logistic(ηhc); l1mπ = _log1m_logistic(ηhc)
+    lπ = _log_hurdle(ηh); l1mπ = _log1m_hurdle(ηh)
     k = round(Int, y)
     if k == 0                                    # structural zero: no dependence on η
         z = zero(η) * 0
