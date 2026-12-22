@@ -587,12 +587,33 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
         return G
     end
 
+    # Remember the last ACCEPTED iterate. A line-search trial can land far out (huge
+    # Λ) where `negℓ` is first spuriously finite and then Inf; `g!` then returns 0,
+    # which Optim reads as stationary and stops there. The trial points the line
+    # search merely evaluated are not safe restart points, the accepted iterates are.
+    last_iterate = Ref(copy(θ0))
+    track(st) = (isfinite(st.value) && (last_iterate[] = copy(st.metadata["x"])); false)
+    opts = Optim.Options(g_tol = g_tol, iterations = iterations,
+                         f_reltol = 1e-10, successive_f_tol = 2,
+                         extended_trace = true, callback = track)
     res = Optim.optimize(negℓ, g!, θ0,
-                         Optim.LBFGS(linesearch = Optim.LineSearches.MoreThuente()),
-                         Optim.Options(g_tol = g_tol, iterations = iterations,
-                                       f_reltol = 1e-10, successive_f_tol = 2))
+                         Optim.LBFGS(linesearch = Optim.LineSearches.MoreThuente()), opts)
+    if !isfinite(Optim.minimum(res))
+        # Restart from the last accepted iterate with a short first step, mapping the
+        # infinite region to a large finite value so the line search backs off.
+        # Fits that ended finite never reach this branch.
+        safe(θ) = (v = negℓ(θ); isfinite(v) ? v : 1e18)
+        res = Optim.optimize(safe, g!, copy(last_iterate[]),
+                             Optim.LBFGS(alphaguess = Optim.LineSearches.InitialStatic(alpha = 0.1),
+                                         linesearch = Optim.LineSearches.MoreThuente()), opts)
+    end
     θ̂ = Optim.minimizer(res)
     β̂, Λ̂, D̂, σ̂, ρ̂ = coevo_q2_residual_unpack(prob, θ̂)
+    # The optimiser maximised the factored (`lc_to_chol`) form of the marginal, which stays
+    # finite as Λ approaches singularity; evaluate the reported point with that same form.
+    # The matrix form below rejects cond(Λ̂) > 1e12 and returned -Inf at a boundary optimum
+    # where the objective itself was finite.
+    chΛ̂ = lc_to_chol(θ̂[(2prob.k + 1):(2prob.k + lc_len(2))], 2)
     # #503 (follow-up): `negℓ` above already catches a throw from
     # `coevo_marginal_cov` and returns Inf, but this FINAL evaluation at θ̂ was
     # unprotected -- and it does throw on CI's Julia 1.12.7, where LAPACK
@@ -602,7 +623,7 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
     # `converged = true`.
     local ℓ, û, cholesky_ok
     try
-        ℓ, û, _, _ = coevo_marginal_cov(prob, Q_cond, β̂, Λ̂, D̂)
+        ℓ, û, _, _ = coevo_marginal_cov(prob, Q_cond, β̂, chΛ̂, D̂)
         cholesky_ok = isfinite(ℓ)
     catch e
         (e isa DomainError || e isa LinearAlgebra.PosDefException ||
@@ -611,7 +632,11 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
     end
     return (; β = β̂, Λ = Λ̂, residual_cov = D̂, σ_res = σ̂, rho12 = ρ̂,
             loglik = ℓ,
-            converged = cholesky_ok && Optim.converged(res),
+            # A boundary optimum can leave Λ̂ outside `_q2_lambda_admissible` (cond > 1e12)
+            # with a finite factored loglik; report the loglik but not convergence there,
+            # as the q4 route does (#509).
+            converged = cholesky_ok && Optim.converged(res) &&
+                        _q2_lambda_admissible(Matrix{Float64}(Λ̂)),
             iterations = Optim.iterations(res),
             θ = θ̂,
             u_hat = û)
