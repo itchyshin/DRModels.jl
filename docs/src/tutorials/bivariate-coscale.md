@@ -95,10 +95,12 @@ it is too small to support biological recovery or interval claims. It also sets
 an inferential analysis, use a design with enough species and replication, and
 retain the default `q4_vcov = true` when you need Wald uncertainty.
 
-The q=4 ML fit stops on a relative objective change, `q4_f_reltol` (default
-`1e-7`). On a flat q=4 ridge the default can stop up to about `1e-3` in
-log-likelihood short of the optimum. Pass `q4_f_reltol = 1e-12` to converge
-tightly, at a higher run time. REML q=4 ignores this keyword.
+The q=4 ML fit stops on the gradient, `q4_g_tol` (default `1e-4`), or on a
+relative objective change, `q4_f_reltol` (default `1e-7`). With these defaults a
+fit usually stops within `0.005` in log-likelihood of the optimum, and
+occasionally further away on a flat q=4 ridge. Pass `q4_g_tol = 1e-5` and
+`q4_f_reltol = 1e-12` to converge tightly, at about twice the run time. REML q=4
+uses `q4_g_tol` and ignores `q4_f_reltol`.
 
 The `:phylocov` coefficient block describes group-level covariance rather than
 a distributional predictor, so
