@@ -1,0 +1,1 @@
+- **The near-Poisson NB2 log-gamma-difference series no longer wraps 64-bit integers at very large counts (W14D-08-F3).** For counts above about 1.7 million with a very large size, the power sums were formed in `Int64` and wrapped, shifting the log mass; they are now formed in `Float64`. Results for ordinary counts are unchanged.

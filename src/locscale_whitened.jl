@@ -345,7 +345,7 @@ function _ls_whitened_information(kind, y, Xμ, Xψ, gidx, G, Q, theta,
          !all(isfinite, minus.gradient)) && return _ls_whitened_unusable_information(p)
         H[:, k] .= (plus.gradient .- minus.gradient) ./ (2h)
     end
-    return all(isfinite, H) ? Symmetric((H + H') ./ 2) : _ls_whitened_unusable_information(p)
+    return all(isfinite, H) ? Symmetric(_sym_mid.(H, H')) : _ls_whitened_unusable_information(p)
 end
 
 """

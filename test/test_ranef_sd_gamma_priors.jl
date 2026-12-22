@@ -172,12 +172,13 @@ end
     @test_throws ArgumentError confint(z)
     @test_throws ArgumentError simulate(z)
     floorq=copy(ORACLE_POINTS[1]); floorq[end]=-20.
-    @test !DRModels._sd_prior_stationary(ForwardDiff.gradient(fit.nll,floorq))
+    @test !DRModels._sd_prior_stationary(ForwardDiff.gradient(fit.nll,floorq), floorq, fit.nll(floorq))
     tiny=only(resolve_priors(f,Gaussian();data=data,priors=drm_priors(drm_prior_sd_gamma(dpar="mu",group="g",shape=1+1e-9,rate=3.))))
     underflowq=copy(floorq); underflowq[end]=-400.
     @test abs(ForwardDiff.derivative(t -> DRModels._sd_prior_value(tiny,[0.,0.,0.,0.,t]),underflowq[end])) < 1e-6
     @test !DRModels._sd_prior_interior(underflowq[end])
-    @test !fit.converged || maximum(abs,ForwardDiff.gradient(fit.nll,fit.theta)) <= 1e-6
+    @test !fit.converged || DRModels._scale_relative_stationary(
+        ForwardDiff.gradient(fit.nll,fit.theta), fit.theta, fit.nll(fit.theta))
     plain=drm(f,Gaussian();data=data)
     @test plain.estim_method == :ML
     @test plain.penalty === nothing

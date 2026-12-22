@@ -177,6 +177,9 @@ function _refuse_selected_optimizer_refit(fit::DrmFit, entrypoint::AbstractStrin
     return nothing
 end
 
+# drmTMB names intervals "wald" and "profile"; accept any Symbol casing (#1537).
+_normalize_confint_method(method::Symbol) = Symbol(lowercase(String(method)))
+
 """
     confint(fit; level = 0.95, method = :wald, threads = false, parm = nothing)
 
@@ -186,6 +189,8 @@ Confidence intervals for every coefficient, as a vector of
 `log σ_b`).
 
 - `method = :wald` (default) — estimate ± z·se from the stored covariance.
+  Matching drmTMB's `"wald"` string, the method name is **case-insensitive**
+  (`:Wald`, `:profile`, …).
 - `method = :profile` — profile-likelihood interval: the endpoints where
   `2(ℓ̂ − ℓ_profile) = χ²₁(level)`, re-optimising the nuisance parameters at each
   fixed value (asymmetric, and exact under the LR statistic where Wald is only
@@ -241,6 +246,7 @@ function confint(
 )
     _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("confint: intervals are not qualified for $(_prior_kind_label(fit)) MAP fits; covariance is local penalized curvature"))
     level = _validate_ci_level(level; what="confint")
+    method = _normalize_confint_method(method)
     method === :wald && _wald_withheld(fit) && throw(ArgumentError("confint: Homogeneous Toeplitz " *
         "mean-coefficient Wald intervals are not yet qualified; mean-coefficient likelihood " *
         "profiles are qualified in drmTMB's retained primary panel cells, Wald covariance and " *
@@ -1336,9 +1342,10 @@ function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u
         thi = t_floor
     end
     evalhi = heval(thi)
-    if !evalhi.ok
-        return at_sd_floor(thi) ? boundary_arm(evalhi.nuisance) : failed_arm(evalhi.nuisance)
-    end
+    # A failed evaluation is a failed arm wherever it happens. At the floor too:
+    # the boundary is reported only when an accepted evaluation there is still
+    # below the LR threshold (the checks further down).
+    evalhi.ok || return failed_arm(evalhi.nuisance)
     hhi = evalhi.h
     hprev = hhi
     nonmonotone = false
@@ -1352,10 +1359,7 @@ function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u
         end
         thi = tnext
         evalhi = heval(thi)
-        if !evalhi.ok
-            return at_sd_floor(thi) ? boundary_arm(evalhi.nuisance, 0, iters, nonmonotone) :
-                failed_arm(evalhi.nuisance, 0, iters, nonmonotone)
-        end
+        evalhi.ok || return failed_arm(evalhi.nuisance, 0, iters, nonmonotone)
         hhi = evalhi.h
         hhi < hprev - 1e-12 && (nonmonotone = true)
         hprev = hhi
@@ -1563,12 +1567,15 @@ function _profile_row_result(
     return row, stats
 end
 
-# #1117: a log-SD lower arm that hit the floor (or failed there) is the
-# SD-scale boundary 0. Report [0, exp(u)] so confint neither throws nor
-# returns (-Inf, Inf). Interior (both-finite) resd rows stay on log σ_b.
+# #1117: a log-SD lower arm that reached the floor with the profile still inside
+# the LR set is the SD-scale boundary 0. Report [0, exp(u)] so confint neither
+# throws nor returns (-Inf, Inf). Interior (both-finite) resd rows stay on log σ_b.
+# A FAILED lower arm also carries `lo == -Inf`, but it is not a boundary: no
+# accepted profile evaluation placed the floor inside the LR set. It keeps its
+# failure status (and `confint` refuses it) instead of being reported as 0.
 function _rewrite_log_sd_boundary_ci(job, log_est, lo, hi, lstats, rstats)
     _is_log_sd_profile_param(job.param) || return nothing
-    lower_boundary = (lo == -Inf) && (lstats.unbounded || lstats.endpoint_failed)
+    lower_boundary = (lo == -Inf) && lstats.unbounded && !lstats.endpoint_failed
     lower_boundary || return nothing
     sd_est = log_est <= _PROFILE_SD_LOG_FLOOR ? 0.0 : exp(log_est)
     upper_ok = isfinite(hi) && !rstats.endpoint_failed && !rstats.unbounded
@@ -2483,6 +2490,7 @@ end
 function _marginal_simulator(fit::DrmFit, data; K=nothing, A=nothing, tree=nothing,
                              tree1=nothing, tree2=nothing,
                              Ainv=nothing, coords=nothing)
+    fit = _scales_on_data_rows(fit, data)
     sim = _marginal_simulator_build(fit, data; K, A, Ainv, tree, tree1, tree2, coords)
     # Public `simulate` remains guarded for prior fits. For a Gaussian seed with
     # no mean random effect, bootstrap can use the fitted response distribution
@@ -2518,6 +2526,37 @@ function _marginal_simulator(fit::DrmFit, data; K=nothing, A=nothing, tree=nothi
               "provider used to fit, or use `profile` intervals for the variance components."
     end
     return sim
+end
+
+# The marginal simulators take the mean from `predict(fit, data)`, one value per row of `data`, but the
+# per-row scales (`sigma`, `nu`, `zi`, ...) from `fit.scales`, one value per row of the FIT. When `data`
+# holds the fitting rows in another order, each row got another row's residual SD (Q-S3, DRModels.jl
+# #1506; decision card 15 Dec, D7). Put each per-row scale on the rows of `data`: use
+# `predict_parameters(fit, data)` for a key when it holds the same values as the stored vector in another
+# order. When it matches the stored vector row by row (`data` in fit order, as `bootstrap` passes it) the
+# fit is returned unchanged, so those draws are bit-identical. When it holds other values (a `meta_V`
+# sigma stored as `sqrt(v + sigma^2)`, a scale stored with its conditional random effects) the stored
+# vector is kept, as before. Not covered: Binomial `trials`, which `predict_parameters` does not return.
+function _scales_on_data_rows(fit::DrmFit, data)
+    (data === nothing || fit.formula === nothing) && return fit
+    pp = try
+        predict_parameters(fit, data)
+    catch e
+        e isa InterruptException && rethrow()
+        return fit
+    end
+    scales = nothing
+    for (k, v) in pp
+        (k in (:mu, :mu1, :mu2) || !haskey(fit.scales, k)) && continue
+        s = fit.scales[k]
+        (length(v) == length(s) && length(s) > 1 && all(isfinite, v) && all(isfinite, s)) || continue
+        isapprox(v, s; rtol = 1e-8) && continue
+        isapprox(sort(v), sort(s); rtol = 1e-8) || continue
+        scales === nothing && (scales = copy(fit.scales))
+        scales[k] = Vector{Float64}(v)
+    end
+    scales === nothing && return fit
+    return DrmFit((f === :scales ? scales : getfield(fit, f) for f in fieldnames(typeof(fit)))...)
 end
 
 # True when the mean formula carries an ordinary or structured random effect, so a `nothing` marginal
