@@ -168,8 +168,11 @@ observation rows (not only a different `nobs`).
 
 These guards are the same set `lrtest` runs (#1002; pinned in
 `test/test_lrt_boundary_guards_1002.jl`). They only warn (not refuse) on `converged = false` (a boundary fit is not
-called unconverged), and
-`lrt_boundary` does not check the family or that `fit_reduced` is truly nested in
+called unconverged).
+`lrt_boundary` also refuses a pair where `fit_full` does not have more parameters than
+`fit_reduced` (swapped arguments, equal models) and a `q` outside
+`1:(dof(fit_full) - dof(fit_reduced))`. It
+does not check the family or that `fit_reduced` is truly nested in
 `fit_full`; a non-converged fit that is not a sentinel still gets a p-value.
 
 # Finite-sample behaviour: Poisson vs NegBinomial2
