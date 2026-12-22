@@ -7,7 +7,7 @@
 -      fit <- eval(parse(text = cl$r))
 +      # P53: SkewNormal cells call R with multi_start = 5 (R single-start can stop on a local maximum)
 +      rcall <- cl$r
-+      if (grepl("skew_normal()", rcall, fixed = TRUE) && !grepl("control =", rcall, fixed = TRUE))
++      if (grepl("skew_normal()", rcall, fixed = TRUE) && !grepl("|", rcall, fixed = TRUE) && !grepl("control\\s*=", rcall))
 +        rcall <- sub(")$", ", control = drm_control(multi_start = 5L))", rcall)
 +      fit <- eval(parse(text = rcall))
        list(ok = TRUE, fit = fit)
