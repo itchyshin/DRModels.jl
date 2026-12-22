@@ -290,7 +290,8 @@ struct DrmFit{F}
     # `:ok` (the default), `:count_mle_nonexistent` when the Poisson / NB2
     # fixed-effect cone screen found no finite MLE (#1109), or
     # `:binomial_separation` when the fixed-effect binomial screen found
-    # (quasi-)complete separation (#1186), or `:power_at_bound` when the crossed
+    # (quasi-)complete separation (#1186), `:ordinal_separation` when the
+    # fixed-effect cumulative-logit screen did (#1221), or `:power_at_bound` when the crossed
     # Tweedie power ended at an end of its search interval. This is the twin
     # `convergence_status` geometry step (FX3b). It is kept apart from `vcov` so
     # the verdict is the same whether or not standard errors were computed. Set
@@ -365,7 +366,7 @@ DrmFit(family, blocks, coefnames, theta, vcov, loglik, nobs, converged, means, o
 # 23-arg compatibility constructor: `control_info` defaults to `nothing`
 # (no `control` / `weights` given), and `uncertainty` and `geometry` default to
 # `:ok`; only a caller that turned standard errors off sets `:skipped`
-# (`_withuncertainty`), and only the Poisson / NB2 cone and binomial separation screens set a geometry
+# (`_withuncertainty`), and only the Poisson / NB2 cone, binomial and ordinal separation screens set a geometry
 # (`_withgeometry`). Every fitter uses it.
 DrmFit(family, blocks, coefnames, theta, vcov, loglik, nobs, converged, means, obs, scales,
        formula, nll, nllgrad, ranef, estim_method, reml_loglik, ml_loglik, marginal,
