@@ -735,6 +735,26 @@ function _is_response_missing(x)
     return false
 end
 
+# Coerce one response cell to `Float64`, or refuse with guidance. Text columns (#1610) and
+# categorical columns (e.g. `CategoricalArrays.CategoricalValue`, #1611) are not numeric
+# responses and used to die as a `MethodError` from `Float64`.
+function _float_response_element(xi, name::AbstractString, i::Integer)
+    _is_response_missing(xi) && return NaN
+    if nameof(typeof(xi)) === :CategoricalValue
+        throw(ArgumentError(
+            "drm: response `$name` must be a numeric vector, not a categorical column; " *
+            "got CategoricalValue at row $i. For count models such as Poisson(), pass " *
+            "non-negative integer counts, for example `unwrap.(y)` when the category levels " *
+            "are counts, or `Vector{Int}(levelcode.(y))` only if those codes are the values " *
+            "you intend. For an ordered categorical outcome use CumulativeLogit() with the " *
+            "integer codes `levelcode.(y)`."))
+    end
+    xi isa Real && return Float64(xi)
+    throw(ArgumentError(
+        "drm: response `$name` must be numeric at row $i (element type $(typeof(xi))). " *
+        "Coerce string codes to `Int` or `Float64`, or use an integer or floating column."))
+end
+
 function _coerce_response_column(raw; name::AbstractString="response")
     # `Inf` is not the missing-value code. Every response read (formula routes,
     # the bridge label schema, joint-missing designs) passes through here.
@@ -754,7 +774,7 @@ function _coerce_response_column(raw; name::AbstractString="response")
         xi = raw[i]
         miss = _is_response_missing(xi)
         observed[i] = !miss
-        y[i] = miss ? NaN : Float64(xi)
+        y[i] = miss ? NaN : _float_response_element(xi, name, i)
     end
     _check_response_coercion(raw, y, observed, name)
     return y, observed
@@ -773,7 +793,7 @@ function _check_response_coercion(raw, y, observed, name)
         ok = if _is_response_missing(xi)
             !observed[i] && isnan(y[i])
         else
-            observed[i] && isequal(y[i], Float64(xi))
+            observed[i] && isequal(y[i], _float_response_element(xi, name, i))
         end
         ok || throw(ErrorException(
             "drm: stopped while reading response `$(name)`: the check at row $(i) found that " *
@@ -853,6 +873,7 @@ end
 # at unobserved response positions.
 function _design(response::Symbol, rhs, data; schema_cache = nothing, schema_key = nothing,
                  store_schema::Bool = true)
+    _check_r_colon_interactions(rhs, response)
     # #938 backstop: a route that applies an offset strips it (`_extract_offset`)
     # before it builds a design. One that still reaches here was not held at
     # coefficient 1 (for example `x * offset(z)`), so refuse it rather than
@@ -3542,9 +3563,10 @@ convention was adopted).
 `predict(type = "mean")`, and what [`fitted`](@ref) returns in-sample):
 `exp(μ + σ²/2)` for `LogNormal`, `(1 - π) μ` for zero-inflated counts,
 `μ / (1 - P(0))` for zero-truncated counts, `(1 - π) μ / (1 - P(0))` for hurdle
-counts, the zero/one-inflated mixture mean for ZeroOneBeta, and `μ` for every
-family whose mean is `μ`. It takes no `se`, is univariate only, and is not
-defined for CumulativeLogit. `type = :median` is `exp(Xβ̂)` for `LogNormal`
+counts, the zero/one-inflated mixture mean for ZeroOneBeta, the expected category
+score for `CumulativeLogit` (the same quantity as [`fitted`](@ref) in-sample),
+and `μ` for every other family whose mean is `μ`. It takes no `se` and is
+univariate only. `type = :median` is `exp(Xβ̂)` for `LogNormal`
 (the response-scale median that `type = :response` returned before), one vector
 per response for a bivariate fit. A bivariate `LogNormal` fit follows the same
 rule: `type = :response` is the log-scale `μ`, as in drmTMB.
@@ -4368,6 +4390,13 @@ function simulate(fit::DrmFit; nsim::Integer = 1, rng = default_rng(), newdata =
     return _simulate_on_used_rows(fit, out)
 end
 
+# `predict` takes `newdata` as its second argument and `simulate` does not (#1600), so name
+# the keyword form instead of leaving a bare MethodError.
+function simulate(fit::DrmFit, newdata; kwargs...)
+    throw(ArgumentError(
+        "simulate(fit, newdata) is not supported; call simulate(fit; newdata = newdata) instead."))
+end
+
 # `simulate(fit)` returns the rows used in the fit (`nobs`), as drmTMB does (#1352): a row
 # dropped for a missing response is not simulated. `_simulate_all_rows` keeps one draw per
 # DATA row, which `bootstrap_ci` needs to merge a replicate back into the original table.
@@ -5170,7 +5199,7 @@ fixef(fit::DrmFit) =
 
 function Base.show(io::IO, fit::DrmFit)
     print(io, "DrmFit (", _family_name(fit.family), ", ", fit.nobs, " obs, ",
-        fit.converged ? "converged" : "NOT converged",
+        is_converged(fit) ? "converged" : "NOT converged",
         _is_fixed_prior_fit(fit) && fit.estim_method === :MAP ? "; MAP; data logLik = " : "; logLik = ", round(_display_loglik(fit), digits = 2), ")")
     for (p, _) in fit.blocks
         print(io, "\n  ", p, ": ", join(string.(round.(coef(fit, p), digits = 3)), ", "))
