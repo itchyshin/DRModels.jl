@@ -103,8 +103,10 @@ fit = drm(
 
 For the Gaussian model in [The fit call](#The-fit-call), read the
 residual standard-deviation coefficients with `fixef(fit, dpar = "sigma")`
-in R and `fixef(fit, :sigma)` in Julia. R returns a named coefficient
-vector. Julia returns a named tuple with `names` and `estimate`.
+in R and `fixef(fit, :sigma)` in Julia. The Julia call is not in the 0.9.0
+release; see the end of
+[Fitted means for a Gamma animal model](#Fitted-means-for-a-Gamma-animal-model).
+R returns a named coefficient vector. Julia returns a named tuple with `names` and `estimate`.
 These coefficients are on the log residual standard-deviation scale.
 
 | drmTMB (R) | DRModels.jl (Julia) |
@@ -361,8 +363,11 @@ mean. Use `residuals(fit_j; type = :quantile, quantile_reference = :plugin)`
 for quantile residuals at the conditional fitted means.
 
 `fitted(fit_j)` for this model and `fixef(fit, :sigma)` are not in
-the DRModels.jl 0.9.0 release. They need a later development version,
-which may still report its version as 0.9.0.
+the DRModels.jl 0.9.0 release. They come with
+[pull request 1844](https://github.com/itchyshin/DRModels.jl/pull/1844) in this repository.
+No release number has been assigned to them yet, and a development build that
+has them may still report its version as 0.9.0. Until that pull request is
+released, a Julia session with 0.9.0 will stop at those two calls.
 
 ## Deliberate difference — the log-scale numerical guard
 
