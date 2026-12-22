@@ -158,6 +158,8 @@ function _drm_gaussian_corr_crossed(f::DrmFormula, fam::Gaussian, split, re, sdp
         end
         push!(blocks_, (; grp, q, members, U, Zgs, gidx, G, nmsds, keys = keys_))
     end
+    ext_ids = [(e.grp, e.mem) for e in ext]
+    _refuse_bare_sd_multi_coef(targets, ext_ids, "drm")
     extras = NamedTuple[]
     for e in ext
         gi2, G2 = _group_index(getproperty(data, e.grp); col = e.grp)
@@ -363,6 +365,7 @@ function _drm_gaussian_indep_sd(f::DrmFormula, fam::Gaussian, re, re_kinds, sdpp
     ids = [(re[i][2], mem[i]) for i in eachindex(re)]
     allunique(ids) || throw(ArgumentError(
         "drm: repeated random-effect term on one grouping in the mean formula."))
+    _refuse_bare_sd_multi_coef(targets, ids, "drm")
     n = length(y)
     used = Set{Int}()
     comps = _LssComp[]

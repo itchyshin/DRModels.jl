@@ -574,6 +574,21 @@ end
 _student_fval(x::ForwardDiff.Dual) = _student_fval(ForwardDiff.value(x))
 _student_fval(x::Real) = Float64(x)
 
+# Inner-Newton stopping floors shared by the Student Laplace inner solves (also used by
+# student_structured.jl and indep_slopes_laplace.jl).
+# Newton decrement below what the objective `J0` can resolve: the line search would be decided by
+# rounding, so take the step and stop.
+_newton_decrement_floor(grad, step, J0) = 0.5 * dot(grad, step) <= 1e-13 * (1 + abs(J0))
+# Past 25 iterations a step still at 1e-6 relative is the objective's noise floor, not divergence.
+_newton_stall_floor(it, step, b) = it > 25 && norm(step) <= 1e-6 * (1 + norm(b))
+# The decrement floor for a Hessian that may be nearly singular (the Student observed weights can
+# be negative). A tiny gradient along a near-zero eigenvalue gives a decrement under the floor
+# together with a long step, where the quadratic model behind the floor does not hold: taking that
+# step unchecked can raise the objective. So the unchecked step is taken only when it is also
+# short, on the scale of `_newton_stall_floor`; a long one is left to the line search.
+_newton_decrement_floor(grad, step, J0, b) =
+    _newton_decrement_floor(grad, step, J0) && norm(step) <= 1e-6 * (1 + norm(b))
+
 # Student-t GLMM with two crossed (or nested) random intercepts on the mean,
 # `(1 | g) + (1 | h)` (#725; drmTMB `student()` fits these by TMB's Laplace).
 # b = [b_g; b_h] ~ N(0, diag(σ_g² I, σ_h² I)); the marginal likelihood is the
@@ -637,7 +652,7 @@ function _fit_student_crossed_laplace(fam::Student, y, Xμ, Xσ, Xν, comps, nm�
     end
     function inner_mode(η0, ησ, ην, invg, invh, b0; maxiter::Int = 100, tol::Real = 1e-10)
         b = copy(b0)
-        for _ in 1:maxiter
+        for it in 1:maxiter
             J0, grad, H = joint_terms(b, η0, ησ, ην, invg, invh)
             ch = cholesky(Symmetric(H); check = false)
             if !issuccess(ch)                     # indefinite: expected-information direction
@@ -647,6 +662,13 @@ function _fit_student_crossed_laplace(fam::Student, y, Xμ, Xσ, Xν, comps, nm�
             end
             step = ch \ grad
             norm(step) <= tol * (1 + norm(b)) && return b, true
+            # Float-floor stall (scorecard row re_student_crossed): with heavy-tailed observed
+            # weights the Newton step bottoms out near 1e-9 and never crosses the strict `tol`
+            # above, so `ok = false` would poison the outer nll with 1e18 at the very start. Use
+            # the same two inner-Newton floors as student_structured.jl / indep_slopes_laplace.jl,
+            # the decrement floor only for a short step (near-singular H: see its definition).
+            _newton_decrement_floor(grad, step, J0, b) && return b .- step, true
+            _newton_stall_floor(it, step, b) && return b, true
             α = 1.0; accepted = false
             while α >= 1e-8
                 trial = b .- α .* step
