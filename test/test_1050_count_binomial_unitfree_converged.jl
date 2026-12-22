@@ -80,3 +80,22 @@ end
         @test all(isnan, vcov(fs))
     end
 end
+
+@testset "#1050 Poisson/Binomial random intercept: scaled predictor stays converged" begin
+    function gen(rep, scale; G = 30, m = 10)
+        Random.seed!(rep); n = G * m
+        g = repeat(1:G, inner = m); x0 = randn(n)
+        b = 0.6 .* randn(G); η = 0.2 .+ 0.5 .* x0 .+ b[g]
+        y = Float64.([rand(Distributions.Poisson(exp(v))) for v in η])
+        s = Float64.([rand(Distributions.Binomial(10, 1 / (1 + exp(-v)))) for v in η])
+        return (; y, s, fail = 10 .- s, x = x0 .* scale, g)
+    end
+    for (f, fam) in ((bf(@formula(y ~ x + (1 | g))), Poisson()),
+                     (bf(@formula(cbind(s, fail) ~ x + (1 | g))), Binomial())), rep in 1:3
+        fit = drm(f, fam; data = gen(rep, 1e7))
+        fit1 = drm(f, fam; data = gen(rep, 1.0))
+        @test fit.converged
+        @test fit.loglik ≈ fit1.loglik rtol = 1e-8
+        @test coef(fit)[2] * 1e7 ≈ coef(fit1)[2] rtol = 1e-5
+    end
+end
