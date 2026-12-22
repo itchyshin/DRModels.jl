@@ -206,6 +206,7 @@ the penalized objective for MAP fits and the data objective otherwise.
    fixed-effect MLE that does not exist (#1109), a fixed-effect-only Binomial
    fit with (quasi-)complete separation (#1186; drmTMB `binomial_separation`),
    a fixed-effect-only CumulativeLogit fit with (quasi-)complete separation (#1221),
+   a fixed-effect-only BetaBinomial fit with (quasi-)complete separation (#1220),
    a Gaussian residual-scale collapse, or an aliased fixed-effect column.
 4. `:boundary` only when a random-effect SD is below `1e-4`, a residual or
    random-effect correlation has absolute value above `0.98`, or a random-
