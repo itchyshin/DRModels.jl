@@ -361,15 +361,17 @@ questionable, for example near a correlation boundary. Its interval coverage
 has not been established for these mixed-family routes; inspect the profile
 and its endpoint diagnostics before reporting it. Fix the correlation at a
 trial value ``\rho_0`` and re-optimise all
-other parameters subject to that constraint, enforced with a quadratic penalty on
-the ``z`` scale:
+other parameters with the correlation held at that value on the ``z`` scale:
 
 ```math
 \tilde{\boldsymbol{\theta}}(\rho_0) = \arg\min_{\boldsymbol{\theta}}\
-\Bigl[\, -\log L(\boldsymbol{\theta})
-   + c\,\bigl(\operatorname{atanh}\rho(\boldsymbol{\theta}) - \operatorname{atanh}\rho_0\bigr)^2 \Bigr],
-\qquad c = 10^4 .
+\bigl\{ -\log L(\boldsymbol{\theta}) \;:\;
+   \operatorname{atanh}\rho(\boldsymbol{\theta}) = \operatorname{atanh}\rho_0 \bigr\} .
 ```
+
+The constraint is imposed by the method of multipliers: a quadratic penalty plus a
+multiplier that is updated until the remaining gap is at most ``10^{-5}`` and can
+change the deviance by at most ``10^{-4}``.
 
 The profile deviance at ``\rho_0`` is
 

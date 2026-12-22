@@ -127,9 +127,8 @@ correlation scale:
   transform keeps the interval inside `(-1, 1)`. Returns `(NaN, NaN)` if the
   Hessian is not invertible.
 
-- **Profile likelihood** re-optimises the model under a soft constraint that
-  fixes `ρ(θ)` at a trial value on the `atanh` scale, and bisects for the values
-  where the deviance rises by the `χ²(1)` quantile. Its calibration is asymptotic;
+- **Profile likelihood** re-optimises the model with `ρ(θ)` held fixed at a
+  trial value on the `atanh` scale, and bisects for the values where the deviance rises by the `χ²(1)` quantile. Its calibration is asymptotic;
   no interval-coverage study establishes superiority over Wald for these routes.
 
 - **Parametric bootstrap** resamples the shared latent and the per-family draws
