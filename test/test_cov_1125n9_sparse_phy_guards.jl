@@ -15,9 +15,10 @@ end
     @test_throws ArgumentError DRModels._phy_branch_length(-1.0, "edge")
     @test_throws ArgumentError DRModels._phy_branch_length(NaN, "x")
     @test_throws ArgumentError DRModels._phy_branch_length(true, "bad")
-    tiny = nextfloat(0.0) * 1e300  # still must fail finiteness / inv check when too small
-    msg = _msg(() -> DRModels._phy_branch_length(1e-400, "tiny"))
-    @test !isempty(msg)
+    # Positive and finite, but 1 / length overflows.
+    @test_throws ArgumentError DRModels._phy_branch_length(1e-320, "tiny")
+    msg = _msg(() -> DRModels._phy_branch_length(1e-320, "tiny"))
+    @test occursin("too small", msg)
 end
 
 @testset "cov 1125n9: _phy_require_finite_lengths" begin

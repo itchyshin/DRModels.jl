@@ -1,30 +1,44 @@
 # cov lane 1125n9 — mixed-family kernels, REML φ layout, separation algebra, heritability clamps.
 using DRModels
 using Test, LinearAlgebra, Random, Statistics
+import Distributions  # not `using`: a bare using makes Poisson/Gamma/... ambiguous with DRModels in later suite files
 
 @testset "cov 1125n9: _mf_disp_init and _mf_obs_ll" begin
-    y = [1.0, 2.0, 3.0, 4.0, 5.0]
-    @test isfinite(DRModels._mf_disp_init(DRModels.Gaussian(), y))
-    @test isfinite(DRModels._mf_disp_init(DRModels.NegBinomial2(), y))
-    @test isfinite(DRModels._mf_disp_init(DRModels.Beta(), [0.2, 0.3, 0.5, 0.7]))
-    @test isfinite(DRModels._mf_disp_init(DRModels.Gamma(), y))
+    y = [1.0, 2.0, 3.0, 4.0, 5.0]                    # mean 3, variance 2.5
+    @test DRModels._mf_disp_init(DRModels.Gaussian(), y) ≈ log(sqrt(2.5) / 2)
+    # NB2 moment size: variance below the mean, so the 0.1·mean floor gives 9 / 0.3 = 30.
+    @test DRModels._mf_disp_init(DRModels.NegBinomial2(), y) ≈ -0.5 * log(30.0)
+    yb = [0.2, 0.3, 0.5, 0.7]
+    φ0 = mean(yb) * (1 - mean(yb)) / var(yb) - 1
+    @test DRModels._mf_disp_init(DRModels.Beta(), yb) ≈ -0.5 * log(φ0)
+    @test DRModels._mf_disp_init(DRModels.Gamma(), y) ≈ -0.5 * log(9 / 2.5)
     ll_p = DRModels._mf_obs_ll(DRModels.Poisson(), 0.2, 3.0, 1.0, 1.0)
-    @test ll_p < 0
+    @test ll_p ≈ Distributions.logpdf(Distributions.Poisson(exp(0.2)), 3)
     ll_b = DRModels._mf_obs_ll(DRModels.Binomial(), 0.0, 2.0, 4.0, 1.0)
-    @test isfinite(ll_b)
+    @test ll_b ≈ Distributions.logpdf(Distributions.Binomial(4, 0.5), 2)
+    # NB2: mean exp(0) = 1, σ = 0.5, so size 4 and success probability 4 / 5.
     ll_nb = DRModels._mf_obs_ll(DRModels.NegBinomial2(), 0.0, 5.0, 1.0, 0.5)
-    @test isfinite(ll_nb)
+    @test ll_nb ≈ Distributions.logpdf(Distributions.NegativeBinomial(4.0, 0.8), 5)
     @test DRModels._mf_mean(DRModels.Gamma(), 0.1) ≈ exp(0.1)
 end
 
-@testset "cov 1125n9: _mf_rand smoke" begin
+@testset "cov 1125n9: _mf_rand support and moments" begin
     rng = MersenneTwister(1125)
-    for fam in (DRModels.Poisson(), DRModels.Binomial(), DRModels.Beta(), DRModels.Gamma())
-        y = DRModels._mf_rand(fam, 0.0, 1.0, 1.0, rng)
-        @test isfinite(y) || y isa Integer
+    η, trials, d = 0.3, 5.0, 0.5
+    μ = exp(η); p = 1 / (1 + exp(-η)); φ = 1 / d^2
+    count_ok(y) = y >= 0 && isinteger(y)
+    for (fam, m, v, ok) in (
+        (DRModels.Poisson(), μ, μ, count_ok),
+        (DRModels.Binomial(), trials * p, trials * p * (1 - p), y -> count_ok(y) && y <= trials),
+        (DRModels.NegBinomial2(), μ, μ + μ^2 * d^2, count_ok),
+        (DRModels.Beta(), p, p * (1 - p) / (1 + φ), y -> 0 < y < 1),
+        (DRModels.Gamma(), μ, μ^2 * d^2, y -> y > 0),
+    )
+        ys = [DRModels._mf_rand(fam, η, trials, d, rng) for _ in 1:20_000]
+        @test all(ok, ys)
+        @test mean(ys) ≈ m rtol = 0.03
+        @test var(ys) ≈ v rtol = 0.08
     end
-    nb = DRModels._mf_rand(DRModels.NegBinomial2(), 0.0, 1.0, 0.8, rng)
-    @test nb >= 0
 end
 
 @testset "cov 1125n9: reml_q4 phi pack/unpack" begin

@@ -53,7 +53,7 @@ end
     catch e
         e isa ArgumentError ? e.msg : rethrow()
     end
-    @test occursin("ordinary", msg) || occursin("tree", msg)
+    @test occursin("`tree = …` was supplied but", msg)
     f2 = bf(@formula(y ~ x1 + (1 + x1 | g) + (1 | h)),
             @formula(sd(g, coef(intercept)) ~ z0))
     msg2 = try
@@ -62,7 +62,7 @@ end
     catch e
         e isa ArgumentError ? e.msg : rethrow()
     end
-    @test !isempty(msg2)
+    @test occursin("to be the only random-effect term", msg2)
     f3 = bf(@formula(y ~ x1 + (1 + x1 | g)),
             @formula(sd(g, coef(intercept)) ~ z0),
             @formula(zi ~ 1))
@@ -72,5 +72,5 @@ end
     catch e
         e isa ArgumentError ? e.msg : rethrow()
     end
-    @test occursin("zi", msg3) || occursin("hu", msg3)
+    @test occursin("cannot yet be combined with `zi` or `hu`", msg3)
 end
