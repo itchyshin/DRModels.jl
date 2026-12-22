@@ -281,6 +281,20 @@ end
 include("prior_table.jl")
 
 """
+    drm_resolve_priors(formula, family = Gaussian(); data, priors)
+    drm_resolve_priors(formula, family, data, priors)
+
+drmTMB-named prior preview (`drmTMB` `R/fixed-priors-workflow.R`, `drm_resolve_priors()`).
+It forwards to [`resolve_priors`](@ref). As in drmTMB, `family` may be omitted,
+and is then `Gaussian()`, when `data` and `priors` are named. The positional
+four-argument form follows the R argument order.
+"""
+drm_resolve_priors(formula, family = Gaussian(); data, priors) =
+    resolve_priors(formula, family; data = data, priors = priors)
+drm_resolve_priors(formula, family, data, priors) =
+    drm_resolve_priors(formula, family; data = data, priors = priors)
+
+"""
     resolve_priors(formula, family; data, priors)
 
 Preview the exact fitted columns and prior precision without optimizing. The
