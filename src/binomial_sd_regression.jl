@@ -732,6 +732,10 @@ function _drm_binomial_phylo_interaction_sd_regression(f::DrmFormula,
 end
 
 const _BINOMIAL_Q2_GAMMA_CAP = 10.0
+# The atanh-correlation the animal q2 likelihood uses. The reported correlation (and
+# the simulator, which reads it) must go through the same cap (#1768).
+_binomial_q2_capped_gamma(gamma) =
+    clamp(gamma, -_BINOMIAL_Q2_GAMMA_CAP, _BINOMIAL_Q2_GAMMA_CAP)
 
 function _binomial_animal_q2_mode(aux, s, ntr, Xmu, x, gidx, Qjoint,
         load0, load1, theta; b0 = nothing, maxiter::Int = 80,
@@ -830,7 +834,7 @@ function _binomial_animal_q2_laplace(aux, s, ntr, Xmu, Xsd0, Xsd1,
     # the Laplace value is rounding noise of order 1e-3 that depends on the BLAS/LAPACK
     # build (Julia 1.10 vs 1.12), and a finite-difference L-BFGS run exploits that noise
     # and reports a spuriously lower objective (weak-optimum case c on Julia 1.12).
-    gamma = correlated ? clamp(theta[rc], -_BINOMIAL_Q2_GAMMA_CAP, _BINOMIAL_Q2_GAMMA_CAP) : 0.0
+    gamma = correlated ? _binomial_q2_capped_gamma(theta[rc]) : 0.0
     rho = tanh(gamma)
     sech = _binomial_stable_sech(gamma)
     den = sech^2
@@ -964,7 +968,7 @@ function _fit_binomial_animal_q2_laplace(fam, s, ntr, Xmu, Xsd0,
         Symbol(string(blocks[1]), "_group") => sd0,
         Symbol(string(blocks[2]), "_group") => sd1,
     )
-    correlated && (scales[:correlation] = [tanh(theta[rc])])
+    correlated && (scales[:correlation] = [tanh(_binomial_q2_capped_gamma(theta[rc]))])
     # Restart bookkeeping (skipped by simulate/predict/the bridge, like the other
     # bookkeeping keys): [ran restarts (0/1), winning start (0 = default start, k = k-th
     # alternative of `_Q2_ALT_STARTS`), objective gain over the first run, converged flipped (0/1)].
