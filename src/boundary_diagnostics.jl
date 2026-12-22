@@ -130,15 +130,11 @@ function _variance_boundary(fit::DrmFit; ratio::Real = _VARIANCE_BOUNDARY_RATIO)
     )
 end
 
-# A boundary diagnostic must not break a fit over an input shape it does not
-# understand, but a failure inside it must not read as a clean fit either (#1003).
-# Only the errors an unexpected fit shape produces (a missing key, an out-of-range
-# index, mismatched lengths) are downgraded to a warning; anything else is a bug in
-# the diagnostic or a resource error and propagates.
-const _BOUNDARY_SHAPE_ERRORS = Union{KeyError,BoundsError,DimensionMismatch}
-
+# A boundary diagnostic must never break a fit, but a failure inside it must not
+# read as a clean fit either (#1003): rethrow interrupts, otherwise say which
+# diagnostic failed and why, then let the caller carry on with `nothing`.
 function _boundary_diagnostic_failed(name::AbstractString, err)
-    err isa _BOUNDARY_SHAPE_ERRORS || rethrow(err)
+    err isa InterruptException && rethrow(err)
     @warn "drm: the $(name) diagnostic failed and was skipped, so this fit has NOT " *
           "been checked for that boundary (absence of a warning is not a clean bill)." error =
         sprint(showerror, err)
@@ -215,8 +211,8 @@ function _warn_nb2_poisson_limit(fit; logsigma = nothing, clamp::Union{Nothing,R
         @warn "drm (NegBinomial2): the data show no overdispersion, so the fit is at the Poisson " *
               "limit (sigma -> 0, size -> Inf; fitted log sigma $(fitted)). The location estimates " *
               "and logLik are those of the Poisson fit, but the reported sigma is an optimiser-stopping " *
-              "value, not an estimate, and Wald standard errors from this fit can be NaN (including for " *
-              "the location effects) or meaningless. $(advice) (DRModels.jl #1072)." converged = fit.converged
+              "value, not an estimate, and its Wald standard error is not meaningful. $(advice) " *
+              "(DRModels.jl #1072)." converged = fit.converged
     else
         @warn "drm (NegBinomial2): the data show no overdispersion that this route can resolve. It " *
               "caps the size at exp($(round(-2 * clamp; sigdigits = 4))) through a clamp at log sigma = " *

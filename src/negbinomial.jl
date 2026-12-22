@@ -80,9 +80,10 @@ default `(1 | g)` route and the sparse-Laplace routes (`phylo(1 | g)`,
 `relmat`/`animal`/`spatial(1 | g)` and crossed random intercepts, including the Laplace
 start of `marginal = :AGHQ`), a fit that ends at that limit is refitted once from an
 interior σ and the refit is kept only if it is interior with the higher likelihood; a
-fit that stays at the limit comes with a warning. The other NB2 routes (`zi`/`hu`,
-`(1 + x | g)`, `marginal = :VA` or `:Laplace`, the coupled location–scale
-`(1 | p | g)`) do neither yet. The sparse-Laplace routes cap the size at `exp(8)`
+fit that stays at the limit comes with a warning. With `maxit`, `start`, `multi_start` or
+`optimizer` set through `control`, there is no refit. The other NB2 routes (`zi`/`hu`,
+`(1 + x | g)`, `marginal = :VA`, `marginal = :Laplace` with `sigma ~ 1`, the coupled
+location–scale `(1 | p | g)`) do neither yet. The sparse-Laplace routes cap the size at `exp(8)`
 (log σ ≥ −4), so there the limit is that cap, the reported σ is not an estimate, and the
 other estimates can stop short of NB2 at the cap (`converged` may be false).
 Prefer `Poisson()` for the location effects, and test overdispersion with the
@@ -1237,38 +1238,12 @@ function _fit_negbin2_sd_regression(fam::NegBinomial2, y, Xmu, Xsigma, Zg,
 end
 
 # ---------------------------------------------------------------------------
-# #1039 / #1069 / #1072: NB2 at the Poisson limit.
+# #1069 / #1072: NB2 at the Poisson limit.
 #
 # With no overdispersion the NB2 likelihood increases in the size r = 1/sigma^2
-# without bound, so the MLE is on the Poisson boundary (log sigma -> -Inf). Two
-# optimiser problems live there. (1) On a runaway the objective can go non-finite
-# inside the Hager-Zhang line search, which ASSERTS rather than backs off
-# (`isfinite(phi_c)`, #1039); (2) the search can run onto that flat plateau
-# although an interior sigma has a higher likelihood (#1069).
-
-# Run each attempt in turn; an `AssertionError` (the line-search assertion) moves on
-# to the next attempt, any other error propagates, and the last attempt's error
-# surfaces if every attempt fails.
-function _with_optimizer_fallback(attempts)
-    for (i, attempt) in enumerate(attempts)
-        try
-            return attempt()
-        catch err
-            (err isa AssertionError && i < length(attempts)) || rethrow()
-        end
-    end
-end
-
-function _nb2_optimize(nll, θ0, g_tol)
-    return _with_optimizer_fallback([
-        () -> Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward),
-        () -> Optim.optimize(nll, θ0, Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking(order = 3)),
-                             Optim.Options(g_tol = g_tol); autodiff = :forward),
-        # derivative-free last resort: no line search to assert; reports `converged = false`
-        # unless it genuinely converges
-        () -> Optim.optimize(nll, θ0, Optim.NelderMead(), Optim.Options(iterations = 5000)),
-    ])
-end
+# without bound, so the MLE is on the Poisson boundary (log sigma -> -Inf). The
+# search can also run onto that flat plateau although an interior sigma has a higher
+# likelihood (#1069).
 
 # log sigma at or below this is the Poisson limit: size r = exp(-2 log sigma) > ~1e7,
 # so the NB2 and Poisson log-likelihoods differ by far less than any tolerance.
@@ -1292,20 +1267,29 @@ function _nb2_keep_interior(nll, res, res2, logσ, limit)
     return (isfinite(f2) && f2 < f1 - 1e-6) ? res2 : res
 end
 
-# Optimise `nll`; if the fit lands on the Poisson plateau, refit once from an interior
-# dispersion and keep that fit only if it is interior AND has a lower nll (#1069).
-# `iσ` indexes the dispersion coefficients in θ; `Xσ` is the dispersion design.
-function _nb2_minimize(nll, θ0, iσ, Xσ, g_tol)
-    res = _nb2_optimize(nll, θ0, g_tol)
+# If the fit `res` landed on the Poisson plateau, refit once from an interior dispersion
+# and keep that fit only if it is interior AND has a lower nll (#1069). `iσ` indexes the
+# dispersion coefficients in θ; `Xσ` is the dispersion design. Skipped when the user took
+# control of the optimiser (`maxit` / `start` / `multi_start` / `optimizer`), so a requested
+# cap or start is honoured.
+function _nb2_interior_refit(nll, res, θ0, iσ, Xσ, g_tol)
     _nb2_at_poisson_limit(Xσ * Optim.minimizer(res)[iσ]) || return res
+    s = _active_control_scope()
+    s !== nothing && _ctl_optim_requested(s.control) && return res
     θi = copy(θ0); θi[iσ] .= 0.0; θi[first(iσ)] = _NB2_INTERIOR_LOGSIGMA
     res2 = try
-        _nb2_optimize(nll, θi, g_tol)
+        Optim.optimize(nll, θi, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     catch err
-        err isa AssertionError || rethrow()
+        err isa AssertionError || rethrow()   # the line search asserts on a non-finite step; keep `res`
         return res
     end
-    return _nb2_keep_interior(nll, res, res2, θ -> Xσ * θ[iσ], _NB2_POISSON_LIMIT_LOGSIGMA)
+    kept = _nb2_keep_interior(nll, res, res2, θ -> Xσ * θ[iσ], _NB2_POISSON_LIMIT_LOGSIGMA)
+    if s !== nothing && !isempty(s.optimizer_runs)   # the fixed-effect route reports its runs
+        push!(s.optimizer_runs, _ctl_run_record(:lbfgs, :interior_refit, 2, θi, res2, g_tol, nothing;
+                                                objective = _objective_at_minimizer(nll, res2)))
+        kept === res2 && (s.selected_optimizer_stage = :interior_refit)
+    end
+    return kept
 end
 
 # The sparse-Laplace NB2 routes (phylo / relmat / animal / spatial / crossed, and the
@@ -1376,7 +1360,8 @@ function _fit_negbin2_ranef(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ,
     θ0[pμ+1] = -0.5 * log(max(m^2 / max(v - m, 0.1 * m + eps()), 0.5))
     θ0[pμ+pσ+1] = log(0.5)
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
-    res = _nb2_minimize(nll, θ0, (pμ+1):(pμ+pσ), Xσ, g_tol)   # #1039 / #1069
+    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    res = _nb2_interior_refit(nll, res, θ0, (pμ+1):(pμ+pσ), Xσ, g_tol)   # #1069
     θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
@@ -1616,6 +1601,7 @@ function _fit_negbin2(fam::NegBinomial2, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset 
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
                        θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
+    res = _nb2_interior_refit(nll, res, θ0, (pμ+1):(pμ+pσ), Xσ, g_tol)   # #1069
     θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     names = [:mu => nmμ, :sigma => nmσ]

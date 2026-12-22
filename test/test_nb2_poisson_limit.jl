@@ -1,13 +1,12 @@
-# NB2 at the Poisson limit (#1072, #1069, #1039).
+# NB2 at the Poisson limit (#1072, #1069).
 #
 # When the data carry no overdispersion the NB2 likelihood is increasing in the
 # size r = 1/sigma^2 all the way to infinity, so the MLE sits at the Poisson limit
-# (log sigma -> -Inf). Three things went wrong there:
+# (log sigma -> -Inf). Two things went wrong there:
 #   #1072  the fit came back with no flag at all (a clean, converged-looking fit
 #          whose sigma is an optimiser-stopping artefact);
 #   #1069  on Poisson-generated data with a random intercept the optimiser ran onto
-#          that plateau although an interior sigma had a HIGHER likelihood;
-#   #1039  the LBFGS / HagerZhang line search threw an uncaught AssertionError.
+#          that plateau although an interior sigma had a HIGHER likelihood.
 # The sparse-Laplace routes (phylo / relmat / animal / spatial / crossed) clamp the
 # size at exp(8), i.e. log sigma >= -4, so there the Poisson limit is that clamp: they
 # refit with the clamp as the threshold and give a clamp-specific version of the warning
@@ -126,38 +125,9 @@ const _NB2PL_GENERIC = r"dispersion log sigma"
         @test !DRModels._nb2_at_poisson_limit(fit)
     end
 
-    @testset "#1039 an AssertionError from one line search falls through to the next" begin
-        calls = Symbol[]
-        out = DRModels._with_optimizer_fallback([
-            () -> (push!(calls, :first); throw(AssertionError("isfinite(phi_c)"))),
-            () -> (push!(calls, :second); :ok),
-        ])
-        @test out === :ok
-        @test calls == [:first, :second]
-        # anything that is not an AssertionError is not swallowed
-        @test_throws ErrorException DRModels._with_optimizer_fallback([
-            () -> error("a real bug"), () -> :unreached])
-        # and when every attempt fails the last error surfaces
-        @test_throws AssertionError DRModels._with_optimizer_fallback([
-            () -> throw(AssertionError("a")), () -> throw(AssertionError("b"))])
-    end
-
-    @testset "#1039 _nb2_optimize: an assertion in both LBFGS searches ends in Nelder-Mead" begin
-        # The objective asserts whenever it is differentiated (ForwardDiff duals), as the
-        # Hager-Zhang search does on a runaway; both LBFGS attempts therefore fail and the
-        # derivative-free attempt must still find the minimum.
-        target = [1.0, -2.0]
-        f(θ) = (eltype(θ) <: AbstractFloat || throw(AssertionError("isfinite(phi_c) && isfinite(dphi_c)"));
-                sum(abs2, θ .- target))
-        res = DRModels._nb2_optimize(f, [0.0, 0.0], 1e-8)
-        @test DRModels.Optim.summary(res) == "Nelder-Mead"
-        @test DRModels.Optim.minimizer(res) ≈ target atol = 1e-3
-    end
-
     @testset "#1039 seed 20282004: the refit leaves the plateau, so no Poisson-limit warning" begin
-        # On the current engine this seed no longer reaches the Hager-Zhang assertion
-        # (LBFGS itself returns the Poisson plateau, log sigma -37.5); what it exercises
-        # is the plateau refit, which must find drmTMB's interior optimum.
+        # The #1039 data. LBFGS from the default start returns the Poisson plateau
+        # (log sigma -37.5); the plateau refit must find drmTMB's interior optimum.
         d = _nb2_poisson_glmm(20282004)
         @test sum(d.y) == 165495                        # the #1039 data (its checksum)
         nb = @test_logs min_level = Base.CoreLogging.Warn drm(
@@ -167,7 +137,8 @@ const _NB2PL_GENERIC = r"dispersion log sigma"
         # objective ends on the plateau ...
         y = d.y; n = length(y); m = sum(y) / n; v = sum(abs2, y .- m) / (n - 1)
         θ0 = [log(m), -0.5 * log(max(m^2 / max(v - m, 0.1 * m), 0.5)), log(0.5)]
-        first_try = DRModels._nb2_optimize(nb.nll, θ0, 1e-8)
+        first_try = DRModels.Optim.optimize(nb.nll, θ0, DRModels.Optim.LBFGS(),
+            DRModels.Optim.Options(g_tol = 1e-8); autodiff = :forward)
         @test DRModels._nb2_at_poisson_limit(DRModels.Optim.minimizer(first_try)[2:2])
         # ... and the kept fit is the interior refit: drmTMB's log sigma -5.049 (#1069),
         # 0.012 nats above both the plateau fit and the Poisson GLMM, at a stationary point.
@@ -188,6 +159,29 @@ const _NB2PL_GENERIC = r"dispersion log sigma"
         # an interior sigma (drmTMB: log sigma -3.791) gains ~1.46 nats on this seed.
         @test loglik(nb) > loglik(po) + 1.0
         @test nb.theta[2] ≈ -3.791 atol = 0.02
+    end
+
+    @testset "#1069 seed 20282001: the refit reaches drmTMB's interior optimum" begin
+        d = _nb2_poisson_glmm(20282001)
+        nb = drm(bf(@formula(y ~ 1 + (1 | g)), @formula(sigma ~ 1)), NegBinomial2(); data = d)
+        # drmTMB's estimate and the plateau logLik, both from the #1069 report
+        @test nb.theta[2] ≈ -4.157 atol = 0.02
+        @test loglik(nb) ≈ -4101.151615 atol = 0.002
+        @test loglik(nb) > -4101.538924 + 0.38
+    end
+
+    @testset "the refit leaves the user's optimiser settings alone" begin
+        d = _nb2_underdispersed(7)
+        f = bf(@formula(y ~ 1 + x), @formula(sigma ~ 1))
+        stages(fit) = [r.stage for r in control_info(fit).optimizer_runs]
+        # `se = false` alone does not touch the optimiser: the refit runs and is reported
+        fit = drm(f, NegBinomial2(); data = d, control = DRMControl(se = false))
+        @test stages(fit) == [:primary, :interior_refit]
+        @test control_info(fit).selected_optimizer_stage === :primary   # the refit was not better
+        # a user start is honoured: no refit
+        fit = drm(f, NegBinomial2(); data = d, control = DRMControl(start = [log(6.0), 0.0, -9.0]))
+        @test stages(fit) == [:start]
+        @test DRModels._nb2_at_poisson_limit(fit)
     end
 
     @testset "sparse-Laplace routes: the Poisson limit is the -4 clamp, flagged as such" begin
