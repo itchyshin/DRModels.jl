@@ -54,6 +54,41 @@ end
     @test occursin("variational", DRModels._marginal_note(va))
 end
 
+# #1850: `marginal = :Laplace` is refused for a structured random effect, so the note must not
+# advise it there, nor say that drmTMB reports something else.
+@testset "marginal note: structured random effects (#1850)" begin
+    rng = Xoshiro(1850)
+    G, m = 12, 8
+    g = repeat(1:G, inner = m)
+    x = randn(rng, G * m)
+    phy = random_balanced_tree(G; branch_length = 0.3)
+    K = Matrix(sigma_phy_dense(phy; σ²_phy = 1.0))
+    η = 0.2 .+ 0.4 .* x .+ (0.6 .* (cholesky(Symmetric(K)).L * randn(rng, G)))[g]
+    p = 1 ./ (1 .+ exp.(-η))
+    ys = (binomial = Float64.(rand(rng, G * m) .< p),
+          beta = clamp.(p .+ 0.05 .* randn(rng, G * m), 0.01, 0.99),
+          count = Float64.(floor.(exp.(η) .+ rand(rng, G * m))),
+          gamma = exp.(η) .* (0.5 .+ rand(rng, G * m)))
+    for (fam, y) in ((DRModels.Binomial(), ys.binomial), (DRModels.Beta(), ys.beta), (DRModels.Poisson(), ys.count),
+                     (DRModels.NegBinomial2(), ys.count), (DRModels.Gamma(), ys.gamma))
+        data = (; y, x, g)
+        fit = drm(bf(@formula(y ~ x + relmat(1 | g))), fam; data, K)
+        note = DRModels._marginal_note(fit)
+        @test occursin("marginal :LA", note)
+        @test !occursin("marginal = :Laplace", note)
+        @test !occursin("drmTMB", note)
+        # The advice would have been wrong: the call is refused.
+        @test_throws ArgumentError drm(bf(@formula(y ~ x + relmat(1 | g))), fam; data, K, marginal = :Laplace)
+    end
+    data = (; y = ys.count, x, g)
+    phylo_note = DRModels._marginal_note(drm(bf(@formula(y ~ x + phylo(1 | g))), DRModels.Poisson(); data, tree = phy))
+    @test !occursin("marginal = :Laplace", phylo_note)
+    # An ordinary random intercept keeps the advice, and it works there.
+    ordinary = drm(bf(@formula(y ~ x + (1 | g))), DRModels.Poisson(); data)
+    @test occursin("marginal = :Laplace", DRModels._marginal_note(ordinary))
+    @test drm(bf(@formula(y ~ x + (1 | g))), DRModels.Poisson(); data, marginal = :Laplace).marginal === :Laplace
+end
+
 @testset "cov 1125n9: rho12 accessor" begin
     Random.seed!(9)
     fit = drm(bf(mu1 = @formula(y1 ~ 1), mu2 = @formula(y2 ~ 1),
