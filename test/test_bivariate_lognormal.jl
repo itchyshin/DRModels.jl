@@ -230,3 +230,32 @@ using LinearAlgebra
         @test_throws ErrorException drm(bad, LogNormal(); data = dat, tree = phy)
     end
 end
+
+@testset "bivariate lognormal refuses data with no complete response pair" begin
+    # rho12 is estimated from rows that observe both responses. With none, the
+    # fit has nothing to estimate it from, so it stops and says so in lognormal
+    # terms, the same way the bivariate Student-t route does.
+    rng = MersenneTwister(23)
+    n = 40
+    x = randn(rng, n)
+    y1 = Union{Missing,Float64}[exp.(randn(rng, n))...]
+    y2 = Union{Missing,Float64}[exp.(randn(rng, n))...]
+    y1[1:20] .= missing
+    y2[21:40] .= missing
+    f = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
+           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
+           rho12 = @formula(rho12 ~ 1))
+    err = try
+        drm(f, LogNormal(); data = (; y1, y2, x), missing = miss_control(response = "include"))
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    @test occursin("lognormal", lowercase(err.msg))
+    @test !occursin("Gaussian", err.msg)
+    @test occursin("both", err.msg)
+    # One complete pair is enough to proceed past this check.
+    y1[1] = 1.5; y2[1] = 1.2
+    @test drm(f, LogNormal(); data = (; y1, y2, x), missing = miss_control(response = "include")) isa DRModels.DrmFit
+end

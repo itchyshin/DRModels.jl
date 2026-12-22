@@ -235,12 +235,34 @@ distributional parameters:
   same rule per response (`Dict(:mu1 => …, :mu2 => …)`; drmTMB returns an `n × 2`
   matrix), and its `predict(type = :response)` is the log-scale location.
   `fit.means[:mu]` keeps the component mean.
-- Missing responses in a bivariate fit: both packages drop a row with either
-  response missing by default (drmTMB `miss_control(response = "drop")`, silent;
-  DRModels.jl warns with the count). `missing = miss_control(response = "include")`
-  keeps partly observed rows and fits the marginal likelihood of the observed
-  response in both. Before this default was aligned, DRModels.jl kept those rows
-  unasked and its logLik differed from drmTMB's by 15 to 30 units on the same data.
+- For the residual-only bivariate Gaussian example, both packages drop
+  partly observed pairs by default. Set
+  `missing = miss_control(response = "include")` to retain their measured
+  responses and use the corresponding marginal likelihood.
+- For unweighted fixed-effect bivariate Lognormal and Student-t fits,
+  use `missing = miss_control(response = "include")` with the original
+  data in both R and Julia. A complete pair contributes the joint
+  density. When one response is missing, the measured response
+  contributes its marginal density. Use complete predictors and at
+  least one complete pair to estimate the residual correlation.
+  To fit complete pairs only, select the same rows in both packages.
+
+  ```julia
+  keep = .!ismissing.(data.y1) .& .!ismissing.(data.y2)
+  complete_data = map(column -> column[keep], data)
+  ```
+
+  Use `complete_data` with the bivariate formula. The same filtering
+  in R makes the likelihood and named parameter blocks comparable for
+  the unweighted fixed-effect examples.
+
+With a compatible DRModels.jl backend, drmTMB's `engine = "julia"`
+can retain one-sided observations in unweighted fixed-effect
+bivariate Lognormal and Student-t models. Set
+`missing = miss_control(response = "include")` and supply the original
+data. The fitted model reports the number of rows with at least one measured
+response on this Julia-backed route. Older Julia backends may require
+complete pairs for Lognormal on this bridge route.
 
 drmTMB's exact R spelling for per-parameter prediction is not asserted here.
 The response-scale `predict` calls name the intended comparable operation; parity
