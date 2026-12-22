@@ -1201,6 +1201,7 @@ function _record_factor_levels!(f, data)
     catch
     end
     _record_poly_bases!(f, data)
+    _record_predictor_digest!(f, data)   # #1562
     return nothing
 end
 

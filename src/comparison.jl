@@ -133,6 +133,11 @@ independent-components mixture to a pair you name yourself.
 `ArgumentError`): the statistic is only defined when both models use the same
 weighted likelihood. `nothing` and an all-ones vector count as the same
 unweighted likelihood. Refit both with the same `weights`, or none.
+`lrtest` also refuses two fits that used different values of a predictor they share
+(an `ArgumentError`): both models must be fitted to the same table. A predictor that was
+centred or rescaled between the two fits counts as different, even when the two models
+span the same space. Rows that a fit drops for a missing value are not compared.
+Grouping columns are not checked.
 
 References: Self, S. G. and Liang, K.-Y. (1987), Asymptotic properties of maximum
 likelihood estimators and likelihood ratio tests under nonstandard conditions,
@@ -842,20 +847,21 @@ function _nobs_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
         "`update` does not guarantee. Refit both on the same rows."))
 end
 
-# Covariate fingerprint (#1562): same response rows but different predictor
-# values (for example two nested fits on the same `y` with perturbed `x`) make
-# an LR statistic meaningless even when `nobs` matches and the masked responses agree.
+# Predictor-values guard (#1562): the same responses with different values of a predictor
+# both fits use (for example a perturbed `x`) make the LR statistic meaningless, even
+# when `nobs` and the observed responses agree.
 function _predictor_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
-    pa = _predictor_fingerprint(a)
-    pb = _predictor_fingerprint(b)
-    (pa isa Dict && pb isa Dict) || return nothing
-    shared = [c for c in keys(pa) if haskey(pb, c) && pa[c] != pb[c]]
-    isempty(shared) && return nothing
+    pa = _predictor_digest(a)
+    pb = _predictor_digest(b)
+    (pa === nothing || pb === nothing) && return nothing
+    differ = sort!([c for c in keys(pa) if haskey(pb, c) && pa[c] != pb[c]])
+    isempty(differ) && return nothing
     throw(ArgumentError(
-        "$verb: the two fits were estimated with different predictor values for " *
-        join(string.(shared), ", ") *
-        " on rows that share the same responses. A likelihood-ratio test requires " *
-        "the same design matrix on every shared covariate; refit both on identical data."))
+        "$verb: the two fits used different values of the predictor(s) " *
+        "$(join(differ, ", ")). A likelihood-ratio comparison requires both models to be " *
+        "fitted to the same table. This includes a predictor that was centred or rescaled " *
+        "between the two fits; give the changed version its own column name, or refit both " *
+        "models to one table."))
 end
 
 # Convergence caveat (#1002): a finite log-likelihood from a fit that failed the
