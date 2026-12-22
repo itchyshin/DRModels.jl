@@ -88,3 +88,32 @@ end
         @test all(isnan, vcov(fs))
     end
 end
+
+@testset "#1050 the scaled fit is the unscaled fit" begin
+    ri = @formula(y ~ x + (1 | g)); sig = @formula(sigma ~ 1); nu = @formula(nu ~ 1)
+    for (f, fam, resp, rep, sc) in ((bf(ri, sig, nu), Student(), :yt, 4, 1e4),
+                                    (bf(ri, sig), LogNormal(), :yln, 30, 1e4),
+                                    (bf(ri, sig, nu), Tweedie(), :ytw, 55, 1e4))
+        d = _gen_1050_scaled(rep); y = getproperty(d, resp)
+        f1 = drm(f, fam; data = (; y, x = d.x0, g = d.g))
+        fs = drm(f, fam; data = (; y, x = d.x0 .* sc, g = d.g))
+        unit = ones(length(fs.theta)); unit[2] = sc   # theta[2] is the slope on x
+        @test f1.converged && fs.converged
+        @test fs.loglik ≈ f1.loglik atol = 1e-8
+        @test fs.theta .* unit ≈ f1.theta atol = 1e-6
+    end
+end
+
+@testset "#1050 variational route: scaled predictor stays converged" begin
+    f = bf(@formula(y ~ x + (1 | g)))
+    for rep in 1:3
+        Random.seed!(rep); n = 300; g = repeat(1:30, inner = 10)
+        x0 = randn(n); b = 0.6 .* randn(30)
+        y = Float64.([rand(Distributions.Poisson(exp(0.2 + 0.5 * x0[i] + b[g[i]]))) for i in 1:n])
+        f1 = drm(f, Poisson(); data = (; y, x = x0, g), marginal = :VA)
+        fs = drm(f, Poisson(); data = (; y, x = x0 .* 1e7, g), marginal = :VA)
+        @test f1.converged && fs.converged
+        @test fs.loglik ≈ f1.loglik atol = 1e-8
+        @test fs.theta[2] * 1e7 ≈ f1.theta[2] atol = 1e-8
+    end
+end

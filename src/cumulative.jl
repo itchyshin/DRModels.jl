@@ -452,7 +452,7 @@ end
 # `_optimize_corr_ranef`). Measured case: the `re_ord_int_s2` parity-scorecard fixture (n = 240,
 # 12 unbalanced groups) stopped at |g|_inf = 4.3e-8 against g_tol = 1e-8, at drmTMB's optimum to
 # 1e-9, and so reported `converged = false`; three polish iterations reach |g| = 3.5e-9.
-# `converged` is still Optim's own gradient test (`drm_optim_converged`). Returns the kept result
+# The fitters then set `converged` from the unit-free check (#1050). Returns the kept result
 # and the total iteration count: both passes when the polish ran to its end, also when the polish
 # ended higher and the first result is the one kept.
 function _optimize_cumulative_re(nll, θ0, g_tol)
