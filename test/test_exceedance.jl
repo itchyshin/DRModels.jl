@@ -3,6 +3,7 @@
 using DRModels
 using Test
 using DelimitedFiles
+using Random
 
 const _EX_FIX = joinpath(@__DIR__, "parity", "fixtures", "bridge-minus-term")
 
@@ -84,5 +85,32 @@ const _EX_UNIT_LOWER = 0.841344746068543
     fit.scales[:sigma] .= sigma0
     for t in (0, Int32(4), Float32(0.25), Float32(-Inf), 3//2, 1//3, big"1.5", 1.25)
         @test exceedance(fit, t) == exceedance(fit, Float64(t))
+    end
+end
+
+# Same scope as `fitted_distribution`: the stored rows of these fits are not the
+# population values computed for `newdata`.
+@testset "exceedance refuses random-effect, structured and meta_V fits" begin
+    Random.seed!(1700)
+    phy = random_balanced_tree(16; branch_length = 0.25)
+    g = repeat(1:16, inner = 4)
+    n = length(g)
+    x = randn(n)
+    v = fill(0.05, n)
+    y = 0.3 .+ 0.5 .* x .+ 0.6 .* randn(16)[g] .+ 0.5 .* randn(n)
+    data = (; y, x, g, v)
+    s1 = @formula(sigma ~ 1)
+    fits = (
+        drm(bf(@formula(y ~ x + (1 | g)), s1), Gaussian(); data),
+        drm(bf(@formula(y ~ x + phylo(1 | g)), s1), Gaussian(); data, tree = phy),
+        drm(bf(@formula(y ~ x), @formula(sigma ~ 1 + (1 | g))), Gaussian(); data),
+        drm(bf(@formula(y ~ x + meta_V(v)), s1), Gaussian(); data),
+    )
+    for (fit, what) in zip(fits, ("term on `mu`", "term on `mu`", "term on `sigma`", "meta_V"))
+        for nd in (nothing, data)
+            err = try; exceedance(fit, 1, nd); nothing; catch e; e; end
+            @test err isa ArgumentError
+            @test occursin(what, sprint(showerror, err))
+        end
     end
 end

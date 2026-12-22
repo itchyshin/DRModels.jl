@@ -27,6 +27,10 @@ drmTMB's `exceedance(object, threshold, newdata, lower.tail, response)`.
 `newdata` follows [`predict_parameters`](@ref) at `type=:response`. Omit it
 to use the fitted rows. `response` must be omitted on a univariate model.
 
+Only fixed-effect fits are covered, as in [`fitted_distribution`](@ref): a fit
+with a random or structured term on `mu` or `sigma`, or with [`meta_V`](@ref),
+is refused with an `ArgumentError`.
+
 # Example
 ```julia
 data = (; y = [0.2, 0.5, 1.1, 1.4], x = [-1.0, -0.5, 0.0, 0.5])
@@ -98,6 +102,7 @@ function _exceedance_gaussian_parameters(fit::DrmFit, newdata, response)
         "exceedance: `response` must be omitted for a univariate model (got $response)."))
     fit.family isa Gaussian || throw(ArgumentError(
         "exceedance: only Gaussian() is implemented (got $(typeof(fit.family)))."))
+    _require_fixed_effect_gaussian(fit, "exceedance")
     if newdata === nothing
         return copy(fit.means[:mu]), copy(fit.scales[:sigma])
     end

@@ -86,6 +86,8 @@ marginal_parameters
 prediction_grid
 fitted_distribution
 FittedDistribution
+exceedance
+ExceedanceVector
 simulate
 fitted
 residuals
