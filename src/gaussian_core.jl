@@ -3129,7 +3129,13 @@ _mean_depends_on_sigma(fit::DrmFit) =
     fit.family isa Union{LogNormal,TruncatedNegBinomial2} ||
     (fit.family isa NegBinomial2 && haskey(fit.scales, :hu))
 
+_population_hint(who::Symbol) = who === :predict ? "call `predict(fit, data)`" : "pass `re = :zero`"
+
 function _fitted_no_modes_message(fit::DrmFit, who::Symbol)
+    who === :predict && return "predict: without new data the fitted random-effect modes are " *
+           "needed, and this route ($(typeof(fit.family).name.name) fit with a random or structured " *
+           "effect) does not keep them per row. Call `predict(fit, data)` for the population-level " *
+           "values (random effects at zero)."
     return "$who: the default `re = :conditional` needs the fitted random-effect modes, and this " *
            "route ($(typeof(fit.family).name.name) fit with a random or structured effect) does not " *
            "keep them per row, so the conditional values cannot be computed here. Nothing was " *
@@ -3152,7 +3158,7 @@ function _fitted_component_mu(fit::DrmFit, re::Symbol, who::Symbol)
     sc = fit.scales
     haskey(sc, :cond_fit_failed) && re === :conditional && throw(ArgumentError(
         "$who: the conditional modes could not be computed at the fitted parameters " *
-        "(the inner mode solve failed or was not finite); pass `re = :zero` for the population-level values."))
+        "(the inner mode solve failed or was not finite); $(_population_hint(who)) for the population-level values."))
     if haskey(sc, :cond_fit_stored)
         # joint mean + sigma Laplace route: `means[:mu]` is already conditional
         re === :conditional && return mu
@@ -3168,7 +3174,7 @@ function _fitted_component_mu(fit::DrmFit, re::Symbol, who::Symbol)
                    !haskey(sc, :cond_fit_sigma)
     sigma_blocks && throw(ArgumentError(
         "$who: this fit has a random effect on `sigma` and its mean depends on `sigma`, " *
-        "and the `sigma` modes are not kept per row. Pass `re = :zero` for the population-level values."))
+        "and the `sigma` modes are not kept per row. $(uppercasefirst(_population_hint(who))) for the population-level values."))
     if eta === nothing
         _fit_mean_has_random_term(fit) && throw(ArgumentError(_fitted_no_modes_message(fit, who)))
         return mu                                   # no random effect on the mean: nothing to add
@@ -3569,11 +3575,7 @@ drmTMB's `predict()` with `newdata` also sets the random effects to zero, so for
 GLM-type families above the two packages' predictions compare like with like
 (drmTMB's LogNormal prediction is the log-scale `μ`, which `type = :response` and
 `type = :link` both return). Without `newdata`, drmTMB's `predict()`, and so its `fitted()`, add
-the fitted random-effect modes for the fitted rows. `predict(fit)` (no `newdata`)
-matches drmTMB `predict(newdata = NULL)`: `type = :response` is the in-sample
-component location (conditional `μ` on the used rows), `type = :link` is its
-linear predictor, and `type = :mean` is `fitted(fit)` (`E[Y]`). Population-level
-values at the training rows remain `predict(fit, data)`.
+the fitted random-effect modes for the fitted rows, and so does `predict(fit)` here.
 
 A factor in `newdata` is coded with the levels and contrasts of the fitted data
 (`drm` records them), so `newdata` may hold any subset of the fitted levels, in
@@ -3639,172 +3641,77 @@ function _predict_ignore_label_response(nd::NamedTuple, response::Symbol)
     return merge(nd, NamedTuple{(response,)}((zeros(length(col)),)))
 end
 
-function _predict_se_requires_newdata(who::AbstractString)
-    throw(ArgumentError(
-        "$who: standard errors for in-sample prediction require the training `newdata` table; " *
-        "call `$(who)(fit, data; se = true)` instead."))
-end
+"""
+    predict(fit; type = :response) -> Vector / Dict
 
-# Map stored parameter values (response scale) to the linear predictor used at
-# fit time — the inverse of `_param_response`.
-function _insample_nrows(fit::DrmFit)
-    haskey(fit.means, :mu) && return length(fit.means[:mu])
-    haskey(fit.means, :mu1) && return length(fit.means[:mu1])
-    throw(ArgumentError("predict_parameters: no in-sample row count on this fit"))
-end
+Without `newdata`: the prediction for the rows used in the fit, as drmTMB's `predict(fit)`.
+The random and structured effects are at their fitted modes, as in [`fitted`](@ref), not at
+zero; a fit without them gives the same values as `predict(fit, data)`. For the prediction
+with random effects at zero call `predict(fit, data)`.
 
-function _formula_has_meta_v(fit::DrmFit)
-    f = fit.formula
-    f isa DrmFormula || return false
-    rhs = get(Dict(f.forms), :mu, nothing)
-    rhs === nothing && return false
-    terms = rhs isa Tuple ? collect(rhs) : Any[rhs]
-    for t in terms
-        t isa FunctionTerm || continue
-        (t.f === meta_V || (t.f isa Function && nameof(t.f) === :meta_V)) && return true
-    end
-    return false
-end
-
-# Population-level location linear predictor (before adding `cond_fit_eta_re`).
-function _insample_population_mu_link(fit::DrmFit)
-    fam = fit.family
-    sc = fit.scales
-    if fam isa ZeroOneBeta
-        haskey(sc, :beta_mu) || throw(ArgumentError(
-            "predict: this ZeroOneBeta fit did not retain component `:mu` values"))
-        μ = collect(Float64, sc[:beta_mu])
-        v = clamp.(μ, 1e-12, 1 - 1e-12)
-        return log.(v ./ (1 .- v))
-    end
-    if fam isa CumulativeLogit
-        haskey(sc, :ordinal_eta) || throw(ArgumentError(
-            "predict: this CumulativeLogit fit did not retain the location linear predictor"))
-        return collect(Float64, sc[:ordinal_eta])
-    end
-    ra = fit.ranef
-    if ra isa LocOnlyRanef && !haskey(sc, :cond_fit_eta_re)
-        return collect(Float64, ra.mu_fixed)
-    end
-    haskey(fit.means, :mu) || throw(ArgumentError(
-        "predict: this fit did not retain the mean parameter"))
-    μ = collect(Float64, fit.means[:mu])
-    if haskey(sc, :cond_fit_stored)
-        if fam isa LogNormal
-            return log.(μ)
-        end
-        lk = _fitted_link(fam)
-        lk === nothing && return μ
-        return first(lk).(μ)
-    end
-    if fam isa LogNormal
-        return log.(μ)
-    end
-    lk = _fitted_link(fam)
-    lk !== nothing && return first(lk).(μ)
-    return μ
-end
-
-function _insample_location_link(fit::DrmFit)
-    η = _insample_population_mu_link(fit)
-    sc = fit.scales
-    haskey(sc, :cond_fit_eta_re) && !haskey(sc, :cond_fit_stored) &&
-        (η = η .+ sc[:cond_fit_eta_re])
-    return _fitted_used_rows(fit, η)
-end
-
-function _insample_param_response(fit::DrmFit, p::Symbol, n::Int)
-    if p === :mu && fit.family isa ZeroOneBeta && haskey(fit.scales, :beta_mu)
-        return _fitted_used_rows(fit, collect(Float64, fit.scales[:beta_mu]))
-    end
-    if p === :sigma && fit.family isa Gaussian && _formula_has_meta_v(fit)
-        βσ = coef(fit, :sigma)
-        length(βσ) == 1 || throw(ArgumentError(
-            "predict_parameters: in-sample `sigma` with `meta_V` and a varying σ formula requires `newdata`"))
-        return _fitted_used_rows(fit, fill(exp(βσ[1]), n))
-    end
-    haskey(fit.scales, p) &&
-        return _fitted_used_rows(fit, collect(Float64, fit.scales[p]))
-    haskey(fit.means, p) &&
-        return _fitted_used_rows(fit, collect(Float64, fit.means[p]))
-    β = coef(fit, p)
-    length(β) == 1 || throw(ArgumentError(
-        "predict_parameters: in-sample `$p` requires the training `newdata` table on this route"))
-    return _fitted_used_rows(fit, _param_response(fit.family, p, fill(β[1], n)))
-end
-
-function _insample_param_link(fit::DrmFit, p::Symbol, n::Int)
-    β = coef(fit, p)
-    length(β) == 1 && return _fitted_used_rows(fit, fill(β[1], n))
-    return _stored_to_link(fit.family, p, _insample_param_response(fit, p, n))
-end
-
-function _stored_to_link(fam, p::Symbol, val::AbstractVector{<:Real})
-    if p === :mu || p === :mu1 || p === :mu2
-        if fam isa ZeroOneBeta && p === :mu
-            v = clamp.(val, 1e-12, 1 - 1e-12)
-            return log.(v ./ (1 .- v))
-        end
-        lk = _fitted_link(fam)
-        lk === nothing && throw(ArgumentError(
-            "predict_parameters: cannot recover the fitted `$p` link on this route"))
-        g = first(lk)
-        return g.(val)
-    elseif p === :sigma || p === :sigma1 || p === :sigma2
-        return log.(val)
-    elseif p === :rho12
-        ρ = val ./ RHO_GUARD
-        return atanh.(clamp.(ρ, -1 + 1e-12, 1 - 1e-12))
-    elseif p === :nu
-        fam isa Tweedie && return log.(clamp.((val .- 1) ./ (2 .- val), 1e-12, floatmax(Float64)))
-        fam isa Student && return log.(val .- 2)
-        fam isa SkewNormal && return collect(Float64, val)
-        throw(ArgumentError("predict_parameters: cannot recover the fitted `:nu` link on $(typeof(fam))"))
-    elseif p === :zi || p === :hu || p === :zoi || p === :coi
-        v = clamp.(val, 1e-12, 1 - 1e-12)
-        return log.(v ./ (1 .- v))
-    elseif p === :sd
-        return log.(val)
-    else
-        throw(ArgumentError("predict_parameters: cannot recover the fitted `$p` link without `newdata`"))
-    end
-end
-
-function _predict_parameters_insample(fit::DrmFit; type::Symbol = :response)
-    n = _insample_nrows(fit)
-    out = Dict{Symbol,Vector{Float64}}()
-    for (p, _) in fit.blocks
-        p in (:cutpoints, :resd, :recov) && continue
-        startswith(String(p), "sdtarget_") && continue
-        (p === :sd || p === :sd_phylo) && continue
-        val = type === :link ?
-            _insample_param_link(fit, p, n) :
-            _insample_param_response(fit, p, n)
-        out[p] = val
-    end
-    return out
-end
-
+`type` has the meaning it has with new data: `:response` is the response scale of the
+location parameter, `:link` its linear predictor, `:mean` is `fitted(fit)` and `:median` is
+for `LogNormal` only. Rows dropped for a missing response are not returned. The fit does not
+keep its data, so an `ArgumentError` that says what to call is thrown for `se = true`, on a
+route that does not keep the fitted modes, and for `type = :link` when a fitted value is so
+close to the edge of its range that the linear predictor cannot be recovered from it.
+"""
 function predict(fit::DrmFit; type::Symbol = :response, se::Bool = false)
-    se && return _predict_se_requires_newdata("predict")
-    type === :mean && return fitted(fit)
-    type in (:response, :link) ||
-        throw(ArgumentError("predict: without `newdata`, `type` must be :response, :link or :mean"))
-    fit.formula isa BivariateDrmFormula && throw(ArgumentError(
-        "predict: pass `newdata` for bivariate in-sample prediction"))
-    η = _insample_location_link(fit)
-    type === :link && return η
-    if fit.family isa LogNormal || fit.family isa CumulativeLogit
-        return η
+    type in (:response, :link, :mean, :median) || throw(ArgumentError(
+        "predict: `type` must be :response, :link, :mean or :median"))
+    se && throw(ArgumentError(
+        "predict: standard errors need the data; call `predict(fit, data; se = true)`"))
+    type === :median && !(fit.family isa LogNormal) && throw(ArgumentError(
+        "predict: `type = :median` is defined for LogNormal fits only"))
+    if haskey(fit.means, :mu1)
+        type === :mean && throw(ArgumentError(
+            "predict: `type = :mean` is defined for univariate fits; use `type = :response`"))
+        # Gaussian, and LogNormal on the log scale: the stored locations are the linear predictors
+        fit.family isa Union{Gaussian,LogNormal} || throw(ArgumentError(
+            "predict: call `predict(fit, data)` for this bivariate fit"))
+        _fit_mean_has_random_term(fit) &&
+            throw(ArgumentError(_fitted_no_modes_message(fit, :predict)))
+        return Dict(k => type === :median ? exp.(fit.means[k]) : copy(fit.means[k]) for k in (:mu1, :mu2))
     end
-    return _mean_response(fit.family, η)
+    mu = _fitted_component_mu(fit, :conditional, :predict)   # refuses a route without fitted modes
+    type === :mean && return fitted(fit)
+    return _predict_fitted_rows(fit, mu, type)
 end
 
-function predict_parameters(fit::DrmFit; type::Symbol = :response, se::Bool = false)
-    se && return _predict_se_requires_newdata("predict_parameters")
-    type in (:response, :link) ||
-        throw(ArgumentError("predict_parameters: `type` must be :response or :link"))
-    return _predict_parameters_insample(fit; type)
+# Location parameter of the rows used in the fit, at the fitted modes, on the scale of `type`.
+# `mu` is the conditional component mean from `_fitted_component_mu`.
+function _predict_fitted_rows(fit::DrmFit, mu, type::Symbol)
+    fam, sc = fit.family, fit.scales
+    if fam isa Union{CumulativeLogit,ZeroOneBeta}
+        # `means[:mu]` is E[Y] here; the location parameter is kept in `scales`
+        key = fam isa CumulativeLogit ? :ordinal_eta : :beta_mu
+        modes = get(sc, :cond_fit_eta_re, get(sc, :cond_eta_re, nothing))
+        haskey(sc, key) && (modes === nothing || length(modes) == length(sc[key])) ||
+            throw(ArgumentError(_fitted_no_modes_message(fit, :predict)))
+        mu = copy(sc[key])
+        if fam isa CumulativeLogit
+            modes === nothing || (mu .+= modes)
+            return _fitted_used_rows(fit, mu)
+        end
+        modes === nothing || (mu = _logistic.(log.(mu ./ (1 .- mu)) .+ modes))
+    end
+    mu = copy(_fitted_used_rows(fit, mu))
+    # a LogNormal fit stores exp(mu); its response scale is the log-scale location (drmTMB)
+    (type === :median || (type === :response && !(fam isa LogNormal))) && return mu
+    lk = fam isa ZeroOneBeta ? _ranef_link(fam) : fam isa TruncatedPoisson ? (log, exp) :
+         fam isa SkewNormal ? (identity, identity) : _fitted_link(fam)
+    lk === nothing && throw(ArgumentError(
+        "predict: call `predict(fit, data; type = :link)` for this $(typeof(fam).name.name) fit"))
+    lk[1] === identity && return mu
+    eta = lk[1].(mu)
+    # The stored value can sit on a clamp (|eta| = 30) or, near 1 on a logit scale, carry too few
+    # digits to give the linear predictor back; refuse rather than return a wrong one.
+    bound = fam isa LogNormal ? Inf : fam isa Union{Binomial,Beta,BetaBinomial,ZeroOneBeta} ? 20.0 : 29.0
+    all(i -> abs(eta[i]) <= bound && isapprox(lk[2](eta[i]), mu[i]; rtol = 1e-8), eachindex(mu)) ||
+        throw(ArgumentError("predict: the linear predictor cannot be recovered from the fitted " *
+            "values of this fit (some are at the edge of their range); call " *
+            "`predict(fit, data; type = :link)`"))
+    return eta
 end
 
 function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = false)

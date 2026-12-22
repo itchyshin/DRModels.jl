@@ -39,6 +39,10 @@ nd = (; x = [-1.0, 0.0, 1.0])
 predict(fit, nd)                 # μ̂ at x = -1, 0, 1  (response scale)
 ```
 
+Without new data, `predict(fit)` returns the prediction for the rows used in the fit,
+as in drmTMB. There the random and structured effects are at their fitted modes, as in
+[`fitted`](@ref), so on a random-effect fit it differs from `predict(fit, data)`.
+
 **Factors in `newdata`.** A factor is coded with the levels and contrasts of the
 data the model was fitted to, so `newdata` may hold any subset of the fitted
 levels, in any order, down to a single row. This holds for every family and for

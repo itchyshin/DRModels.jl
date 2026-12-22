@@ -1186,21 +1186,17 @@ function _joint_finite_prediction_se(X::AbstractMatrix, V::AbstractMatrix,
     return result
 end
 
+# Without new data: the rows used in the fit (#1381). `mu` is Gaussian (identity link).
 function predict(fit::JointFiniteDrmFit; dpar = :mu, type = :response, se = false)
     dpar isa Symbol && dpar in (:mu, :sigma) || throw(ArgumentError(
         "joint missing-predictor frontend: `dpar` must be :mu or :sigma"))
     type isa Symbol && type in (:response, :link) || throw(ArgumentError(
         "joint missing-predictor frontend: `type` must be :response or :link"))
-    se && throw(ArgumentError(
-        "joint missing-predictor frontend: pass the training `newdata` for standard errors"))
-    if dpar === :mu
-        pred = fitted(fit)
-        return type === :response ? pred : collect(Float64, pred)
-    end
-    sigma = get(fit.prepared.fit.scales, :sigma, nothing)
-    sigma === nothing && throw(ArgumentError(
-        "joint missing-predictor frontend: this fit has no `:sigma` scale"))
-    return type === :response ? sigma : log.(sigma)
+    se === false || throw(ArgumentError(
+        "joint missing-predictor frontend: standard errors need the data; call `predict(fit, data; se = true)`"))
+    dpar === :mu && return copy(fitted(fit))
+    s = copy(sigma(fit.prepared.fit))
+    return type === :response ? s : log.(s)
 end
 
 """

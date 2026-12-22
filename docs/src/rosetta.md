@@ -121,6 +121,7 @@ fit = drm(
 | `corpairs(fit)` | `corpairs(fit)` / `corpairs_data(fit)` |
 | `fitted(fit)` / `residuals(fit)` | `fitted(fit)` / `residuals(fit)` |
 | `predict(fit, newdata)` (response scale, random effects at zero) | `predict(fit, newdata; type = :response)` |
+| `predict(fit)` (the fitted rows, random effects at their fitted modes) | `predict(fit)` |
 | predict **every** distributional parameter at new data | `predict_parameters(fit, newdata; type = :response)` |
 | in-sample fitted per-observation parameters | `marginal_parameters(fit)` |
 | build a covariate grid for prediction | `prediction_grid(reference; predictor = values, …)` |
