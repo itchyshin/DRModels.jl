@@ -1,6 +1,7 @@
 # `residuals(fit; type = :pearson)`: (y - E[Y]) / sqrt(Var[Y]) from the fitted distribution of each
 # observation for fixed-effect Gaussian, Poisson, NegBinomial2, Gamma and Beta fits; for LogNormal()
-# drmTMB standardises on the log scale (log y - mu) / sigma. The values are
+# drmTMB standardises on the log scale (log y - mu) / sigma, and for Binomial() on the proportion
+# scale (s / n - p) / sqrt(p (1 - p) / n). The values are
 # pinned from drmTMB 0.8.1 `residuals(fit, type = "pearson")` (generating script and data in
 # test/fixtures/pearson/). Other families and routes are refused by name.
 using DRModels, Test, Random, DelimitedFiles
@@ -39,6 +40,17 @@ end
     fit = drm(bf(@formula(y ~ x)), DRModels.Poisson(); data)
     mu = fitted(fit)
     @test residuals(fit; type = :pearson) ≈ (data.y .- mu) ./ sqrt.(mu) rtol = 1e-12
+end
+
+@testset "Pearson residuals: Binomial() with varying trials matches drmTMB 0.8.1 (1e-6)" begin
+    m, _ = readdlm(joinpath(_PEARSON_DIR, "pearson_binomial.csv"), ','; header = true)
+    data = (; s = Float64.(m[:, 1]), fl = Float64.(m[:, 2]), x = Float64.(m[:, 3]))
+    fit = drm(bf(@formula(cbind(s, fl) ~ x)), DRModels.Binomial(); data)
+    @test fit.converged
+    @test length(unique(data.s .+ data.fl)) > 5
+    r = residuals(fit; type = :pearson)
+    @test length(r) == size(m, 1)
+    @test maximum(abs.(r .- Float64.(m[:, 4]))) < 1e-6
 end
 
 @testset "Pearson residuals: Binomial() uses drmTMB proportion-scale standardisation (#1365)" begin
