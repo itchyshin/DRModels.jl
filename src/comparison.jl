@@ -946,9 +946,11 @@ weights(fit::DrmFit) = fit.control_info === nothing ? nothing : fit.control_info
 
 """
     update(fit::DrmFit, formula, args...; data, kwargs...) -> DrmFit
+    update(fit::DrmFit; data, kwargs...) -> DrmFit
 
-Refit `fit` with a new `formula` (a [`bf`](@ref) bundle), reusing the fitted
-family and every estimation option the fit stores:
+Refit `fit` with a new `formula` (a [`bf`](@ref) bundle), or with its own
+stored formula when `formula` is omitted, reusing the fitted family and every
+estimation option the fit stores:
 
 - `method` — `:REML` when `fit.estim_method === :REML` (the default `:ML` is
   `drm`'s own default and is not repeated);
@@ -991,11 +993,10 @@ length(coef(reduced)) < length(coef(full))   # fewer parameters
 # Refit on new data with the stored formula (no formula argument):
 refit = update(full; data = newdata)
 ```
-
-When `formula` is omitted, the fit's stored [`bf`](@ref) bundle is reused.
 """
-function update(fit::DrmFit; data, kwargs...)
-    update(fit, fit.formula; data, kwargs...)
+function update(fit::DrmFit; kwargs...)
+    # `data` goes with the other keywords, so leaving it out gives the error of the method below.
+    return update(fit, fit.formula; kwargs...)
 end
 
 function update(fit::DrmFit, formula, args...; data, kwargs...)
