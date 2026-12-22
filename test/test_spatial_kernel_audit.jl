@@ -125,9 +125,11 @@ end
         # Default `q4_f_reltol` (1e-7) can stop on a flat ridge below the R optimum; where it
         # stops (and the resulting SE agreement with R) depends on last-bit arithmetic and the
         # CPU target (#1339: q4c hits 0.003232 loglik gap and 0.01739 se_units on Julia 1.13.3
-        # znver5). Do not assert numeric closeness to R for that stop—only convergence and that
-        # the fit does not sit above the re-optimised R optimum (r_tight_ll.txt).
+        # znver5). Do not assert close agreement with R for that stop, only convergence, that the
+        # fit does not sit above the re-optimised R optimum (r_tight_ll.txt), and a loose floor
+        # (three times the worst recorded gap) so that a badly stopped default fit still fails.
         r0 = _ska_fit(fx, true); @test r0.fit.converged
         @test r0.ll <= r_tight + 1e-8
+        @test r0.ll >= r_tight - 1e-2
     end
 end
