@@ -3404,7 +3404,7 @@ function residuals(fit::DrmFit; type::Symbol = :response, rng = Random.default_r
         _is_temporal_fit(fit) && return _on_used_rows(fit, _temporal_conditional_residuals(fit))
         return _quantile_residuals(_used_rows_view(fit), rng; reference = quantile_reference)
     elseif type === :pearson
-        return _on_used_rows(fit, _pearson_residuals(fit))
+        return _pearson_residuals(_used_rows_view(fit))
     else
         throw(ArgumentError("residuals: `type` must be :response, :quantile or :pearson (got :$type)"))
     end

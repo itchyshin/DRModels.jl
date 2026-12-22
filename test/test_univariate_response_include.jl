@@ -123,7 +123,27 @@ const _quiet = Logging.NullLogger()
             @test residuals(fi) ≈ residuals(fc) atol = 1e-6
             @test sigma(fi) ≈ sigma(fc) atol = 1e-6
             @test convergence_status(fi) === convergence_status(fc)
+            sd_line(m) = filter(l -> occursin("Residual SD (response scale)", l), split(sprint(show, MIME("text/plain"), m), '\n'))
+            @test length(sd_line(fi)) == length(sd_line(fc)) == 1
+            sd_values(m) = [parse(Float64, r.match) for r in eachmatch(r"\d+\.\d+", only(sd_line(m)))]
+            @test sd_values(fi) ≈ sd_values(fc) atol = 2e-4   # printed to 4 decimals
             @test length(simulate(fi; re = :zero, rng = MersenneTwister(1))) == nobs(fi)
+        end
+    end
+
+    @testset "Pearson residuals are computed on the used rows" begin
+        used = .!ismissing.(d.y)
+        full = merge(d, (v = fill(0.2, length(d.y)), sp = "s" .* string.(d.g)))
+        cc = map(col -> identity.(col[used]), full)
+        cc = merge(cc, (y = Float64.(cc.y),))
+        tree = "(((s1:0.25,s2:0.25):0.25,(s3:0.25,s4:0.25):0.25):0.5,((s5:0.25,s6:0.25):0.25,(s7:0.25,s8:0.25):0.25):0.5);"
+        for (fm, kw) in ((f, (;)), (bf(@formula(y ~ x + meta_V(v))), (;)),
+                         (bf(@formula(y ~ x), @formula(sigma ~ 1 + phylo(1 | sp))), (; tree)))
+            fi = drm(fm, Gaussian(); data = full, missing = _INC, kw...)
+            fc = drm(fm, Gaussian(); data = cc, kw...)
+            r = residuals(fi; type = :pearson)
+            @test length(r) == nobs(fi) && all(isfinite, r)
+            @test r ≈ residuals(fc; type = :pearson) atol = 1e-6
         end
     end
 
