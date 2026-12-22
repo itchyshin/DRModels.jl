@@ -310,9 +310,14 @@ fit_j = drm(
     bf(@formula(y ~ x + animal(1 + x | id)), @formula(sigma ~ 1),
        @formula(sd(id, animal, coef(intercept)) ~ z0),
        @formula(sd(id, animal, coef(x)) ~ z1)),
-    Gamma(); data, A, ids, se=false,
+    Gamma(); data, A, ids,
 )
+@assert is_converged(fit_j)
 ```
+
+Keep the default `se = true` here. With `se = false`, Julia skips the
+curvature check, so `is_converged(fit_j)` returns `false` even for the
+same estimates.
 
 Compare the same prediction target across packages.
 
@@ -333,8 +338,8 @@ mean. Use `residuals(fit_j; type = :quantile, quantile_reference = :plugin)`
 for quantile residuals at the conditional fitted means.
 
 `fitted(fit_j)` for this model and `fixef(fit, :sigma)` are not in
-DRModels.jl 0.9.0. They need the development version from revision
-`720767f32` onwards, which may still report its version as 0.9.0.
+the DRModels.jl 0.9.0 release. They need a later development version,
+which may still report its version as 0.9.0.
 
 ## Deliberate difference — the log-scale numerical guard
 
