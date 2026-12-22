@@ -89,10 +89,17 @@ using Test, Random
     end
 
     @testset "se = true carries the implied dpar too" begin
-        f1 = drm(bf(@formula(ystud ~ x), @formula(sigma ~ 1)), Student(); data = d)
+        # Heavy-tailed series with `nu` inside its range (`ystud` ends at the Gaussian limit,
+        # where the SE of `nu` is NaN by design).
+        u = [mod(0.6180339887i, 1) for i in 1:n]
+        yt = [0.5x[i] + 0.25tan(1.4 * (2u[i] - 1)) for i in 1:n]
+        f1 = drm(bf(@formula(yt ~ x), @formula(sigma ~ 1)), Student(); data = (; yt, x))
+        f2 = drm(bf(@formula(yt ~ x), @formula(sigma ~ 1), @formula(nu ~ 1)), Student(); data = (; yt, x))
         p = predict_parameters(f1, nd; se = true)
         @test haskey(p, :nu)
-        @test all(isfinite, p[:nu].se)
+        @test all(<(30), p[:nu].value)      # not at the Gaussian limit
+        @test all(isfinite, p[:nu].se) && all(>(0), p[:nu].se)
+        @test p[:nu].se ≈ predict_parameters(f2, nd; se = true)[:nu].se
     end
 
     @testset "families without extra parameters are unchanged" begin
