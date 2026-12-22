@@ -227,8 +227,8 @@ function _q4_boot_row(param::Symbol, estimate::Real, col::AbstractVector, α::Re
     ok = length(v) >= 2
     return (param = param, coef = String(param), estimate = Float64(estimate),
             std_error = ok ? (allequal(v) ? 0.0 : Statistics.std(v)) : NaN,
-            lower = ok ? Statistics.quantile(v, α) : NaN,
-            upper = ok ? Statistics.quantile(v, 1 - α) : NaN)
+            lower = ok ? _bootstrap_percentile(v, α) : NaN,
+            upper = ok ? _bootstrap_percentile(v, 1 - α) : NaN)
 end
 
 # The 6 unique among-axis correlations from a 4×4 Σ_a, in `pairs` order. A
