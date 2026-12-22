@@ -92,6 +92,13 @@ end
 
     fit = drm(formula, Gamma(); data, A = fixture.A)
     @test fit.converged
+    conditional = fitted(fit)
+    zero_effect = fitted(fit; re = :zero)
+    @test length(conditional) == length(data.y)
+    @test all(isfinite, conditional)
+    @test maximum(abs, conditional .- zero_effect) > 0.1
+    @test residuals(fit) ≈ data.y .- conditional
+    @test residuals(fit; re = :zero) ≈ data.y .- zero_effect
     bridge_fit = drm_bridge(; formula = bridge_formula, family = "gamma",
                             data, A = fixture.A)
     @test bridge_fit["converged"]
