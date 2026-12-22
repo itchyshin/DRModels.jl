@@ -182,7 +182,9 @@ function _q4_profile_axis(prob, Q_cond, ψ̂::Vector{Float64}, nβ::Int, a::Int,
     end
     if isfinite(d_hi) && d_hi >= thr
         upper = _bisect_dev(dev, sd_a, 0.0, s_hi, thr, max_bisect)   # dev(sd_a)≈0 < thr
-        bounded = true
+        bounded = !isnan(upper)                  # NaN = an inner solve failed (unresolved)
+    elseif !isfinite(d_hi)
+        upper = NaN; bounded = false             # the scan hit a failed solve: unresolved
     else
         upper = Inf; bounded = false
     end
@@ -191,14 +193,19 @@ end
 
 # Bisection for dev(s)=thr on [a,b] whose endpoint deviances (da,db) STRADDLE thr. Refuses
 # to proceed (returns the inner endpoint) if they do not straddle — no fabricated root.
+# A non-finite deviance means every nuisance solve failed at that point; it is not an
+# above-cutoff value, so the limit is unresolved (NaN), never the edge of the failure
+# region (W12D-11-F4).
 function _bisect_dev(dev, a::Float64, da::Float64, b::Float64, thr::Float64, iters::Int)
     db = dev(b)
+    (isfinite(da) && isfinite(db)) || return NaN
     fa = da - thr; fb = db - thr
     sign(fa) == sign(fb) && return (abs(fa) <= abs(fb) ? a : b)   # no straddle → inner end
     for _ in 1:iters
         (b - a) < 1e-3 && break
         m = 0.5 * (a + b)
         fm = dev(m) - thr
+        isfinite(fm) || return NaN
         abs(fm) < 1e-2 && return m
         if sign(fm) == sign(fa)
             a = m; fa = fm
