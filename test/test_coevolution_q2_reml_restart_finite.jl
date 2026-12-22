@@ -5,7 +5,8 @@ const D = DRModels
 # A line-search step can cross the Λ admissibility wall (cond(Λ) > 1e12), where the
 # REML objective is Inf and the finite-difference gradient is zeroed. The fit then
 # ended with loglik = -Inf. It now restarts from the last accepted finite iterate,
-# and if the restart also ends on the wall it reports that iterate as not converged.
+# and if the restart also ends on the wall it reports its last finite iterate. A
+# restarted fit is never reported as converged: a better interior optimum can exist.
 function _q2_reml_tree_fit(seed; p = 100, branch_length = 0.2, balanced = false)
     gen = balanced ? D.random_balanced_tree : D.random_caterpillar_tree
     phy = gen(p; branch_length = branch_length)
@@ -22,8 +23,9 @@ end
                        (21, (; p = 256, balanced = true)))
         r = _q2_reml_tree_fit(seed; kw...)
         @test isfinite(r.loglik)
+        @test !r.converged
     end
-    # The restart itself ends on the wall here: a finite loglik, reported as not converged.
+    # The restart itself ends on the wall here: still a finite loglik.
     r = _q2_reml_tree_fit(68; p = 128, branch_length = 0.05)
     @test isfinite(r.loglik)
     @test !r.converged

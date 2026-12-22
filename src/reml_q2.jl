@@ -366,16 +366,17 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
                           extended_trace = true, callback = track)
     res = Optim.optimize(negreml, g!, phi0,
                          Optim.LBFGS(linesearch = Optim.LineSearches.MoreThuente()), opts1)
+    restarted = !isfinite(Optim.minimum(res))
     fell_back = false
     restart_finite = Ref(copy(phi0))
-    if !isfinite(Optim.minimum(res))
+    if restarted
         # Restart from that iterate with a short first step, and map the inadmissible
         # region to a large finite value so the line search backs off instead of
         # accepting it. Fits that ended finite never reach this branch.
         safe(phi) = (v = negreml(phi); isfinite(v) ? v : 1e18)
         # The optimum can lie on the admissibility wall itself, so the restart may also
         # end on the wall. Keep its last accepted iterate with a finite objective; if
-        # the restart ends non-finite, report that iterate with `converged = false`.
+        # the restart ends non-finite, report that iterate.
         restart_finite[] = copy(last_finite[])
         track2(st) = (st.value < 1e17 && (restart_finite[] = copy(st.metadata["x"])); false)
         opts2 = Optim.Options(g_tol = g_tol, iterations = iterations,
@@ -420,7 +421,9 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     reml_ll_norm = _reml_normalise(reml_ll, length(β̂))
     return (; β = β̂, Λ = Λ̂, residual_cov = D̂, σ_res = σ̂, rho12 = ρ̂,
             reml_loglik = reml_ll_norm, ml_loglik = ml_ll, loglik = reml_ll_norm,
-            converged = reml_ok && !fell_back && Optim.converged(res),
+            # A restarted fit ends at or near the admissibility limit, where a better
+            # interior optimum can exist, so it is never reported as converged.
+            converged = reml_ok && !restarted && Optim.converged(res),
             iterations = Optim.iterations(res),
             u_hat = û)
 end
