@@ -9,5 +9,14 @@ using DRModels, Random, Test
     data = (; y, x, g)
     fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian(); data = data)
     nd = (; x = randn(5), g = fill(1, 5))
-    @test_throws ArgumentError "simulate(fit; newdata =" simulate(fit, nd)
+    for kw in ((;), (; nsim = 2))
+        err = try
+            simulate(fit, nd; kw...)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError && occursin("simulate(fit; newdata =", err.msg)
+    end
+    @test size(simulate(fit; newdata = nd, nsim = 2)) == (5, 2)
 end

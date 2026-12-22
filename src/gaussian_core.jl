@@ -4360,16 +4360,18 @@ using [`predict_parameters`](@ref). Omit `newdata` to use the training design
 (or `re = :zero` without `data` when random effects should be set to zero).
 Temporal fits refuse `newdata`.
 """
-function simulate(fit::DrmFit, newdata)
-    throw(ArgumentError(
-        "simulate(fit, newdata) is not supported; call simulate(fit; newdata = newdata) instead."))
-end
-
 function simulate(fit::DrmFit; nsim::Integer = 1, rng = default_rng(), newdata = nothing,
                   kwargs...)
     out = _simulate_all_rows(fit; nsim, rng, newdata, kwargs...)
     newdata === nothing || return out
     return _simulate_on_used_rows(fit, out)
+end
+
+# `predict` takes `newdata` as its second argument and `simulate` does not (#1600), so name
+# the keyword form instead of leaving a bare MethodError.
+function simulate(fit::DrmFit, newdata; kwargs...)
+    throw(ArgumentError(
+        "simulate(fit, newdata) is not supported; call simulate(fit; newdata = newdata) instead."))
 end
 
 # `simulate(fit)` returns the rows used in the fit (`nobs`), as drmTMB does (#1352): a row
