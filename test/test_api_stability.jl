@@ -32,7 +32,7 @@ const API_STABLE = [
     "TruncatedNegBinomial2", "TruncatedPoisson", "Beta", "BetaBinomial", "Binomial", "Gamma",
     "LogNormal", "ZeroOneBeta", "Tweedie", "CumulativeLogit",
     # StatsAPI-style accessors
-    "coef", "vcov", "loglik", "loglikelihood", "nobs", "dof", "aic", "bic", "aicc",
+    "coef", "coefnames", "vcov", "loglik", "loglikelihood", "nobs", "dof", "aic", "bic", "aicc",
     "deviance", "dof_residual", "weights", "update",
     "fixef", "re_sd", "vc", "ranef", "sigma", "corpairs", "rho12",
     "stderror", "confint", "coeftable", "fitted", "residuals",
@@ -77,7 +77,7 @@ const API_EXPERIMENTAL = [
     # penalized MAP (A4c)
     "AbstractDrmPrior", "drm_priors", "drm_prior_normal", "drm_prior_ridge",
     "drm_prior_sd_gamma", "drm_prior_student_t", "drm_prior_residual_sd_gamma",
-    "drm_prior_lkj", "resolve_priors",
+    "drm_prior_lkj", "resolve_priors", "drm_resolve_priors",
     "drm_phylo_penalty", "drm_phylo_penalty_sweep",
     "PhyloPenalty", "PhyloCorPenaltyNeedsTwoSD",
     # bivariate meta
