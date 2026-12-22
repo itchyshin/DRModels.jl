@@ -17,13 +17,13 @@ end
     Random.seed!(1127)
 
     @testset "aicc is Inf when n − k − 1 is not positive" begin
-        n = 3
+        n = 5   # k = 4, so n - k - 1 = 0 without a saturated mean
         x1, x2 = randn(n), randn(n)
         y = 0.2 .+ 0.3 .* x1 .+ 0.1 .* x2 .+ 0.4 .* randn(n)
         fit = drm(bf(@formula(y ~ 1 + x1 + x2), @formula(sigma ~ 1)),
                   Gaussian(); data = (; y, x1, x2))
         k = dof(fit)
-        @test nobs(fit) - k - 1 <= 0
+        @test nobs(fit) - k - 1 == 0
         @test aicc(fit) == Inf
         @test isfinite(aic(fit))
     end
@@ -58,11 +58,11 @@ end
         full2 = drm(bf(@formula(y ~ x + (1 | g) + (1 | h)), @formula(sigma ~ 1)),
                     Gaussian(); data = d, control = DRMControl(se = false))
         msg = _argmsg(() -> lrtest(reduced, full2; mixture = true))
-        @test occursin("mixture = true", msg) && occursin("variance", msg)
+        @test occursin("mixture = true", msg) && occursin("adds 2 variance parameters", msg)
         full1 = drm(bf(@formula(y ~ x), @formula(sigma ~ 1 + x)),
                     Gaussian(); data = d, control = DRMControl(se = false))
         msg = _argmsg(() -> lrtest(reduced, full1; mixture = true))
-        @test occursin("plain", msg)
+        @test occursin("differ in their fixed effects", msg)
         plain = lrtest(reduced, full2)
         @test plain.dof == 2 && 0 <= plain.pvalue <= 1
     end
