@@ -34,26 +34,48 @@ import Distributions
     @test boot.used == 1 && boot.failed == 0
 end
 
-@testset "warm start rescues a correlated refit whose cold start fails (#1334)" begin
-    # From the default start this draw stops without meeting the gradient tolerance.
+@testset "warm start of a correlated refit whose cold start fails (#1334)" begin
     G, m = 64, 18
     g = repeat(1:G, inner = m)
     z1_group = repeat([0.0, 1.0, 1.0, 0.0], inner = G ÷ 4)
     x = repeat(range(-1.2, 1.2; length = m), outer = G)
     tau0 = exp.(-0.65 .+ 0.55 .* repeat([-1.0, 1.0], inner = G ÷ 2))
     tau1 = exp.(-0.75 .+ 0.6 .* z1_group)
-    rng = StableRNG(85)
-    u = randn(rng, 2, G)
-    b0 = tau0 .* u[1, :]
-    b1 = tau1 .* (0.4 .* u[1, :] .+ sqrt(1 - 0.4^2) .* u[2, :])
-    p = 1 ./ (1 .+ exp.(-(-0.1 .+ 0.25 .* x .+ b0[g] .+ x .* b1[g])))
-    data = (; y = Float64.(rand(rng, G * m) .< p), x, z1 = z1_group[g], g)
+    function draw(seed)
+        rng = StableRNG(seed)
+        u = randn(rng, 2, G)
+        b0 = tau0 .* u[1, :]
+        b1 = tau1 .* (0.4 .* u[1, :] .+ sqrt(1 - 0.4^2) .* u[2, :])
+        p = 1 ./ (1 .+ exp.(-(-0.1 .+ 0.25 .* x .+ b0[g] .+ x .* b1[g])))
+        return (; y = Float64.(rand(rng, G * m) .< p), x, z1 = z1_group[g], g)
+    end
     form = bf(@formula(y ~ x + (1 + x | g)), @formula(sd(g, coef(x)) ~ z1))
-    fit(; kw...) = DRModels._drm_binomial_sd_regression(form, DRModels.Binomial(); data, nq = 9, kw...)
-    cold = fit()
-    warm = fit(theta_warm = [-0.1, 0.25, -0.65, -0.75, 0.6, 0.4])
+    fit(data; kw...) =
+        DRModels._drm_binomial_sd_regression(form, DRModels.Binomial(); data, nq = 9, kw...)
+    # Parameter order: mu (intercept, x), slope log-SD (intercept, z1), intercept log-SD,
+    # correlation.
+    near = [-0.1, 0.25, -0.75, 0.6, -0.65, 0.4]
+    far = [-0.1, 0.25, -0.65, -0.75, 0.6, 0.4]
+
+    # From the default start this draw stops without meeting the gradient tolerance.
+    data = draw(85)
+    cold = fit(data)
+    warm = fit(data; theta_warm = near)
     @test warm.converged
     @test loglik(warm) ≈ loglik(cold) atol = 1e-6
+
+    # Here a poor warm start converges to a worse optimum, about 9 nats below the cold result.
+    data = draw(67)
+    @test loglik(fit(data; theta_warm = far)) >= loglik(fit(data)) - 1e-6
+
+    # `bootstrap_result` passes the seed estimates on: on Julia 1.12.6 (Linux) the cold start
+    # misses the tolerance for each of these four replicates, and the warm start converges.
+    data = draw(1)
+    seed_fit = fit(data)
+    used = map((36, 105, 134, 383)) do k
+        bootstrap_result(seed_fit; data, B = 1, rng = MersenneTwister(k)).used
+    end
+    @test sum(used) >= 1
 end
 
 @testset "the BackTracking retry is opt-in (#1334)" begin

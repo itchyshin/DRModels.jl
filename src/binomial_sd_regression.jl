@@ -2521,7 +2521,9 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
     # fails (Julia 1.10 line-search fragility, #1334).
     if warm !== nothing && !drm_optim_converged(res)
         rw = run_from(warm)
-        res = if drm_optim_converged(rw)
+        # A converged warm result wins a tie, but never replaces a better cold optimum.
+        res = if drm_optim_converged(rw) &&
+                 !(_objective_at_minimizer(nll, rw) > _objective_at_minimizer(nll, res) + 1e-6)
             rw
         else
             _better_restart(nll, res, rw)
