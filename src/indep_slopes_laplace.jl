@@ -254,13 +254,13 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
             # is decided by rounding), halves it to nothing and loops to `maxiter`, which
             # reported a failed inner solve at a benign point (Gamma `(1 | g) + (0 + x | g)`
             # wave-10 cell: |step| stalled at 1.4e-8, |grad| at 2.6e-7). Take the step and stop.
-            if 0.5 * dot(grad, step) <= 1e-13 * (1 + abs(J0))
+            if _newton_decrement_floor(grad, step, J0)
                 return b .- step, true
             end
             # Rounding floor: Newton converges in well under 25 iterations; a step that is still
             # at 1e-6 relative after that is stuck at the noise floor of the objective (NB2 with
             # heavy-tailed counts stalls at about 2e-8), not diverging.
-            it > 25 && norm(step) <= 1e-6 * (1 + norm(b)) && return b, true
+            _newton_stall_floor(it, step, b) && return b, true
             α = 1.0; accepted = false
             while α >= 1e-10
                 trial = b .- α .* step
@@ -456,6 +456,35 @@ function _indep_sd_shape(f::DrmFormula; min_terms::Int = 2)
     return (; fixed_mu, re, kinds, targets)
 end
 
+# Does the `sd()` target `t` belong to the random-effect coefficient `m` on grouping `grp`?
+# A bare `sd(grp) ~ …` (no `coef(·)`) names the grouping's only random-effect coefficient — the
+# binding the single-term `marginal = :LA` SD routes already use (#1677). On a grouping with
+# two or more coefficients the bare form is ambiguous and is refused up front by
+# `_refuse_bare_sd_multi_coef` (drmTMB#2018), so it never reaches this predicate there.
+function _sd_target_binds(t, grp::Symbol, m::Symbol, ids)
+    t.group === grp || return false
+    t.member === m && return true
+    t.member === nothing || return false
+    return count(id -> id[1] === grp, ids) == 1
+end
+
+# drmTMB#2018: a bare `sd(grp) ~ …` on a grouping with two or more random-effect coefficients
+# (e.g. `(1 | grp) + (0 + x | grp)`) used to bind silently to the intercept. drmTMB aborts on
+# that shape; so does this, naming the coefficients and the explicit spellings.
+function _refuse_bare_sd_multi_coef(targets, ids, prefix::AbstractString)
+    for item in targets
+        t = item.target
+        t.member === nothing || continue
+        coefs = [id[2] for id in ids if id[1] === t.group]
+        length(coefs) ≥ 2 || continue
+        grp = t.group
+        throw(ArgumentError(
+            "$prefix: ambiguous `sd($grp)` target. Group `$grp` has multiple random-effect " *
+            "coefficients: " * join(string.(coefs), ", ") * ". Name one with " *
+            join(("`sd($grp, coef($c)) ~ …`" for c in coefs), " or ") * "."))
+    end
+end
+
 # Build the components `(w, gidx, G, label, Zg, nmsd)` of an `sd()` model on independent terms.
 function _indep_sd_comps(f::DrmFormula, shape, data, famname::AbstractString)
     re, kinds, targets = shape.re, shape.kinds, shape.targets
@@ -464,6 +493,7 @@ function _indep_sd_comps(f::DrmFormula, shape, data, famname::AbstractString)
     ids = [(re[i][2], mem[i]) for i in eachindex(re)]
     allunique(ids) || throw(ArgumentError(
         "drm ($famname): repeated random-effect term on one grouping in the mean formula."))
+    _refuse_bare_sd_multi_coef(targets, ids, "drm ($famname)")
     used = Set{Int}()
     comps = Any[]
     for i in eachindex(re)
@@ -471,10 +501,7 @@ function _indep_sd_comps(f::DrmFormula, shape, data, famname::AbstractString)
         hasproperty(data, grp) || throw(ArgumentError(
             "drm ($famname): grouping variable `$grp` of the random-effect term is not a column of `data`."))
         gidx, G = _group_index(getproperty(data, grp); col = grp)
-        hit = findall(targets) do item
-            t = item.target
-            t.group === grp && (t.member === m || (t.member === nothing && m === :intercept))
-        end
+        hit = findall(item -> _sd_target_binds(item.target, grp, m, ids), targets)
         length(hit) ≤ 1 || throw(ArgumentError(
             "drm ($famname): one `sd($grp, coef($m)) ~ …` formula per term."))
         if isempty(hit)

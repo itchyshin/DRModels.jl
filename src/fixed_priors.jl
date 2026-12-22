@@ -218,7 +218,9 @@ function _fixed_prior_value(rows, theta)
              r.shape * log(r.rate) + loggamma(r.shape) :
          r.kind === :student_t ?
          r.constant + 0.5 * (r.df + 1) * log1p(r.precision * (theta[r.index] - r.mean)^2 / r.df) :
-         0.5 * r.precision * (theta[r.index] - r.mean)^2 + r.constant for r in rows);
+         # A zero-precision (lambda = 0 ridge) row contributes exactly its constant: skip the
+         # quadratic so a large finite coefficient cannot give 0 * Inf = NaN (W14D-01-F3).
+         (r.precision == 0 ? r.constant : 0.5 * r.precision * (theta[r.index] - r.mean)^2 + r.constant) for r in rows);
         init=zero(eltype(theta)))
 end
 
