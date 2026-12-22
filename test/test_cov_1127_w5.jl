@@ -8,6 +8,15 @@ using StableRNGs
 
 @testset "cov 1127 w5: gaussian_bivariate.jl" begin
   _rhs_dict(f) = Dict(f.forms)
+  function _marker_msg(f)
+      try
+          DRModels._bivariate_q4_marker(_rhs_dict(f))
+          return ""
+      catch e
+          e isa ErrorException || rethrow()
+          return e.msg
+      end
+  end
 
   @testset "bf: placeholder LHS and response-column guards" begin
       @test_throws ArgumentError bf(
@@ -31,34 +40,34 @@ using StableRNGs
           sigma1 = @formula(sigma1 ~ 1 + phylo(1 | species)),
           sigma2 = @formula(sigma2 ~ 1 + phylo(1 | species)),
           rho12 = @formula(rho12 ~ 1 + (1 | species)))
-      @test_throws ErrorException DRModels._bivariate_q4_marker(_rhs_dict(rho_re))
+      @test occursin("cannot contain random-effect terms", _marker_msg(rho_re))
 
       rho_meta = bf(
           mu1 = @formula(y1 ~ 1), mu2 = @formula(y2 ~ 1),
           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
-          rho12 = @formula(rho12 ~ 1 + meta_V(1)))
-      @test_throws ErrorException DRModels._bivariate_q4_marker(_rhs_dict(rho_meta))
+          rho12 = @formula(rho12 ~ 1 + meta_V(v)))
+      @test occursin("cannot contain `meta_V`", _marker_msg(rho_meta))
 
       q2_kind = bf(
           mu1 = @formula(y1 ~ 1 + phylo(1 | species)),
           mu2 = @formula(y2 ~ 1 + relmat(1 | species)),
           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
           rho12 = @formula(rho12 ~ 1))
-      @test_throws ErrorException DRModels._bivariate_q4_marker(_rhs_dict(q2_kind))
+      @test occursin("must use the same structured type", _marker_msg(q2_kind))
 
       q2_group = bf(
           mu1 = @formula(y1 ~ 1 + phylo(1 | species)),
           mu2 = @formula(y2 ~ 1 + phylo(1 | g)),
           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
           rho12 = @formula(rho12 ~ 1))
-      @test_throws ErrorException DRModels._bivariate_q4_marker(_rhs_dict(q2_group))
+      @test occursin("must use the same grouping variable", _marker_msg(q2_group))
 
       q2_tag = bf(
           mu1 = @formula(y1 ~ 1 + phylo(1 | tagA | species)),
           mu2 = @formula(y2 ~ 1 + phylo(1 | tagB | species)),
           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
           rho12 = @formula(rho12 ~ 1))
-      @test_throws ErrorException DRModels._bivariate_q4_marker(_rhs_dict(q2_tag))
+      @test occursin("must share the same correlation tag", _marker_msg(q2_tag))
 
       mixed_tag = bf(
           mu1 = @formula(y1 ~ 1 + phylo(1 | tagA | species)),
@@ -66,7 +75,7 @@ using StableRNGs
           sigma1 = @formula(sigma1 ~ 1 + phylo(1 | species)),
           sigma2 = @formula(sigma2 ~ 1 + phylo(1 | species)),
           rho12 = @formula(rho12 ~ 1))
-      @test_throws ErrorException DRModels._bivariate_q4_marker(_rhs_dict(mixed_tag))
+      @test occursin("needs a correlation tag on EVERY axis", _marker_msg(mixed_tag))
   end
 end
 
