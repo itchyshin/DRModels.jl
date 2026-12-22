@@ -255,8 +255,7 @@ function _fit_objective_gradient(fit::DrmFit)
     end
 
     if nll isa LocScaleObjective
-        base = size(nll.Xμ, 2) + size(nll.Xψ, 2)
-        perm = vcat(collect(1:base), [base + 1, base + 3, base + 2])
+        perm = _ls_recov_perm(nll)
         g = zeros(length(θ))
         g[perm] = _ls_objective_gradient(nll, θ[perm])
         return all(isfinite, g) ? g : nothing
@@ -306,7 +305,7 @@ function _relative_objective_gradient(fit::DrmFit)
     # Some REML fitters keep the full ML objective in `fit.nll` for profile
     # inference, while the optimizer targeted the profiled restricted objective.
     # Their callback carries the actual fitting objective as well as its score.
-    objective_fn = nll isa _FitObjectiveGradient ? nll.objective : _diagnostic_objective(nll)
+    objective_fn = nll isa _FitObjectiveGradient ? nll.objective : _public_order_objective(_diagnostic_objective(nll))
     objective = try
         fit.estim_method === :MAP ? _map_objective_nll(fit, θ) : Float64(objective_fn(θ))
     catch err
@@ -389,7 +388,7 @@ function _relative_projected_gradient(fit::DrmFit, g, constraints)
     pg = _projected_kkt_gradient(g, constraints.lower, constraints.upper)
     pg === nothing && return NaN
     pg === false && return Inf
-    objective_fn = fit.nll isa _FitObjectiveGradient ? fit.nll.objective : _diagnostic_objective(fit.nll)
+    objective_fn = fit.nll isa _FitObjectiveGradient ? fit.nll.objective : _public_order_objective(_diagnostic_objective(fit.nll))
     objective = try
         fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(objective_fn(fit.theta))
     catch
@@ -443,7 +442,7 @@ function convergence_status(fit::DrmFit)
     objective = NaN
     if fit.nll !== nothing
         objective = try
-            fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(_diagnostic_objective(fit.nll)(fit.theta))
+            fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(_public_order_objective(_diagnostic_objective(fit.nll))(fit.theta))
         catch err
             err isa InterruptException && rethrow()
             NaN
