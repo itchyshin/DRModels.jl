@@ -235,6 +235,85 @@ The response-scale `predict` calls name the intended comparable operation; parit
 is established only for the specific outputs and fixtures listed in the
 [parity evidence](drmtmb-parity.md), not for every family or prediction type.
 
+### Fitted means for a Gamma animal model
+
+Simulate 16 observations on each of 32 animals. The model uses
+separate SD regressions for the intercept and slope, with group-level
+predictors `z0` and `z1`. The rows and columns of the relationship
+matrix `A` follow the animal labels in `ids`. Run this R block first,
+then run Julia from the same working directory.
+
+```r
+library(drmTMB)
+set.seed(20261030L)
+n_group <- 32L
+n_each <- 16L
+ids <- sprintf("animal_%02d", seq_len(n_group))
+A <- 0.45^abs(outer(seq_len(n_group), seq_len(n_group), "-"))
+dimnames(A) <- list(ids, ids)
+z0_group <- rep(c(-1, 1), each = n_group / 2L)
+z1_group <- rep(c(-1, 1), times = n_group / 2L)
+alpha0 <- c(`(Intercept)` = log(0.38), z0 = 0.35)
+alpha1 <- c(`(Intercept)` = log(0.30), z1 = -0.4)
+L <- t(chol(A))
+u0 <- drop(L %*% stats::rnorm(n_group))
+u1 <- drop(L %*% stats::rnorm(n_group))
+b0 <- exp(alpha0[[1L]] + alpha0[[2L]] * z0_group) * u0
+b1 <- exp(alpha1[[1L]] + alpha1[[2L]] * z1_group) * u1
+animal_index <- rep(seq_len(n_group), each = n_each)
+x <- rep(seq(-1.2, 1.2, length.out = n_each), times = n_group)
+mu <- exp(0.25 + 0.2 * x + b0[animal_index] + x * b1[animal_index])
+sigma <- 0.4
+shape <- sigma^-2
+data <- data.frame(
+  y = stats::rgamma(length(mu), shape = shape, rate = shape / mu),
+  x = x,
+  id = factor(ids[animal_index], levels = ids),
+  z0 = z0_group[animal_index],
+  z1 = z1_group[animal_index]
+)
+
+write.csv(data, "gamma-training.csv", row.names = FALSE)
+write.table(A, "gamma-relationship.csv", sep = ",",
+            row.names = FALSE, col.names = FALSE)
+writeLines(ids, "gamma-ids.txt")
+fit_r <- drmTMB(
+  bf(y ~ x + animal(1 + x | id, A = A), sigma ~ 1,
+     sd(id, level = "animal", dpar = "mu", coef = "(Intercept)") ~ z0,
+     sd(id, level = "animal", dpar = "mu", coef = "x") ~ z1),
+  family = Gamma(link = "log"), data = data, engine = "tmb"
+)
+```
+
+In Julia, load the same responses, relationship matrix and labels.
+
+```julia
+using DRModels, DelimitedFiles
+
+rows, _ = readdlm("gamma-training.csv", ','; header=true)
+data = (; y=Float64.(rows[:, 1]), x=Float64.(rows[:, 2]),
+        id=String.(rows[:, 3]), z0=Float64.(rows[:, 4]), z1=Float64.(rows[:, 5]))
+A = readdlm("gamma-relationship.csv", ',', Float64)
+ids = readlines("gamma-ids.txt")
+fit_j = drm(
+    bf(@formula(y ~ x + animal(1 + x | id)), @formula(sigma ~ 1),
+       @formula(sd(id, animal, coef(intercept)) ~ z0),
+       @formula(sd(id, animal, coef(x)) ~ z1)),
+    Gamma(); data, A, ids, se=false,
+)
+```
+
+Compare the same prediction target across packages.
+
+| Target | Native drmTMB | Native DRModels.jl |
+| --- | --- | --- |
+| Conditional fitted means | `fitted(fit_r)` | `fitted(fit_j)` |
+| Fitted means with animal effects set to zero | `predict(fit_r, data, type = "response")` | `fitted(fit_j; re = :zero)` |
+
+The conditional fitted means include the estimated animal effects.
+On the paired example with 512 observations, they agreed within
+`3.79e-8`. The zero-effect fitted means agreed within `1.85e-9`.
+
 ## Deliberate difference — the log-scale numerical guard
 
 Both twins guard the `log(sigma)` linear predictor inside the likelihood so a
