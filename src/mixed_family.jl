@@ -693,6 +693,8 @@ mf_summary(fit)
 
 Each axis takes its own `mu` and (where the family has one) `sigma` formula.
 `sigma` is ignored for dispersionless families (`Poisson`, `Binomial`).
+`(Gaussian(), Gaussian())` is refused: use the bivariate Gaussian model,
+`drm(bf(...), Gaussian(); data = …)`.
 
 !!! warning "`rho12` is not a formula here"
     In the *Gaussian* bivariate route `rho12 ~ x` models a per-observation
@@ -716,6 +718,14 @@ This route is **experimental** — see the `cross_family_latent` capability row.
             "Beta and Gamma; $(nameof(typeof(fam)))() is not implemented here (drmTMB refuses " *
             "mixed-response pairs altogether, so there is no R reference). Fit the two responses separately, or choose one of those families."))
     end
+    # #1767: two Gaussian axes are the bivariate Gaussian model. Its two loadings and two
+    # residual SDs are only three covariance entries, so this route would count one
+    # parameter too many in AIC and BIC. drmTMB refuses the pair here too.
+    all(fam -> fam isa Gaussian, fams) && throw(ArgumentError(
+        "drm: the cross-family route is for two responses from different families; two " *
+        "Gaussian responses are the bivariate Gaussian model with a residual correlation. " *
+        "Fit `drm(bf(mu1 = …, mu2 = …, rho12 = @formula(rho12 ~ 1)), Gaussian(); data = …)` " *
+        "instead."))
     _require_no_r_minus_one(f)   # #1349: R's `x - 1` is not 'no intercept' here
     _require_simple_bar_groups(f)   # nested `g / h` and other compound groupings: a named refusal
     _require_formula_column_lengths(f, data)   # #1022: no ragged columns under @inbounds

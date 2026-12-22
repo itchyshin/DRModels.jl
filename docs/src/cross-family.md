@@ -71,7 +71,8 @@ is a plain L-BFGS optimisation with forward-mode autodiff. For identifiability,
     loadings are not separately identified (a flat `λ₁` ridge), but the marginal
     covariance — hence the log-likelihood and `ρ` — is. For Gaussian ×
     non-Gaussian (no free residual variance on the non-Gaussian axis), all
-    parameters are identified.
+    parameters are identified. `drm(bf(...), (Gaussian(), Gaussian()); data = …)`
+    is therefore refused; fit `drm(bf(...), Gaussian(); data = …)` instead.
 
 ## The latent-scale correlation
 

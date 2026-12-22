@@ -314,7 +314,8 @@ estimable:
    the only cross-axis quantity the data can speak to in the Gaussian × Gaussian
    case, and it is exactly the bivariate `rho12` (Section 7). Reported individual
    loadings on this ridge should not be over-interpreted; the log-likelihood and
-   ``\rho`` are the trustworthy outputs.
+   ``\rho`` are the trustworthy outputs. The formula route refuses the pair
+   `(Gaussian(), Gaussian())` and points to `drm(bf(...), Gaussian(); data = …)`.
 
 ## 6. Confidence intervals for ``\rho``
 
