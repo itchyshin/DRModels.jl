@@ -151,7 +151,8 @@ end
 
 # A `:recov` block that holds one `g:atanh_rho` coordinate (the Poisson / NegBinomial2 / Binomial
 # q = 2 labelled routes, including SD-regression and spatial fits that `vc` refuses). The
-# correlation the likelihood used is `_Q2_RHO_BOUND * tanh(theta)`. Returns `(name, rho)` pairs;
+# correlation the likelihood used is `_Q2_RHO_BOUND * tanh(theta)` (the Binomial SD route uses
+# `tanh`, at most 1e-6 away). Returns `(name, rho)` pairs;
 # the cut-off is the same 0.98 as every other correlation (drmTMB `rho_boundary`, R/check.R).
 function _twin_recov_correlations(fit)
     out = Tuple{String,Float64}[]

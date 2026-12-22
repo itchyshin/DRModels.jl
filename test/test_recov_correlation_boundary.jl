@@ -21,15 +21,34 @@ import Distributions
     @test bp == [("recov:g:atanh_rho", :rho)]
 end
 
-@testset "recov correlation just inside the cut-off is not flagged" begin
-    mk(th) = (fit = (; blocks = [:recov => 1:1], coefnames = [:recov => ["g:atanh_rho"]], theta = [th]);
-              DRModels._twin_recov_correlations(fit))
-    @test abs(last(only(mk(atanh(0.97))))) < 0.98
-    @test abs(last(only(mk(atanh(0.99))))) > 0.98
-    @test abs(last(only(mk(-atanh(0.99))))) > 0.98
+# A hand-built stationary SD-regression fit with one `g:atanh_rho` coordinate, which `vc` refuses. The cut-off
+# applies to the correlation in the likelihood, `_Q2_RHO_BOUND * tanh(theta)`.
+function _recov_fit(theta_rho; converged = true)
+    theta = [0.1, 0.2, -0.5, 0.3, -0.7, theta_rho]
+    fit = DRModels.DrmFit(DRModels.Poisson(), [:mu => 1:2, :sd_intercept => 3:4, :sd_slope => 5:5, :recov => 6:6],
+        [:mu => ["(Intercept)", "x"], :sd_intercept => ["(Intercept)", "z"], :sd_slope => ["(Intercept)"],
+         :recov => ["g:atanh_rho"]], theta, [i == j ? 0.01 : 0.0 for i in 1:6, j in 1:6], -10.0, 10, converged,
+        Dict(:mu => fill(1.0, 10)), Dict(:mu => Float64.(0:9)), Dict{Symbol,Vector{Float64}}())
+    return DRModels._withnll(fit, t -> 10.0 + sum(abs2, t .- theta) / 2, (g, t) -> (g .= t .- theta))
 end
 
-@testset "NB2 spatial q2 sd-z (PR #1511 cell), se = true: :boundary with the recov coordinate" begin
+@testset "recov correlation: both sides of the 0.98 cut-off" begin
+    at(rho) = atanh(rho / DRModels._Q2_RHO_BOUND)
+    for s in (-1, 1)
+        inside = _recov_fit(s * at(0.9799))
+        @test convergence_status(inside) === :converged
+        @test isempty(DRModels._twin_boundary_params(inside))
+        outside = _recov_fit(s * at(0.9801))
+        @test convergence_status(outside) === :boundary
+        @test DRModels._twin_boundary_params(outside) == [("recov:g:atanh_rho", :rho)]
+        # An optimiser that did not converge stays :not_converged, whatever the correlation.
+        @test convergence_status(_recov_fit(s * at(0.9801); converged = false)) === :not_converged
+    end
+    # tanh(theta) just above 0.98 with the bounded correlation just below it: not flagged.
+    @test convergence_status(_recov_fit(atanh(0.9800005))) === :converged
+end
+
+@testset "NB2 spatial q2 sd-z (PR #1511 cell), se = true: status with the recov coordinate" begin
     dir = joinpath(@__DIR__, "fixtures")
     m = DelimitedFiles.readdlm(joinpath(dir, "gamma_sdz", "coords.csv"), ',', Any; skipstart = 1)
     C = Dict(String(m[i, 1]) => [Float64(m[i, 2]), Float64(m[i, 3])] for i in 1:size(m, 1))
@@ -40,6 +59,7 @@ end
     f = bf(@formula(y ~ x1 + x2 + x3 + spatial(1 + x1 | p | g)), @formula(sigma ~ 1),
            @formula(sd(g, spatial, coef(intercept)) ~ z), @formula(sd(g, spatial, coef(x1)) ~ z))
     fit = drm(f, NegBinomial2(); data = d, coords = C)
-    @test convergence_status(fit) === :boundary
+    # Whether the optimiser converges on this cell differs by platform (macOS yes, Linux no).
+    @test convergence_status(fit) === (fit.converged ? :boundary : :not_converged)
     @test ("recov:g:atanh_rho", :rho) in DRModels._twin_boundary_params(fit)
 end
