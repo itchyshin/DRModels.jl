@@ -115,6 +115,21 @@ end
 # Problem container.
 # ---------------------------------------------------------------------------
 
+# logdet(Q_cond), cached per problem. An immutable record holding COPIES of Q_cond's
+# arrays: the cache is valid only if the passed Q_cond is element-for-element equal
+# (an O(nnz) comparison, far below one factorisation). A hash is not enough: Julia's
+# `hash` of an array longer than 8192 samples a few elements, so an edited Q_cond could
+# return a stale logdet. The record is replaced as one object, so concurrent readers
+# see either the old or the new record, never a mixture.
+struct _CoevoQLogdet
+    m::Int
+    n::Int
+    colptr::Vector{Int}
+    rowval::Vector{Int}
+    nzval::Vector{Float64}
+    ld::Float64              # Inf = Q_cond is not positive definite
+end
+
 """
     CoevoProblem
 
@@ -131,7 +146,13 @@ struct CoevoProblem
     leaf_node::Vector{Int}       # data row i -> node column in 1:N
     Y::Matrix{Float64}           # n × q observations
     X::Matrix{Float64}           # n × k fixed-effect design
+    # logdet Q_cond, filled on first use by `_coevo_logdet_Q`. Q_cond is fixed by the
+    # tree, so it is factored once per problem rather than once per objective call.
+    ldQ_cache::Base.RefValue{Union{Nothing,_CoevoQLogdet}}
 end
+
+CoevoProblem(q, N, p, k, leaf_node, Y, X) =
+    CoevoProblem(q, N, p, k, leaf_node, Y, X, Ref{Union{Nothing,_CoevoQLogdet}}(nothing))
 
 """
     make_coevo_problem(phy, Y, X; species) -> (prob::CoevoProblem, Q_cond)
@@ -281,9 +302,16 @@ Numerics (#857 site K). `Λ⁻¹` is never formed. With `L L' = Λ` and whitened
 effects `v = (I ⊗ L⁻¹) u`, the prior is `v'(Q ⊗ I)v`, the Hessian is
 `H̃ = Q ⊗ I + Σₜ cₜ eₜeₜ' ⊗ L'D⁻¹L`, and the `Σ log Lᵢᵢ` terms of `logdet H_uu`
 and `logdet P` cancel analytically, so
-`ℓ = −jn − ½ logdet H̃ + ½ logdet(Q ⊗ I + ε I ⊗ L'L)`. The last term is exactly
-the historical `½ logdet(P + εI)` (ε = 1e-10 ridge, kept for identity), up to
-the cancelled `Σ log Lᵢᵢ`. Identical in exact arithmetic to the former
+`ℓ = −jn − ½ logdet H̃ + ½ q logdet(Q_cond)`. The last term is exact and fixed by
+the tree, so it is factored once per problem (cached on `prob`, checked against
+`Q_cond` element by element). It replaced `½ logdet(Q ⊗ I + ε I ⊗ L'L)`, the
+historical `½ logdet(P + εI)` with a 1e-10 ridge, which biased `ℓ` upward by about
+`½ ε tr(Q⁻¹) tr(Λ)`: around 1e-9 on unit-scale data, but growing with the scale of
+`Λ` and the size and depth of the tree (measured 0.5 nats for data scaled by 1e3 on
+512 tips with branch length 3). If `Q_cond`
+is not positive definite the ridged per-call factorisation is still used. The q = 4
+engine (`fit_q4_sparse_tmb`) keeps its own ridge, so q = 2 and q = 4 values of `ℓ` now
+differ by that bias. Identical in exact arithmetic to the former
 `P = Q ⊗ Λ⁻¹` form; it stays accurate as `Λ` approaches singularity, where the
 former form lost every digit (l22 = −17: +0.03 nats; ≤ −18: `-Inf`).
 """
@@ -301,6 +329,22 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     chΛ = cholesky(Symmetric(Matrix{Float64}(Λ)); check = false)
     issuccess(chΛ) || return (-Inf, zeros(q * prob.N), nothing, nothing)
     return coevo_marginal_cov(prob, Q_cond, β, chΛ, D)
+end
+
+# logdet(Q_cond) through the per-problem cache (see `_CoevoQLogdet`): a hit needs the
+# same size and element-for-element equal sparse structure and values.
+function _coevo_logdet_Q(prob::CoevoProblem, Q_cond::SparseMatrixCSC)
+    c = prob.ldQ_cache[]
+    if c !== nothing && c.m == size(Q_cond, 1) && c.n == size(Q_cond, 2) &&
+       c.nzval == Q_cond.nzval && c.rowval == Q_cond.rowval && c.colptr == Q_cond.colptr
+        return c.ld
+    end
+    ch = cholesky(Symmetric(Q_cond); check = false)
+    ld = issuccess(ch) ? logdet(ch) : Inf
+    prob.ldQ_cache[] = _CoevoQLogdet(size(Q_cond, 1), size(Q_cond, 2),
+                                     Vector{Int}(Q_cond.colptr), Vector{Int}(Q_cond.rowval),
+                                     Vector{Float64}(Q_cond.nzval), ld)
+    return ld
 end
 
 function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
@@ -378,25 +422,38 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     jn = quad_prior + quad_data + 0.5 * n * (q * log(2π) + logdetD)
 
     logdetH = logdet(chH)                         # logdet H̃ (Σ log Lᵢᵢ cancels)
-    # (I⊗L')(P + εI)(I⊗L) = Q ⊗ I + ε I ⊗ L'L: the historical ridge, whitened.
-    # Pw stores every q×q diagonal block in full (prior_precision), so add the
-    # ridge straight into its nonzeros: the block's q rows are contiguous.
-    Pr = copy(Pw)
-    ridge = 1e-10 * (Lt * L)
-    rv = rowvals(Pr); nz = nonzeros(Pr)
-    @inbounds for t in 1:prob.N, b in 1:q
-        r = nzrange(Pr, q * (t - 1) + b)
-        k = first(r) - 1 + searchsortedfirst(view(rv, r), q * (t - 1) + 1)
-        for a in 1:q
-            nz[k + a - 1] += ridge[a, b]
+    # logdet P = logdet(Q ⊗ Λ⁻¹) = q logdet Q + N logdet Λ⁻¹, and the whitened form
+    # drops the Λ part (it cancels against logdet H_uu's), leaving q logdet(Q_cond):
+    # exact, and fixed by the tree, so it is factored once per problem. This replaces a
+    # per-call factorisation of Q ⊗ I + 1e-10 I ⊗ L'L, which carried the ridge's bias
+    # (about 1e-10 relative in ℓ) and rounding noise into the finite-difference gradient.
+    ldQ = _coevo_logdet_Q(prob, Q_cond)
+    local logdetP
+    if isfinite(ldQ)
+        logdetP = q * ldQ
+    else
+        # Q_cond is not positive definite: keep the historical ridged per-call
+        # factorisation, and the explicit -Inf barrier when it fails.
+        # (I⊗L')(P + εI)(I⊗L) = Q ⊗ I + ε I ⊗ L'L: the historical ridge, whitened.
+        # Pw stores every q×q diagonal block in full (prior_precision), so add the
+        # ridge straight into its nonzeros: the block's q rows are contiguous.
+        Pr = copy(Pw)
+        ridge = 1e-10 * (Lt * L)
+        rv = rowvals(Pr); nz = nonzeros(Pr)
+        @inbounds for t in 1:prob.N, b in 1:q
+            r = nzrange(Pr, q * (t - 1) + b)
+            k = first(r) - 1 + searchsortedfirst(view(rv, r), q * (t - 1) + 1)
+            for a in 1:q
+                nz[k + a - 1] += ridge[a, b]
+            end
         end
+        chP = cholesky(Symmetric(Pr); check = false)
+        # A failed factorisation leaves an incomplete factor whose `logdet` returns a
+        # finite-but-wrong value; that poisons ℓ and `fit_coevolution`'s isfinite
+        # guard lets it through. Treat non-PD as an explicit barrier instead.
+        issuccess(chP) || return (-Inf, û, chH, P)
+        logdetP = logdet(chP)
     end
-    chP = cholesky(Symmetric(Pr); check = false)
-    # A failed factorisation leaves an incomplete factor whose `logdet` returns a
-    # finite-but-wrong value; that poisons ℓ and `fit_coevolution`'s isfinite
-    # guard lets it through. Treat non-PD as an explicit barrier instead.
-    issuccess(chP) || return (-Inf, û, chH, P)
-    logdetP = logdet(chP)
     ℓ = -jn - 0.5 * logdetH + 0.5 * logdetP
     return ℓ, û, chH, P
 end
