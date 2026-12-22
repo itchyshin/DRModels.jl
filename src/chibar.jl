@@ -132,8 +132,8 @@ behaviour of the reference distribution, not of the fit. A `pvalue` just above
 weights are changed.
 
 The same refusals as [`lrtest`](@ref) apply before the statistic is formed:
-REML fits whose fixed structure differs, a sentinel log-likelihood, different
-marginal approximations, a penalized MAP fit, and fits on different
+REML fits whose fixed structure differs, different prior `weights`, a sentinel
+log-likelihood, different marginal approximations, a penalized MAP fit, and fits on different
 observation rows (not only a different `nobs`).
 
 These guards are the same set `lrtest` runs (#1002; pinned in
@@ -166,6 +166,7 @@ t.pvalue_naive     # χ²(1): P(χ²₁ > stat)     — conservative (≈ 2× to
 """
 function lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1)
     _reml_compare_guard(fit_reduced, fit_full, "lrt_boundary")
+    _prior_weights_compare_guard(fit_reduced, fit_full, "lrt_boundary")
     _sentinel_compare_guard(fit_reduced, fit_full, "lrt_boundary")
     _marginal_compare_guard(fit_reduced, fit_full, "lrt_boundary")
     _map_compare_guard(fit_reduced, fit_full, "lrt_boundary")
