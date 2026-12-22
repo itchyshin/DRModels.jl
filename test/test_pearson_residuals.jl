@@ -154,7 +154,8 @@ end
     yc = 1.0 .+ 0.5 .* x .+ randn(r, n)
     yz = Float64[rand(r) < 0.3 ? 0.0 : rand(r, 1:6) for _ in 1:n]
     ypos = Float64.(rand(r, 1:6, n))
-    d = (; x, g, v, yc, yz, ypos)
+    s = Float64.(rand(r, 0:8, n)); f = 8.0 .- s
+    d = (; x, g, v, yc, yz, ypos, s, f)
     fixed = ("fixed-effect fits only", "type = :quantile")
     cases = [
         ("zero inflation", () -> drm(bf(@formula(yz ~ x), @formula(zi ~ 1)), DRModels.Poisson(); data = d)),
@@ -162,6 +163,10 @@ end
         ("scale random effect", () -> drm(bf(@formula(yc ~ x), @formula(sigma ~ 1 + (1 | g))), DRModels.Gaussian(); data = d)),
         ("meta_V with a random effect", () -> drm(bf(@formula(yc ~ x + meta_V(v) + (1 | g)), @formula(sigma ~ 1)), DRModels.Gaussian(); data = d)),
         ("mean random effect", () -> drm(bf(@formula(yc ~ x + (1 | g))), DRModels.Gaussian(); data = d)),
+        ("Binomial random intercept", () -> drm(bf(@formula(cbind(s, f) ~ x + (1 | g))), DRModels.Binomial(); data = d)),
+        # a correlated block is stored as `:recov`, not `:resd`
+        ("Binomial correlated slope", () -> drm(bf(@formula(cbind(s, f) ~ x + (1 + x | g))), DRModels.Binomial(); data = d)),
+        ("Poisson correlated slope", () -> drm(bf(@formula(yz ~ x + (1 + x | g))), DRModels.Poisson(); data = d)),
     ]
     for (label, mk) in cases
         fit = mk()

@@ -651,7 +651,8 @@ function _pearson_residuals(fit::DrmFit)
     (any(cn -> first(cn) === :resd, fit.coefnames) || any(p -> first(p) in
         (:range, :temporal_phi, :temporal_decay, :temporal_pac), fit.blocks) ||
         haskey(fit.scales, :zi) || haskey(fit.scales, :hu) || haskey(fit.scales, :nu) ||
-        fit.ranef !== nothing || _wald_withheld(fit) || _is_temporal_fit(fit)) &&
+        fit.ranef !== nothing || _wald_withheld(fit) || _is_temporal_fit(fit) ||
+        _fit_mean_has_random_term(fit) || _fit_sigma_has_random_term(fit)) &&
         throw(ArgumentError("residuals(type = :pearson) is implemented for fixed-effect fits " *
             "only; this $fname fit has a random effect, a structured or temporal term, a " *
             "zero-inflation or hurdle part, or a dense known sampling covariance or `meta_V` with a " *
