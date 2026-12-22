@@ -214,6 +214,7 @@ end
 # drmTMB names intervals "wald" and "profile"; accept any Symbol casing (#1537).
 _normalize_confint_method(method::Symbol) = Symbol(lowercase(String(method)))
 
+# `parallel` is the drmTMB keyword; the bootstrap functions take it only to name `threads` (#1578).
 function _reject_bootstrap_parallel(entrypoint::AbstractString, parallel)
     parallel === nothing && return nothing
     throw(ArgumentError(
@@ -1884,7 +1885,9 @@ function bootstrap_summary(
     check_converged::Bool=true,
     algorithm::Symbol=:auto,
     g_tol::Real=1e-8,
+    parallel=nothing,
 )
+    _reject_bootstrap_parallel("bootstrap_summary", parallel)
     result = bootstrap_result(
         formula,
         family;
@@ -1924,7 +1927,9 @@ function bootstrap_summary(
     threads::Bool=false,
     failures::Symbol=:skip,
     check_converged::Bool=true,
+    parallel=nothing,
 )
+    _reject_bootstrap_parallel("bootstrap_summary", parallel)
     result = bootstrap_result(
         formula, family; data, B, level, rng, K, A, tree, tree1, tree2, coords, threads, failures,
         check_converged
@@ -1947,8 +1952,10 @@ function bootstrap_summary(
     threads::Bool=false,
     failures::Symbol=:skip,
     check_converged::Bool=true,
+    parallel=nothing,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_summary")
+    _reject_bootstrap_parallel("bootstrap_summary", parallel)
     data = _require_postfit_bootstrap_data(data, "bootstrap_summary")
     result = bootstrap_result(
         fit; data, B, level, rng, K, A, tree, tree1, tree2, coords, threads, failures, check_converged
@@ -1971,8 +1978,10 @@ function bootstrap_summary(
     check_converged::Bool=true,
     algorithm::Symbol=:auto,
     g_tol::Real=1e-8,
+    parallel=nothing,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_summary")
+    _reject_bootstrap_parallel("bootstrap_summary", parallel)
     data = _require_postfit_bootstrap_data(data, "bootstrap_summary")
     result = bootstrap_result(
         fit;
