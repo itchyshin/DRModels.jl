@@ -14,6 +14,6 @@ using DRModels, Test
     end
     @test ex isa ArgumentError
     @test occursin("data", sprint(showerror, ex))
-    reduced = update(fit, newform; data)
-    @test length(coef(reduced)) >= length(coef(fit)) - 1
+    refit = update(fit, newform; data)
+    @test length(coef(refit)) == length(coef(fit)) + 1   # the added sigma slope
 end
