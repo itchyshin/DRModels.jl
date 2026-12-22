@@ -598,9 +598,11 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
                          extended_trace = true, callback = track)
     res = Optim.optimize(negℓ, g!, θ0,
                          Optim.LBFGS(linesearch = Optim.LineSearches.MoreThuente()), opts)
-    if !isfinite(Optim.minimum(res))
+    restarted = !isfinite(Optim.minimum(res))
+    first_pass_iterations = restarted ? Optim.iterations(res) : 0
+    if restarted
         # Restart from the last accepted iterate with a short first step, mapping the
-        # infinite region to a large finite value so the line search backs off.
+        # infinite region to a large finite value so the line search can back off.
         # Fits that ended finite never reach this branch.
         safe(θ) = (v = negℓ(θ); isfinite(v) ? v : 1e18)
         res = Optim.optimize(safe, g!, copy(last_iterate[]),
@@ -637,7 +639,8 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
             # as the q4 route does (#509).
             converged = cholesky_ok && Optim.converged(res) &&
                         _q2_lambda_admissible(Matrix{Float64}(Λ̂)),
-            iterations = Optim.iterations(res),
+            restarted = restarted,
+            iterations = first_pass_iterations + Optim.iterations(res),
             θ = θ̂,
             u_hat = û)
 end
