@@ -33,3 +33,39 @@ import Distributions
     )
     @test boot.used == 1 && boot.failed == 0
 end
+
+@testset "warm start rescues a correlated refit whose cold start fails (#1334)" begin
+    # From the default start this draw stops without meeting the gradient tolerance.
+    G, m = 64, 18
+    g = repeat(1:G, inner = m)
+    z1_group = repeat([0.0, 1.0, 1.0, 0.0], inner = G ÷ 4)
+    x = repeat(range(-1.2, 1.2; length = m), outer = G)
+    tau0 = exp.(-0.65 .+ 0.55 .* repeat([-1.0, 1.0], inner = G ÷ 2))
+    tau1 = exp.(-0.75 .+ 0.6 .* z1_group)
+    rng = StableRNG(85)
+    u = randn(rng, 2, G)
+    b0 = tau0 .* u[1, :]
+    b1 = tau1 .* (0.4 .* u[1, :] .+ sqrt(1 - 0.4^2) .* u[2, :])
+    p = 1 ./ (1 .+ exp.(-(-0.1 .+ 0.25 .* x .+ b0[g] .+ x .* b1[g])))
+    data = (; y = Float64.(rand(rng, G * m) .< p), x, z1 = z1_group[g], g)
+    form = bf(@formula(y ~ x + (1 + x | g)), @formula(sd(g, coef(x)) ~ z1))
+    fit(; kw...) = DRModels._drm_binomial_sd_regression(form, DRModels.Binomial(); data, nq = 9, kw...)
+    cold = fit()
+    warm = fit(theta_warm = [-0.1, 0.25, -0.65, -0.75, 0.6, 0.4])
+    @test warm.converged
+    @test loglik(warm) ≈ loglik(cold) atol = 1e-6
+end
+
+@testset "the BackTracking retry is opt-in (#1334)" begin
+    # Two iterations are too few for Rosenbrock, so the first run misses the tolerance.
+    f(θ) = (1 - θ[1])^2 + 100 * (θ[2] - θ[1]^2)^2
+    θ0 = [-1.2, 1.0]
+    opts = DRModels.Optim.Options(g_tol = 1e-8, iterations = 2)
+    plain = DRModels.Optim.optimize(DRModels._safe_objective(f), θ0, DRModels.Optim.LBFGS(), opts;
+                                    autodiff = :forward)
+    default = DRModels._optimize_with_fallback(f, θ0, 1e-8; opts)
+    @test !DRModels.drm_optim_converged(plain)
+    @test DRModels.Optim.minimizer(default) == DRModels.Optim.minimizer(plain)
+    retried = DRModels._optimize_with_fallback(f, θ0, 1e-8; opts, retry = true)
+    @test f(DRModels.Optim.minimizer(retried)) < f(DRModels.Optim.minimizer(plain))
+end

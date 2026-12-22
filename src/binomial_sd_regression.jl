@@ -2114,7 +2114,7 @@ function _drm_binomial_sd_regression(f::DrmFormula, fam::Binomial; data,
         laplace_fit === nothing || return laplace_fit
         return _withmarginal(_drm_binomial_sd_regression(f, fam; data, tree, tree1, tree2, K, A, Ainv,
                                                          coords, mesh, g_tol, se, marginal = :LA,
-                                                         method, nq = 1), :Laplace)
+                                                         method, nq = 1, theta_warm), :Laplace)
     end
     marginal === :LA || throw(ArgumentError(
         "Binomial `sd(group) ~ …` currently supports `marginal = :LA` " *
@@ -2425,6 +2425,7 @@ function _drm_binomial_sd_regression(f::DrmFormula, fam::Binomial; data,
     return _withformula(_fit_binomial_sd_regression(
         fam, s, ntr, Xmu, Zgs, nmsds, gidx, G, nmmu, group, g_tol,
         target_blocks; nq = nq, Zre = Zre, correlated = correlated, theta_warm = theta_warm,
+        retry = correlated,
     ), f)
 end
 
@@ -2435,7 +2436,7 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
                                       gidx, G, nmmu, group, g_tol, target_blocks;
                                       nq::Int = _BINOMIAL_RANEF_AGHQ_K,
                                       Zre = ones(length(s), 1), correlated::Bool = false,
-                                      theta_warm = nothing)
+                                      theta_warm = nothing, retry::Bool = false)
     n = length(s)
     pmu = size(Xmu, 2)
     q = length(Zgs)
@@ -2509,7 +2510,7 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
         end
     end
     correlated && (theta0[corr_range] .= 0.0)
-    run_from(th0) = _optimize_with_fallback(nll, th0, g_tol)
+    run_from(th0) = _optimize_with_fallback(nll, th0, g_tol; retry = retry)
     warm = theta_warm === nothing ? nothing : collect(Float64, theta_warm)
     if warm !== nothing && (length(warm) != offset || !all(isfinite, warm))
         warm = nothing

@@ -35,8 +35,10 @@ _safe_objective(f) = θ -> _finite_or_sentinel(f(θ))
 # on pathological brackets near a runaway optimum and throws, losing the fit. Retry
 # from the start with BackTracking (no such assertions) and report whatever it
 # reaches; `converged` stays honest (false if the gradient tolerance is not met).
+# `retry = true` (the correlated Binomial SD route only, #1334) also restarts with
+# BackTracking when the first run ends without meeting the gradient tolerance.
 function _optimize_with_fallback(nll, θ0, g_tol;
-                                 opts = Optim.Options(g_tol = g_tol))
+                                 opts = Optim.Options(g_tol = g_tol), retry::Bool = false)
     f = _safe_objective(nll)
     bt = Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking())
     res = try
@@ -48,7 +50,7 @@ function _optimize_with_fallback(nll, θ0, g_tol;
     # Hager–Zhang can stop without meeting g_tol (or after a rejected line search
     # leaves a stale objective); BackTracking from the same or returned point is
     # the established recovery path (`optim_minimum_guard.jl`).
-    drm_optim_converged(res) && return res
+    (!retry || drm_optim_converged(res)) && return res
     for x0 in (θ0, Optim.minimizer(res))
         res = _better_restart(nll, res, Optim.optimize(f, x0, bt, opts; autodiff = :forward))
         drm_optim_converged(res) && break
