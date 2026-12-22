@@ -2106,7 +2106,8 @@ function _drm_binomial_sd_regression(f::DrmFormula, fam::Binomial; data,
                                      coords = nothing, mesh = nothing,
                                      g_tol::Real = 1e-8,
                                      se::Bool = true, marginal::Symbol = :LA,
-                                     method = nothing, nq::Int = _BINOMIAL_RANEF_AGHQ_K)
+                                     method = nothing, nq::Int = _BINOMIAL_RANEF_AGHQ_K,
+                                     theta_warm = nothing)
     _reject_method_as_marginal(fam, method)
     if _scalar_laplace_requested(marginal)
         # Independent terms: the dense TMB-convention Laplace. One ordinary correlated block
@@ -2117,7 +2118,7 @@ function _drm_binomial_sd_regression(f::DrmFormula, fam::Binomial; data,
         laplace_fit === nothing || return laplace_fit
         return _withmarginal(_drm_binomial_sd_regression(f, fam; data, tree, tree1, tree2, K, A, Ainv,
                                                          coords, mesh, g_tol, se, marginal = :LA,
-                                                         method, nq = 1), :Laplace)
+                                                         method, nq = 1, theta_warm), :Laplace)
     end
     marginal === :LA || throw(ArgumentError(
         "Binomial `sd(group) ~ …` currently supports `marginal = :LA` " *
@@ -2427,7 +2428,8 @@ function _drm_binomial_sd_regression(f::DrmFormula, fam::Binomial; data,
     end
     return _withformula(_fit_binomial_sd_regression(
         fam, s, ntr, Xmu, Zgs, nmsds, gidx, G, nmmu, group, g_tol,
-        target_blocks; nq = nq, Zre = Zre, correlated = correlated,
+        target_blocks; nq = nq, Zre = Zre, correlated = correlated, theta_warm = theta_warm,
+        retry = correlated,
     ), f)
 end
 
@@ -2437,7 +2439,8 @@ const _BINOMIAL_INDEP_BIG_GAIN = 1.0
 function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
                                       gidx, G, nmmu, group, g_tol, target_blocks;
                                       nq::Int = _BINOMIAL_RANEF_AGHQ_K,
-                                      Zre = ones(length(s), 1), correlated::Bool = false)
+                                      Zre = ones(length(s), 1), correlated::Bool = false,
+                                      theta_warm = nothing, retry::Bool = false)
     n = length(s)
     pmu = size(Xmu, 2)
     q = length(Zgs)
@@ -2511,8 +2514,25 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
         end
     end
     correlated && (theta0[corr_range] .= 0.0)
-    run_from(th0) = _optimize_with_fallback(nll, th0, g_tol)
+    run_from(th0) = _optimize_with_fallback(nll, th0, g_tol; retry = retry)
+    warm = theta_warm === nothing ? nothing : collect(Float64, theta_warm)
+    if warm !== nothing && (length(warm) != offset || !all(isfinite, warm))
+        warm = nothing
+    end
     res = run_from(theta0)
+    # Keep the historical cold-start path whenever it converges so bootstrap
+    # refits stay on the recorded coefficient fixtures; warm-start only when cold
+    # fails (Julia 1.10 line-search fragility, #1334).
+    if warm !== nothing && !drm_optim_converged(res)
+        rw = run_from(warm)
+        # A converged warm result wins a tie, but never replaces a better cold optimum.
+        res = if drm_optim_converged(rw) &&
+                 !(_objective_at_minimizer(nll, rw) > _objective_at_minimizer(nll, res) + 1e-6)
+            rw
+        else
+            _better_restart(nll, res, rw)
+        end
+    end
     corr_retry = zeros(3) # attempted, accepted, objective difference in nats
     if correlated && q == 2 && isfinite(Optim.minimum(res)) &&
        all(isfinite, Optim.minimizer(res)) && any(abs.(Optim.minimizer(res)[corr_range]) .>= 12)
