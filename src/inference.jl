@@ -267,8 +267,8 @@ function confint(
     throw(ArgumentError("confint: method must be :wald or :profile (got :$method)"))
 end
 
-# #1593: R users sometimes port `confint(fit, parm = "…")` as a second positional block
-# name; Julia has no such keyword, so redirect to `parm=`.
+# #1593: R's `confint(fit, parm)` takes the block as its second argument; here it is keyword
+# only, so point to `parm =` instead of raising a MethodError.
 function confint(fit::DrmFit, parm::Symbol; kwargs...)
     throw(ArgumentError(
         "confint: coefficient blocks are selected with the keyword argument `parm`, " *
