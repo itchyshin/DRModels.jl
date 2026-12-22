@@ -119,6 +119,10 @@ on the same kind of data (2.2% and 4.5% in 1000 data sets each), and the
 statistics agree with lme4 to 1e-8.
 `lrt_boundary` is the separate function that applies the 50:50 or the two-
 independent-components mixture to a pair you name yourself.
+`lrtest` refuses two fits estimated with different prior `weights` (an
+`ArgumentError`): the statistic is only defined when both models use the same
+weighted likelihood. `nothing` and an all-ones vector count as the same
+unweighted likelihood. Refit both with the same `weights`, or none.
 
 References: Self, S. G. and Liang, K.-Y. (1987), Asymptotic properties of maximum
 likelihood estimators and likelihood ratio tests under nonstandard conditions,
@@ -143,6 +147,7 @@ t.pvalue       # < 0.05 when x is truly predictive
 """
 function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
     _reml_compare_guard(reduced, full, "lrtest")
+    _prior_weights_compare_guard(reduced, full, "lrtest")
     _sentinel_compare_guard(reduced, full, "lrtest")
     _marginal_compare_guard(reduced, full, "lrtest")
     _map_compare_guard(reduced, full, "lrtest")
@@ -735,6 +740,29 @@ function _reml_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
             "both with method = :ML for a cross-structure test."))
     end
     return nothing
+end
+
+# Prior-weights guard (#1557, drmTMB #1888): row log-likelihood multipliers must
+# match across both fits. `nothing` and an all-ones vector are treated as the
+# same (unweighted) likelihood, mirroring drmTMB's `anova` refusal.
+function _canonical_compare_weights(w)
+    w === nothing && return nothing
+    all(==(1.0), w) && return nothing
+    return Vector{Float64}(w)
+end
+
+function _prior_weights_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
+    wa = _canonical_compare_weights(weights(a))
+    wb = _canonical_compare_weights(weights(b))
+    wa == wb && return nothing
+    detail = (wa === nothing || wb === nothing) ?
+        "one fit used prior `weights` and the other did not" :
+        "the prior `weights` vectors differ"
+    throw(ArgumentError(
+        "$verb: cannot compare fits estimated with different prior weights — " *
+        "$detail. The likelihood-ratio statistic is only defined when both models " *
+        "use the same weighted likelihood. Refit both with the same `weights` " *
+        "(or omit `weights` on both)."))
 end
 
 # Penalized-MAP guard (A4c): a penalized fit is a maximum-a-posteriori estimate,
