@@ -1,7 +1,5 @@
-# Refs #1002: `lrt_boundary` runs the same marginal / MAP guards as `lrtest`
-# (the issue was filed when it did not). Documents current behaviour; no
-# behaviour change. The remaining gap -- neither verb reads `converged` -- is
-# pinned with @test_broken.
+# Refs #1002: `lrt_boundary` runs the same marginal / MAP / row-set guards as
+# `lrtest`. Unconverged fits warn (not refuse); see `test_compare_unconverged_rows_1002.jl`.
 using DRModels
 using Test, Random
 
@@ -36,10 +34,8 @@ _gmsg(f) = try; f(); "" catch e; e isa ArgumentError ? e.msg : rethrow(); end
         @test occursin("MAP", _gmsg(() -> lrtest(reduced, mapped)))
     end
 
-    @testset "converged flag is not read (gap, #1002)" begin
-        # Desired: a fit flagged non-converged is refused or warned about.
-        # Today nothing happens, so this stays broken until a design is chosen.
+    @testset "unconverged fit warns (does not refuse)" begin
         bad = _unconverged(full)
-        @test_broken !isempty(_gmsg(() -> lrt_boundary(bad, reduced)))
+        @test_warn "did not converge" lrt_boundary(bad, reduced)
     end
 end
