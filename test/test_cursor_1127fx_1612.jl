@@ -21,6 +21,17 @@ using Test, Random
     @test occursin("no estimable fixed-effect", msg)
     @test occursin("y ~ 0", msg)
 
+    # An offset alone leaves nothing to estimate, so it is refused as well.
+    o = fill(0.3, length(y))
+    err = try
+        drm(bf(@formula(y ~ 0 + offset(o))), Poisson(); data = (; y, o))
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    @test occursin("no estimable fixed-effect", sprint(showerror, err))
+
     # Unrelated routes stay usable: intercept-only and random intercept without FE columns.
     @test drm(bf(@formula(y ~ 1)), Poisson(); data = data, control = DRMControl(se = false)) isa DrmFit
     g = repeat(1:4, inner = 2)
