@@ -92,9 +92,12 @@ purpose. These are recorded as follows.
   DRModels.jl is ML-only for Binomial by design and keeps its refusal. These
   cells have no valid target.
 - **Binomial `spatial` with `sd(g) ~ z` at one and two coefficients (2 cells) and
-  Binomial `relmat` with two coefficients (3 cells): no valid drmTMB target.**
-  drmTMB's own fit stopped early or did not converge (a log SD near -10.7 on the
-  `relmat` cells), so there is nothing to agree with.
+  Binomial `relmat` with two coefficients (3 cells): no valid drmTMB target on
+  the gap-map comparison data.** On those data, drmTMB's own fit stopped early or
+  did not converge (a log SD near -10.7 on the `relmat` cells), so these cells
+  have no target there. The Binomial `spatial(1 | g)` intercept with a constant
+  SD is compared with drmTMB 0.8.1 on a separate dataset; see
+  [Capabilities](capabilities.md).
 - **Binomial `phylo` with a labelled two-coefficient block and `sd(g) ~ z` (1
   cell): drmTMB did not converge.** The log-likelihood and the estimates agree.
   The standard errors are not comparable on this boundary fit, and DRModels.jl's
@@ -103,8 +106,9 @@ purpose. These are recorded as follows.
   drmTMB drops the affected rows without a message. Its documentation describes
   complete-case row dropping for responses and predictors, not for grouping
   variables, so DRModels.jl keeps its refusal instead of following it.
-- **Models DRModels.jl fits and drmTMB refuses (24 cells of the second grid):
-  Julia-only, not parity cells.** Examples are mixed-response bivariate pairs,
+- **Models DRModels.jl fits and drmTMB refuses (24 cells of the second grid,
+  checked 12 November 2026 against drmTMB 0.8.1): Julia-only, not parity cells.**
+  Examples are mixed-response bivariate pairs,
   `tweedie()` with a formula on `nu`, `truncated_poisson()`, offsets on the
   truncated and hurdle count families, and fixed-effect-only bivariate Student
   or log-normal with predictors on the scale or correlation. No drmTMB value
