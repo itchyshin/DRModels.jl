@@ -5042,8 +5042,8 @@ Estimated random-effect standard deviations, keyed by grouping factor. A
 mean-axis random intercept (`y ~ x + (1|g)`) or independent slope
 (`y ~ x + (0+x|g)`) is keyed by the bare group name and is on the mean's
 linear-predictor (link) scale, which is the response scale only for an identity
-link such as Gaussian's. An independent slope from the location–scale core
-stores that single log-SD as `:recov` `"<group>:L11"`; this function reports
+link such as Gaussian's. An independent slope from the internal location–scale
+core (`_fit_corr_locscale`, which `drm()` does not reach) stores that single log-SD as `:recov` `"<group>:L11"`; this function reports
 `exp` of it under the bare group name, and `vc` reports the 1×1 variance
 `L11²`. A scale-axis random intercept (`sigma ~ 1 + (1|g)`) is keyed
 `<group>_logsigma` because that SD lives on the log-σ scale — the two are NOT

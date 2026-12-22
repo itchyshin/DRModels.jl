@@ -10,6 +10,9 @@
 #   3. vc[:g] (2×2 RE covariance) close within ~10%.
 #
 # BetaBinomial and Student have no _corr_kind — they stay on GHQ untouched.
+#
+# CI does not run this file: it is listed in `_TEST_EXCLUDE` in runtests.jl.
+# The CI-run checks of the slope export are in test_slope_logsd_export.jl.
 using DRModels
 using Test, Random, LinearAlgebra, SparseArrays
 import Distributions

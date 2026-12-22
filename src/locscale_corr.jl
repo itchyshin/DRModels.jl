@@ -120,6 +120,10 @@ covariance row and column. `Xψ` is the scale fixed-effect design
 cluster 1 byte-identical behaviour). A structured Q (from `_general_cov_setup`
 or `_locscale_phylo_setup`) routes the kron(Q,Λ⁻¹) prior through the same
 spine (cluster 3: structured non-Gaussian random slopes).
+
+Internal: nothing in `src` calls this function, so no `drm()` formula reaches it
+(only tests do). Public `(0 + x | g)` fits take other routes, and the one-`:recov`
+log-SD layout of `rk == :slope` is not a user-facing output.
 """
 function _fit_corr_locscale(fam, kind, rk::Symbol, y, Xμ, Xψ, xs, gidx, G,
                             nmμ, nmσ, grp::String; link::Symbol,

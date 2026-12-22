@@ -171,8 +171,9 @@ end
     @test rec_t.profile_ready
     @test rec_t.scale === :log
 
+    # An interior fit. Without the exported objective (`fit.nll`) this reads :not_converged.
     status = convergence_status(fit)
-    @test status in (:converged, :not_converged, :boundary, :degenerate)
+    @test status === :converged
     report = check_drm(fit)
     @test report.convergence_status === status
 

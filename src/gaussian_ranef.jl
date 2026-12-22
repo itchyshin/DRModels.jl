@@ -1345,8 +1345,9 @@ Random-effect covariance summary per grouping factor.
 - Correlated random-effect block (`(1 + x | g)`): a 2×2 covariance matrix —
   `sqrt.(diag(vc(fit)[:g]))` are the intercept/slope SDs, the off-diagonal their
   covariance.
-- Independent slope (`(0 + x | g)`) exported as one `:recov` log-SD
-  (`<group>:L11`): a 1×1 matrix holding that slope's variance `L11²`.
+- Independent slope exported as one `:recov` log-SD (`<group>:L11`) by the
+  internal `_fit_corr_locscale` (not reached by `drm()`): a 1×1 matrix holding
+  that slope's variance `L11²`.
 - Scalar / structured variance components (`(1 | g)`, `relmat`/`animal`/`phylo`):
   a 1×1 matrix holding that component's variance `σ²`. A fit with two structured
   components (e.g. `phylo(1|species) + relmat(1|id)`) reports both, keyed by
