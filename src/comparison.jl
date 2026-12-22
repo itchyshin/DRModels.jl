@@ -940,7 +940,7 @@ end
 """
     weights(fit::DrmFit) -> Union{Vector{Float64}, Nothing}
 
-Prior (per-observation) weights the fit was made with, from
+A copy of the prior (per-observation) weights the fit was made with, from
 `drm(...; weights = w)`, or `nothing` when no weights were given. Extends
 `StatsAPI.weights`.
 
@@ -970,7 +970,10 @@ fitw = drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1)), Gaussian(); data, weigh
 weights(fitw) == w
 ```
 """
-weights(fit::DrmFit) = fit.control_info === nothing ? nothing : fit.control_info.weights
+function weights(fit::DrmFit)
+    w = fit.control_info === nothing ? nothing : fit.control_info.weights
+    return w === nothing ? nothing : copy(w)
+end
 
 """
     update(fit::DrmFit, formula, args...; data, kwargs...) -> DrmFit

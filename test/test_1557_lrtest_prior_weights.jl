@@ -41,11 +41,37 @@ using DRModels, StatsModels, Test
     t_unw = lrtest(unweighted_red, unweighted_full)
     @test isfinite(t_unw.statistic)
     t_ones = lrtest(unweighted_red, ones_full)
-    @test isfinite(t_ones.statistic)
+    @test t_ones.statistic ≈ t_unw.statistic
+    @test t_ones.pvalue ≈ t_unw.pvalue
 
     w2 = copy(w)
     w2[1] = 3.0
     mismatched = drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1)), Gaussian();
                     data = data, weights = w2)
     @test_throws ArgumentError lrtest(reduced, mismatched)
+
+    # Editing the returned vector must not change what the guard compares.
+    fill!(weights(reduced), 1.0)
+    @test weights(reduced) == w
+    @test_throws ArgumentError lrtest(reduced, full)
+end
+
+@testset "lrt_boundary refuses mismatched prior weights (#1557)" begin
+    g = repeat(string.(1:8); inner = 6)
+    y = repeat([-1.8, -0.9, 0.4, 1.3, -1.1, 1.8, 0.8, -0.5]; inner = 6) .+
+        repeat([-0.22, 0.09, 0.16, -0.13, 0.04, -0.02]; outer = 8)
+    data = (; y, g)
+    f_red = bf(@formula(y ~ 1), @formula(sigma ~ 1))
+    reduced = drm(f_red, Gaussian(); data)
+    full = drm(bf(@formula(y ~ 1 + (1 | g)), @formula(sigma ~ 1)), Gaussian(); data)
+    weighted = drm(f_red, Gaussian(); data, weights = repeat([1.0, 2.0]; outer = 24))
+    @test isfinite(lrt_boundary(full, reduced; q = 1).statistic)
+    err = try
+        lrt_boundary(full, weighted; q = 1)
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    @test occursin("lrt_boundary: cannot compare fits estimated with different prior weights", err.msg)
 end
