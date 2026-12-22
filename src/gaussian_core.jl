@@ -1599,10 +1599,11 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
     # from whatever rows `newdata` happens to contain.
     y, Xμ, nmμ = _design(f.response, fixed_mu, data; schema_cache = f.schema_cache, schema_key = :mu)
     _, Xσ, nmσ = _design(f.response, fixed_sigma, data; schema_cache = f.schema_cache, schema_key = :sigma)
+    # #1626: no route estimates anything useful here (a crash, or sigma silently fixed at 1).
     size(Xσ, 2) == 0 &&
         throw(ArgumentError(
-            "drm: the `sigma` formula has no predictors (`sigma ~ 0`); use `sigma ~ 1` for a " *
-            "constant scale or add predictors (e.g. `sigma ~ 0 + x`)."))
+            "drm: the `sigma` formula has no fixed effects (`sigma ~ 0`), which would fix sigma at 1; " *
+            "use `sigma ~ 1` for a constant scale or add predictors (e.g. `sigma ~ 0 + x`)."))
     _check_fixed_design_rank((:mu, Xμ, nmμ), (:sigma, Xσ, nmσ))   # #1110
     response_observed = _observed_response_mask(y)
     has_missing_response = !all(response_observed)
