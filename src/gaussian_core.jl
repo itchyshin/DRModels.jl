@@ -735,11 +735,22 @@ function _is_response_missing(x)
     return false
 end
 
-function _require_numeric_response_cell(x, i::Integer, name::AbstractString)
-    _is_response_missing(x) && return
-    x isa Real && return
+# Coerce one response cell to `Float64`, or refuse with guidance. Text columns (#1610) and
+# categorical columns (e.g. `CategoricalArrays.CategoricalValue`, #1611) are not numeric
+# responses and used to die as a `MethodError` from `Float64`.
+function _float_response_element(xi, name::AbstractString, i::Integer)
+    _is_response_missing(xi) && return NaN
+    if nameof(typeof(xi)) === :CategoricalValue
+        throw(ArgumentError(
+            "drm: response `$name` must be a numeric vector, not a categorical column; " *
+            "got CategoricalValue at row $i. For count models such as Poisson(), pass " *
+            "non-negative integer counts — for example `Int.(y)` when the category levels " *
+            "are counts, or `Vector{Int}(levelcode.(y))` only if those codes are the values " *
+            "you intend. For an ordered categorical outcome use CumulativeLogit()."))
+    end
+    xi isa Real && return Float64(xi)
     throw(ArgumentError(
-        "drm: response `$name` must be numeric at row $i (element type $(typeof(x))). " *
+        "drm: response `$name` must be numeric at row $i (element type $(typeof(xi))). " *
         "Coerce string codes to `Int` or `Float64`, or use an integer or floating column."))
 end
 
@@ -760,10 +771,9 @@ function _coerce_response_column(raw; name::AbstractString="response")
     # `_check_response_coercion` below still verifies the result.
     for i in eachindex(raw)
         xi = raw[i]
-        _require_numeric_response_cell(xi, i, name)
         miss = _is_response_missing(xi)
         observed[i] = !miss
-        y[i] = miss ? NaN : Float64(xi)
+        y[i] = miss ? NaN : _float_response_element(xi, name, i)
     end
     _check_response_coercion(raw, y, observed, name)
     return y, observed
@@ -782,7 +792,7 @@ function _check_response_coercion(raw, y, observed, name)
         ok = if _is_response_missing(xi)
             !observed[i] && isnan(y[i])
         else
-            observed[i] && isequal(y[i], Float64(xi))
+            observed[i] && isequal(y[i], _float_response_element(xi, name, i))
         end
         ok || throw(ErrorException(
             "drm: stopped while reading response `$(name)`: the check at row $(i) found that " *
