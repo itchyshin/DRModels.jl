@@ -362,6 +362,11 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     phî = Optim.minimizer(res)
     Λ̂, D̂, chΛ̂ = _q2_reml_unpack_phi(phî)
     reml_ll, β̂, û = _q2_reml_ll(prob, Q_cond, Λ̂, D̂, chΛ̂, β_cache[])
+    # The optimiser can stop at a point where `negreml` is Inf (an inadmissible Λ̂ at the
+    # boundary): the finite-difference gradient is zeroed when a stencil point is
+    # non-finite, so `Optim.converged` reports true there. A fit whose own objective is not
+    # finite at the reported point is not converged, as in `fit_coevolution_q2_residual`.
+    reml_ok = isfinite(reml_ll)
     # #503 (follow-up): same unguarded factorisation, at the FINAL point. Here a
     # failure must not abort a REML fit that otherwise succeeded -- ml_loglik is
     # a secondary quantity reported for cross-structure comparison, so NaN is the
@@ -386,6 +391,6 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     reml_ll_norm = _reml_normalise(reml_ll, length(β̂))
     return (; β = β̂, Λ = Λ̂, residual_cov = D̂, σ_res = σ̂, rho12 = ρ̂,
             reml_loglik = reml_ll_norm, ml_loglik = ml_ll, loglik = reml_ll_norm,
-            converged = Optim.converged(res), iterations = Optim.iterations(res),
+            converged = reml_ok && Optim.converged(res), iterations = Optim.iterations(res),
             u_hat = û)
 end
