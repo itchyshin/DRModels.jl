@@ -28,4 +28,6 @@ using Random, StatsModels, Test
     end
     @test err2 isa ArgumentError
     @test startswith(sprint(showerror, err2), "ArgumentError: drm:")
+    # `Float64('1')` is the code point 49, so a `Char` column must not be read as numbers.
+    @test_throws ArgumentError DRModels._coerce_response_column(['0', '1']; name = "y")
 end

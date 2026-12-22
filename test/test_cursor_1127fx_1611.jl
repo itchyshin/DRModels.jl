@@ -17,4 +17,7 @@ using DRModels, CategoricalArrays, Random, Test
     @test occursin("categorical", lowercase(msg))
     @test occursin("Poisson", msg)
     @test !occursin("MethodError", msg)
+    # The conversion the message recommends must give a response the engine reads.
+    @test occursin("unwrap.(y)", msg)
+    @test DRModels._coerce_response_column(unwrap.(y); name = "y")[1] == [1, 2, 3, 1, 2, 3]
 end

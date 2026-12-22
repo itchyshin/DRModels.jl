@@ -744,7 +744,7 @@ function _float_response_element(xi, name::AbstractString, i::Integer)
         throw(ArgumentError(
             "drm: response `$name` must be a numeric vector, not a categorical column; " *
             "got CategoricalValue at row $i. For count models such as Poisson(), pass " *
-            "non-negative integer counts — for example `Int.(y)` when the category levels " *
+            "non-negative integer counts, for example `unwrap.(y)` when the category levels " *
             "are counts, or `Vector{Int}(levelcode.(y))` only if those codes are the values " *
             "you intend. For an ordered categorical outcome use CumulativeLogit()."))
     end
