@@ -78,3 +78,40 @@ end
     @test fs.converged
     @test all(isnan, vcov(fs))
 end
+
+@testset "#1050 Beta-binomial: a capped fit is unconverged even at a near-stationary point" begin
+    d = _gen_1050_bb(1, 1.0)
+    f = bf(@formula(cbind(s, fail) ~ x), @formula(sigma ~ 1))
+    f0 = drm(f, BetaBinomial(); data = d)
+    fc = drm(f, BetaBinomial(); data = d,
+             control = DRMControl(maxit = 1, start = f0.theta .+ [2e-5, -1e-5, 3e-5]))
+    @test niterations(fc) == 1
+    H = DRModels.ForwardDiff.hessian(fc.nll, fc.theta)
+    g = DRModels.ForwardDiff.gradient(fc.nll, fc.theta)
+    @test maximum(abs, g) > 1e-8               # Optim's own rule has not fired
+    @test DRModels._unitfree_converged(H, g)   # so only the iteration limit rejects the fit
+    @test !fc.converged
+end
+
+@testset "#1050 Binomial SD regression unit-free converged flag" begin
+    function gen(rep, scale; G = 30, m = 10)
+        Random.seed!(rep); n = G * m
+        g = repeat(1:G, inner = m); x0 = randn(n)
+        b = 0.6 .* randn(G); ntr = fill(10, n)
+        p = 1 ./ (1 .+ exp.(-(0.2 .+ 0.5 .* x0 .+ b[g])))
+        s = [rand(Distributions.Binomial(ntr[i], p[i])) for i in 1:n]
+        return (; s = Float64.(s), fail = Float64.(ntr .- s), x = x0 .* scale, g)
+    end
+    f = bf(@formula(cbind(s, fail) ~ x + (1 | g)), @formula(sd(g) ~ 1))
+    # x * 1e6: the same stationary fit as at x * 1, with a gradient just above 1e-8,
+    # which the absolute rule reads as unconverged.
+    for rep in (1, 2, 3, 6)
+        fit = drm(f, Binomial(); data = gen(rep, 1e6))
+        fit1 = drm(f, Binomial(); data = gen(rep, 1.0))
+        @test fit1.converged
+        @test fit.converged
+        @test isapprox(fit.loglik, fit1.loglik; rtol = 1e-8)
+    end
+    # `g_tol = 1e6` stops at the start; Optim's gradient rule fires trivially there.
+    @test !drm(f, Binomial(); data = gen(1, 1.0), g_tol = 1e6).converged
+end

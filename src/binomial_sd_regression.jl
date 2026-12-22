@@ -2579,6 +2579,9 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
     # 1e-3 rule a restart turned converged fits into unconverged ones (q = 2 seed 11, gain
     # 0.18; q = 3 seeds 6 and 27, gains 0.29 and 0.98), leaving a non-stationary point for
     # the Hessian. Correlated blocks are not touched.
+    # The same rule judges the candidates here and the returned fit below (#1050).
+    fit_ok(r, H = ForwardDiff.hessian(nll, Optim.minimizer(r))) =
+        !_optim_capped(r) && _unitfree_converged(H, ForwardDiff.gradient(nll, Optim.minimizer(r)))
     restart_info = Ref{Any}((ran = false, winner = 0, gain = 0.0, flipped = false))
     if !correlated && q >= 2
         res = _q2_boundary_restarts(run_from, Float64[], res,
@@ -2590,13 +2593,13 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
                 th
             end,
             th -> minimum(minimum(_binomial_sd_scale(Zgs[j] * th[sd_ranges[j]])) for j in 1:q),
-            drm_optim_converged; info = restart_info,
+            fit_ok; info = restart_info,
             force = any(>(1), psd), big_gain = _BINOMIAL_INDEP_BIG_GAIN)
     end
     ri = restart_info[]
     thetahat = Optim.minimizer(res)
     H = ForwardDiff.hessian(nll, thetahat); V = _vcov_or_nan(H)
-    converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, thetahat))
+    converged = fit_ok(res, H)
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pmu]
     names = Pair{Symbol,Vector{String}}[:mu => nmmu]
     for j in 1:q
