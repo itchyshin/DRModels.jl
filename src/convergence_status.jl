@@ -15,7 +15,6 @@ const _TWIN_INFLATED_SE_RATIO = 1000.0
 const _TWIN_RE_SD_BOUNDARY = 1e-4
 const _TWIN_LOG_RE_SD_BOUNDARY = log(_TWIN_RE_SD_BOUNDARY)
 const _TWIN_RHO12_BOUNDARY = 0.98
-const _TWIN_SENTINEL_LOGLIK = -1e15
 const _TWIN_RELATIVE_GRADIENT_TOLERANCE = 1e-4
 
 # One scale-relative stationarity rule, shared with drmTMB
@@ -419,8 +418,7 @@ function convergence_status(fit::DrmFit)
             NaN
         end
     end
-    objective_ok = isfinite(objective) && isfinite(fit.loglik) &&
-        fit.loglik > _TWIN_SENTINEL_LOGLIK
+    objective_ok = isfinite(objective) && !fit.failed   # `failed` covers a non-finite loglik
     active_bounds = _twin_active_logsd_bounds(fit)
     at_boundary = haskey(fit.scales, :cond_logsd_wall) ||
         !isempty(active_bounds.lower) || !isempty(active_bounds.upper) ||

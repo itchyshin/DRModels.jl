@@ -40,7 +40,6 @@ end
     @test DRModels._TWIN_INFLATED_SE_RATIO == 1000
     @test DRModels._TWIN_RE_SD_BOUNDARY == 1e-4
     @test DRModels._TWIN_RHO12_BOUNDARY == 0.98
-    @test DRModels._TWIN_SENTINEL_LOGLIK == -1e15
 end
 
 @testset "standard errors from vcov" begin
@@ -79,9 +78,10 @@ end
     @test convergence_status(base) === :converged
     @test is_converged(base) && converged(base)
 
-    # 1. optimiser gate and the -1e15 sentinel (strictly above)
+    # 1. optimiser gate and the -1e18 failure marker (a large value alone is no failure, #1769)
     @test convergence_status(_cs_fit(converged = false)) === :not_converged
-    @test convergence_status(_cs_fit(loglik = -1e15)) === :not_converged
+    @test convergence_status(_cs_fit(loglik = -1e18)) === :not_converged
+    @test convergence_status(_cs_fit(loglik = -1e15)) === :converged
     @test convergence_status(_cs_fit(loglik = -9.99e14)) === :converged
     @test convergence_status(_cs_fit(loglik = NaN)) === :not_converged
     @test convergence_status(_cs_fit(loglik = Inf)) === :not_converged

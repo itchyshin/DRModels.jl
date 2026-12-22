@@ -79,8 +79,10 @@ end
 end
 
 @testset "cov 1125n9: loglik sentinels and _report_converged" begin
-    @test DRModels._loglik_is_sentinel(-1e15)
-    @test DRModels._loglik_is_sentinel(-1e16)
+    @test DRModels._loglik_is_sentinel(-1e18)
+    @test DRModels._loglik_is_sentinel(-1e18 - 1e6)      # a penalty added to the marker
+    @test !DRModels._loglik_is_sentinel(-1e15)           # large, but not the marker (#1769)
+    @test !DRModels._loglik_is_sentinel(-2e18)
     @test DRModels._loglik_is_sentinel(NaN)
     @test !DRModels._loglik_is_sentinel(-1e14)
     @test DRModels._loglik_is_failed(-1e18, true)

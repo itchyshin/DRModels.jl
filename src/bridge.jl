@@ -2860,9 +2860,9 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
         "vcov" => V,
         "vcov_names" => cnames,
         # NaN (not the -1e18 sentinel) for a failed fit; the raw value stays on the DrmFit.
-        "loglik" => _bridge_loglik(fit.loglik, fit.converged),
-        "fit_failed" => _loglik_is_failed(fit.loglik, fit.converged),
-        "fit_failed_message" => _loglik_is_failed(fit.loglik, fit.converged) ?
+        "loglik" => fit.failed ? NaN : fit.loglik,
+        "fit_failed" => fit.failed,
+        "fit_failed_message" => fit.failed ?
             _BRIDGE_FIT_FAILED_MESSAGE : "",
         "aic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : aic(fit),
         "bic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : bic(fit),
@@ -2883,7 +2883,7 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
         # fit had no signal that these were REML-restricted values — only a
         # Julia-side `@warn` that never crosses the boundary.
         "estim_method" => String(fit.estim_method),
-        "ml_loglik" => _loglik_is_failed(fit.loglik, fit.converged) ? NaN : fit.ml_loglik,
+        "ml_loglik" => fit.failed ? NaN : fit.ml_loglik,
         "infocrit_basis" => fit.estim_method === :MAP && fit.penalty !== nothing ? "unavailable" : fit.estim_method === :REML ? "reml" : "ml",
         # Optimiser iterations actually taken. -1 means the fitter does not record
         # it yet, which the R side must read as "unknown" -- NOT as zero. Before
@@ -2934,7 +2934,7 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
     if fit.estim_method === :REML
         # A failed REML fit ships NaN (present), like `loglik` / `ml_loglik` above,
         # not the raw failure sentinel.
-        if _loglik_is_failed(fit.loglik, fit.converged)
+        if fit.failed
             out["reml_loglik"] = NaN
         else
             isnan(fit.reml_loglik) ||
