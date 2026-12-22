@@ -15,7 +15,8 @@ end
 @testset "cov 1125n5: _vcov_from_hessian singular and saddle" begin
     Hsing = Diagonal([1.0, 1e-20])
     V = @test_logs (:warn,) match_mode = :any DRModels._vcov_from_hessian(Hsing)
-    @test all(isfinite, V)
+    # #1383: the flat coordinate is flagged, so its row and column are NaN, not a pseudo-inverse.
+    @test V[1, 1] == 1.0 && all(isnan, V[2, :]) && all(isnan, V[:, 2])
     Hsad = [1.0 0.0; 0.0 -2.0]
     Vbad = @test_logs (:warn,) match_mode = :any DRModels._vcov_from_hessian(Hsad)
     @test all(isnan, Vbad)

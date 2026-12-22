@@ -735,14 +735,8 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
     Vφ = _vcov_from_hessian(ForwardDiff.hessian(nll_reml, φ̂);
                             context = "bivariate Gaussian REML (variance parameters)")
     G = ForwardDiff.jacobian(φ -> _profile(φ)[1], φ̂)      # d bhat / d phi
-    Vβ = _vcov_from_gram(Matrix(Ĥ); context = "bivariate Gaussian REML (mean GLS)") .+
-         G * Vφ * transpose(G)
-    Cβφ = G * Vφ
-    V = zeros(pβ + pφ, pβ + pφ)
-    V[1:pβ, 1:pβ] .= Vβ
-    V[1:pβ, (pβ+1):(pβ+pφ)] .= Cβφ
-    V[(pβ+1):(pβ+pφ), 1:pβ] .= transpose(Cβφ)
-    V[(pβ+1):(pβ+pφ), (pβ+1):(pβ+pφ)] .= Vφ
+    Vβ = _vcov_from_gram(Matrix(Ĥ); context = "bivariate Gaussian REML (mean GLS)")
+    V = _derived_vcov(v -> _joint_vcov(Vβ, G, v), Vφ, (pβ+1):(pβ+pφ))
 
     reml_ll = -nll_reml(φ̂)
     ml_ll = -_ml_nll(β̂, â, b̂, ĉ, logdetŜ)
