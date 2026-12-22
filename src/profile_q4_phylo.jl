@@ -3,8 +3,8 @@
 # The parametric bootstrap (bootstrap_sigma_a) undercovers the SCALE-axis SDs at a
 # boundary (~0.52 at nominal 0.90 — a known boundary-bootstrap effect). The profile
 # likelihood is the principled fix: it needs NO Hessian (so it sidesteps the
-# pdHess=FALSE that defeats Wald), it respects the SD ≥ 0 boundary, and it has good
-# coverage for variance components.
+# pdHess=FALSE that defeats Wald), and it respects the SD ≥ 0 boundary. Its
+# coverage is below nominal with few rows per species; see the docstring.
 #
 # Construction: the Fisher-z parameterization writes Σ_a = D·R·D with D=diag(exp.(φ[1:4])),
 # so the SD of axis a IS exp(φ[a]). To profile sd_a = s we FIX φ[a]=log(s) and
