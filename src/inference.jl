@@ -3930,7 +3930,7 @@ function _ordinary_multi_marginal_simulator(fit::DrmFit, data, re)
         labels = getproperty(data, g)
         any(ismissing, labels) && return nothing
         gidx, G = _group_index(labels; col = g)
-        length(gidx) == fit.nobs || return nothing
+        length(gidx) == (fit.family isa Gaussian ? length(fit.means[:mu]) : fit.nobs) || return nothing
         sd = Float64(sds[g])
         isfinite(sd) || return nothing
         push!(comps, (gidx, G, sd))
@@ -4234,7 +4234,7 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
 
     # Which grouping factor, and what covariance does its random effect have?
     phylo_leaf = nothing   # row → tree-leaf index, set for a phylo field
-    re_weight = ones(Float64, fit.nobs)
+    re_weight = ones(Float64, haskey(fit.means, :mu) ? length(fit.means[:mu]) : fit.nobs)   # one per design row
     grp, Kg = if structured !== nothing
         g = structured[2]
         hasproperty(data, g) || return nothing

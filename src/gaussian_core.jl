@@ -290,7 +290,8 @@ struct DrmFit{F}
     # `:ok` (the default), `:count_mle_nonexistent` when the Poisson / NB2
     # fixed-effect cone screen found no finite MLE (#1109), or
     # `:binomial_separation` when the fixed-effect binomial screen found
-    # (quasi-)complete separation (#1186), or `:power_at_bound` when the crossed
+    # (quasi-)complete separation (#1186), `:ordinal_separation` when the
+    # fixed-effect cumulative-logit screen did (#1221), or `:power_at_bound` when the crossed
     # Tweedie power ended at an end of its search interval. This is the twin
     # `convergence_status` geometry step (FX3b). It is kept apart from `vcov` so
     # the verdict is the same whether or not standard errors were computed. Set
@@ -365,7 +366,7 @@ DrmFit(family, blocks, coefnames, theta, vcov, loglik, nobs, converged, means, o
 # 23-arg compatibility constructor: `control_info` defaults to `nothing`
 # (no `control` / `weights` given), and `uncertainty` and `geometry` default to
 # `:ok`; only a caller that turned standard errors off sets `:skipped`
-# (`_withuncertainty`), and only the Poisson / NB2 cone and binomial separation screens set a geometry
+# (`_withuncertainty`), and only the Poisson / NB2 cone, binomial and ordinal separation screens set a geometry
 # (`_withgeometry`). Every fitter uses it.
 DrmFit(family, blocks, coefnames, theta, vcov, loglik, nobs, converged, means, obs, scales,
        formula, nll, nllgrad, ranef, estim_method, reml_loglik, ml_loglik, marginal,
@@ -1320,6 +1321,11 @@ refits of a `:Laplace` fit use `:Laplace` too.
 
 Incomplete responses (`missing` or `NaN` in `y`) are supported under the
 observed-rows pattern (matching `response = "include"` in the R bridge).
+`missing = miss_control(response = "include")` is accepted on these routes: the fit is the
+observed-rows fit, reported without the "dropped" notice, and a `missing` predictor is then an
+`ArgumentError`, as in drmTMB. `response = "drop"` is accepted too and is the default behaviour; the all-default
+`miss_control()` (response `"fail"`) stays refused on a formula without `mi(x)`. `fitted`, `residuals` and `sigma` return the rows
+used, not one value per input row.
 `Inf` and `-Inf` are not missing values: they raise `ArgumentError` naming
 the response column and the row. A non-finite predictor on an *observed* row,
 or a non-finite offset or coordinate, raises the same way, naming that
@@ -1343,6 +1349,7 @@ warning that gives the count, so the fit uses the complete cases (R's
 `na.omit`, which is what drmTMB does). `nobs(fit)` counts the rows used. A
 `relmat`/`animal`/`spatial` term whose level order the drop would change is
 refused instead, because its matrix is matched to the levels by position.
+Under `miss_control(response = "include")` a `missing` predictor is refused, not dropped.
 An `mi(x)` joint formula models its missing predictors rather than dropping
 them.
 """
@@ -1374,6 +1381,9 @@ them.
     # offset back into the fitted means and the observed response.
     # #936: the simple fixed-effect / `(1 | g)` ML fit of a response whose SD is far from 1
     # is fitted on y / sd(y) and mapped back (src/rescale_response.jl); `nothing` = not that slice.
+    # P53c: resolve `missing = miss_control(response = ...)` first, so the response policy is
+    # not a keyword that takes the fit off the rescaled route (the fit must not depend on it).
+    kwargs, include_response = _univariate_response_policy(f, kwargs)
     plan = _y_rescale_plan(f, fam, kwargs, (:data, :g_tol))
     if plan !== nothing
         kw_s = merge((; kwargs...), (; data = plan.data))
@@ -1381,16 +1391,21 @@ them.
         fit_r = _y_rescale_restore(fit_s, plan)
         fit_r === nothing || return _with_prior_table_input(fit_r, get(kwargs, :priors, nothing))
     end
-    f_fit, kw_fit, off = _gaussian_offset_shift(f, fam, kwargs)
+    f_fit, kw_fit, off = _with_included_response(include_response) do   # the offset shift drops rows too
+        _gaussian_offset_shift(f, fam, kwargs)
+    end
     # `_drm_gaussian_fit` does not take `se`; strip only on the offset path (refusal above otherwise).
     strip_se = haskey(kwargs, :se) && off !== nothing
     kw_inner = strip_se ? (; (p for p in pairs(kw_fit) if p.first !== :se)...) : kw_fit
     # The residual-variance / structured-variance BOUNDARY advisory (#724, #697) is
     # attached here, once, rather than in each of the fitter's return paths.
-    fit = _apply_design_rank(_warn_variance_boundary(_drm_gaussian_fit(f_fit, fam; kw_inner...)))
+    fit = _with_included_response(include_response) do   # P53c: `response = "include"` is silent
+        _apply_design_rank(_warn_variance_boundary(_drm_gaussian_fit(f_fit, fam; kw_inner...)))
+    end
     if off !== nothing
         fit = _gaussian_offset_restore(fit, f, off)
     end
+    include_response && (fit = _mark_included_response_rows(fit, f, kwargs[:data]))
     strip_se && (fit = _withuncertainty(fit, kwargs[:se]))
     return _with_prior_table_input(fit, get(kwargs, :priors, nothing))
 end
@@ -1512,15 +1527,10 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             phylo_coupled=phylo_coupled, penalty=penalty, sparse=sparse)
     end
     if impute !== nothing || missing !== nothing
-        if missing isa JointMissingControl
-            throw(ArgumentError(
-                "drm: `miss_control(...)` applies only to bivariate fits (drmTMB's `miss_control(response = ...)` " *
-                "policy); univariate models drop rows with a missing response automatically"))
-        else
-            throw(ArgumentError(
-                "drm: `impute` and `missing` controls currently require an additive mi(x) joint-model formula; " *
-                "they are not ignored on other routes"))
-        end
+        # a `miss_control` without `impute` was resolved by `_univariate_response_policy`
+        throw(ArgumentError(
+            "drm: `impute` and `missing` controls currently require an additive mi(x) joint-model formula; " *
+            "they are not ignored on other routes"))
     end
     priors === nothing || _reject_sd_missing_predictors(f, data, priors)
     original_rows = priors === nothing ? 0 : length(_table_column(data, f.response))
@@ -1910,9 +1920,9 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             n_obs > total_dof ||
                 @warn "drm (Gaussian σ-phylo): $(n_obs) observed responses equals the $(total_dof) model " *
                       "parameters (residual dof 0); the fit is saturated and inference is unreliable."
-            @warn "drm: $(length(response_observed) - n_obs) of $(length(response_observed)) rows have a " *
+            _warn_dropped_response("drm: $(length(response_observed) - n_obs) of $(length(response_observed)) rows have a " *
                   "missing/NaN response and were dropped (σ-phylo observed-rows fit; the tree is kept in " *
-                  "full). Use `drm_listwise` to preprocess explicitly to silence this."
+                  "full). Use `drm_listwise` to preprocess explicitly to silence this.")
             y          = y[response_observed]
             Xμ         = Xμ[response_observed, :]
             Xσ         = Xσ[response_observed, :]
@@ -2574,9 +2584,9 @@ function _fit_fixed_gaussian_missing_response(fam::Gaussian, y, Xμ, Xσ, nmμ, 
     # Drop missing/NaN-response rows (observed-rows fit), matching glmmTMB's default
     # na.action — but WARN so it is never silent (the #258 contract; mirrors the
     # non-Gaussian _fit_observed_response_rows wrapper).
-    @warn "drm: $(length(observed) - n_observed) of $(length(observed)) rows have a missing/NaN " *
+    _warn_dropped_response("drm: $(length(observed) - n_observed) of $(length(observed)) rows have a missing/NaN " *
           "response and were dropped (observed-rows fit, like glmmTMB's default na.action). " *
-          "Use `drm_listwise` to preprocess explicitly, or supply complete responses, to silence this."
+          "Use `drm_listwise` to preprocess explicitly, or supply complete responses, to silence this.")
 
     _drop_scope_weight_rows!(observed)   # weights follow their rows, as in R's `na.omit`
     y_obs = Vector{Float64}(y[observed])
@@ -2620,9 +2630,9 @@ function _fit_observed_response_rows(fitfun::Function, f::DrmFormula, data)
     # default `na.action`. Warn so it is never SILENT (reconciles #241 auto-handling
     # with #258's "not silently fit" contract). Missing predictors were dropped above.
     ndrop = count(!, observed)
-    @warn "drm: $(ndrop) of $(length(observed)) rows have a missing/NaN response and were " *
+    _warn_dropped_response("drm: $(ndrop) of $(length(observed)) rows have a missing/NaN response and were " *
           "dropped (observed-rows fit, like glmmTMB's default na.action). Use `drm_listwise` " *
-          "to preprocess explicitly, or supply complete responses, to silence this."
+          "to preprocess explicitly, or supply complete responses, to silence this.")
     _drop_scope_weight_rows!(observed)   # weights follow their rows, as in R's `na.omit`
     fit_observed = fitfun(_subset_table_rows(data, observed))
     return _with_full_response_rows(fit_observed, f, data)
@@ -3424,7 +3434,7 @@ function residuals(fit::DrmFit; type::Symbol = :response, rng = Random.default_r
         _is_temporal_fit(fit) && return _on_used_rows(fit, _temporal_conditional_residuals(fit))
         return _quantile_residuals(_used_rows_view(fit), rng; reference = quantile_reference)
     elseif type === :pearson
-        return _on_used_rows(fit, _pearson_residuals(fit))
+        return _pearson_residuals(_used_rows_view(fit))
     else
         throw(ArgumentError("residuals: `type` must be :response, :quantile or :pearson (got :$type)"))
     end

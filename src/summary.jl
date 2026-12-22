@@ -160,7 +160,7 @@ function _nondegenerate_fit(fit::DrmFit)
     # bootstrap replicate of a boundary temporal fit.
     _is_temporal_fit(fit) && return true
     haskey(fit.scales, :sigma) || return true
-    s = fit.scales[:sigma]
+    s = _on_used_rows(fit, fit.scales[:sigma])   # a row left out of the fit can hold NaN
     smax = maximum(abs, s)
     isfinite(smax) || return false
     # Scale-free bar: a residual SD a millionth of the response SD is
@@ -280,7 +280,7 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
     # -- so the range is printed and labelled as varying rather than collapsing it
     # to one number the reader would take as "the" residual SD.
     if fit.family isa Gaussian && haskey(fit.scales, :sigma)
-        sg = fit.scales[:sigma]
+        sg = _on_used_rows(fit, fit.scales[:sigma])   # a row left out of the fit can hold NaN
         if !isempty(sg) && all(isfinite, sg)
             lo, hi = extrema(sg)
             # A single residual SD only when the fitted SDs are identical; a relative
