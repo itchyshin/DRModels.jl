@@ -112,7 +112,7 @@ seven non-correlation parameters. Whitened is the best of the four; no other var
   1.01), so a relative gradient gate would not help; the outer optimiser then ends on that point. It is not a scale
   problem of the gradient gate. All-singleton groups with `rho = 0.99` are not identified and give the sentinel on 2 of 10
   runs. Not fixed here; no test added because it would fail.
-- The near1 fixture test depends on the processor on `main` (it passes there in 4 of 10 settings); the negative-edge and
+- The near1 fixture test depends on the processor on `main` (it passed there in 1 to 4 of 10 settings, depending on the bounds-checking mode); the negative-edge and
   256-bit tests are the reliable detectors (each fails on `main` 10 of 10).
 - Cherry-picked commit `d94766841` keeps the original trailer (`Claude Opus 5.5`); the follow-up commits use `Claude Code`.
 - Pre-existing, separate: `F_both_tiny_rho0` (both SDs about `e^-7`) converges to -222.310 while drmTMB reaches -222.132; same on `main`.
