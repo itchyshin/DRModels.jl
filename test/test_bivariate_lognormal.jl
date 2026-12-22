@@ -130,6 +130,7 @@ using LinearAlgebra
                  rho12 = @formula(rho12 ~ 1))
 
     # q4 runs below request no covariance, so their Hessian is not evaluated.
+    # They pass `q4_g_tol = 1e-3`, which stops early enough to leave a large score.
     # The optimizer finishes and the raw score is finite, but the score after
     # applying any identified active-bound KKT projection still fails the
     # convergence tolerance. A boundary label must not hide that failure.
@@ -160,10 +161,10 @@ using LinearAlgebra
             h = phylo_tree_height(phy)
             @test !isapprox(h, 1.0; atol = 1e-6)   # never test only the invisible height-1 case
 
-            fit  = drm(form_q4, LogNormal(); data = dat, tree = phy, q4_vcov = false)
+            fit  = drm(form_q4, LogNormal(); data = dat, tree = phy, q4_vcov = false, q4_g_tol = 1e-3)
             gfit = drm(form_q4, Gaussian();  data = (; y1 = log.(dat.y1), y2 = log.(dat.y2),
                                                        x = dat.x, species = dat.species),
-                       tree = phy, q4_vcov = false)
+                       tree = phy, q4_vcov = false, q4_g_tol = 1e-3)
             _assert_q4_rejected_by_convergence_contract(fit, expected_status)
             _assert_q4_rejected_by_convergence_contract(gfit, expected_status)
             # Same theta, same group-level Sigma_a — the scale trap would show up
@@ -206,9 +207,9 @@ using LinearAlgebra
                   sigma1 = @formula(sigma1 ~ 1 + relmat(1 | g)),
                   sigma2 = @formula(sigma2 ~ 1 + relmat(1 | g)),
                   rho12 = @formula(rho12 ~ 1))
-        fit  = drm(form, LogNormal(); data = dat, K = K, q4_vcov = false)
+        fit  = drm(form, LogNormal(); data = dat, K = K, q4_vcov = false, q4_g_tol = 1e-3)
         gfit = drm(form, Gaussian();  data = (; y1 = log.(y1), y2 = log.(y2), x = x, g = grp),
-                   K = K, q4_vcov = false)
+                   K = K, q4_vcov = false, q4_g_tol = 1e-3)
         _assert_q4_rejected_by_convergence_contract(fit, :not_converged)
         _assert_q4_rejected_by_convergence_contract(gfit, :not_converged)
         @test coef(fit) ≈ coef(gfit) atol = 1e-8

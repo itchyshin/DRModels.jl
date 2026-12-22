@@ -19,7 +19,7 @@
 """
     bootstrap_sigma_a(fit; data, B = 300, level = 0.95, rng = default_rng(),
                       failures = :warn, check_converged = true,
-                      q4_g_tol = 1e-3, q4_iterations = 300) -> NamedTuple
+                      q4_g_tol = 1e-4, q4_iterations = 300) -> NamedTuple
 
 Parametric bootstrap of the among-axis standard deviations `sqrt.(diag(Σ_a))`
 for a bivariate q=4 phylogenetic location–scale fit
@@ -60,7 +60,7 @@ With `failures = :warn` (default) failed refits are dropped and reported in
 function bootstrap_sigma_a(fit::DrmFit; data, B::Real = 300, level::Real = 0.95,
                            rng = Random.default_rng(), failures::Symbol = :warn,
                            check_converged::Bool = true,
-                           q4_g_tol::Real = 1e-3, q4_iterations::Int = 300)
+                           q4_g_tol::Real = 1e-4, q4_iterations::Int = 300)
     B = _validate_bootstrap_B(B)
     (failures === :warn || failures === :error) ||
         throw(ArgumentError("failures must be :warn or :error"))

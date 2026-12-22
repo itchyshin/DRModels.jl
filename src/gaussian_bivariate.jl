@@ -111,7 +111,7 @@ end
 """
     drm(formula::BivariateDrmFormula, Gaussian(); data, tree = nothing,
         K = nothing, A = nothing, coords = nothing, g_tol = 1e-8,
-        q4_g_tol = 1e-3, q4_f_reltol = 1e-7, q4_iterations = 300,
+        q4_g_tol = 1e-4, q4_f_reltol = 1e-7, q4_iterations = 300,
         q4_n_newton = 40, q4_vcov = true, method = :ML) -> DrmFit
 
 Fit a bivariate Gaussian distributional regression model.
@@ -120,10 +120,12 @@ With no structured-effect marker, this is the residual-correlation model:
 `mu1`, `mu2`, `sigma1`, `sigma2`, and residual `rho12` each have their own fixed
 effect formula.
 
-`q4_f_reltol` (default `1e-7`) is the relative objective change at which the q=4 ML
-optimiser stops (it ignores `q4_g_tol` near a flat ridge). The default can stop up to
-about `1e-3` in log-likelihood short of the optimum on flat q=4 ridges; use
-`q4_f_reltol = 1e-12` to converge tightly, at a higher run time. REML q=4 ignores it.
+`q4_g_tol` (default `1e-4`) is the gradient tolerance of the q=4 ML and REML
+optimisers. `q4_f_reltol` (default `1e-7`) is the relative objective change at which the
+q=4 ML optimiser stops (it ignores `q4_g_tol` near a flat ridge). With both defaults a fit
+usually stops within `0.005` in log-likelihood of the optimum, and occasionally further
+away on a flat q=4 ridge; use `q4_g_tol = 1e-5, q4_f_reltol = 1e-12` to converge
+tightly, at about twice the run time. REML q=4 ignores `q4_f_reltol`.
 
 With matching structured markers on `mu1` and `mu2` only, this routes to the
 q=2 exact-Gaussian point-fit cell, `method = :ML` (default) or `method =
@@ -167,7 +169,7 @@ fit = drm(
 @drm_entry function drm(f::BivariateDrmFormula, fam::Gaussian; data, tree = nothing,
              K = nothing, A = nothing, coords = nothing,
              spatial_range = nothing,
-             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-3,
+             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-4,
              q4_f_reltol::Real = 1e-7, q4_iterations::Int = 300, q4_n_newton::Int = 40,
              q4_vcov::Bool = true, method::Symbol = :ML, V = nothing,
              marginal::Union{Nothing,Symbol} = nothing, missing = nothing, priors = nothing)

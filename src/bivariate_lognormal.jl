@@ -32,7 +32,7 @@
 """
     drm(f::BivariateDrmFormula, ::LogNormal; data, tree = nothing, K = nothing,
         A = nothing, coords = nothing, spatial_range = nothing, g_tol = 1e-8,
-        q4_g_tol = 1e-3, q4_f_reltol = 1e-7, q4_iterations = 300, q4_n_newton = 40,
+        q4_g_tol = 1e-4, q4_f_reltol = 1e-7, q4_iterations = 300, q4_n_newton = 40,
         q4_vcov = true, method = :ML)
 
 Fit a bivariate **lognormal** residual-correlation model — drmTMB's
@@ -84,7 +84,7 @@ corpairs(fit)  # log-residual rho12
 """
 @drm_entry function drm(f::BivariateDrmFormula, fam::LogNormal; data, tree = nothing,
              K = nothing, A = nothing, coords = nothing, spatial_range = nothing,
-             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-3, q4_f_reltol::Real = 1e-7,
+             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-4, q4_f_reltol::Real = 1e-7,
              q4_iterations::Int = 300,
              q4_n_newton::Int = 40, q4_vcov::Bool = true, method::Symbol = :ML,
              missing = nothing)
