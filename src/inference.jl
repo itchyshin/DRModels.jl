@@ -4705,8 +4705,16 @@ function _bootstrap_data(formula::DrmFormula, data, ysim)
     if formula.response2 isa Symbol
         return merge(data, NamedTuple{(formula.response, formula.response2)}((succ, fail)))
     end
-    # An arithmetic failures expression is re-evaluated from `data` on each fit.
-    return merge(data, NamedTuple{(formula.response,)}((succ,)))
+    # `cbind(y, trials - y)`: the refit computes the failures from the new successes,
+    # which must give back the original trials.
+    datab = merge(data, NamedTuple{(formula.response,)}((succ,)))
+    refail, _ = _coerce_response_column(_response_column(datab, formula.response2))
+    all(i -> refail[i] == fail[i] || (isnan(refail[i]) && isnan(fail[i])), eachindex(fail)) ||
+        throw(ArgumentError("bootstrap: with the response `cbind($(formula.response), " *
+            "$(formula.response2))` the number of trials changes when `$(formula.response)` is " *
+            "simulated. Write the failures as the trials minus `$(formula.response)`, or compute " *
+            "them as a column of `data` first and use its name."))
+    return datab
 end
 
 function _bootstrap_ci_rows(rows)

@@ -142,8 +142,7 @@ function _drm_betabinomial_fit(f::DrmFormula, fam::BetaBinomial; data, tree = no
     end
     _require_finite_inputs(; response=(_table_column(data, f.response), string(f.response)),
                            response_allow_missing=false)
-    _require_finite_inputs(; response=(_response_column(data, f.response2),
-                                       _response_spec_label(f.response2)),
+    _require_finite_inputs(; response=(_response_column(data, f.response2), string(f.response2)),
                            response_allow_missing=false)
     s = Float64.(getproperty(data, f.response))          # successes
     fl = Float64.(_response_column(data, f.response2))        # failures

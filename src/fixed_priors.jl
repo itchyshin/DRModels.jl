@@ -333,8 +333,8 @@ function _resolve_priors_native(f, fam; data, priors)
         throw(ArgumentError("resolve_priors does not support SD formulas"))
     for response in _formula_responses(f)
         response === nothing && continue
-        (sd_intent || residual_sd_intent || (table_rows === nothing && any(p -> p isa Union{SDGammaPrior,ResidualSDGammaPrior}, priors))) && any(ismissing, _table_column(data, response)) && throw(ArgumentError("SD priors require complete responses"))
-        _complete_response(_table_column(data, response)) || throw(ArgumentError("resolve_priors requires complete responses"))
+        (sd_intent || residual_sd_intent || (table_rows === nothing && any(p -> p isa Union{SDGammaPrior,ResidualSDGammaPrior}, priors))) && any(ismissing, _response_column(data, response)) && throw(ArgumentError("SD priors require complete responses"))
+        _complete_response(_response_column(data, response)) || throw(ArgumentError("resolve_priors requires complete responses"))
     end
     if sd_intent || residual_sd_intent
         cols = Tables.columntable(data)

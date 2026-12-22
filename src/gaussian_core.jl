@@ -7,7 +7,7 @@
 # brms / drmTMB. Each formula's left-hand side names its distributional
 # parameter — `y ~ …` sets the response + μ predictor, `sigma ~ …` sets log σ.
 
-using StatsModels: @formula, FormulaTerm, Term, ConstantTerm, FunctionTerm, AbstractTerm,
+using StatsModels: @formula, FormulaTerm, Term, ConstantTerm, FunctionTerm,
     schema, apply_schema, modelcols
 using Statistics: std, mean
 using Random: default_rng
@@ -41,7 +41,7 @@ A bundle of one linear-predictor formula per distributional parameter, built by
 struct DrmFormula
     response::Symbol
     forms::Vector{Pair{Symbol,Any}}
-    response2::Any   # second response column (failures), for `cbind(s, f)` beta-binomial; else nothing
+    response2::Any   # failures in `cbind(s, f)`: a column (`Symbol`) or arithmetic on columns (`Expr`); else nothing
     # Populated at fit time (`drm(f::DrmFormula, ...)`, gaussian_core.jl) with the
     # `StatsModels.schema(...)` object built from the TRAINING data, one entry per
     # distributional parameter (`:mu`, `:sigma`, …). `predict` / `predict_parameters`
@@ -119,6 +119,10 @@ mis-typed syntax with a clear error: `tau` (the scale is `sigma`), `mu` as a
 separate formula (μ comes from the response), the two-response parameters
 `mu1/mu2/sigma1/sigma2/rho12` in this positional form (use the keyword form),
 unknown parameter names, and a parameter given more than once.
+
+For successes out of trials the response is `cbind(successes, failures)`. The
+failures may be a column or `+`, `-`, `*`, `/` arithmetic on columns, as in
+`cbind(y, trials - y) ~ …`.
 """
 function bf(mu::FormulaTerm, dpars::FormulaTerm...)
     lhs = mu.lhs
@@ -846,53 +850,44 @@ function _table_column(data, name::Symbol)
     return getproperty(data, name)
 end
 
-# The successes column in `cbind(successes, failures)` must be a plain variable;
-# the failures column may be a variable or an arithmetic expression of columns,
-# mirroring drmTMB (e.g. `cbind(y, trials - y)`).
+# The successes column in `cbind(successes, failures)` must be a plain column. The
+# failures may be a column (stored as a `Symbol`) or arithmetic on columns, e.g.
+# `cbind(y, trials - y)` (stored as the `Expr`, evaluated row by row where the
+# response is read). The `Expr` is used rather than the parsed term because
+# `@formula` reads `f1 + f2` and `a * b` as sets of model terms, not as sums and
+# products.
 function _cbind_response_columns(lhs::FunctionTerm)
-    lhs.f === cbind || error("internal: expected cbind(...)")
     length(lhs.args) == 2 || throw(ArgumentError(
-        "bf: `cbind(successes, failures)` needs exactly two response columns."))
-    col1, col2 = lhs.args
-    col1 isa Term || throw(ArgumentError(
-        "bf: `cbind(successes, failures)` needs a simple column for successes; " *
-        "precompute the column and pass its name (got `$(col1)`)."))
-    successes = col1.sym
-    failures = _cbind_failures_column(col2)
-    return successes, failures
+        "bf: `cbind(successes, failures)` needs exactly two response columns; got `$(lhs.exorig)`."))
+    lhs.args[1] isa Term || throw(ArgumentError(
+        "bf: the successes in `cbind(successes, failures)` must be a plain column; compute " *
+        "`$(lhs.exorig.args[2])` as a column of `data` first and use its name."))
+    lhs.args[2] isa Term && return lhs.args[1].sym, lhs.args[2].sym
+    failures = lhs.exorig.args[3]
+    _is_column_arithmetic(failures) && !isempty(_response_symbols(failures)) || throw(ArgumentError(
+        "bf: the failures in `cbind(successes, failures)` must be a column or `+`, `-`, `*`, `/` " *
+        "arithmetic on columns, such as `trials - y`; compute `$failures` as a column of `data` " *
+        "first and use its name."))
+    return lhs.args[1].sym, failures
 end
 
-function _cbind_failures_column(col)
-    col isa Term && return col.sym
-    col isa AbstractTerm || throw(ArgumentError(
-        "bf: `cbind(successes, failures)` needs a column name or an arithmetic expression " *
-        "of columns for failures (e.g. `trials - successes`); got `$(col)`."))
-    return col
-end
+const _RESPONSE_ARITHMETIC = Dict{Symbol,Function}(:+ => +, :- => -, :* => *, :/ => /)
 
-_response_spec_label(spec::Symbol) = string(spec)
-function _response_spec_label(spec::AbstractTerm)
-    spec isa FunctionTerm && isdefined(spec, :exorig) && spec.exorig !== nothing &&
-        return string(spec.exorig)
-    return string(spec)
-end
+_is_column_arithmetic(::Any) = false
+_is_column_arithmetic(::Union{Symbol,Real}) = true
+_is_column_arithmetic(ex::Expr) = ex.head === :call && length(ex.args) >= 2 &&
+    haskey(_RESPONSE_ARITHMETIC, ex.args[1]) && all(_is_column_arithmetic, ex.args[2:end])
 
+# The data columns a response is computed from.
+_response_symbols(::Any) = Symbol[]
+_response_symbols(name::Symbol) = Symbol[name]
+_response_symbols(ex::Expr) = unique(reduce(vcat, map(_response_symbols, ex.args[2:end]); init=Symbol[]))
+
+# The values of a response: a column of `data`, or arithmetic on its columns.
 _response_column(data, name::Symbol) = _table_column(data, name)
-function _response_column(data, term::AbstractTerm)
-    sch = schema(term, data)
-    t = apply_schema(term, sch)
-    v = modelcols(t, data)
-    if v isa AbstractMatrix
-        size(v, 2) == 1 || throw(ArgumentError(
-            "drm: each `cbind()` response column must evaluate to one numeric vector " *
-            "(got $(size(v, 2)) columns for `$(term)`)."))
-        v = vec(v)
-    end
-    v isa AbstractVector || throw(ArgumentError(
-        "drm: each `cbind()` response column must evaluate to a numeric vector " *
-        "(got `$(typeof(v))` for `$(term)`)."))
-    return v
-end
+_response_column(data, value::Real) = value
+_response_column(data, ex::Expr) =
+    broadcast(_RESPONSE_ARITHMETIC[ex.args[1]], (_response_column(data, a) for a in ex.args[2:end])...)
 
 function _replace_table_column(data, name::Symbol, replacement)
     cols = Tables.columntable(data)
@@ -2667,7 +2662,7 @@ function _formula_response_observed_mask(f::DrmFormula, data)
     _, observed1 = _coerce_response_column(_table_column(data, f.response); name=String(f.response))
     f.response2 === nothing && return observed1
     _, observed2 = _coerce_response_column(_response_column(data, f.response2);
-                                           name=_response_spec_label(f.response2))
+                                           name=string(f.response2))
     length(observed1) == length(observed2) ||
         throw(ArgumentError("drm: the two response columns have different lengths"))
     return observed1 .& observed2
@@ -2708,7 +2703,7 @@ function _full_response_obs(f::DrmFormula, data)
     y, observed1 = _coerce_response_column(_table_column(data, f.response); name=String(f.response))
     f.response2 === nothing && return Dict(:mu => y)
     y2, observed2 = _coerce_response_column(_response_column(data, f.response2);
-                                          name=_response_spec_label(f.response2))
+                                          name=string(f.response2))
     ntr = y .+ y2
     prop = y ./ ntr
     prop[.!(observed1 .& observed2)] .= NaN
@@ -2719,7 +2714,7 @@ function _full_trials(f::DrmFormula, data)
     y, observed1 = _coerce_response_column(_table_column(data, f.response); name=String(f.response))
     f.response2 === nothing && return ones(length(y))
     y2, observed2 = _coerce_response_column(_response_column(data, f.response2);
-                                          name=_response_spec_label(f.response2))
+                                          name=string(f.response2))
     ntr = y .+ y2
     ntr[.!(observed1 .& observed2)] .= NaN
     return ntr
