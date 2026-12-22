@@ -7,9 +7,10 @@ using Test, Random, Logging
 @testset "coverage a–f: finite_inputs / ci_args / design_rank / comparison" begin
     @testset "finite_inputs: failed log-likelihood rules and observed-row mask" begin
         @test !DRModels._loglik_is_failed(-20.0, true)
-        @test DRModels._loglik_is_failed(-1e16, true)
+        # A converged fit with very large prior weights can have such a value (#1769).
+        @test !DRModels._loglik_is_failed(-1e16, true)
         @test DRModels._loglik_is_failed(NaN, true)
-        @test DRModels._loglik_is_failed(-1e16, false)    # sentinel, regardless of converged
+        @test DRModels._loglik_is_failed(-1e16, false)
         @test DRModels._loglik_is_failed(2e15, false)
         @test !DRModels._loglik_is_failed(2e15, true)
 
