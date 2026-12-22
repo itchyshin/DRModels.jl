@@ -26,7 +26,15 @@ import Distributions
         θ_adj = DR._offset_start(θ0, X, off)
         @test θ_adj[1] ≈ θ0[1] - sum(off) / n
 
-        @test_throws ArgumentError DR._offset_for_fit(DRModels.Poisson(), off[1:end-1], data, n)
+        off_term = StatsModels.term(:off)
+        @test DR._offset_for_fit(DRModels.Poisson(), off_term, (; off), n) == off
+        err_off = try
+            DR._offset_for_fit(DRModels.Poisson(), off_term, (; off), n + 1)
+        catch e
+            e
+        end
+        @test err_off isa ArgumentError
+        @test occursin("one value per observation", sprint(showerror, err_off))
 
         @test_throws ArgumentError drm(
             bf(@formula(y ~ x + (1 | g))),
