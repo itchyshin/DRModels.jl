@@ -27,4 +27,13 @@ using DRModels, Test
     end
     @test err2 isa ArgumentError
     @test occursin("Poisson()", sprint(showerror, err2))
+
+    # A table plus `data =`, and an unknown keyword, are refused by name too.
+    caught(g) = try g(); nothing catch e; e end
+    err3 = caught(() -> drm_listwise(f, d; data = d))
+    @test err3 isa ArgumentError
+    @test occursin("does not accept a `data` keyword", sprint(showerror, err3))
+    err4 = caught(() -> drm_listwise(f, d; foo = 1))
+    @test err4 isa ArgumentError
+    @test occursin("`foo`", sprint(showerror, err4))
 end
