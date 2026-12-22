@@ -94,3 +94,16 @@ delegate's words can name the wrong model.
 Covers the residual fixed-effect bivariate lognormal fit with and without
 partial pairs. It does NOT cover the structured phylogenetic, relatedness and
 spatial routes, weights with partial pairs, REML, or interval inference.
+
+## 13. Follow-up after main moved (22 December)
+
+This branch now contains the Gamma animal branch and main at `9d4faed9a`; the
+merge had no conflicts. Native Julia already refused Pearson and quantile
+residuals for the bivariate lognormal and Student-t fits with an `ArgumentError`,
+but no test covered it. Tests now check that `residuals(fit)` returns a
+dictionary with the keys `:mu1` and `:mu2`, and that both types throw the
+existing messages. The source is unchanged. The Rosetta guide now says how the
+three routes (native Julia, native R, the R bridge to Julia) shape the residuals.
+The correlation fix branch (`claude/near-one-corr-1366`) is not merged here; the
+related tests were also run on a trial merge of it. Results are in the evidence
+folder under `rank-selection/receipts/parity-finish/P5/main2075`.
