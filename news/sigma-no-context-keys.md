@@ -1,6 +1,5 @@
-- **`sigma(fit)` no longer returns internal fit context.** For a Binomial fit it
-  returned `Dict(:trials => ...)`, and for a cumulative-logit fit the linear
-  predictor and cut points, as if they were scale parameters. Both now return an
-  empty `Dict`, as the docstring says for families without a fitted scale. A
-  Beta-binomial fit returns its `sigma` vector instead of a `Dict` that also
-  held the trials. The R bridge `sigma` entry follows.
+- **`sigma(fit)` on a `CumulativeLogit` fit returns an empty `Dict` (#1357).** It
+  returned the linear predictor and the cut points as if they were scale
+  parameters. The family has no fitted scale, so the result is now empty, as the
+  docstring says. The R bridge `sigma` entry is empty for these fits too. The cut
+  point parameters are still in `coef(fit, :cutpoints)`.

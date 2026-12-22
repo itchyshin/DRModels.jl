@@ -3639,10 +3639,9 @@ function _sigma_all_rows(fit::DrmFit)
     # contract is the fitted residual scale only. Every other fit returns its
     # whole scale table, as before (e.g. `:zi`, `:nu`, `:sigma1`/`:sigma2`).
     sd_route = haskey(fit.scales, :sd_group) || haskey(fit.scales, :sd)
-    # `fit.scales` also keeps per-row context that is not a scale: Binomial and
-    # Beta-binomial trials, and the cumulative-logit linear predictor and cut
-    # points. They never appear in `sigma()`.
-    context_keys = (:cond_blup_unavailable, :trials, :ordinal_eta, :ordinal_cuts)
+    # The cumulative-logit linear predictor and cut points are not scales. They stay
+    # out of `_scales_bookkeeping_key` because `simulate(newdata)` rebuilds them.
+    context_keys = (:ordinal_eta, :ordinal_cuts)
     ks = sort!(sd_route ? [k for k in keys(fit.scales) if k in (:sigma, :sigma1, :sigma2)] :
                           [k for k in keys(fit.scales) if !_sigma_internal_key(k) && !(k in context_keys)])
     has_context = length(ks) != length(fit.scales)
