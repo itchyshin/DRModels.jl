@@ -2428,8 +2428,11 @@ function _drm_binomial_sd_regression(f::DrmFormula, fam::Binomial; data,
     end
     return _withformula(_fit_binomial_sd_regression(
         fam, s, ntr, Xmu, Zgs, nmsds, gidx, G, nmmu, group, g_tol,
-        target_blocks; nq = nq, Zre = Zre, correlated = correlated, theta_warm = theta_warm,
-        retry = correlated,
+        target_blocks; nq = nq, Zre = Zre, correlated = correlated,
+        # Only fits with an `sd()` formula get the second line search and the warm start
+        # (#1334); a bare `(1 + x + w | g)` also comes through here and is left as it was.
+        theta_warm = isempty(targets) ? nothing : theta_warm,
+        retry = correlated && !isempty(targets),
     ), f)
 end
 

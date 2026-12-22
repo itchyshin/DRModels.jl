@@ -91,3 +91,30 @@ end
     retried = DRModels._optimize_with_fallback(f, θ0, 1e-8; opts, retry = true)
     @test f(DRModels.Optim.minimizer(retried)) < f(DRModels.Optim.minimizer(plain))
 end
+
+@testset "only fits with an SD formula get the retry and the warm start (#1334)" begin
+    G, m = 20, 10
+    g = repeat(1:G, inner = m)
+    z = repeat([0.0, 1.0], inner = G ÷ 2)
+    function draw(seed)
+        r = StableRNG(seed)
+        x = randn(r, G * m); w = randn(r, G * m); u = randn(r, 3, G)
+        eta = 0.2 .+ 0.3 .* x .+ 0.6 .* u[1, g] .+ x .* (0.5 .* u[2, g] .+ 0.2 .* u[1, g]) .+
+              w .* (0.4 .* u[3, g])
+        return (; y = Float64.(rand(r, G * m) .< 1 ./ (1 .+ exp.(-eta))), x, w, z = z[g], g)
+    end
+    # Without the retry this fit stops at a log-likelihood of -129.3337.
+    form = bf(@formula(y ~ x + (1 + x | g)), @formula(sd(g, coef(x)) ~ z))
+    fit = DRModels._drm_binomial_sd_regression(form, DRModels.Binomial(); data = draw(17), nq = 9)
+    @test loglik(fit) > -129.25
+
+    # A bare three-coefficient block uses the same fitter, but is left as it was: the warm start
+    # is not used, even when the cold start misses the (here unreachable) tolerance.
+    bare = bf(@formula(y ~ x + w + (1 + x + w | g)))
+    data = draw(1)
+    bare_fit(; kw...) = DRModels._drm_binomial_sd_regression(
+        bare, DRModels.Binomial(); data, nq = 3, g_tol = 1e-300, kw...)
+    cold = bare_fit()
+    @test !cold.converged
+    @test bare_fit(; theta_warm = cold.theta .+ 0.01).theta == cold.theta
+end

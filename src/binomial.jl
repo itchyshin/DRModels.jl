@@ -35,7 +35,7 @@ _safe_objective(f) = θ -> _finite_or_sentinel(f(θ))
 # on pathological brackets near a runaway optimum and throws, losing the fit. Retry
 # from the start with BackTracking (no such assertions) and report whatever it
 # reaches; `converged` stays honest (false if the gradient tolerance is not met).
-# `retry = true` (the correlated Binomial SD route only, #1334) also restarts with
+# `retry = true` (correlated Binomial fits with an `sd()` formula only, #1334) also restarts with
 # BackTracking when the first run ends without meeting the gradient tolerance.
 function _optimize_with_fallback(nll, θ0, g_tol;
                                  opts = Optim.Options(g_tol = g_tol), retry::Bool = false)
