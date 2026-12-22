@@ -44,6 +44,7 @@ drm_prior_normal
 drm_prior_ridge
 drm_prior_sd_gamma
 resolve_priors
+drm_resolve_priors
 ```
 
 ## Coefficients and (co)variance

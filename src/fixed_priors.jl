@@ -282,13 +282,17 @@ include("prior_table.jl")
 
 """
     drm_resolve_priors(formula, family, data, priors)
+    drm_resolve_priors(formula, data, priors)
 
 drmTMB-named prior preview (`drmTMB` `R/fixed-priors-workflow.R`, `drm_resolve_priors()`).
 Positional `data` and `priors` mirror the R signature; implementation is
-[`resolve_priors`](@ref) (keyword `data`, `priors`).
+[`resolve_priors`](@ref) (keyword `data`, `priors`). Omitting `family` uses
+`Gaussian()`, the drmTMB default.
 """
 drm_resolve_priors(formula, family, data, priors) =
     resolve_priors(formula, family; data = data, priors = priors)
+drm_resolve_priors(formula, data, priors) =
+    drm_resolve_priors(formula, Gaussian(), data, priors)
 
 """
     resolve_priors(formula, family; data, priors)

@@ -234,4 +234,6 @@ end
     p = drm_priors(drm_prior_sd_gamma(dpar = "mu", group = "g", shape = 2.0, rate = 3.0))
     @test drm_resolve_priors(f, Gaussian(), dat, p) ==
           resolve_priors(f, Gaussian(); data = dat, priors = p)
+    @test drm_resolve_priors(f, dat, p) ==
+          resolve_priors(f, Gaussian(); data = dat, priors = p)
 end
