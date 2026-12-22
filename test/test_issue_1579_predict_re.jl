@@ -1,6 +1,11 @@
+# refs #1579: for a Gaussian location-scale fit with random intercepts on `mu` and `sigma`,
+# `predict(fit)` is the conditional prediction, so it agrees with `fitted` and `residuals`;
+# `predict(fit, data)` is the population-level one.
+module TestIssue1579PredictRe
+
 using DRModels, Random, Test
 
-@testset "#1579 predict re=:conditional on training data" begin
+@testset "#1579 predict(fit) agrees with residuals (random intercepts on mu and sigma)" begin
     Random.seed!(2)
     G = 12
     m = 5
@@ -17,11 +22,10 @@ using DRModels, Random, Test
         bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1 + (1 | g))),
         Gaussian(); data = data)
 
-    pred0 = predict(fit, data)
-    predc = predict(fit, data; re = :conditional)
-    fc = fitted(fit)
-    @test maximum(abs.(pred0 .- fitted(fit; re = :zero))) < 1e-10
-    @test maximum(abs.(predc .- fc)) < 1e-10
-    r = residuals(fit)
-    @test maximum(abs.(r .- (data.y .- predc))) < 1e-10
+    @test predict(fit) == fitted(fit)
+    @test residuals(fit) == y .- predict(fit)
+    @test predict(fit, data) ≈ fitted(fit; re = :zero) atol = 1e-10
+    @test maximum(abs.(predict(fit) .- predict(fit, data))) > 0.05   # the group effects are in
+end
+
 end
