@@ -66,6 +66,49 @@ end
         @test maximum(abs, h1 .- h2) < 1e-6
     end
 
+    # Observations that share a power can peak far apart. The value must not
+    # depend on what the slot stored before, and the gap must not be filled.
+    # Each block runs in its own task, so it starts from an empty cache.
+    @testset "small and very large peaks at one power, in turn" begin
+        cases = ((1.2, 2.0, 1.5, 1.5), (1.0, 1.0, 4e-7, 1.5), (1.2, 2.0, 1.5, 1.5))
+        logz(y, μ, φ, p) = (α = (2 - p) / (1 - p);
+            log(μ^(2 - p) / (φ * (2 - p))) - α * log(y) + α * log(φ * (p - 1) * μ^(p - 1)))
+        @test first(DRModels._tweedie_window(logz(cases[2]...), -1.0)) > 4_000_000
+        got, grads, stored = fetch(Threads.@spawn begin
+            v = [DRModels._logpdf_tweedie(c...) for c in cases]
+            g = [ForwardDiff.gradient(q -> DRModels._logpdf_tweedie(c[1], q[1], q[2], q[3]),
+                                      [c[2], c[3], c[4]]) for c in cases]
+            v, g, maximum(length(s.logfact) for s in DRModels._tw_cache().slots)
+        end)
+        for (k, c) in pairs(cases)
+            @test isfinite(got[k])
+            @test got[k] ≈ _series_ref_logpdf(c...) rtol = 1e-10
+            gref = ForwardDiff.gradient(q -> _series_ref_logpdf(c[1], q[1], q[2], q[3]),
+                                        [c[2], c[3], c[4]])
+            @test grads[k] ≈ gref rtol = 1e-7
+        end
+        @test stored < 100_000
+    end
+
+    @testset "a peak at the end of a long stored range" begin
+        c = (1.0, 1.0, 2 / 3_500_000, 1.5)
+        got = fetch(Threads.@spawn begin
+            slot = DRModels._tw_slot!(DRModels._tw_cache(), -1.0)
+            DRModels._tw_ensure!(slot, -1.0, 1, 3_500_000)
+            DRModels._logpdf_tweedie(c...)
+        end)
+        @test got ≈ _series_ref_logpdf(c...) rtol = 1e-10
+    end
+
+    @testset "a window past the half-width limit is refused without storing it" begin
+        c = (1.0, 1.0, 2e-13, 1.5)                       # peak near 1e13
+        @test isnan(_series_ref_logpdf(c...))
+        got, stored = fetch(Threads.@spawn (DRModels._logpdf_tweedie(c...),
+                                            length(only(DRModels._tw_cache().slots).logfact)))
+        @test isnan(got)
+        @test stored < 1_000
+    end
+
     @testset "a repeated clamp-window gradient does not allocate" begin
         f(θ) = DRModels._logpdf_tweedie(1.0, exp(θ[1]), exp(2 * θ[2]),
                                          1 + 1 / (1 + exp(-θ[3])))

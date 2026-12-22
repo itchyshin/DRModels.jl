@@ -210,10 +210,8 @@ function _tw_refill!(slot::_TwSlot, α::Float64, lo::Int, hi::Int)
     if hi - lo > 4 * _TWEEDIE_MAX_HALFWIDTH
         return
     end
-    if slot.α !== α
-        slot.have_win = false
-        slot.hot = false
-    end
+    slot.have_win = false
+    slot.hot = false
     slot.q4_ready = false
     n = hi - lo + 1
     _tw_resize!(slot, n)
@@ -284,7 +282,12 @@ function _tw_ensure!(slot::_TwSlot, α::Float64, lo::Int, hi::Int)
     end
     newlo = min(slot.jlo, lo)
     newhi = max(slot.jhi, hi)
-    if newhi - newlo > 4 * _TWEEDIE_MAX_HALFWIDTH
+    # Observations that share a power can peak at very different indices. Keep a
+    # union only when it is within the size limit and the gap it would fill is
+    # short; otherwise start the slot again on the requested range.
+    if newhi - newlo > 4 * _TWEEDIE_MAX_HALFWIDTH ||
+       max(lo - slot.jhi, slot.jlo - hi) > _TW_PREFILL_LIMIT
+        _tw_refill!(slot, α, lo, hi)
         return
     end
     newlo < slot.jlo && _tw_prepend!(slot, α, newlo)
@@ -295,7 +298,8 @@ end
 function _tw_logWn(slot::_TwSlot, α::Float64, j::Int, zv::Float64)
     j < 1 && return -Inf
     if j < slot.jlo || j > slot.jhi || slot.α !== α
-        span = slot.jhi >= slot.jlo ? max(64, slot.jhi - slot.jlo + 1) : 64
+        span = slot.jhi >= slot.jlo ?
+               clamp(slot.jhi - slot.jlo + 1, 64, _TWEEDIE_MAX_HALFWIDTH) : 64
         lo = slot.jhi < slot.jlo ? max(1, j - span) : (j < slot.jlo ? max(1, j - span) : slot.jlo)
         hi = slot.jhi < slot.jlo ? j + span : (j > slot.jhi ? j + span : slot.jhi)
         _tw_ensure!(slot, α, lo, hi)
@@ -393,6 +397,17 @@ end
 # and then bisecting, instead of touching every index.
 function _tw_window_walk!(slot::_TwSlot, α::Float64, zv::Float64)
     nmax, lo, hi = _tw_predict_range(zv, α)
+    # Leave room to grow by the half-width limit on both sides of the peak. A
+    # long stored range that sits mostly on one side would hit the size limit
+    # part way through the walk, so it is dropped here, before the walk starts.
+    if max(slot.jhi, nmax + _TWEEDIE_MAX_HALFWIDTH) -
+       min(slot.jlo, nmax - _TWEEDIE_MAX_HALFWIDTH) > 3 * _TWEEDIE_MAX_HALFWIDTH
+        slot.jlo = 1
+        slot.jhi = 0
+        slot.have_win = false
+        slot.hot = false
+        slot.q4_ready = false
+    end
     if slot.α !== α || slot.jhi < slot.jlo || nmax < slot.jlo || nmax > slot.jhi
         if hi - lo + 1 <= _TW_PREFILL_LIMIT
             _tw_ensure!(slot, α, lo, hi)
@@ -416,6 +431,12 @@ function _tw_window_walk!(slot::_TwSlot, α::Float64, zv::Float64)
         best = dn
     end
     cut = best - _TWEEDIE_DROP
+    # Refuse a window past the half-width limit, as `_tweedie_window` does,
+    # before storing a million terms to find that out.
+    logWn(nn) = nn * zv - loggamma(nn + 1.0) - loggamma(-nn * α)
+    past = _TWEEDIE_MAX_HALFWIDTH + 1
+    logWn(float(nmax + past)) >= cut && return 0, 0
+    nmax > past && logWn(float(nmax - past)) >= cut && return 0, 0
     _tw_cover_side!(slot, α, zv, nmax, cut, true) || return 0, 0
     _tw_cover_side!(slot, α, zv, nmax, cut, false) || return 0, 0
     return _tw_bisect_lo(slot, α, zv, nmax, cut), _tw_bisect_hi(slot, α, zv, nmax, cut)
