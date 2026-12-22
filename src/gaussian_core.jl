@@ -3116,6 +3116,8 @@ inflation, the truncation and the category scores are applied at the conditional
 and one `sd()` formula each for the intercept and the slope keeps them as well. A Gamma
 `animal(1 | g)` fit without an `sd()` formula does not, so the default throws there and
 `re = :zero` gives the population value.
+The coupled location-scale fits of NegBinomial2 and Gamma, with `(1 | p | g)` on both
+the mean and `sigma`, keep them too.
 
 **Rows.** Only the rows used in the fit are returned, as in drmTMB: a row whose
 response is missing (`missing` / `NaN`) is not in the vector, so `length(fitted(fit))
