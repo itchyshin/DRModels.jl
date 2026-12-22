@@ -393,10 +393,11 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
     half = quantile(Chisq(1), level) / 2
     se = _stderror(fit)
     jobs = _profile_jobs(fit, parm)
-    # Random-effect log-SDs fitted at or near zero: the only ones whose constrained
-    # solves can stall on the flat floor (see `_profile_sd_restart`).
-    sd_idx = Int[i for ((pp, r), _) in zip(fit.blocks, fit.coefnames)
-                 if _is_log_sd_profile_param(pp) for i in r if θ̂[i] <= _PROFILE_SD_ZERO_LOG]
+    # Coefficients with a flat floor on the log scale, whose constrained solves can stall there
+    # (see `_profile_sd_restart`). A solve that does not end at the floor is never restarted, so
+    # listing them all, not only those the fit put at the floor, adds no solve away from it.
+    sd_idx = Int[i for ((pp, r), (_, nms)) in zip(fit.blocks, fit.coefnames)
+                 for (j, i) in enumerate(r) if _profile_floor_coef(fit, pp, nms[j])]
     rows = Vector{_CIRow}(undef, length(jobs))
     stats = Vector{_ProfileStatsRow}(undef, length(jobs))
     threaded = threads && Threads.nthreads() > 1
@@ -989,6 +990,16 @@ _is_log_sd_profile_param(param::Symbol) =
 # the pseudo-inverse Wald SE is not a scale for the search (it can be 1e7 on the log scale).
 const _PROFILE_SD_ZERO_LOG = log(1e-4)
 
+# A coefficient whose log scale has a flat floor: a random-effect log-SD, the log-Cholesky
+# diagonal (`L11`, `L22`) of a `(1 + x | g)` block, or the NegBinomial2 dispersion intercept
+# (the Poisson limit). The objective depends on each only through exp(2 log sd), or exp(log phi),
+# so it is flat in them once they are small.
+function _profile_floor_coef(fit, param::Symbol, name::AbstractString)
+    _is_log_sd_profile_param(param) && return true
+    param === :recov && return occursin(r":L(\d+)\1$", name)
+    return param === :sigma && fit.family isa NegBinomial2 && name == "(Intercept)"
+end
+
 function _profile_usable_step(se_k::Real, est::Real)
     (isfinite(se_k) && se_k > _PROFILE_MIN_STEP) && return Float64(se_k)
     return 1.0
@@ -1075,14 +1086,15 @@ function _profile_nuisance_result(
     )
 end
 
-# A random-effect log-SD solved down to the floor leaves a flat direction: the
-# objective depends on it only through exp(2 log sd), so its gradient is about
-# zero and the optimiser never leaves, even where an interior SD gives a lower
-# objective (a solve at a shifted coefficient can prefer one). The profiled
-# deviance is then overstated and the limit falls short. When a solve ends with a
-# log-SD at or below `_PROFILE_SD_ZERO_LOG`, solve once more from that point with
-# those log-SDs moved to `_PROFILE_SD_RESTART_LOG`, and keep the lower objective.
-# A solve that does not end at the floor is returned untouched.
+# A random-effect log-SD (or log-Cholesky diagonal, or NegBinomial2 dispersion) solved
+# down to the floor leaves a flat direction: the objective depends on it only through
+# exp(2 log sd), so its gradient is about zero and the optimiser never leaves, even where
+# an interior value gives a lower objective (a solve at a shifted coefficient can prefer
+# one, also when the fit itself is interior). The profiled deviance is then overstated and
+# the limit falls short. When a solve ends with one of them at or below
+# `_PROFILE_SD_ZERO_LOG`, solve once more from that point with those moved to
+# `_PROFILE_SD_RESTART_LOG`, and keep the lower objective. A solve that does not end at
+# the floor is returned untouched.
 const _PROFILE_SD_RESTART_LOG = -2.0
 
 function _profile_sd_restart(
