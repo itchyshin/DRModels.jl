@@ -5,6 +5,8 @@
 #   |loglik - R| <= 1e-4;  fixed effects <= 1e-3 R SE;  log SD <= 5e-3;  SEs <= 1e-3 relative.
 # Independent oracles (no R): integer weights equal replicated rows (a replicated row shares its group effect),
 # unit weights equal no weights, and every shape that is not wired keeps a refusal.
+# At a variance boundary, `loglikelihood` can match between weighted and replicated fits while `coef` / `theta`
+# may still differ on weakly identified coordinates (#1567); interior fits keep `theta` parity below.
 using DRModels, Test, DelimitedFiles, LinearAlgebra, Random, QuadGK
 
 const _WR_DIR = joinpath(@__DIR__, "fixtures", "weights_re")
