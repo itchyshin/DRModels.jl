@@ -250,6 +250,12 @@ The field `status` applies the rules of `convergence_status(fit)` for a
 `fit.status === :converged` where you would use [`is_converged`](@ref) on a
 `drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
 returns `:not_assessed`.
+`status === :converged` goes with `is_converged(fit)` of the `drm` fit of the same model
+at the same tolerances. A fit that is not converged can be named differently by the two,
+`:boundary` by one and `:degenerate` by the other, for example when a random-effect SD is
+near zero.
+This fitter stops on a relative objective change of `1e-7` that is fixed and cannot be
+set, so it often stops before the status rule is met and `status` is then `:not_converged`.
 The rules are applied in the coordinates of a `drm` fit (log-Cholesky `Σ_a`).
 """
 function fit_q4_sparse_fisherz(prob::AugProblem, Q_cond::SparseMatrixCSC;

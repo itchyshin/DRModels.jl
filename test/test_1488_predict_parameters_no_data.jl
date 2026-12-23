@@ -134,7 +134,23 @@ end
         b = fit.scales[:sigma_random_effect][g]
         @test maximum(abs, b) > 0.1
         @test log.(predict_parameters(fit)[:sigma]) ≈ coef(fit, :sigma)[1] .+ b
-        # LogNormal keeps it next to the population value
+        # With two SD formulas the blocks have internal names; the refusal names the formula
+        # the user wrote.
+        fit = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1 + (1 | g)), @formula(sd(g) ~ z),
+                     @formula(sd(g, sigma) ~ z)), Gaussian(); data = merge(d, (; z)))
+        msg = _msg(() -> predict_parameters(fit))
+        @test occursin("does not keep `sd(g)` for each fitted row", msg)
+        @test !occursin("sdtarget_", msg)
+        @test DRModels._sd_block_label.([:mu, :sd, first(fit.blocks[4])]) == ["mu", "sd", "sd(g, sigma)"]
+        # The block of a phylogenetic SD formula is `:sd_phylo` and does not carry the group:
+        # the refusal reads the formula of the fit.
+        fit = drm(bf(@formula(y ~ x + phylo(1 | g)), @formula(sigma ~ 1),
+                     @formula(sd(g, phylogenetic) ~ z)), Gaussian(); data = merge(d, (; z)),
+                  tree = random_balanced_tree(length(unique(d.g)); branch_length = 0.2))
+        msg = _msg(() -> predict_parameters(fit))
+        @test occursin("does not keep `sd(g, phylogenetic)` for each fitted row", msg)
+        @test !occursin("sd_phylo", msg)
+        @test DRModels._sd_block_label(fit, :mu) == "mu"
         dl = merge(d, (; y = exp.(d.y)))
         fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1 + (1 | g))), LogNormal(); data = dl)
         @test predict_parameters(fit)[:sigma] ≈ fit.scales[:cond_fit_sigma]

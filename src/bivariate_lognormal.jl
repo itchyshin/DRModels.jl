@@ -35,6 +35,17 @@ const _BRIDGE_BIVARIATE_LOGNORMAL_PARTIAL_PAIRS_V1 = true
 # A weighted lognormal fit uses the residual Gaussian route on logged data.
 _ctl_weights_latent_ok(f::BivariateDrmFormula, ::LogNormal) = _ctl_weights_latent_ok(f, Gaussian())
 
+# The Gaussian dispatcher this family delegates to fits an ordinary `(1 | p | g)` pair, but the
+# lognormal post-fit code (simulate, bootstrap, fitted, median) does not know that fit: it would
+# leave out the group effects or read log-scale values as response-scale ones. Refuse it by name
+# (`drm` below, and `drm_bridge_inference` before its own target check).
+_refuse_biv_lognormal_ordinary_re(f::BivariateDrmFormula) =
+    _extract_ordinary_biv_re(Dict(f.forms))[2] === nothing || throw(ArgumentError(
+        "drm: an ordinary `(1 | p | g)` random effect in `mu1` and `mu2` is not supported for the " *
+        "bivariate LogNormal family; it is fitted for the bivariate Gaussian family only. " *
+        "Log-transform both responses and fit `Gaussian()` to get the same model on the log scale, " *
+        "or remove the random effect."))
+
 """
     drm(f::BivariateDrmFormula, ::LogNormal; data, tree = nothing, K = nothing,
         A = nothing, coords = nothing, spatial_range = nothing, g_tol = 1e-8,
@@ -77,6 +88,10 @@ mirroring the fixed-effect `sigma1`/`sigma2` convention above. `ranef(fit)` and
 `vc(fit)` inherit this without change because they are the untouched Gaussian
 output on `log(y)`.
 
+An ordinary `(1 | p | g)` random effect in `mu1` and `mu2` is refused for this
+family (it is fitted for `Gaussian()` only): log-transform both responses and
+fit the Gaussian model to get it on the log scale.
+
 Matching drmTMB, `method = :REML` is not implemented for this
 family: the residual-only cell has no random effects to integrate out, and
 REML is also unavailable for the structured models; use `method = :ML`
@@ -101,6 +116,7 @@ corpairs(fit)  # log-residual rho12
     _require_no_r_minus_one(f)   # #1349: R's `x - 1` is not 'no intercept' here
     _require_simple_bar_groups(f)   # nested `g / h` and other compound groupings: a named refusal
     _require_formula_column_lengths(f, data)   # #1022: no ragged columns under @inbounds
+    _refuse_biv_lognormal_ordinary_re(f)
     method === :ML ||
         throw(ArgumentError("drm: the bivariate lognormal route implements ML only " *
             "(got method = :$method). drmTMB's `biv_lognormal()` first slice has no " *

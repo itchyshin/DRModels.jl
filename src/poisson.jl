@@ -278,6 +278,10 @@ function _drm_poisson_fit(f::DrmFormula, fam::Poisson; data, tree = nothing, K =
     # than ignoring the request.
     meth = _reject_method_as_marginal(fam, method; allow_reml = true)
     reml = meth === :REML
+    # #1219 / #1508: `maxit` / `start` / `multi_start` with a random intercept are honoured by
+    # the default `(1 | g)` ML fitter only.
+    _ctl_require_default_route(fam, marginal === :LA && nAGQ === nothing && !reml,
+                               "`marginal`, `nAGQ` or `method = :REML`")
     if !isempty(_sd_parts(f)) || !isempty(_sdphylo_parts(f))
         A = _resolve_relatedness_labels(f, data, A, ids; coords = coords)   # #957: match `A` by label (SD routes too)
         coords = _resolve_coords_labels(f, data, coords, ids)   # #957
@@ -299,8 +303,9 @@ function _drm_poisson_fit(f::DrmFormula, fam::Poisson; data, tree = nothing, K =
                                      coords = coords, g_tol = g_tol, se = se, method = method)
 
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
-        drm(f, fam; data = data_observed, tree = tree, K = K, A = A,
-            coords = coords, g_tol = g_tol, se = se, marginal = marginal,
+        K_o, A_o, coords_o = _relatedness_for_observed_rows(f, data, data_observed, K, A, coords, ids)
+        drm(f, fam; data = data_observed, tree = tree, K = K_o, A = A_o,
+            coords = coords_o, g_tol = g_tol, se = se, marginal = marginal,
             method = method, nAGQ = nAGQ_user, ids = ids)
     end
     missing_fit !== nothing && return missing_fit
@@ -1419,7 +1424,7 @@ function _fit_poisson_ranef(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol; rem
     θ0 = zeros(pμ + 1)
     θ0[1] = log(sum(y) / n + eps()) - sum(off) / n
     θ0[pμ+1] = log(0.5)
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    res = _ctl_optimize_nll(nll, θ0; g_tol = g_tol, cache = bcache)   # control: maxit / start / multi_start (#1219)
     θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂)
     conv = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :resd => (pμ+1):(pμ+1)]

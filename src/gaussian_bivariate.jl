@@ -133,10 +133,23 @@ this route. `fit.means` holds `X b` only (the population level, `fitted(fit; re 
 `fitted(fit)` and `residuals(fit)` are conditional on the fitted group effects, as drmTMB's
 are (the two columns mu1, mu2 are returned as `Dict(:mu1 => ..., :mu2 => ...)`), and
 `residuals(fit; re = :zero)` is `y - X b`. The group effects themselves are in `ranef(fit)`,
-the 2x2 group covariance is also `vc(fit)[:g]`, and `predict(fit)` (no new data) gives the
+the 2x2 group covariance is also `vc(fit)[:g]`, the two group SDs are
+`re_sd(fit)[:g_mu1]` and `re_sd(fit)[:g_mu2]`, and `predict(fit)` (no new data) gives the
 same values as `fitted(fit)`; `predict(fit, data)` is the population level.
+The fit does not depend on the units of the responses or on a constant added to
+them. Internally each response is centred on its ordinary least-squares fit and
+divided by the root mean square of those residuals; the coefficients, the
+log-likelihood (ML and REML) and the covariance matrix are then transformed back
+exactly. A `sigma1` or `sigma2` formula without an intercept cannot absorb a
+change of units, so that response is centred but not rescaled.
+`convergence_status` judges the gradient of this fit in the same internal units,
+so the status does not depend on the units of the responses either.
+A response that its mean model fits exactly (a constant column, or an exact
+linear function of the predictors) is refused by name: there is no residual or
+group variance to estimate for it.
 The fit keeps the best of three starts for the group covariance (the default,
-and group SD 0.2 with correlation +0.99 or -0.99); the default result is kept
+group SD 0.5, and group SD 0.2 with correlation +0.99 or -0.99, all in those
+internal units); the default result is kept
 unless another start converged with a log-likelihood higher by more than 1e-6.
 This is not a global search. `bootstrap_*` refits use the same three starts.
 `simulate(fit; data)` and `bootstrap_*` draw fresh group effects from
@@ -144,8 +157,13 @@ This is not a global search. `bootstrap_*` refits use the same three starts.
 order. Random effects
 on `sigma1`/`sigma2`, `weights`, `V`, `priors`, and incomplete response rows
 (`miss_control(response = "include")`) are refused. So are data with one row in
-every group when `sigma1`, `sigma2` and `rho12` have no covariate: only the sum of the
-group covariance and the residual covariance is identified there.
+every group unless at least two of `sigma1`, `sigma2` and `rho12` change over rows:
+only the sum of the group covariance and the residual covariance is identified
+there, and a covariate on one of the three is not enough. The covariates must
+also take enough distinct values: `k` distinct rows cannot fix more than `3k`
+variance parameters. Both conditions are needed but may still not be enough
+(for example a `rho12` covariate with no true effect); such a fit runs, so read
+`convergence_status(fit)`. The bivariate `LogNormal` family refuses `(1 | p | g)`.
 
 `q4_g_tol` (default `1e-4`) is the gradient tolerance of the q=4 ML and REML
 optimisers. `q4_f_reltol` (default `1e-7`) is the relative objective change at which the

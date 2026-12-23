@@ -80,6 +80,46 @@ function _sd_target_block(target::NamedTuple; disambiguate::Bool = false)
     Symbol("sdtarget_", bytes2hex(codeunits(identity)))
 end
 
+# The `sd(...)` formula the user wrote for a block named by `_sd_target_block` (as
+# `_sd_formula_label` writes it), for messages; any other block name is returned as it is.
+function _sd_block_label(p::Symbol)
+    s = String(p)
+    startswith(s, "sdtarget_") || return s
+    fields = try
+        split(String(hex2bytes(chopprefix(s, "sdtarget_"))), '|')
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        return s
+    end
+    length(fields) == 5 || return s
+    group, level, dpar, member, _ = fields
+    parts = [String(group)]
+    level == "iid" || push!(parts, String(level))
+    member == "none" || push!(parts, "coef($member)")
+    dpar == "mu" || push!(parts, String(dpar))
+    return "sd($(join(parts, ", ")))"
+end
+
+# The same for a block of `fit`. The blocks `:sd` and `:sd_phylo` do not carry the group,
+# so the label is read from the formula of the fit when exactly one `sd(...)` formula of
+# that kind was written: `sd(g, phylogenetic)` for `:sd_phylo`.
+function _sd_block_label(fit, p::Symbol)
+    (p === :sd || p === :sd_phylo) || return _sd_block_label(p)
+    f = fit.formula
+    f isa DrmFormula || return _sd_block_label(p)
+    labels = String[]
+    for (key, _) in f.forms
+        label = _sd_formula_label(f, key)
+        label === nothing && startswith(String(key), "sd_") &&
+            (label = "sd($(chopprefix(String(key), "sd_")))")
+        label === nothing && continue
+        phylo = startswith(String(key), "sdphy_") ||
+            (haskey(f.sd_targets, key) && f.sd_targets[key].level === :phylogenetic)
+        phylo == (p === :sd_phylo) && push!(labels, label)
+    end
+    return length(labels) == 1 ? only(labels) : _sd_block_label(p)
+end
+
 _sd_target_blocks(targets) = [
     _sd_target_block(item.target; disambiguate = length(targets) > 1)
     for item in targets

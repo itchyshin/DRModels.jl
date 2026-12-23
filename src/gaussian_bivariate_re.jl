@@ -70,7 +70,9 @@ function _extract_ordinary_biv_re(rhs)
     return rhs2, spec[:mu1]
 end
 
-# Starting points for the group covariance. The default start (group SD 0.5, covariance 0.02) can slide to
+# Starting points for the group covariance, in the route's internal units (each response divided by the
+# root mean square of its seed-regression residuals, see `_fit_bivariate_ordinary_re`), so the same starts
+# are tried whatever the units of the data. The default start (group SD 0.5, covariance 0.02) can slide to
 # Sigma_g = 0, a local optimum where the gradient in the log SD vanishes, while drmTMB finds a higher mode
 # with the group SDs away from 0 (about 3 percent of small data sets; reviewed on 240 + 100 data sets). Two
 # more starts with group SD 0.2 and a strongly correlated pair (+0.99, -0.99) reach that mode. This is not a
@@ -160,18 +162,73 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     gidx, G = _group_index(getproperty(data, grp); col = grp)
     G >= 2 || throw(ArgumentError("drm: grouping factor `$grp` needs at least 2 levels"))
     rows_of = [findall(==(k), gidx) for k in 1:G]
-    # One row per group and the same residual covariance on every row: each pair is then
-    # N(X b, Sigma_g + S), so only the sum Sigma_g + S is identified. Any split of it has the same
-    # likelihood (ML and REML) but gives different group effects and conditional fitted values.
+    # One row per group: row i is N(X_i b, Sigma_g + S_i), so only the sums Sigma_g + S_i are seen.
+    # With the same S on every row only one sum is identified: any split of it has the same likelihood
+    # (ML and REML) but gives different group effects and conditional fitted values. One of `sigma1`,
+    # `sigma2`, `rho12` changing over rows does not remove that: a line of equally good splits is left
+    # (only `sigma1` changes: sigma2 can move while rho12 * sigma2 and Sigma_g[2,2] + sigma2^2 stay the
+    # same; only `rho12` changes: sigma1 can move while sigma1 * sigma2 and both diagonal sums stay the
+    # same). So at least two of the three must change over rows. And k distinct rows of the three
+    # designs give k sums, 3k numbers, which can not fix more than 3k variance parameters (the 3 of
+    # Sigma_g and the coefficients of the three). Both are needed, not always enough (the fit of a
+    # `rho12` covariate whose true coefficient is 0 stays on a ridge); such a fit is not refused here
+    # and `convergence_status` reports it.
     _const_rows(X) = all(i -> view(X, i, :) == view(X, 1, :), axes(X, 1))
-    if all(r -> length(r) == 1, rows_of) && _const_rows(Xs1) && _const_rows(Xs2) && _const_rows(Xr)
+    if all(r -> length(r) == 1, rows_of) && (count(!_const_rows, (Xs1, Xs2, Xr)) <= 1 ||
+            3 * length(unique(eachrow(hcat(Xs1, Xs2, Xr)))) < pφ0 + 3)
         throw(ArgumentError(
-            "drm: every level of `$grp` has one row, and `sigma1`, `sigma2` and `rho12` are the same on " *
-            "every row, so the group covariance of `(1 | $tag | $grp)` cannot be told apart from the " *
-            "residual covariance (only their sum is identified). Fit the model without the random " *
-            "effect, or use data with more than one row in at least one level of `$grp`."))
+            "drm: every level of `$grp` has one row, and fewer than two of `sigma1`, `sigma2` and `rho12` " *
+            "change over rows (or their covariates take too few distinct values for the number of " *
+            "variance parameters), so the group covariance of `(1 | $tag | $grp)` cannot be told apart " *
+            "from the residual covariance (only their sum is identified; a covariate on one of the " *
+            "three is not enough). Fit the model without the random effect, or use data with more " *
+            "than one row in at least one level of `$grp`."))
     end
-    Y = hcat(Vector{Float64}(y1), Vector{Float64}(y2))
+    # Internal units. The fit is done on Y = (y - X beta0) ./ s: each response centred on its seed
+    # regression `beta0` (ordinary least squares, no group effect) and divided by its own unit `s`, the
+    # root mean square of the seed residuals. So the starting values, the optimiser's path, its stopping
+    # rule and the Hessian checks do not depend on the units or on a common shift of the responses,
+    # and the weighted quadratic form y'S^-1 y - 2 b'c + b'Hb does not cancel catastrophically when a
+    # response sits far from zero. The reported coefficients are an exact affine function of the
+    # internal ones, `theta = t0 .+ dT .* z` (`to_internal` is the inverse):
+    #   mean coefficients          b_k = beta0_k + s_k * z
+    #   log sigma_k coefficients   shifted by log(s_k) along `c_k`, where Xs_k * c_k = 1 on every row
+    #   rho12 coefficients         unchanged
+    #   log-Cholesky of Sigma_g    logL11 + log(s1), L21 * s2, logL22 + log(s2)
+    # The log-likelihood changes by the Jacobian n (log s1 + log s2), and the REML term
+    # 0.5 logdet(X'V^-1 X) by -(p1 log s1 + p2 log s2). Both are constants, added back below.
+    # A `sigma` design that cannot hold a constant (no intercept and no set of columns summing to one)
+    # has no such `c_k`: the model itself is then not unit-free, and that response keeps unit 1.
+    # A response its seed regression fits exactly (a constant, or an exact linear function of the
+    # predictors) is refused: the residuals are then rounding error, which is not a unit (dividing by
+    # it made `theta -> z` lose every digit, and a constant response under REML returned the
+    # rejection value as its log-likelihood), and the likelihood has no finite optimum.
+    β1 = X1 \ Vector{Float64}(y1); β2 = X2 \ Vector{Float64}(y2)
+    β0 = vcat(β1, β2)
+    rms(r) = sqrt(sum(abs2, r) / max(length(r), 1))
+    function _unit(resid, Xs)
+        local su, cu                              # not the names the fitting function assigns
+        su = rms(resid)
+        isfinite(su) && su > 0 || return 1.0, zeros(size(Xs, 2))
+        cu = Xs \ ones(size(Xs, 1))
+        maximum(abs, Xs * cu .- 1) <= 1e-8 || return 1.0, zeros(size(Xs, 2))
+        return su, cu
+    end
+    for (resp, yk, rk) in ((f.response1, y1, y1 - X1 * β1), (f.response2, y2, y2 - X2 * β2))
+        rms(rk) <= 1e-12 * rms(yk) && throw(ArgumentError(
+            "drm: the mean model fits the response `$resp` exactly (its least-squares residuals are " *
+            "rounding error, as for a constant response), so the bivariate `(1 | $tag | $grp)` model has " *
+            "no residual or group variance to estimate for it. Check that column of the data."))
+    end
+    s1, c1 = _unit(y1 - X1 * β1, Xs1)
+    s2, c2 = _unit(y2 - X2 * β2, Xs2)
+    lu1, lu2 = log(s1), log(s2)
+    dT = vcat(fill(s1, p1), fill(s2, p2), ones(pφ0), [1.0, s2, 1.0])
+    t0 = vcat(β0, lu1 .* c1, lu2 .* c2, zeros(size(Xr, 2)), [lu1, 0.0, lu2])
+    to_internal(θ) = (θ .- t0) ./ dT
+    jac_ml = n * (lu1 + lu2)                      # -loglik(theta) = internal objective + jac_ml
+    jac_reml = jac_ml - (p1 * lu1 + p2 * lu2)     # the same for the restricted objective
+    Y = hcat((y1 - X1 * β1) ./ s1, (y2 - X2 * β2) ./ s2)
     Xi = [begin
               M = zeros(2, pβ)
               M[1, 1:p1] .= X1[i, :]
@@ -179,10 +236,6 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
               M
           end for i in 1:n]
     const_2pi = n * log(2π)
-
-    # The seed fit the responses are centred on (filled below). Created here, before the closures that read
-    # it, and then only filled: a variable assigned after a closure that captures it is boxed and shared.
-    β0 = zeros(pβ)
 
     # Group-summed GLS pieces at variance parameters `φ` = (sigma1, sigma2, rho12 coefs, lc[3]).
     function pieces(φ)
@@ -243,7 +296,7 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
         return logdetS, yVy, c, Symmetric(H), L
     end
     ml_from(logdetS, yVy, c, H, β) = const_2pi + 0.5 * (logdetS + yVy - 2 * dot(β, c) + dot(β, H * β))
-    # ML objective on the coefficients of the centred Y, `z = [beta - beta0; phi]`.
+    # ML objective in internal units, `z = to_internal(theta)`.
     function nll_centred(z)
         pf = pieces(z[(pβ+1):end])
         bc = z[1:pβ]
@@ -257,27 +310,19 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
         # line search throw `AssertionError: isfinite(phi_c) ...` (seed 7080, ML: trial 2 was 1e18, trial 3 `Inf`).
         return isfinite(v) ? v : oftype(v, 1e18)     # non-finite trial: reject, do not throw
     end
-    nll_full(θ) = nll_centred(vcat(θ[1:pβ] .- β0, θ[(pβ+1):end]))      # the same on the reported coefficients
-
-    β1 = X1 \ Vector{Float64}(y1); β2 = X2 \ Vector{Float64}(y2)
-    # Centre the responses on the seed fit: Y becomes Y - X beta0 and the objective below works with
-    # beta - beta0. The likelihood is the same function of beta (the arguments of `nll_full` and the
-    # reported coefficients are unchanged), but the quadratic form y'S^-1 y - 2 b'c + b'Hb no longer
-    # cancels catastrophically when the responses sit far from zero (a common shift of 1e7 destroyed it).
-    # Only done when a response is more than 100 residual SDs from zero: there the cancellation costs digits,
-    # and for ordinary data it would only change rounding (and with it the endpoint of a flat ridge).
-    rms(r) = sqrt(sum(abs2, r) / max(length(r), 1))
-    if maximum(abs, y1) > 100 * max(rms(y1 - X1 * β1), eps()) ||
-       maximum(abs, y2) > 100 * max(rms(y2 - X2 * β2), eps())
-        copyto!(β0, vcat(β1, β2))
-        for i in 1:n
-            Y[i, 1] -= dot(X1[i, :], β1)
-            Y[i, 2] -= dot(X2[i, :], β2)
-        end
+    # The same on the reported coefficients, in the units of the data. A rejected trial keeps the one
+    # rejection value (the Jacobian constant is not added to it).
+    function nll_full(θ)
+        local vz
+        vz = nll_centred(to_internal(θ))
+        return vz < _BIV_RE_REJECT ? vz + jac_ml : vz
     end
+
+    # Starting values, in internal units: mean coefficients 0 (the seed regression), log sigma from the
+    # seed residuals (0 for a response in its own unit), group SD 0.5 of that unit.
     φ0 = zeros(pφ0 + 3)
-    φ0[offs[3]-pβ+1] = _seed_ls(y1 - X1 * β1, y1)
-    φ0[offs[4]-pβ+1] = _seed_ls(y2 - X2 * β2, y2)
+    φ0[offs[3]-pβ+1] = _seed_ls(Y[:, 1], y1 ./ s1)
+    φ0[offs[4]-pβ+1] = _seed_ls(Y[:, 2], y2 ./ s2)
     φ0[(pφ0+1):(pφ0+3)] .= cov_to_lc(Matrix(Symmetric([0.25 0.02; 0.02 0.25])))
     function nll_reml(φ)
         # (local names differ from the enclosing scope's: a shared name would be captured, not local)
@@ -290,51 +335,70 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
         v = ml_from(pr[1], pr[2], pr[3], pr[4], bh) + logdet(chH) / 2 - 0.5 * pβ * log(2π)
         return isfinite(v) ? v : oftype(v, 1e18)   # non-finite final sum: the one rejection value, as in nll_full
     end
-    θ0 = vcat(β1, β2, φ0)
+    # The restricted objective on the reported variance parameters, in the units of the data.
+    function reml_theta(φv)
+        local vz
+        vz = nll_reml((φv .- t0[(pβ+1):end]) ./ dT[(pβ+1):end])
+        return vz < _BIV_RE_REJECT ? vz + jac_reml : vz
+    end
 
+    # Both branches work in internal units and end with the internal estimate `ẑ` and its covariance `Vz`.
     if method === :REML
         res = _biv_re_best_start(nll_reml, φ0) do x
             Optim.optimize(nll_reml, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
         end
-        φ̂ = Optim.minimizer(res)
-        pc = pieces(φ̂); β̂ = pc[4] \ pc[3] .+ β0             # GLS on the centred Y, back to beta
-        Vφ = _vcov_from_hessian(ForwardDiff.hessian(nll_reml, φ̂);
+        φz = Optim.minimizer(res)
+        pc = pieces(φz)
+        ẑ = vcat(pc[4] \ pc[3], φz)                           # GLS mean coefficients, internal units
+        Vφ = _vcov_from_hessian(ForwardDiff.hessian(nll_reml, φz);
                                 context = "bivariate Gaussian ordinary random-effect REML (variance parameters)")
-        Gm = ForwardDiff.jacobian(φ -> (q = pieces(φ); q[4] \ q[3]), φ̂)
+        Gm = ForwardDiff.jacobian(φ -> (q = pieces(φ); q[4] \ q[3]), φz)
         Vβ = _vcov_from_gram(Matrix(pc[4]); context = "bivariate Gaussian ordinary random-effect REML (mean GLS)")
-        θ̂ = vcat(β̂, φ̂)
-        npar = length(θ̂)
+        npar = length(ẑ)
         # As on the residual REML route: a variance coordinate the Hessian guard flagged as flat
         # (NaN in `Vφ`) is held fixed, so it does not turn the fixed-effect covariance into NaN.
-        V = _derived_vcov(v -> _joint_vcov(Vβ, Gm, v), Vφ, (pβ+1):npar)
-        ll = -nll_reml(φ̂); ml_ll = -nll_full(θ̂)
+        Vz = _derived_vcov(v -> _joint_vcov(Vβ, Gm, v), Vφ, (pβ+1):npar)
     else
-        # Optimise beta - beta0: an intercept near 1e8 is stored to about 1e-8 only, too coarse for the
-        # gradient to reach `g_tol`. With beta0 = 0 (ordinary data) nothing changes.
-        res = _biv_re_best_start(nll_centred, vcat(θ0[1:pβ] .- β0, φ0)) do x
+        res = _biv_re_best_start(nll_centred, vcat(zeros(pβ), φ0)) do x
             Optim.optimize(nll_centred, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
         end
         ẑ = Optim.minimizer(res)
-        θ̂ = vcat(ẑ[1:pβ] .+ β0, ẑ[(pβ+1):end])
-        V = _vcov_from_hessian(ForwardDiff.hessian(nll_centred, ẑ);
-                               context = "bivariate Gaussian ordinary random-effect")
-        ll = -nll_centred(ẑ); ml_ll = ll
+        Vz = _vcov_from_hessian(ForwardDiff.hessian(nll_centred, ẑ);
+                                context = "bivariate Gaussian ordinary random-effect")
     end
+    # Back to the units of the data: theta = t0 + dT .* z, so vcov(theta) = dT vcov(z) dT (exact; a NaN
+    # row and column of a coordinate the Hessian guard flagged stays a NaN row and column). The step
+    # is registered (`_derived_vcov`): the guard flags provisionally, and `_reconcile_guard_flags`
+    # removes a false flag only when it can follow the flagged matrix to the stored covariance.
+    # Without it a covariate with values of a few thousand left NaN standard errors on good fits.
+    θ̂ = t0 .+ dT .* ẑ
+    V = _derived_vcov(v -> v .* (dT * dT'), Vz, 1:length(ẑ))
+    # The reported log-likelihoods are the stored objectives at the reported coefficients, so
+    # `fit.nll(fit.theta) == -fit.ml_loglik` holds exactly.
+    ml_ll = -nll_full(θ̂)
+    ll = method === :REML ? -reml_theta(θ̂[(pβ+1):end]) : ml_ll
+    # `theta -> z` rounds, so a point the internal objective accepted can be refused when it is
+    # evaluated again through the reported coefficients. The rejection value is never reported as a
+    # log-likelihood: the internal objective at the internal estimate (accepted by
+    # `_biv_re_best_start`) plus the constant is used then.
+    ml_ll > -_BIV_RE_REJECT || (ml_ll = -(nll_centred(ẑ) + jac_ml))
+    ll > -_BIV_RE_REJECT || (ll = method === :REML ? -(nll_reml(ẑ[(pβ+1):end]) + jac_reml) : ml_ll)
 
     θb = θ̂[1:pβ]; φ̂ = θ̂[(pβ+1):end]
-    logdetS, yVy, c, H, L = pieces(φ̂)
-    # BLUPs u_g = L W L' sum_i S_i^-1 (y_i - X_i b), 2 x G.
+    Lz = pieces(ẑ[(pβ+1):end])[5]                           # Cholesky factor of Sigma_g, internal units
+    L = [s1 0.0; 0.0 s2] * Lz                               # the same in the units of the data
+    # BLUPs u_g = L W L' sum_i S_i^-1 (y_i - X_i b), 2 x G, computed in internal units and scaled back.
     ls1 = Xs1 * φ̂[1:size(Xs1, 2)]; ls2 = Xs2 * φ̂[(size(Xs1, 2)+1):(size(Xs1, 2)+size(Xs2, 2))]
     ρv = RHO_GUARD .* tanh.(Xr * φ̂[(size(Xs1, 2)+size(Xs2, 2)+1):pφ0])
     U = zeros(2, G)
     for (k, rows) in enumerate(rows_of)
         A = zeros(2, 2); sy = zeros(2)
         for i in rows
-            e1 = exp(-ls1[i]); e2 = exp(-ls2[i]); om = 1 - ρv[i]^2
+            e1 = s1 * exp(-ls1[i]); e2 = s2 * exp(-ls2[i]); om = 1 - ρv[i]^2     # 1 / internal sigma
             Si = [e1*e1 -ρv[i]*e1*e2; -ρv[i]*e1*e2 e2*e2] ./ om
-            A += Si; sy += Si * (Y[i, :] - Xi[i] * (θb - β0))   # Y is centred on beta0
+            A += Si; sy += Si * (Y[i, :] - Xi[i] * ẑ[1:pβ])
         end
-        U[:, k] = L * (inv(Symmetric(I + L' * A * L)) * (L' * sy))
+        U[:, k] = [s1, s2] .* (Lz * (inv(Symmetric(I + Lz' * A * Lz)) * (Lz' * sy)))
     end
 
     blocks = [:mu1 => rng(1), :mu2 => rng(2), :sigma1 => rng(3), :sigma2 => rng(4),
@@ -347,18 +411,22 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     # Reorder to the public layout [b_mu1, b_mu2, sigma1, sigma2, rho12, lc] (already so).
     fit = DrmFit(fam, blocks, names, θ̂, V, ll, n, Optim.converged(res), means, obs, scales)
     fit = method === :REML ? _withreml(fit, ll, ml_ll) : fit
+    # `internal` is the change of units of this fit, `theta = shift .+ scale .* z`, and the constant
+    # that the objective the optimiser minimised differs by. `convergence_status` judges the gradient
+    # in those internal units, so the status does not change with the units of the responses.
     re = (; effects = Dict(Symbol(grp) => U), Sigma_g = L * L', axes = (:mu1, :mu2),
-          kind = :ordinary, tag = tag, group = grp, group_index = gidx)
+          kind = :ordinary, tag = tag, group = grp, group_index = gidx,
+          internal = (shift = t0, scale = dT, constant = method === :REML ? jac_reml : jac_ml))
     # `fit.nll(theta)` is the ML objective on the full theta (profile and inference code call it). A REML fit
     # minimised the restricted objective over the variance parameters, so the convergence status must read
     # that objective and its score: the ML score is not zero at a REML optimum (its derivative along a
     # common rescaling of all SDs is the number of mean coefficients). The profiled mean slots have score 0.
     stored = nll_full
     if method === :REML
-        reml_full_nll(θ) = nll_reml(view(θ, (pβ+1):length(θ)))
+        reml_full_nll(θ) = reml_theta(θ[(pβ+1):end])
         reml_full_grad!(g, θ) = begin
             fill!(g, 0.0)
-            g[(pβ+1):end] .= ForwardDiff.gradient(nll_reml, θ[(pβ+1):end])
+            g[(pβ+1):end] .= ForwardDiff.gradient(reml_theta, θ[(pβ+1):end])
             g
         end
         stored = _FitObjectiveGradient(reml_full_nll, reml_full_grad!, nll_full)

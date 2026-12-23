@@ -21,7 +21,8 @@
 # Fixtures: test/fixtures/reml_joint_se_1091/<case>/, written by
 # test/parity/gen_1091_reml_joint_se.R from native drmTMB.
 using DRModels
-using Test, TOML, LinearAlgebra, ForwardDiff, StatsAPI, Distributions
+using Test, TOML, LinearAlgebra, ForwardDiff, StatsAPI
+using Distributions: Normal, quantile   # not the whole package: its `Binomial` would clash in later files
 
 const R1091_DIR = joinpath(@__DIR__, "fixtures", "reml_joint_se_1091")
 

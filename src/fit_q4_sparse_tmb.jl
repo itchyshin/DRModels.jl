@@ -513,6 +513,13 @@ The field `status` applies the rules of `convergence_status(fit)` for a
 `fit.status === :converged` where you would use [`is_converged`](@ref) on a
 `drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
 returns `:not_assessed`.
+`status === :converged` goes with `is_converged(fit)` of the `drm` fit of the same model
+at the same tolerances. A fit that is not converged can be named differently by the two,
+`:boundary` by one and `:degenerate` by the other, for example when a random-effect SD is
+near zero.
+With the default `g_tol = 1e-3` and `f_reltol = 1e-7` the optimiser often stops before the
+status rule is met, and `status` is then `:not_converged`. Tighter tolerances, for example
+`g_tol = 1e-6, f_reltol = 1e-13`, let it go on. The defaults are not changed.
 """
 function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;
                            θ0 = nothing, β0 = nothing, Λ0 = nothing,

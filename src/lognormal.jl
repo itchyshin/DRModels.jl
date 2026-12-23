@@ -69,7 +69,8 @@ LogNormal
         throw(ArgumentError("LogNormal random-effect SD regression requires observed responses; remove incomplete rows before fitting."))
     end
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
-        drm(f, fam; data = data_observed, tree = tree, K = K, g_tol = g_tol, marginal = marginal)
+        K_o = _relatedness_for_observed_rows(f, data, data_observed, K, nothing, nothing, nothing)[1]
+        drm(f, fam; data = data_observed, tree = tree, K = K_o, g_tol = g_tol, marginal = marginal)
     end
     missing_fit !== nothing && return missing_fit
     if laplace

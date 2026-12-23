@@ -3,7 +3,7 @@
 #
 #   1. a REML fit is judged on the restricted objective it minimised, not on the ML score;
 #   2. a start that ends on the rejection value 1e18 is never returned as the fit;
-#   3. one row per group with a constant residual covariance is refused (not identified);
+#   3. one row per group is refused unless two of sigma1, sigma2, rho12 change over rows (not identified);
 #   4. `simulate(fit; data)` and the bootstrap refuse rows that are not the fitted rows in order;
 #   5. (large response shifts and the REML final sum have their own files:
 #      test_biv_re_offset.jl and test_biv_re_reml_final_sum.jl).
@@ -97,8 +97,29 @@ end
     cnt = Dict{String,Int}(); for g in d.g; cnt[g] = get(cnt, g, 0) + 1; end
     @test count(==(1), values(cnt)) == 4
     @test _rf_quiet(() -> drm(_BRE_F0, Gaussian(); data = d)) isa DRModels.DrmFit
-    # not refused: one row per group, but the residual SD changes with a covariate (identified)
+    # not refused: one row per group, but two of sigma1, sigma2, rho12 change with a covariate
     @test _rf_quiet(() -> drm(_BRE_FC, Gaussian(); data = d1)) isa DRModels.DrmFit
+    # refused: only ONE of the three changes with a covariate. A line of equally good splits of the
+    # sum is left (the fit used to run and return a point on that ridge).
+    for (k1, k2, kr) in ((true, false, false), (false, true, false), (false, false, true)), method in (:ML, :REML)
+        f1 = bf(mu1 = @formula(y1 ~ x1 + (1 | p | g)), mu2 = @formula(y2 ~ x2 + (1 | p | g)),
+                sigma1 = k1 ? @formula(sigma1 ~ x1) : @formula(sigma1 ~ 1),
+                sigma2 = k2 ? @formula(sigma2 ~ x1) : @formula(sigma2 ~ 1),
+                rho12 = kr ? @formula(rho12 ~ x1) : @formula(rho12 ~ 1))
+        err = try drm(f1, Gaussian(); data = d1, method = method); nothing catch e; e end
+        @test err isa ArgumentError
+        @test occursin("one row", err.msg) && occursin("fewer than two", err.msg) &&
+              occursin("is not enough", err.msg)
+    end
+    # refused: two of the three change, but only over two distinct rows. Two rows give two sums of the
+    # group and residual covariance, 6 numbers, for 8 variance parameters.
+    f2 = bf(mu1 = @formula(y1 ~ x1 + (1 | p | g)), mu2 = @formula(y2 ~ x2 + (1 | p | g)),
+            sigma1 = @formula(sigma1 ~ h), sigma2 = @formula(sigma2 ~ h), rho12 = @formula(rho12 ~ 1))
+    dh = merge(d1, (h = [isodd(i) ? "a" : "b" for i in 1:G],))
+    for method in (:ML, :REML)
+        err = try drm(f2, Gaussian(); data = dh, method = method); nothing catch e; e end
+        @test err isa ArgumentError && occursin("too few distinct values", err.msg)
+    end
     # one group with two rows is enough
     d2 = (g = vcat(d1.g, "g1"), x1 = vcat(d1.x1, 0.2), x2 = vcat(d1.x2, -0.1), y1 = vcat(d1.y1, 0.4), y2 = vcat(d1.y2, 0.0))
     @test _rf_quiet(() -> drm(_BRE_F0, Gaussian(); data = d2)) isa DRModels.DrmFit
@@ -139,6 +160,14 @@ end
         @test collect(keys(v)) == [:g]
         @test v[:g] == Σ
         @test v[:g] ≈ DRModels.lc_to_cov(fit.theta[(end-2):end], 2)
+        # re_sd: the two group SDs, named by group and response (was an empty Dict)
+        sds = DRModels.re_sd(fit)
+        @test sds isa Dict{Symbol,Float64}
+        @test sort(collect(keys(sds))) == [:g_mu1, :g_mu2]
+        @test sds[:g_mu1] == sqrt(Σ[1, 1]) && sds[:g_mu2] == sqrt(Σ[2, 2])
+        @test [sds[:g_mu1], sds[:g_mu2]] ≈ sqrt.(diag(v[:g]))
+        @test sds[:g_mu1] > 0.1 && sds[:g_mu2] > 0.1
+        @test DRModels.re_sd(fit; scale = :drmtmb) == sds          # no tree scale on this route
         # fitted, residuals and predict(fit): X b + u_g
         fc = fitted(fit); fz = fitted(fit; re = :zero)
         @test fc[:mu1] ≈ fz[:mu1] .+ U[1, gi] && fc[:mu2] ≈ fz[:mu2] .+ U[2, gi]
