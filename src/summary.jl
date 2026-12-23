@@ -213,10 +213,22 @@ dof_residual(fit::DrmFit) = nobs(fit) - dof(fit)
 # (the Gaussian marginal is exact), so those outputs are unchanged. The "has a
 # random effect" test is `_fit_is_re_free` (comparison.jl), not
 # `fit.ranef === nothing`: Poisson / Binomial `(1|g)` never store BLUPs.
+# #1850: `marginal = :Laplace` is refused for a structured random effect (relmat, animal,
+# phylo, spatial, phylo_interaction), so there the note names the integrator only.
+function _has_structured_term(fit::DrmFit)
+    f = fit.formula
+    f isa Union{DrmFormula,BivariateDrmFormula} || return false
+    return any(f.forms) do (_, rhs)
+        any(t -> t isa FunctionTerm && (_is_structured_marker(t) || t.f === phylo_interaction),
+            rhs isa Tuple ? rhs : (rhs,))
+    end
+end
+
 function _marginal_note(fit::DrmFit)
     m = fit.marginal
     (_fit_is_re_free(fit) || (m === :LA && fit.family isa Gaussian)) && return nothing
-    desc = m === :LA      ? "default integrator, not the one-point Laplace drmTMB reports; " *
+    desc = m === :LA && _has_structured_term(fit) ? "default integrator" :
+           m === :LA      ? "default integrator, not the one-point Laplace drmTMB reports; " *
                             "`marginal = :Laplace` matches drmTMB" :
            m === :Laplace ? "one-point Laplace approximation, as drmTMB" :
            m === :VA      ? "variational ELBO, not a log-likelihood" :

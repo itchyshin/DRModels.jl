@@ -2035,6 +2035,9 @@ Auditable parametric bootstrap. Returns a `NamedTuple` with:
   or `"bootstrap_unavailable"` when exactly one replicate remains. If none
   remain, the call raises an error;
 - `boundary_params`: `"param:coef"` names that triggered the boundary status;
+- `estimate_outside_interval`: `"param:coef"` names of random-effect log SDs whose
+  estimate lies outside its own interval, or whose SD is below 1e-4. A warning
+  names them; the interval and `status` are not changed;
 - `seeds`: the per-replicate seeds used for reproducibility;
 - `estimation_method`, `marginal`: the estimator of the seed fit (`:ML`, `:REML` or
   `:MAP`; `:LA`, `:Laplace`, `:VA` or `:AGHQ`);
@@ -4603,6 +4606,8 @@ function _bootstrap_result(
     boundary_params = _bootstrap_boundary_params(fit0, kept)
     failed_n = length(failure_rows)
     status = _finish_bootstrap_status(used, failed_n, boundary_params)
+    estimate_outside_interval = _bootstrap_estimate_outside_names(fit0, summary)
+    _warn_bootstrap_estimate_outside(estimate_outside_interval)
     seed_method, seed_marginal = _bootstrap_estimator(fit0)
     kept_est = unique(refit_estimator[ok])
     refit_method = length(kept_est) == 1 ? kept_est[1][1] : :mixed
@@ -4631,6 +4636,7 @@ function _bootstrap_result(
         check_converged=check_converged,
         status=status,
         boundary_params=boundary_params,
+        estimate_outside_interval=estimate_outside_interval,
     )
     return prior_fit ? merge(result, (penalised=true, interval_estimand=:penalized_estimator)) : result
 end
@@ -4800,6 +4806,23 @@ function _bootstrap_boundary_params(fit0, draws)
         for (j, col) in enumerate(r)
             _bootstrap_param_at_boundary(pp, @view draws[:, col]) || continue
             push!(names, string(pp, ":", nms[j]))
+        end
+    end
+    return names
+end
+
+# Log-SD rows whose estimate is outside their own interval or below the SD cutoff (#1852).
+# Unlike `_bootstrap_boundary_params` this has no minimum number of draws: it compares the
+# estimate with the interval that is reported, not a share of draws. Cholesky blocks are skipped
+# (one entry is not one SD), except the single exported log SD of an independent slope.
+function _bootstrap_estimate_outside_names(fit0, summary)
+    names = String[]
+    for (pp, nms) in fit0.coefnames
+        pp in _BOOTSTRAP_LOG_SD_PARAMS ||
+            (pp === :recov && length(nms) == 1 && endswith(String(nms[1]), ":L11")) || continue
+        for row in summary
+            row.param === pp && row.coef in nms && _bootstrap_estimate_outside(row, exp) &&
+                push!(names, string(pp, ":", row.coef))
         end
     end
     return names

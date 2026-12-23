@@ -77,6 +77,28 @@ import Distributions
         end
     end
 
+    # #1852: phylogenetic SD at zero. The estimate (log SD about -10.3) is below the 1e-4 limit and,
+    # with these 12 refits, also below its interval; only the new field and warning say so.
+    @testset "Poisson phylo -- estimate outside its own bootstrap interval is named" begin
+        seed = 20260949
+        drng = StableRNG(seed)
+        p, m = 16, 4
+        phy = random_balanced_tree(p; branch_length = 0.2)
+        species = repeat(1:p, inner = m)
+        x = randn(drng, p * m)
+        u = cholesky(Symmetric(sigma_phy_dense(phy; σ²_phy = 1e-12))).L * randn(drng, p)
+        y = Float64.([rand(drng, Distributions.Poisson(exp(0.15 + 0.35 * x[i] + u[species[i]])))
+                      for i in eachindex(x)])
+        dat = (; y, x, species)
+        form = bf(@formula(y ~ x + phylo(1 | species)))
+        for (B, status) in ((12, "bootstrap"), (40, "bootstrap_at_boundary"))
+            res = @test_logs (:warn, r"resd:species lies outside its own bootstrap") match_mode = :any bootstrap_result(
+                form, Poisson(); data = dat, tree = phy, B = B, rng = StableRNG(seed + 1))
+            @test res.estimate_outside_interval == ["resd:species"]
+            @test res.status == status
+        end
+    end
+
     @testset "Poisson relmat -- K threaded through bootstrap_ci/summary/result" begin
         rng = StableRNG(20260940)
         G = 24

@@ -97,6 +97,17 @@ function _warn_bootstrap_boundary(names)
     return nothing
 end
 
+# A row whose estimate is outside its own percentile interval, or whose SD is itself below the
+# boundary cutoff. `sd` maps the row's scale to an SD (`exp` for a log SD). A NaN limit never flags.
+_bootstrap_estimate_outside(row, sd) =
+    row.estimate < row.lower || row.estimate > row.upper || sd(row.estimate) < _BOOTSTRAP_SD_BOUNDARY
+
+function _warn_bootstrap_estimate_outside(names)
+    isempty(names) && return nothing
+    @warn "The estimate of $(join(names, ", ")) lies outside its own bootstrap percentile interval, or its SD is below $(_BOOTSTRAP_SD_BOUNDARY). This happens when a random-effect SD is near its lower limit or when there are few replicates. Do not read the interval as a confidence interval around that estimate."
+    return nothing
+end
+
 function _warn_bootstrap_incomplete(; status::AbstractString, failed::Integer,
                                     used::Integer, attempted::Integer)
     report = failed > 0 &&
