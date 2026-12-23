@@ -203,9 +203,9 @@ function q4_marginal_diagnostic(prob::AugProblem, Q_cond::SparseMatrixCSC,
     try
         jn = joint_nll(prob, W, v_hat, beta)
         _q4_diag_record!(rows, first_bad, :joint_nll_mode; value = jn)
-        # whitened: logdet(Q⊗I + εI⊗LᵀL) — the Σ log Lᵢᵢ terms of logdet P and
+        # whitened: logdet(Q⊗I) — the Σ log Lᵢᵢ terms of logdet P and
         # logdet H_uu cancel analytically (see `laplace_ll(::WhitenedPrior)`).
-        logdetP = _whitened_ridge_logdet(W)
+        logdetP = _whitened_logdet_P(W)
         _q4_diag_record!(rows, first_bad, :logdet_P; value = logdetP)
         ll = -jn - 0.5 * logdet(chH) + 0.5 * logdetP
         _q4_diag_record!(rows, first_bad, :laplace_loglik; value = ll)
@@ -314,8 +314,8 @@ function marginal_and_exact_grad(prob::AugProblem, Q_cond::SparseMatrixCSC,
     L = W.L
 
     # ---- Step 1: inner Newton mode v̂ (FROZEN), whitened coordinates -------
-    # nll(θ) = J̃(v̂,θ) + ½ logdet H̃(v̂,θ) − ½ logdet(Q⊗I + εI⊗LᵀL); the ε ridge
-    # is ignored in the gradient exactly as the unwhitened form ignored it.
+    # nll(θ) = J̃(v̂,θ) + ½ logdet H̃(v̂,θ) − ½ logdet(Q⊗I); the last term
+    # does not depend on θ.
     v0 = u0 === nothing ? nothing : u_to_whitened(W, u0)
     v_hat, chH, _ = estep_mode(prob, W, β; u0 = v0, n_newton = n_newton, chol_ref = chol_ref)
     v_hat = Vector{Float64}(v_hat)

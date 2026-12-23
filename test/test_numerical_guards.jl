@@ -3,8 +3,8 @@
 # and low-severity #324.7). Each block reproduces the triggering config (coincident
 # coords, SD-collapse boundary, collapsing VA variance, ill-scaled curvature) and
 # asserts the guarded path stays finite / errors clearly instead of silently
-# returning a poisoned value. (#324.6, dropping the laplace_ll ridge, is NOT applied:
-# the ridge is load-bearing for optimiser stability on the q=4 path — see the PR.)
+# returning a poisoned value. (#324.6, dropping the laplace_ll ridge, is covered by
+# test_q4_exact_prior_logdet.jl, #1790.)
 
 using DRModels
 using Test, LinearAlgebra, Random, SparseArrays, Statistics
