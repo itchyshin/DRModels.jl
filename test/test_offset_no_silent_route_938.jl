@@ -20,7 +20,8 @@ const _NSR_C = log(2.0)
 _nsr_logistic(x) = 1 / (1 + exp(-x))
 _nsr_names(fit) = reduce(vcat, [collect(String, v) for (_, v) in fit.coefnames])
 
-function _nsr_data(tag::Symbol; n = 600, seed = 9380)
+# Tweedie uses fewer rows: its `marginal = :Laplace` fits take minutes at 600.
+function _nsr_data(tag::Symbol; n = tag === :tweedie ? 150 : 600, seed = 9380)
     rng = StableRNG(seed)
     x = randn(rng, n)
     g = repeat(string.("g", 1:30), outer = cld(n, 30))[1:n]
