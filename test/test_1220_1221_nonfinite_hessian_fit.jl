@@ -87,8 +87,7 @@ using DRModels, Test, Logging, Random, StableRNGs
         @test 0 < kept.failed < 60
         @test kept.used + kept.failed == 60
         @test all_refits.used > kept.used
-        # the seed-fit warning of #1570 names Binomial only: it reads the Binomial label
-        @test DRModels._bootstrap_binomial_separation_fit(fo) === false
+        @test !DRModels._bootstrap_separation_fit(fo)
         @test DRModels._bootstrap_separation_fit(_withgeo(fo, :ordinal_separation))
         @test DRModels._bootstrap_separation_fit(_withgeo(fit, :betabinomial_separation))
         @test !DRModels._bootstrap_refit_ok(_withgeo(fit, :betabinomial_separation))
@@ -112,6 +111,46 @@ using DRModels, Test, Logging, Random, StableRNGs
         end
         @test coef(f) == coef(f0)
         @test loglik(f) == loglik(f0)
+    end
+
+    @testset "CumulativeLogit, separated data where the line search stops (#1221)" begin
+        # Both designs threw `AssertionError: isfinite(phi_c) && isfinite(dphi_c)`, with or without
+        # standard errors.
+        x0 = randn(StableRNG(9007), 12)
+        small = (; y = Float64.(ceil.(Int, sortperm(sortperm(x0)) .* 5 ./ 12)), x = x0 .* 1e-3)
+        big = (; y = Float64.(ceil.(Int, (1:65) .* 5 ./ 65)), x = 1900 .+ 10 .* (1:65))
+        for data in (small, big), se in (true, false)
+            f = with_logger(NullLogger()) do
+                drm(bf(@formula(y ~ x)), CumulativeLogit(); data, se)
+            end
+            @test f.geometry === :ordinal_separation
+            @test all(isfinite, coef(f))
+            @test isfinite(loglik(f))
+            @test convergence_status(f) in (:not_converged, :degenerate)
+            @test !is_converged(f)
+        end
+    end
+
+    @testset "a separated seed fit is named by the bootstrap warning (#1570)" begin
+        xk = collect(range(-2, 2, length = 40)); up = xk .> 0
+        fo = with_logger(NullLogger()) do
+            drm(bf(@formula(y ~ x)), CumulativeLogit(); data = (; y = 1.0 .+ up .+ (xk .> 1), x = xk))
+        end
+        s = 12.0 .* up; fl = 12 .- s
+        fb = with_logger(NullLogger()) do
+            drm(bf(@formula(cbind(s, fl) ~ x), @formula(sigma ~ 1)), BetaBinomial(); data = (; s, fl, x = xk))
+        end
+        for (fit, data) in ((fo, (; y = 1.0 .+ up .+ (xk .> 1), x = xk)), (fb, (; s, fl, x = xk)))
+            logs, _ = Test.collect_test_logs() do
+                try
+                    bootstrap_result(fit; data, B = 2, rng = MersenneTwister(1))
+                catch e
+                    e isa ErrorException || rethrow()
+                end
+            end
+            @test any(l -> occursin("seed fit has (quasi-)complete separation", string(l.message)) &&
+                           occursin(repr(fit.geometry), string(l.message)), logs)
+        end
     end
 
     @testset "ordinary fits keep their covariance" begin

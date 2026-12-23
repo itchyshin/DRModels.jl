@@ -19,4 +19,6 @@
   `joint_missing_predictor.jl`), and the places where the rule only decides whether a
   restart is run. `gaussian_rs_sigma_ranef.jl` accepts the absolute rule or a looser
   gradient bound scaled by the objective, which still depends on predictor units.
-  Issue #1050 stays open for these.
+  Issue #1050 stays open for these. One false alarm is known: a `Gamma()` fit with
+  `sigma ~ 1 + (1 | g)` read `:converged` at `x` and `:not_converged` at `x * 1e6`, with the same
+  log-likelihood.

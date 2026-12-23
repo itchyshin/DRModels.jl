@@ -4741,9 +4741,9 @@ function _bootstrap_result(
     refit_error = zeros(UInt8, B)
     refit_estimator = fill((:unknown, :unknown), B)
     seeds = rand(rng, UInt, B)
-    if check_converged && _bootstrap_binomial_separation_fit(fit0)
-        @warn "bootstrap: seed fit has (quasi-)complete binomial separation " *
-              "(`geometry` is :binomial_separation; `is_converged` is false). " *
+    if check_converged && _bootstrap_separation_fit(fit0)
+        @warn "bootstrap: seed fit has (quasi-)complete separation " *
+              "(`geometry` is $(repr(fit0.geometry)); `is_converged` is false). " *
               "Percentile intervals are not reliable; separated refits are dropped " *
               "when `check_converged = true`."
     end

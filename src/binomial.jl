@@ -58,6 +58,22 @@ function _optimize_with_fallback(nll, θ0, g_tol;
     return res
 end
 
+# One `_ctl_optimize` run of a fixed-effect fitter that keeps the fit when the line search throws
+# (#1220, #1221). On separated data the default HagerZhang search can probe a non-finite objective and
+# stop with an AssertionError. Only then: the same method with BackTracking, from the same start, on
+# the sentinel objective. A run that does not throw is unchanged.
+function _optimize_or_backtrack(nll, x0, opts, method)
+    try
+        return Optim.optimize(nll, x0, method, opts; autodiff = :forward)
+    catch e
+        e isa AssertionError || rethrow()
+        bt = Optim.LineSearches.BackTracking()
+        return Optim.optimize(_safe_objective(nll), x0,
+                              method isa Optim.BFGS ? Optim.BFGS(linesearch = bt) : Optim.LBFGS(linesearch = bt),
+                              opts; autodiff = :forward)
+    end
+end
+
 # Covariance for the quadrature routes at a runaway optimum (e.g. separated data):
 # the AD Hessian can be non-finite, and `_vcov_from_hessian` (deliberately) throws on
 # that. Report the repo's NaN-covariance convention (standard errors Inf) with a

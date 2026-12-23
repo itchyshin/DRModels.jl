@@ -711,9 +711,7 @@ _bootstrap_refit_ok(fit) = _converged_nondegenerate(fit)
 _bootstrap_refit_ok(fit::DrmFit) =
     !_bootstrap_separation_fit(fit) && _converged_nondegenerate(fit)
 
-# Binomial only: the seed-fit warning of `bootstrap_result` names this label.
-_bootstrap_binomial_separation_fit(fit) = false
-_bootstrap_binomial_separation_fit(fit::DrmFit) = fit.geometry === :binomial_separation
-
+# Also decides the seed-fit warning of the bootstrap.
+_bootstrap_separation_fit(fit) = false
 _bootstrap_separation_fit(fit::DrmFit) =
     fit.geometry in (:binomial_separation, :betabinomial_separation, :ordinal_separation)
