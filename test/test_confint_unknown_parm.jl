@@ -20,6 +20,9 @@ using Test, Random
         @test_throws "Available in that block" call(:mu => "z")
         @test_throws "parm must be nothing, a Symbol" call("mu")
         @test_throws "parm must be nothing, a Symbol" call(["mu"])
+        # An empty list selected nothing and returned an empty result without a message.
+        @test_throws "`parm` is an empty list" call(Symbol[])
+        @test_throws "`parm` is an empty list" call([])
     end
     # The call the message suggests works.
     msg = try confint(fit; parm = :nothere) catch e; sprint(showerror, e) end
@@ -49,6 +52,8 @@ using Test, Random
             @test_throws "profile intervals only for :resd_sigma" call(:mu)
             @test_throws "none is available for :mu" call([:resd_sigma, :mu])
             @test_throws "none is available for :mu => \"x\"" call(:mu => "x")
+            @test_throws "without `profile_ci = true`" call(:mu)
+            @test_throws "`parm` is an empty list" call(Symbol[])
             @test [r.param for r in call(:resd_sigma)] == [:resd_sigma]
             @test [r.param for r in call(nothing)] == [:resd_sigma]
         end

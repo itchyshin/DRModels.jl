@@ -269,7 +269,8 @@ Confidence intervals for every coefficient, as a vector of
 - `parm = :resd` or `parm = [:mu, :resd]` — restrict intervals to one or more
   parameter blocks. This is especially useful for profiling random-effect SDs
   without also profiling fixed-effect coefficients. `parm = :mu => "x"` selects one
-  coefficient. A name the fit does not have is an error that lists the available ones.
+  coefficient. A name the fit does not have is an error that lists the available ones,
+  and so is an empty list.
   A random-effect SD (`:resd`) whose lower arm reaches the numerical floor
   without an LR crossing is reported on the SD scale as `[0, u]` (drmTMB
   `profile.boundary`), not as a thrown error and not as `(-Inf, Inf)`.
@@ -471,7 +472,8 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
         if !isempty(stored)
             sel = filter(r -> _ci_coef_selected(r.param, r.coef, parm), stored)
             # A selector the fit has but that has no stored row (`:mu` here) is refused by
-            # name: this fit has no objective to profile it with.
+            # name. A fit with stored rows answers from them only; the same model fitted
+            # without `profile_ci = true` profiles `:mu` and `:sigma`.
             if parm !== nothing
                 missed = [s for s in (parm isa AbstractVector ? parm : [parm])
                           if !any(r -> _ci_coef_selected(r.param, r.coef, s), stored)]
@@ -480,7 +482,8 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
                     "$(join(unique([repr(r.param) for r in stored]), ", ")) (stored when it was " *
                     "fitted with `profile_ci = true`); none is available for " *
                     "$(join(repr.(missed), ", ")). Use `confint(fit; parm = ...)` for Wald " *
-                    "intervals of the other parameters."))
+                    "intervals of the other parameters, or fit the model without " *
+                    "`profile_ci = true` to profile `:mu` and `:sigma`."))
             end
             return (ci=sel, stats=_ProfileStatsRow[], attempted=length(sel), used=length(sel),
                     failed=0, threaded=false, worker_threads=1, julia_threads=Threads.nthreads(),
@@ -595,6 +598,11 @@ end
 function _ci_validate_parm(fit::DrmFit, parm)
     parm === nothing && return nothing
     sels = parm isa AbstractVector ? collect(parm) : [parm]
+    # An empty list selects nothing and would return an empty result without a word.
+    isempty(sels) && throw(ArgumentError(
+        "confint: `parm` is an empty list, which selects nothing. Use `parm = nothing` for " *
+        "every parameter, or name the ones wanted: " *
+        "$(join(repr.(first.(fit.blocks)), ", "))."))
     known = Set{Tuple{Symbol,String}}()
     blocks = Set{Symbol}()
     for ((p, _), (_, nms)) in zip(fit.blocks, fit.coefnames)
