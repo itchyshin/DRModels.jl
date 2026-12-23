@@ -62,12 +62,12 @@ end
 function _y_rescale_scoped(body, plan)
     sc = _active_control_scope()
     sc === nothing && return body()
-    sc.rescale = (; s = plan.s, n = plan.n)
+    sc.rescale = (; s = plan.s)
     try
         fit_r = body()
         r = sc.rescale
         if fit_r !== nothing && haskey(r, :mu_idx) && _y_rescale_layout_matches(fit_r, r)
-            nls = plan.n * log(plan.s)
+            nls = fit_r.nobs * log(plan.s)
             ustart = sc.control.start
             sc.start_nll = sc.start_nll .+ nls
             for (i, run) in enumerate(sc.optimizer_runs)
@@ -134,7 +134,7 @@ function _y_rescale_plan(f::DrmFormula, fam, kwargs, allowed::Tuple)
         s = std(yv)
         (isfinite(s) && s > 0) || return nothing
         _RESCALE_WINDOW[1] <= s <= _RESCALE_WINDOW[2] && return nothing
-        return (; s, n = length(yv), data = _replace_table_column(data, f.response, yv ./ s))
+        return (; s, data = _replace_table_column(data, f.response, yv ./ s))
     catch _e
         _e isa InterruptException && rethrow()
         return nothing
@@ -145,7 +145,8 @@ end
 # not the expected one (the caller then fits the original data as before).
 function _y_rescale_restore(fit, plan)
     fit isa DrmFit || return nothing
-    s, n = plan.s, plan.n
+    # The rows fitted, not the rows given: a row with a missing predictor is dropped.
+    s, n = plan.s, fit.nobs
     ls = log(s)
     names = Dict(fit.coefnames)
     blocks = Dict(fit.blocks)
