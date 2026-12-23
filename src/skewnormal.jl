@@ -492,6 +492,15 @@ function _skew_normal_nu_wald(fit::DrmFit; cut::Real = _SKEWNORMAL_NU_WALD_CUT,
 end
 
 function _skew_normal_nu_wald_message(r)
+    # No Wald statistic and not every |ν̂| below the cutoff: nothing shows the slant is near 0,
+    # so say only that the check could not be run (drmTMB#1540 review).
+    if !r.all_below && !isfinite(r.wald_pvalue)
+        return "SkewNormal slant ν̂ (largest |ν̂| = $(round(r.max_abs_nu; digits = 3))): the " *
+            "Wald check of ν = 0 could not be run because the `nu` covariance is missing or " *
+            "not positive definite (for example with standard errors switched off). The " *
+            "information matrix is singular at ν = 0, so consider a likelihood-ratio test of " *
+            "ν = 0 or a profile / bootstrap interval."
+    end
     why = String[]
     r.all_below && push!(why, "every fitted |ν̂| < $(r.cut) (largest |ν̂| = " *
                               "$(round(r.max_abs_nu; digits = 3)))")

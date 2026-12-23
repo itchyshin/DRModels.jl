@@ -65,3 +65,12 @@ end
         @test h ≈ Float64(href) atol = 1e-8
     end
 end
+
+@testset "beta-binomial large phi: finite curvature in the separated directions" begin
+    φ = exp(30.0)
+    for (k, η) in ((3, 700.0), (0, -700.0))
+        h = DRModels.ForwardDiff.hessian(
+            p -> DRModels._betabinomial_logit_ll(3, k, p[1], exp(p[2])), [η, log(φ)])
+        @test all(isfinite, h)
+    end
+end

@@ -724,8 +724,10 @@ function _homtoep_series(Φ, logv, logσ2, r)
         e = _homtoep_innovation(Φ, r, t)
         lv = logσ2 + logv[t]
         # Standardise before squaring: exp(-lv) can overflow (W15D-03-F3). A zero innovation
-        # contributes exactly zero, even when exp(lv / 2) underflows.
-        tot += lv + (iszero(e) ? zero(e) : (e / exp(lv / 2))^2)
+        # over an underflowed SD contributes exactly zero. Both are tested, so that a Dual
+        # zero with a non-zero derivative keeps its curvature term (ForwardDiff 0.10).
+        s = exp(lv / 2)
+        tot += lv + (iszero(e) && iszero(s) ? zero(e) : (e / s)^2)
     end
     return tot
 end

@@ -45,6 +45,9 @@ const _BB_LARGE_PHI = 1e3
 # with S(z) = 1/(12z) - 1/(360z³) + 1/(1260z⁵) (truncation error < 1e-17 at
 # z = 1e3). Only log, log1p and arithmetic are used, so it is ForwardDiff-safe.
 @inline function _loggamma_ratio(x, a)
+    # a = 0 (k = 0 or k = n): exactly zero, and the second derivative stays finite when
+    # x underflows (loggamma(x) - loggamma(x) would give Inf - Inf there).
+    iszero(a) && return zero(x)
     if x < 1e3
         return loggamma(x + a) - loggamma(x)
     end

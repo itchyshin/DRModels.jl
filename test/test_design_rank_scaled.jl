@@ -2,7 +2,7 @@
 # The rank used to compare raw pivoted-QR diagonals to 1e-10 * the largest pivot, so a
 # predictor of norm 2e12 next to an intercept of norm 2 dropped the intercept (R's
 # qr(X, tol = 1e-8)$rank is 2 here). The rank is now taken on the column-normalised design.
-using DRModels, Test
+using DRModels, Test, LinearAlgebra, Random
 
 @testset "design rank is unit-free (W7D-W16-F1)" begin
     names = ["(Intercept)", "x"]
@@ -29,4 +29,29 @@ end
     @test DRModels._design_rank(hcat(ones(4), 1e308 .* [-1.0, 1, -1, 1]), names) === nothing
     r = DRModels._design_rank(hcat(ones(5), fill(nextfloat(0.0), 5)), ["(Intercept)", "z"])
     @test r !== nothing && r.aliased == ["z"]
+end
+
+# Fit level: once the design is not called aliased, the standard errors must be the right numbers.
+@testset "rescaled predictor keeps the standard errors (W7D-W16-F1)" begin
+    rng = Xoshiro(1754)
+    n = 300
+    x = randn(rng, n)
+    yg = 0.4 .+ 0.7 .* x .+ randn(rng, n)
+    yb = Float64.(rand(rng, n) .< 1 ./ (1 .+ exp.(-(0.3 .+ 0.6 .* x))))
+    yp = Float64.([count(<=(exp(0.5 + 0.3 * xi)), cumsum(randexp(rng, 60))) for xi in x])
+    se(f, fam, y, s) = sqrt.(diag(vcov(drm(f, fam; data = (; y, x = s .* x)))))
+    g = bf(@formula(y ~ x), @formula(sigma ~ 1))
+    ref = se(g, Gaussian(), yg, 1.0)
+    for s in (1e6, 1e12, 1e-12)
+        v = se(g, Gaussian(), yg, s)
+        @test v[1] ≈ ref[1] rtol = 1e-4
+        @test v[2] * s ≈ ref[2] rtol = 1e-4
+    end
+    for (fam, y) in ((Binomial(), yb), (Poisson(), yp))
+        f = bf(@formula(y ~ x))
+        r = se(f, fam, y, 1.0)
+        v = se(f, fam, y, 1e12)
+        @test v[1] ≈ r[1] rtol = 1e-4
+        @test v[2] * 1e12 ≈ r[2] rtol = 1e-4
+    end
 end

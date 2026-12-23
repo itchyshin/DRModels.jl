@@ -2,7 +2,8 @@ using Test, DRModels
 
 # W15D-03-F3 / F4: HOMTOEP whitening formed the inverse variance exp(-lv) before standardising
 # (0 * Inf = NaN, then the 1e18 penalty), and subtracted lag terms one by one so exactly
-# cancelling terms could erase the innovation. Drmtmb sums the lag predictor first.
+# cancelling terms could erase the innovation. drmTMB also sums the lag predictor
+# first; standardising before squaring is specific to this package.
 @testset "W15D-03-F3: HOMTOEP series stays finite at a tiny innovation variance" begin
     Φ, logv = DRModels._homtoep_levinson([0.0, 360.0])
     v = DRModels._homtoep_series(Φ, logv, 0.0, [1.0, 0.0, 1.0])

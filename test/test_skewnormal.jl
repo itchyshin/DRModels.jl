@@ -212,3 +212,20 @@ end
     @test occursin("Wald test does not reject ν = 0",
         DRModels._skew_normal_nu_wald_message(rule([0.8], [0.8], fill(0.5, 1, 1))))
 end
+
+# drmTMB#1540 review: with no `nu` covariance the warning must not claim the slant is near 0.
+@testset "Skew-normal: warning without standard errors does not claim a near-0 slant" begin
+    Random.seed!(1061)
+    n = 300; x = randn(n); y = similar(x)
+    for i in 1:n
+        ξ, ω = _moment_to_internal(1 + 0.5 * x[i], 1.2, 4.0)
+        y[i] = rand(DSkewNormal(ξ, ω, 4.0))
+    end
+    f = bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(nu ~ 1))
+    fit = drm(f, SkewNormal(); data = (; y, x), control = DRMControl(se = false))
+    r = DRModels._skew_normal_nu_wald(fit)
+    @test !r.all_below && isnan(r.wald_pvalue)
+    msg = DRModels._skew_normal_nu_wald_message(r)
+    @test occursin("could not be run", msg)
+    @test !occursin("near 0", msg)
+end

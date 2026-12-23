@@ -71,4 +71,10 @@ end
                   Gaussian(); data = data, tree = phy, profile_ci = true)
         _check_levels(fit)
     end
+    @testset "asymmetric (σ-only) block, REML" begin
+        data, phy = _glsp_level_fixture(202612122; sigma_only = true)
+        fit = drm(bf(@formula(y ~ x), @formula(sigma ~ phylo(1 | species))),
+                  Gaussian(); data = data, tree = phy, profile_ci = true, method = :REML)
+        _check_levels(fit)
+    end
 end
