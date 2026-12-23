@@ -210,6 +210,14 @@ function _finite_joint_logsumexp(values)
     return m + log(sum(exp(v - m) for v in values))
 end
 
+# Normalize on the shifted scale. Adding log(sum) back to a large common
+# maximum can round it away (m + log(3) == m near -5e17), which would leave
+# posterior probabilities summing to K instead of one.
+function _finite_joint_shifted_logsum(values)
+    m = maximum(values)
+    return m, log(sum(exp(v - m) for v in values))
+end
+
 function _finite_joint_logprobabilities(model::PreparedFiniteJointModel, alpha, cutraw)
     n, K = length(model.y), length(model.levels)
     T = promote_type(eltype(alpha), eltype(cutraw), Float64)
@@ -225,9 +233,9 @@ function _finite_joint_logprobabilities(model::PreparedFiniteJointModel, alpha, 
                 first = (k - 2) * q + 1
                 output[i, k] = dot(@view(model.Xpredictor[i, :]), @view(alpha[first:(first + q - 1)]))
             end
-            normalizer = _finite_joint_logsumexp(@view output[i, :])
+            shift, logsum = _finite_joint_shifted_logsum(@view output[i, :])
             for k in 1:K
-                output[i, k] -= normalizer
+                output[i, k] = (output[i, k] - shift) - logsum
             end
         end
     end
@@ -291,14 +299,20 @@ function prepared_joint_conditional_moments(model::PreparedFiniteJointModel, the
             status[i] = :observed
         else
             logweight = if model.observed_y[i]
-                [logprobabilities[i, k] + _joint_logpdf_normal(model.y[i], state_means[i, k], exp(log_sigma[i]))
-                 for k in 1:K]
+                # Shift the state log densities by their maximum before adding the
+                # log priors, so O(1) prior differences survive a large common
+                # Gaussian term (W7D-W08-F1).
+                logdensity = [_joint_logpdf_normal(model.y[i], state_means[i, k], exp(log_sigma[i]))
+                              for k in 1:K]
+                dmax = maximum(logdensity)
+                dshift = isfinite(dmax) ? dmax : zero(dmax)
+                [logprobabilities[i, k] + (logdensity[k] - dshift) for k in 1:K]
             else
                 collect(@view(logprobabilities[i, :]))
             end
-            normalizer = _finite_joint_logsumexp(logweight)
+            shift, logsum = _finite_joint_shifted_logsum(logweight)
             for k in 1:K
-                probabilities[i, k] = exp(logweight[k] - normalizer)
+                probabilities[i, k] = exp((logweight[k] - shift) - logsum)
             end
             if model.predictor === :ordinal
                 value = zero(T)
