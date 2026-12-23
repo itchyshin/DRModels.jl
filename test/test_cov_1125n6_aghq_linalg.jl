@@ -1,6 +1,6 @@
 # cov lane 1125n6 — adaptive_ghq.jl linear algebra and rule construction (not integration DGPs).
 using DRModels
-using Test, LinearAlgebra
+using Test, LinearAlgebra, Random
 
 @testset "cov 1125n6: _AGHQRule construction" begin
     r1 = DRModels._AGHQRule(1, 1)
@@ -29,12 +29,13 @@ end
 end
 
 @testset "cov 1125n6: _aghq_cholsolve" begin
-  for _ in 1:5
+    Random.seed!(112506)
+    for _ in 1:5
         q = rand(1:4)
         H = rand(q, q)
         H = H * H' + 3.0I
         L, ok = DRModels._aghq_chol(H)
-        ok || continue
+        @test ok
         r = randn(q)
         x = DRModels._aghq_cholsolve(L, r)
         @test L * L' * x ≈ r rtol = 1e-10
@@ -52,10 +53,11 @@ end
     idx = [1, 2, 3]
     b0 = zeros(2)
     f0 = DRModels._aghq_f(ll, idx, η0, Zre, Linv, logdetL, b0)
-    @test isfinite(f0)
+    # by hand: sum(ll) - b'S^-1 b / 2 - log(2pi) - log(det S) / 2, with det S = 2.99
+    @test f0 ≈ -0.025 - log(2π) - log(2.99) / 2 rtol = 1e-12
     b = [0.2, -0.1]
     fb = DRModels._aghq_f(ll, idx, η0, Zre, Linv, logdetL, b)
-    @test isfinite(fb) && fb <= max(f0, fb)
+    @test fb ≈ -0.06125 - 0.042 / 2.99 - log(2π) - log(2.99) / 2 rtol = 1e-12
 end
 
 @testset "cov 1125n6: _crossed_aghq_schur and _newton" begin
