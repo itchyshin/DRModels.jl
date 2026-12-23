@@ -3867,9 +3867,12 @@ _clamped_logsd_coords(θ, ks; lo::Real = -8.0, hi::Real = 3.0, tol::Real = 1e-3)
 # coordinates (a clamped log SD) reported as NaN.
 function _vcov_with_fixed_coords(Hfree, n::Int, free, fixed; context::AbstractString = "",
                                  lo::Real = -8.0, hi::Real = 3.0)
-    V = fill(NaN, n, n)
-    all(isfinite, Hfree) || return V
-    V[free, free] .= _vcov_from_fd_hessian(Hfree; context = context)
+    all(isfinite, Hfree) || return fill(NaN, n, n)
+    V = _derived_vcov(_vcov_from_fd_hessian(Hfree; context = context), free) do v
+        out = fill(NaN, n, n)
+        out[free, free] .= v
+        out
+    end
     get(task_local_storage(), :drm_quiet_boundary, false) === true ||
         @warn("$context vcov: random-effect log SD coordinate(s) $(collect(fixed)) sit at the " *
               "clamp [$(lo), $(hi)], so the Hessian is flat there. They are treated as fixed " *

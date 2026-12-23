@@ -751,14 +751,8 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
     Vφ = _vcov_from_hessian(ForwardDiff.hessian(nll_reml, φ̂);
                             context = "bivariate Gaussian REML (variance parameters)")
     G = ForwardDiff.jacobian(φ -> _profile(φ)[1], φ̂)      # d bhat / d phi
-    Vβ = _vcov_from_gram(Matrix(Ĥ); context = "bivariate Gaussian REML (mean GLS)") .+
-         G * Vφ * transpose(G)
-    Cβφ = G * Vφ
-    V = zeros(pβ + pφ, pβ + pφ)
-    V[1:pβ, 1:pβ] .= Vβ
-    V[1:pβ, (pβ+1):(pβ+pφ)] .= Cβφ
-    V[(pβ+1):(pβ+pφ), 1:pβ] .= transpose(Cβφ)
-    V[(pβ+1):(pβ+pφ), (pβ+1):(pβ+pφ)] .= Vφ
+    Vβ = _vcov_from_gram(Matrix(Ĥ); context = "bivariate Gaussian REML (mean GLS)")
+    V = _derived_vcov(v -> _joint_vcov(Vβ, G, v), Vφ, (pβ+1):(pβ+pφ))
 
     reml_ll = -nll_reml(φ̂)
     ml_ll = -_ml_nll(β̂, â, b̂, ĉ, logdetŜ)
@@ -940,6 +934,21 @@ end
 # A design is intercept-only when it is a single column of ones.
 _q2_intercept_only(X) = size(X, 2) == 1 && all(isone, X)
 
+# Per-row scales of a q=2 structured fit. For REML, a non-finite finite-difference
+# probe was stored as 0; `convergence_status` reads `:reml_fd_zero_fill` and
+# returns `:boundary` (refs #946).
+function _q2_structured_scales(fit_q2, n::Integer, method::Symbol)
+    scales = Dict(
+        :sigma1 => fill(fit_q2.σ_res[1], n),
+        :sigma2 => fill(fit_q2.σ_res[2], n),
+        :rho12 => fill(fit_q2.rho12, n),
+    )
+    if method === :REML && fit_q2.status === :boundary
+        scales[:reml_fd_zero_fill] = [1.0]
+    end
+    return scales
+end
+
 function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, data,
                                       fixed, marker, tree, K, A, coords;
                                       spatial_range = nothing,
@@ -1113,11 +1122,7 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     end
     means = Dict(:mu1 => X1 * fit_q2.β[:, 1], :mu2 => X2 * fit_q2.β[:, 2])
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
-    scales = Dict(
-        :sigma1 => fill(fit_q2.σ_res[1], length(y1)),
-        :sigma2 => fill(fit_q2.σ_res[2], length(y1)),
-        :rho12 => fill(fit_q2.rho12, length(y1)),
-    )
+    scales = _q2_structured_scales(fit_q2, length(y1), method)
 
     all_blups = reshape(Vector{Float64}(fit_q2.u_hat), 2, prob.N)
     blups = if kind === :phylo

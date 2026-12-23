@@ -129,8 +129,20 @@ end
             @test String(ck.convergence_status) == ref[(m, "check_drm:value:convergence_status")]
             @test (st("finite_objective") == "ok") === isfinite(loglik(fit))
             @test (st("fixed_gradient") == "ok") === (isfinite(ck.max_abs_grad) && ck.max_abs_grad <= 1e-3)
-            @test (st("sdreport_status") == "ok") === ck.vcov_complete
-            @test (st("standard_errors_finite") == "ok") === all(isfinite, se)
+            if interior
+                @test (st("sdreport_status") == "ok") === ck.vcov_complete
+                @test (st("standard_errors_finite") == "ok") === all(isfinite, se)
+            else
+                # Intended difference (#1408): the group SD is estimated at zero, so DRModels.jl
+                # reports NaN for its standard error where drmTMB reports about 9855. The other
+                # standard errors stay finite and agree.
+                at_zero = only(last(only(filter(b -> first(b) === :resd, fit.blocks))))
+                @test findall(!isfinite, se) == [at_zero]
+                @test isnan(se[at_zero])
+                @test !ck.vcov_complete
+                @test st("sdreport_status") == "ok" && num(m, "se_max") > 1e3
+                _ckd_check(diffs, minimum(se[isfinite.(se)]), num(m, "se_min"))
+            end
             @test (st("dropped_rows") == "ok") === (nobs(fit) == length(data.y))
             sigma_hat = predict_parameters(fit, data)[:sigma]
             @test (st("positive_scale") == "ok") === all(s -> isfinite(s) && s > 0, sigma_hat)

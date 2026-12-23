@@ -313,7 +313,8 @@ function prepared_joint_initial(model::PreparedJointModel)
         response = Float64[model.y[i] for i in observed]
         coeff = try
             X \ response
-        catch
+        catch _e
+            _e isa InterruptException && rethrow()
             zeros(size(X, 2))
         end
         theta[1:length(coeff)] .= coeff
@@ -328,7 +329,8 @@ end
 function _joint_hessian_covariance(nll, theta::Vector{Float64})
     H = try
         ForwardDiff.hessian(nll, theta)
-    catch
+    catch _e
+        _e isa InterruptException && rethrow()
         return fill(NaN, length(theta), length(theta)), :hessian_unavailable
     end
     if !all(isfinite, H)
@@ -341,7 +343,8 @@ function _joint_hessian_covariance(nll, theta::Vector{Float64})
     end
     covariance = try
         Matrix(factor \ I)
-    catch
+    catch _e
+        _e isa InterruptException && rethrow()
         fill(NaN, length(theta), length(theta))
     end
     all(isfinite, covariance) || return fill(NaN, length(theta), length(theta)), :hessian_unavailable

@@ -300,9 +300,12 @@ while profiling beta, the profile step is an EXACT single Newton step (not an
 iterative/alternating scheme) — see `_q2_profile_and_schur`.
 
 Returns `(; β, Λ, residual_cov, σ_res, rho12, reml_loglik, ml_loglik, loglik,
-converged, restarted, iterations, u_hat)`, mirroring
+converged, status, restarted, iterations, u_hat)`, mirroring
 `fit_coevolution_q2_residual`'s field names (`loglik` is set to `reml_loglik`,
 matching the q=4 REML fitter's convention in `_fit_bivariate_q4_structured`).
+`status` is `:boundary` when the finite-difference gradient at the reported point
+replaced a non-finite probe with 0 (that 0 is not a real score; refs #946).
+Otherwise it is `:converged` or `:not_converged`, from `converged`.
 `restarted` is true when the first optimiser pass ended at a non-finite
 objective and a second pass was needed; such a fit always has
 `converged = false`. `iterations` counts both passes.
@@ -349,12 +352,7 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     end
 
     function g!(G, phi)
-        @inbounds for j in eachindex(phi)
-            pp = copy(phi); pp[j] += fd_h
-            pm = copy(phi); pm[j] -= fd_h
-            fp = negreml(pp); fm = negreml(pm)
-            G[j] = (isfinite(fp) && isfinite(fm)) ? (fp - fm) / (2fd_h) : 0.0
-        end
+        _fd_central_zero_filled!(G, negreml, phi, fd_h)
         return G
     end
 
@@ -394,6 +392,11 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
         end
     end
     phî = fell_back ? restart_finite[] : Optim.minimizer(res)
+    # The line search mutates `β_cache`. Probe the reported point, then put the
+    # cache back so the profile below still starts from the minimiser.
+    β_saved = copy(β_cache[])
+    final_zero = _fd_central_zero_filled!(similar(phî, Float64), negreml, phî, fd_h)
+    β_cache[] = β_saved
     Λ̂, D̂, chΛ̂ = _q2_reml_unpack_phi(phî)
     reml_ll, β̂, û = _q2_reml_ll(prob, Q_cond, Λ̂, D̂, chΛ̂, β_cache[])
     # The optimiser can stop at a point where `negreml` is Inf (an inadmissible Λ̂ at the
@@ -401,6 +404,7 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     # non-finite, so `Optim.converged` reports true there. A fit whose own objective is not
     # finite at the reported point is not converged, as in `fit_coevolution_q2_residual`.
     reml_ok = isfinite(reml_ll)
+    converged = reml_ok && !restarted && Optim.converged(res)
     # #503 (follow-up): same unguarded factorisation, at the FINAL point. Here a
     # failure must not abort a REML fit that otherwise succeeded -- ml_loglik is
     # a secondary quantity reported for cross-structure comparison, so NaN is the
@@ -427,8 +431,36 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
             reml_loglik = reml_ll_norm, ml_loglik = ml_ll, loglik = reml_ll_norm,
             # A restarted fit ends at or near the admissibility limit, where a better
             # interior optimum can exist, so it is never reported as converged.
-            converged = reml_ok && !restarted && Optim.converged(res),
+            converged = converged,
+            status = _reml_fd_status(converged, final_zero),
             restarted = restarted,
             iterations = first_pass_iterations + Optim.iterations(res),
             u_hat = û)
+end
+
+# Central difference used by the q=2 REML outer gradient. A non-finite probe
+# (the objective returns `Inf` when a variance component leaves the positive-
+# definite region) is stored as 0 so the line search still sees a finite
+# gradient, and the caller is told that this 0 is not a score (refs #946).
+function _fd_central_zero_filled!(G, f, x, h)
+    zero_filled = false
+    @inbounds for j in eachindex(x)
+        xp = copy(x); xm = copy(x)
+        xp[j] += h; xm[j] -= h
+        fp = f(xp); fm = f(xm)
+        if isfinite(fp) && isfinite(fm)
+            G[j] = (fp - fm) / (2 * h)
+        else
+            G[j] = 0.0
+            zero_filled = true
+        end
+    end
+    return zero_filled
+end
+
+# `:boundary` when a finite-difference probe was non-finite. The optimiser
+# flag is reported separately and is not rewritten.
+function _reml_fd_status(optim_converged::Bool, zero_filled::Bool)
+    zero_filled && return :boundary
+    return optim_converged ? :converged : :not_converged
 end

@@ -47,6 +47,16 @@ not actually nested, or one did not converge) is still returned as-is, but the
 p-value clamps the statistic at zero (so `pvalue` stays in `[0, 1]`); inspect
 `statistic` directly in that case.
 
+Before forming the statistic, `lrtest` refuses pairs whose REML fixed-effect structures
+differ, that carry a sentinel log-likelihood, use different marginal approximations
+(`:LA` vs `:Laplace` vs `:VA`), include a penalized MAP fit, or were estimated on
+different observation rows (not only a different `nobs`; #1053). A fit that did not pass
+the shared convergence checks still returns a p-value but emits a **warning** naming the
+fit (#1002); inspect [`convergence_status`](@ref) before relying on the result. Neither
+`lrtest` nor [`lrt_boundary`](@ref) checks that both fits share the same
+[`family`](@ref), and `lrt_boundary` does not verify that `q` matches the number of
+variance-component parameters that differ (#1002).
+
 !!! warning "Variance components and Poisson ⊂ NB2 are a boundary null"
     The `χ²(dof)` reference is only valid when the extra parameters in `full` are
     interior (regular). When `full` adds a **variance component** that `reduced`
@@ -119,6 +129,10 @@ on the same kind of data (2.2% and 4.5% in 1000 data sets each), and the
 statistics agree with lme4 to 1e-8.
 `lrt_boundary` is the separate function that applies the 50:50 or the two-
 independent-components mixture to a pair you name yourself.
+`lrtest` refuses two fits estimated with different prior `weights` (an
+`ArgumentError`): the statistic is only defined when both models use the same
+weighted likelihood. `nothing` and an all-ones vector count as the same
+unweighted likelihood. Refit both with the same `weights`, or none.
 
 References: Self, S. G. and Liang, K.-Y. (1987), Asymptotic properties of maximum
 likelihood estimators and likelihood ratio tests under nonstandard conditions,
@@ -143,6 +157,7 @@ t.pvalue       # < 0.05 when x is truly predictive
 """
 function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
     _reml_compare_guard(reduced, full, "lrtest")
+    _prior_weights_compare_guard(reduced, full, "lrtest")
     _sentinel_compare_guard(reduced, full, "lrtest")
     _marginal_compare_guard(reduced, full, "lrtest")
     _map_compare_guard(reduced, full, "lrtest")
@@ -589,7 +604,7 @@ function _matching_variance_labels_guard(reduced::DrmFit, full::DrmFit)
         "Call `lrtest(reduced, full)` for the plain test, or use a parametric bootstrap."))
 end
 
-# A fit stranded on the failed-objective sentinel plateau (loglik <= -1e15, see
+# A fit stranded on the failed-objective sentinel plateau (`fit.failed`, see
 # `_sentinel_loglik`) has a meaningless likelihood: an LR statistic built from it is
 # ~1e18 and its p-value 0 or 1, an AIC ~2e18. Comparison verbs refuse it, like the
 # REML/VA refusals; information criteria return NaN with a warning.
@@ -735,6 +750,29 @@ function _reml_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
             "both with method = :ML for a cross-structure test."))
     end
     return nothing
+end
+
+# Prior-weights guard (#1557, drmTMB #1888): row log-likelihood multipliers must
+# match across both fits. `nothing` and an all-ones vector are treated as the
+# same (unweighted) likelihood, mirroring drmTMB's `anova` refusal.
+function _canonical_compare_weights(w)
+    w === nothing && return nothing
+    all(==(1.0), w) && return nothing
+    return Vector{Float64}(w)
+end
+
+function _prior_weights_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
+    wa = _canonical_compare_weights(weights(a))
+    wb = _canonical_compare_weights(weights(b))
+    wa == wb && return nothing
+    detail = (wa === nothing || wb === nothing) ?
+        "one fit used prior `weights` and the other did not" :
+        "the prior `weights` vectors differ"
+    throw(ArgumentError(
+        "$verb: cannot compare fits estimated with different prior weights — " *
+        "$detail. The likelihood-ratio statistic is only defined when both models " *
+        "use the same weighted likelihood. Refit both with the same `weights` " *
+        "(or omit `weights` on both)."))
 end
 
 # Penalized-MAP guard (A4c): a penalized fit is a maximum-a-posteriori estimate,
@@ -912,7 +950,7 @@ end
 """
     weights(fit::DrmFit) -> Union{Vector{Float64}, Nothing}
 
-Prior (per-observation) weights the fit was made with, from
+A copy of the prior (per-observation) weights the fit was made with, from
 `drm(...; weights = w)`, or `nothing` when no weights were given. Extends
 `StatsAPI.weights`.
 
@@ -942,13 +980,18 @@ fitw = drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1)), Gaussian(); data, weigh
 weights(fitw) == w
 ```
 """
-weights(fit::DrmFit) = fit.control_info === nothing ? nothing : fit.control_info.weights
+function weights(fit::DrmFit)
+    w = fit.control_info === nothing ? nothing : fit.control_info.weights
+    return w === nothing ? nothing : copy(w)
+end
 
 """
     update(fit::DrmFit, formula, args...; data, kwargs...) -> DrmFit
+    update(fit::DrmFit; data, kwargs...) -> DrmFit
 
-Refit `fit` with a new `formula` (a [`bf`](@ref) bundle), reusing the fitted
-family and every estimation option the fit stores:
+Refit `fit` with a new `formula` (a [`bf`](@ref) bundle), or with its own
+stored formula when `formula` is omitted, reusing the fitted family and every
+estimation option the fit stores:
 
 - `method` — `:REML` when `fit.estim_method === :REML` (the default `:ML` is
   `drm`'s own default and is not repeated);
@@ -967,10 +1010,13 @@ unnamed extra positional argument is an error: a keyword-only refit would
 otherwise drop it and silently ignore the value.
 
 Prior `weights`: if the seed fit has weights, `update` requires an explicit `weights =`
-keyword and passes it to `drm`. Use `weights = weights(fit)` with the same `data`; use
-`weights = nothing` to refit unweighted on purpose. If rows with a missing response were
-dropped from the seed fit, `weights(fit)` has one entry per kept row and is shorter than
-`data`, so pass the original full-length weight vector (one per row of `data`) instead.
+keyword and passes it to `drm`. The recommended form is one weight per row of `data`: keep
+your original weight vector and pass it, or pass new weights for new `data`; use
+`weights = nothing` to refit unweighted on purpose. When no row was dropped from the seed
+fit, `weights = weights(fit)` is that vector, but only for the same `data` in the same row order
+(for reordered or subset `data` it would pair the weights with the wrong rows). If rows with a
+missing value were dropped, `weights(fit)` has one entry per kept row and is shorter than `data`, so it is not one
+weight per row of `data`; pass the original vector instead.
 
 A non-default `control` must be passed again (`control =` the same settings, or
 `control = nothing` for the default control). A fit whose only non-default
@@ -988,9 +1034,20 @@ full    = drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1 + x)), Gaussian(); data
 # Drop x everywhere, keeping the same Gaussian family and the seed estimator:
 reduced = update(full, bf(@formula(y ~ 1), @formula(sigma ~ 1)); data = data)
 length(coef(reduced)) < length(coef(full))   # fewer parameters
+# Refit on new data with the stored formula (no formula argument):
+refit = update(full; data = newdata)
 ```
 """
-function update(fit::DrmFit, formula, args...; data, kwargs...)
+function update(fit::DrmFit; kwargs...)
+    # `data` goes with the other keywords, so leaving it out gives the error of the method below.
+    return update(fit, fit.formula; kwargs...)
+end
+
+function update(fit::DrmFit, formula, args...; data = nothing, kwargs...)
+    data === nothing && throw(ArgumentError(
+        "update: pass `data =` with the table used to fit the model " *
+        "(and `tree` / `K` / `A` / `coords` for structured random effects when needed). " *
+        "The fit object does not retain observations."))
     isempty(args) || throw(ArgumentError(
         "update requires named arguments. Pass values as `data = ...`, " *
         "`method = ...`, or another named argument; an unnamed extra is dropped " *
@@ -1007,11 +1064,14 @@ function update(fit::DrmFit, formula, args...; data, kwargs...)
     # says which weights to use: `weights = weights(fit)` for the same rows, new weights for
     # new rows, or `weights = nothing` to drop them on purpose.
     haskey(kwargs, :weights) || weights(fit) === nothing || throw(ArgumentError(
-        "update: the fit was made with prior `weights`; pass `weights = weights(fit)` (same rows), " *
-        "new weights for the new `data`, or `weights = nothing` to refit unweighted on purpose. " *
-        "It is never refitted unweighted silently. If rows with a missing response were dropped from " *
-        "the fit, `weights(fit)` has one entry per KEPT row and is shorter than `data`: pass the " *
-        "original full-length weight vector (one per row of `data`) instead."))
+        "update: the fit was made with prior `weights`; pass `weights =` explicitly: one weight per " *
+        "row of `data` (recommended), or `weights = nothing` to refit unweighted on purpose. " *
+        "It is never refitted unweighted silently. When no row was dropped from the fit, " *
+        "`weights = weights(fit)` is that vector, but only for the same `data` in the same row order " *
+        "(for reordered or subset `data` it would pair the weights with the wrong rows). " *
+        "If rows with a missing value were dropped, " *
+        "`weights(fit)` has one entry per KEPT row and is shorter than `data`: pass the " *
+        "original vector (one per row of `data`) instead."))
     # #1377: a non-default control is not replayed. `se = false` on a route that
     # has an `se` keyword is stored as `DRMControl(se = false)`; repeating `se =`
     # is the restatement. Any other non-default field needs `control =`.
