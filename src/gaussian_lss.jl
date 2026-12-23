@@ -87,7 +87,8 @@ function _sd_block_label(p::Symbol)
     startswith(s, "sdtarget_") || return s
     fields = try
         split(String(hex2bytes(chopprefix(s, "sdtarget_"))), '|')
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return s
     end
     length(fields) == 5 || return s
