@@ -752,6 +752,33 @@ function _boundary_vc_warn(reduced::DrmFit, full::DrmFit, verb::AbstractString)
             "(or a parametric bootstrap) for a boundary-correct p-value.")
         return nothing
     end
+    # Same block set, but `full` adds SD parameter(s) inside a block `reduced`
+    # already has: `(1 | g)` against `(1 | g) + (1 | h)` (both `:resd`), or a
+    # second group in an `:sd` block. That is the same boundary null (audit
+    # D12-F2; drmTMB's anova detects the added SD by label).
+    added_sd = typeof(reduced.family) == typeof(full.family) ?
+        _sd_and_correlation_counts(full)[1] - _sd_and_correlation_counts(reduced)[1] : 0
+    if added_sd > 0
+        # Offer `mixture = true` only for a pair that it accepts.
+        mixture_ok = try
+            _single_variance_boundary_guard(reduced, full, dof(full) - dof(reduced)) === :variance
+        catch err
+            err isa ArgumentError || rethrow()
+            false
+        end
+        remedy = mixture_ok ?
+            "Use `lrtest(reduced, full; mixture = true)` (one added SD), " :
+            "Use "
+        @warn(
+            "$verb: `full` adds $(added_sd) standard-deviation parameter(s) inside " *
+            "variance-component block(s) that `reduced` already has, so this compares a " *
+            "variance component against 0 — a BOUNDARY null. The reported " *
+            "χ²($(dof(full) - dof(reduced))) p-value is INVALID there (conservative: too " *
+            "large, so the test loses power); the correct reference is a chi-bar-square " *
+            "mixture. $(remedy)`lrt_boundary(full, reduced; q = <#components>)`, or a " *
+            "parametric bootstrap for a boundary-correct p-value.")
+        return nothing
+    end
     nest = _family_boundary_nest(reduced, full)
     nest === nothing && return nothing
     @warn(

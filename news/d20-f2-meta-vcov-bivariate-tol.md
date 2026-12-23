@@ -1,0 +1,1 @@
+- **`meta_vcov_bivariate()` checks each sampling covariance block relative to its size (CCE-18 D20-F2).** The old check allowed a fixed slack of 1e-12, so an impossible covariance passed when the variances were tiny, and a correlation of exactly 1 or -1 could be refused when the variances were large. Both are fixed. Estimates do not change; only which inputs are accepted.

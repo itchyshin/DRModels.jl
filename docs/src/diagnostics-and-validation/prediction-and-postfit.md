@@ -154,9 +154,13 @@ rq = residuals(fit; type = :quantile)
     0.12 at 10 and 0.21 at 20. Read the residuals from those routes as
     approximate when σ̂_b/σ̂ is above about 3. Gaussian `(1 | g)` on the mean and
     Gaussian / LogNormal `phylo(1 | g)` already use the closed-form marginal and
-    are not affected. Separately, every continuous family computes
-    `Φ⁻¹(clamp(Φ(z), eps, 1 − eps))`, which loses upper-tail precision (error
-    about 6e-6 at z = 7 and 8e-3 at z = 8) and caps |r| at about 8.13.
+    are not affected. Separately, a fixed-effect or plug-in Gaussian fit returns the
+    exact standardised residual, and the other continuous families invert the
+    smaller tail probability directly instead of clipping it at (eps, 1 − eps), so
+    |r| is no longer capped at about 8.13; it is clipped (at about 37) only when the
+    tail probability underflows. The closed-form routes above are unchanged. The
+    Gauss–Hermite mixture routes still evaluate the mixture CDF numerically, so
+    their residuals are only as precise as that mixture.
 
 !!! note "Quantile residuals with a structured mean: DRModels.jl vs drmTMB"
     **Decisions (Shinichi, 25 Oct and 17 Nov 2026, [#1101](https://github.com/itchyshin/DRModels.jl/issues/1101)):**

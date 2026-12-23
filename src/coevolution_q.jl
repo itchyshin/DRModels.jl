@@ -667,6 +667,31 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
                              Optim.LBFGS(alphaguess = Optim.LineSearches.InitialStatic(alpha = 0.1),
                                          linesearch = Optim.LineSearches.MoreThuente()), opts)
     end
+    # Near a rank-1 boundary (structured correlation approaching +-1), L-BFGS can
+    # trigger `f_reltol = 1e-10` along a shallow curved valley while the gradient
+    # is still above `g_tol`. Polish with BFGS (`f_reltol = 0.0`) within the
+    # remaining iteration budget so fixed effects reach the true MLE instead of
+    # stopping early.
+    total_iters = first_pass_iterations + Optim.iterations(res)
+    rem_iters = iterations - total_iters
+    g1 = Optim.g_residual(res)
+    if !restarted && Optim.f_converged(res) && isfinite(Optim.minimum(res)) &&
+       isfinite(g1) && g1 > g_tol && rem_iters > 0
+        θ_pol = Optim.minimizer(res)
+        res2 = Optim.optimize(negℓ, g!, θ_pol,
+                              Optim.BFGS(linesearch = Optim.LineSearches.MoreThuente()),
+                              Optim.Options(g_tol = g_tol,
+                                            iterations = rem_iters,
+                                            f_reltol = 0.0))
+        total_iters += Optim.iterations(res2)
+        g2 = Optim.g_residual(res2)
+        if isfinite(Optim.minimum(res2)) && isfinite(g2) &&
+           (Optim.converged(res2) || !Optim.converged(res)) &&
+           (Optim.minimum(res2) < Optim.minimum(res) ||
+            (Optim.minimum(res2) == Optim.minimum(res) && g2 < g1))
+            res = res2
+        end
+    end
     θ̂ = Optim.minimizer(res)
     β̂, Λ̂, D̂, σ̂, ρ̂ = coevo_q2_residual_unpack(prob, θ̂)
     # The optimiser maximised the factored (`lc_to_chol`) form of the marginal, which stays
@@ -698,7 +723,7 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
             converged = cholesky_ok && Optim.converged(res) &&
                         _q2_lambda_admissible(Matrix{Float64}(Λ̂)),
             restarted = restarted,
-            iterations = first_pass_iterations + Optim.iterations(res),
+            iterations = total_iters,
             θ = θ̂,
             u_hat = û)
 end

@@ -1702,6 +1702,20 @@ function _q2_joint_precision(Q, rho::Real)
     return [c .* Q (-rho * c) .* Q; (-rho * c) .* Q c .* Q]
 end
 
+# l^2 * mu and l1 * l2 * mu with the loadings scaled by sqrt(mu) first, so a finite curvature is
+# not formed as Inf through an overflowing l^2 (W15D-06-F3). If the scaled form is not finite
+# (rounding at the very edge of the range), fall back to the plain product.
+@inline function _scaled_sq(l, mu)
+    s = l * sqrt(mu)
+    v = s * s
+    return isfinite(v) ? v : l^2 * mu
+end
+@inline function _scaled_prod(l1, l2, mu)
+    sm = sqrt(mu)
+    v = (l1 * sm) * (l2 * sm)
+    return isfinite(v) ? v : l1 * l2 * mu
+end
+
 function _poisson_animal_intercept_slope_mode(y, eta0, load0, load1, gidx, Q;
                                               b0 = nothing, maxiter::Int = 80,
                                               tol::Real = 1e-10, rho::Real = 0.0)
@@ -1728,9 +1742,9 @@ function _poisson_animal_intercept_slope_mode(y, eta0, load0, load1, gidx, Q;
             d1 = mu - y[i]
             grad[gi] += load0[i] * d1
             grad[G + gi] += load1[i] * d1
-            h00[gi] += load0[i]^2 * mu
-            h11[gi] += load1[i]^2 * mu
-            h01[gi] += load0[i] * load1[i] * mu
+            h00[gi] += _scaled_sq(load0[i], mu)
+            h11[gi] += _scaled_sq(load1[i], mu)
+            h01[gi] += _scaled_prod(load0[i], load1[i], mu)
         end
         hessian = Qjoint + [spdiagm(0 => h00) spdiagm(0 => h01);
                             spdiagm(0 => h01) spdiagm(0 => h11)]
