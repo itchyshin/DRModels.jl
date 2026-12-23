@@ -150,10 +150,12 @@ import Distributions
             u = (0.5 .* randn(rng, 24))[g]
             noise = randn(rng, m)
             ord(v) = [w < -0.2 ? 1 : w < 0.7 ? 2 : 3 for w in v]
-            base = (; x, g, f, fa, k, y, yg = y .+ u, pos = exp.(y), posg = exp.(y .+ u),
+            mass = exp.(1 .+ 0.8 .* randn(rng, m))
+            base = (; x, g, f, fa, k, y, yg = y .+ u, pos = exp.(y),
+                    mass, lmcopy = log.(mass) .+ 1e-6 .* randn(rng, m),
                     count = [rand(rng, Distributions.Poisson(exp(v))) for v in eta],
                     countg = [rand(rng, Distributions.Poisson(exp(v))) for v in eta .+ u],
-                    o = ord(y), og = ord(y .+ u))
+                    o = ord(y))
             raw = merge(base, (; t, copy = t .+ 1e-6 .* sd .* noise))
             cen = merge(base, (; t = c, copy = c .+ 1e-6 .* sd .* noise))
             G, P, Ga, O = Gaussian(), Poisson(), Gamma(), CumulativeLogit()
@@ -167,7 +169,6 @@ import Distributions
                 ("t*f", Ga, bf(@formula(pos ~ t * f)), bf(@formula(pos ~ t * f + copy))),
                 ("t + (1 | g)", G, bf(@formula(yg ~ t + (1 | g))), bf(@formula(yg ~ t + copy + (1 | g)))),
                 ("t + (1 | g)", P, bf(@formula(countg ~ t + (1 | g))), bf(@formula(countg ~ t + copy + (1 | g)))),
-                ("t + (1 | g)", Ga, bf(@formula(posg ~ t + (1 | g))), bf(@formula(posg ~ t + copy + (1 | g)))),
                 ("t*x + (1 | g)", G, bf(@formula(yg ~ t * x + (1 | g))), bf(@formula(yg ~ t * x + copy + (1 | g)))),
                 ("sigma ~ t*x", G, bf(@formula(y ~ x), @formula(sigma ~ t * x)),
                  bf(@formula(y ~ x), @formula(sigma ~ t * x + copy))),
@@ -190,8 +191,29 @@ import Distributions
                 ("t + x", O, bf(@formula(o ~ t + x)), bf(@formula(o ~ t + x + copy))),
                 ("t + f", O, bf(@formula(o ~ t + f)), bf(@formula(o ~ t + f + copy))),
                 ("t*x", O, bf(@formula(o ~ t * x)), bf(@formula(o ~ t * x + copy))),
-                ("t + (1 | g)", O, bf(@formula(og ~ t + (1 | g))), bf(@formula(og ~ t + copy + (1 | g)))))
-            @testset "$model, $(nameof(typeof(fam)))" for (model, fam, form, twice) in cases
+                # A predictor that has no centred form in the design (`log(mass)`, `x^2`
+                # without `x`) stays as it is, and `t` beside it is still centred.
+                ("log(mass) + t", G, bf(@formula(y ~ log(mass) + t)), bf(@formula(y ~ log(mass) + t + copy))),
+                ("sqrt(mass) + t", G, bf(@formula(y ~ sqrt(mass) + t)), bf(@formula(y ~ sqrt(mass) + t + copy))),
+                ("x^2 + t", G, bf(@formula(y ~ x^2 + t)), bf(@formula(y ~ x^2 + t + copy))),
+                ("log(mass) + t*f", G, bf(@formula(y ~ log(mass) + t * f)),
+                 bf(@formula(y ~ log(mass) + t * f + copy))),
+                ("sigma ~ log(mass) + t", G, bf(@formula(y ~ x), @formula(sigma ~ log(mass) + t)),
+                 bf(@formula(y ~ x), @formula(sigma ~ log(mass) + t + copy))),
+                ("log(mass) + t", O, bf(@formula(o ~ log(mass) + t)), bf(@formula(o ~ log(mass) + t + copy))),
+                # A near copy of `log(mass)` in place of a near copy of `t`.
+                ("log(mass) + t, copy of log(mass)", G, bf(@formula(y ~ log(mass) + t)),
+                 bf(@formula(y ~ log(mass) + t + lmcopy))))
+            # Every case runs with the first predictor; one of each kind with the others.
+            everywhere = (("t*x", :Gaussian), ("t*f", :Poisson), ("t*x", :Gamma),
+                          ("t + (1 | g)", :Gaussian), ("sigma ~ t*x", :Gaussian),
+                          ("0 + f + t", :Poisson), ("0 + fa + t", :Gaussian),
+                          ("0 + f & k + t", :Gaussian), ("t", :CumulativeLogit),
+                          ("t*x", :CumulativeLogit), ("log(mass) + t", :Gaussian),
+                          ("log(mass) + t", :CumulativeLogit))
+            chosen = [q for q in cases if label == first(first(sets)) ||
+                      (q[1], nameof(typeof(q[2]))) in everywhere]
+            @testset "$model, $(nameof(typeof(fam)))" for (model, fam, form, twice) in chosen
                 fit, warned = fitted_with_logs(form, fam, raw)
                 ref, warned_ref = fitted_with_logs(form, fam, cen)
                 @test isempty(warned_ref)

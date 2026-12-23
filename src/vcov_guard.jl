@@ -227,15 +227,17 @@ end
 # centred. It is applied to the designs, not to the names of the coefficients.
 #
 # `_design` records each design `X` of the call with a way to build `Xc`, the design of the
-# same terms from data in which every numeric predictor is replaced by itself minus its mean
-# (`_centred_design`). When `Xc = X * B` (`_centring_block`), a coefficient vector `b` of
+# same terms from data in which every numeric predictor that can be centred is replaced by
+# itself minus its mean (`_centring_of_design`). When `Xc = X * B` (`_centring_block`), a coefficient vector `b` of
 # the centred model is `B * b` in the fitted one, so with `A` made of these blocks
 # (`_centring_map`) the Hessian of the centred model is `A' H A`. That one is judged at unit
 # diagonal, and when it is regular the covariance is `A * inv(A' H A) * A'`
 # (`_inverse_if_centred_regular`). This holds for interactions, for `I(t^2)`, for a factor
 # with any level names and for cell means or a factor without an intercept, and it leaves a
 # column that is nearly a combination of the others as singular as it is in the centred
-# model. When there is no such `B` (`y ~ 0 + t`, `log(t)`), the block is judged as it is.
+# model. A predictor that has no centred form in the columns of `X` stays as it is
+# (`mass` in `log(mass) + year`; `t` in `y ~ 0 + t`, in `log(t)` and in `t + t & x` without
+# `x`), and a block in which no predictor has one is judged as it is.
 
 # Largest residual of `Xc = X * B`, relative to the size of the terms that are added, at
 # which `B` is accepted: rounding only.
@@ -245,27 +247,37 @@ const _CENTRING_RTOL = 1e-10
 # `_inverse_if_centred_regular`): below it fewer than four digits survive.
 const _CENTRING_MIN_SHARE = 1e-12
 
-# The design of the terms `ft.rhs` from `data` with every numeric predictor replaced by
-# itself minus its mean, or `nothing` when there is no numeric predictor or the terms cannot
-# be evaluated there (`log(t)`). `skip` are columns that are left as they are: the response,
-# and the argument of `poly`, whose stored basis does not depend on the origin.
-function _centred_design(ft, sch, data, skip)
+# The numeric predictors of the terms `ft.rhs` in `data`: the candidates for centring. `skip`
+# are columns that are left as they are: the response, and the argument of `poly`, whose
+# stored basis does not depend on the origin.
+function _centring_candidates(ft, sch, data, skip)
+    vars = _rhs_columns(ft.rhs)
+    vars === nothing && return Symbol[]
+    cols = Tables.columntable(data)
+    out = Symbol[]
+    for v in vars
+        (v in skip || !haskey(cols, v)) && continue
+        col = getproperty(cols, v)
+        (col isa AbstractVector{<:Real} && !(col isa AbstractVector{Bool})) || continue
+        (sch isa Schema && get(sch.schema, Term(v), nothing) isa CategoricalTerm) && continue
+        push!(out, v)
+    end
+    return out
+end
+
+# The design of the terms `ft.rhs` from `data` with each predictor in `vars` replaced by
+# itself minus its mean over the rows `used` (the rows the fit keeps), or `nothing` when the
+# terms cannot be evaluated there (`log(mass)` with `mass` centred).
+function _centred_design(ft, data, vars, used)
     try
-        vars = _rhs_columns(ft.rhs)
-        vars === nothing && return nothing
         cols = Tables.columntable(data)
         shifted = Dict{Symbol,Vector{Float64}}()
         for v in vars
-            (v in skip || !haskey(cols, v)) && continue
-            col = getproperty(cols, v)
-            (col isa AbstractVector{<:Real} && !(col isa AbstractVector{Bool})) || continue
-            (sch isa Schema && get(sch.schema, Term(v), nothing) isa CategoricalTerm) && continue
-            x = Float64.(col)
-            ok = filter(isfinite, x)
-            isempty(ok) && continue
+            x = Float64.(getproperty(cols, v))
+            ok = [x[i] for i in eachindex(x) if used[i] && isfinite(x[i])]
+            isempty(ok) && return nothing
             shifted[v] = x .- sum(ok) / length(ok)
         end
-        isempty(shifted) && return nothing
         nms = keys(cols)
         X = modelcols(ft.rhs, NamedTuple{nms}(Tuple(get(shifted, k, getproperty(cols, k)) for k in nms)))
         return X isa AbstractMatrix ? Matrix{Float64}(X) : reshape(Float64.(collect(X)), :, 1)
@@ -281,8 +293,9 @@ end
 # last row of `B` belongs to it.
 function _centring_block(X::AbstractMatrix, Xc::AbstractMatrix, constant::Bool)
     size(X) == size(Xc) || return nothing
-    rows = [i for i in axes(X, 1) if all(isfinite, view(X, i, :)) && all(isfinite, view(Xc, i, :))]
+    rows = [i for i in axes(X, 1) if all(isfinite, view(X, i, :))]
     (isempty(rows) || size(X, 2) == 0) && return nothing
+    all(isfinite, view(Xc, rows, :)) || return nothing
     M = constant ? hcat(X[rows, :], ones(length(rows))) : X[rows, :]
     C = Xc[rows, :]
     s = [norm(view(M, :, k)) for k in axes(M, 2)]
@@ -319,9 +332,7 @@ function _centring_map(fit, idx::AbstractVector{<:Integer}, recs)
         for D in Iterators.reverse(designs)
             keep = cut === nothing ? collect(eachindex(D.names)) : findall(!=("(Intercept)"), D.names)
             D.names[keep] == names || continue
-            Xc = D.centred()
-            (Xc === nothing || size(Xc) != size(D.X)) && break
-            B = _centring_block(D.X[:, keep], Xc[:, keep], cut !== nothing)
+            B = _centring_of_design(D, keep, cut !== nothing)
             B === nothing && break
             A[coords, coords] = B[1:length(coords), :]
             cut === nothing || (A[cut, coords] = -B[end, :])
@@ -330,6 +341,26 @@ function _centring_map(fit, idx::AbstractVector{<:Integer}, recs)
         end
     end
     return found ? A : nothing
+end
+
+# `B` with `Xc = X * B` for the columns `keep` of the recorded design `D`, where `Xc` has
+# every numeric predictor centred that can be. The predictors are decided one by one, each
+# against `X` alone, so the order does not matter: one whose centred form cannot be
+# evaluated (`log(mass)`), is not finite, or leaves the columns of `X` (`x^2` without `x`)
+# stays as it is. Those that pass are centred together, and `B` is solved once more for
+# that design; `nothing` when none passes or the joint design leaves the columns of `X`.
+function _centring_of_design(D, keep::AbstractVector{Int}, constant::Bool)
+    X = D.X[:, keep]
+    passed = Symbol[]
+    for v in D.candidates()
+        Xv = D.centred([v])
+        (Xv === nothing || size(Xv) != size(D.X)) && continue
+        _centring_block(X, Xv[:, keep], constant) === nothing || push!(passed, v)
+    end
+    isempty(passed) && return nothing
+    Xc = D.centred(passed)
+    (Xc === nothing || size(Xc) != size(D.X)) && return nothing
+    return _centring_block(X, Xc[:, keep], constant)
 end
 
 # Inverse of `Hs` computed on `A' Hs A` at unit diagonal, the Hessian of the model with
@@ -433,8 +464,8 @@ const _GuardItem = NamedTuple{(:H, :V, :flat, :context, :rcond, :warn),
 const _GuardLink = NamedTuple{(:from, :to, :idx, :build),
     Tuple{Matrix{Float64},Matrix{Float64},Vector{Int},Function}}
 
-const _GuardDesign = NamedTuple{(:names, :X, :centred),
-    Tuple{Vector{String},Matrix{Float64},Function}}
+const _GuardDesign = NamedTuple{(:names, :X, :candidates, :centred),
+    Tuple{Vector{String},Matrix{Float64},Function,Function}}
 
 mutable struct _GuardRecords
     lock::ReentrantLock
@@ -443,8 +474,9 @@ mutable struct _GuardRecords
     # Squared norm of each design column built during the call, by coefficient name
     # (the smallest when a name occurs more than once); see `_note_design_norms!`.
     norms::Dict{String,Float64}
-    # The designs built during the call: coefficient names, the matrix, and `centred()`, the
-    # design of the same terms with every numeric predictor centred (`_centring_map`).
+    # The designs built during the call: coefficient names, the matrix, `candidates()`, its
+    # numeric predictors, and `centred(vars)`, the design of the same terms with the
+    # predictors `vars` centred (`_centring_of_design`).
     designs::Vector{_GuardDesign}
 end
 _GuardRecords() = _GuardRecords(ReentrantLock(), _GuardItem[], _GuardLink[], Dict{String,Float64}(),
@@ -484,9 +516,10 @@ end
 # Called by `_design` for every design matrix it builds. Inside a `drm` call the squared
 # norm of each column is kept, so that the coefficient on a covariate can be judged
 # per unit of that covariate (`_flat_units_free`), and so is the design itself with
-# `centred`, which builds its centred form when that is asked for (`_centring_map`).
-# Elsewhere it does nothing.
-function _note_design_norms!(names, X::AbstractMatrix, centred::Function = () -> nothing)
+# `candidates` and `centred`, which build its centred form when that is asked for
+# (`_centring_of_design`). Elsewhere it does nothing.
+function _note_design_norms!(names, X::AbstractMatrix, candidates::Function = () -> Symbol[],
+                             centred::Function = vars -> nothing)
     r = get(task_local_storage(), _GUARD_RECORDS_KEY, nothing)
     r isa _GuardRecords || return nothing
     lock(r.lock) do
@@ -497,7 +530,8 @@ function _note_design_norms!(names, X::AbstractMatrix, centred::Function = () ->
             r.norms[key] = haskey(r.norms, key) ? min(r.norms[key], v) : v
         end
         length(names) == size(X, 2) && X isa Matrix{Float64} &&
-            push!(r.designs, (names = [String(nm) for nm in names], X = X, centred = centred))
+            push!(r.designs, (names = [String(nm) for nm in names], X = X,
+                              candidates = candidates, centred = centred))
     end
     return nothing
 end

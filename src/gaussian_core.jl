@@ -1054,7 +1054,8 @@ function _design(response::Symbol, rhs, data; schema_cache = nothing, schema_key
         polys = Any[]
         _collect_poly_terms!(polys, rhs)
         append!(skip, first(_poly_args(t)) for t in polys)
-        _note_design_norms!(names, Xm, () -> _centred_design(ft, sch, design_data, skip))
+        _note_design_norms!(names, Xm, () -> _centring_candidates(ft, sch, design_data, skip),
+                            vars -> _centred_design(ft, design_data, vars, observed))
     end
     return y_response, Xm, names
 end
