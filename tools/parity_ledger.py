@@ -47,11 +47,6 @@ NOT_CAPABILITY = {"gr", "drm_control", "meta_known_V"}
 # the classes separately. Adding a name here is a claim -- it must be true, and
 # it must say why.
 DELIBERATELY_NOT_PORTED = {
-    # 2026-09-02 (drmTMB #1114): cross-engine objective at a supplied point.
-    # DRModels.jl's counterparts are `reml_objective_at` (primitive, #589) and the
-    # supported bridge entry `drm_bridge_objective_at` (#590); the name differs
-    # by design because the Julia entry takes the bridge payload, not a fit.
-    "objective_at": "counterpart is drm_bridge_objective_at / reml_objective_at (DRModels.jl #589/#590)",
     # 2026-09-02 (drmTMB #1114): build provenance baked at install via configure.
     # DRModels.jl records the comparator build with tools/drmtmb_provenance.R --toml
     # (DRModels.jl#473) rather than a runtime accessor; a Julia twin is not owed.
@@ -61,13 +56,10 @@ DELIBERATELY_NOT_PORTED = {
     "biv_student": "delivered as Student() with a bivariate formula (A3b, parity-verified)",
     "biv_associate": "delivered as associate_pairs() -- the staged frozen-margin route (A3c)",
     # --- delivered through the BRIDGE PAYLOAD; the R function correctly stays in R.
-    #     A2a established that these five collapse to ONE contract: per-dpar
+    #     A2a established that these collapse to ONE contract: per-dpar
     #     response-scale columns. They are R post-fit functions that CONSUME the
     #     Julia payload, not engine features DRModels.jl is missing.
     "fitted_distribution": "R post-fit function fed by the drm_bridge dpars payload (A2a)",
-    "qq_plot": "R post-fit function fed by the drm_bridge dpars payload (A2a)",
-    "worm_plot": "R post-fit function fed by the drm_bridge dpars payload (A2a)",
-    "centile_chart": "R post-fit function fed by the drm_bridge dpars payload (A2a)",
     "exceedance": "R post-fit function fed by the drm_bridge dpars payload (A2a)",
     # --- delivered as a field/accessor rather than an export
     "rho_latent": "delivered as fit.rho_latent, surfaced through mf_summary()",
@@ -265,6 +257,10 @@ def drmtmb_exports(repo: Path, ref: str) -> list[str]:
 
 def drmjl_exports(root: Path, ref: str) -> list[str]:
     src = git_show(root, ref, "src/DRModels.jl")
+    # Poisson, Gamma, Beta and LogNormal are exported next to their import from
+    # Distributions, in their own file (#1534).
+    if 'include("distribution_families.jl")' in src:
+        src += "\n\n" + git_show(root, ref, "src/distribution_families.jl")
     names: list[str] = []
     for block in re.findall(r"^export\s+(.+?)(?=\n\s*\n|\nexport|\Z)", src, re.M | re.S):
         block = re.sub(r"#.*", "", block)
