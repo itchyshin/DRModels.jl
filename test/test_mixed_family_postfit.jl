@@ -31,6 +31,12 @@ end
     # parameter count: β1(2) + β2(2) + 2 loadings + βσ1(1, Gaussian) + βσ2(0, Poisson)
     @test DRModels._mf_nparams(fit) == 7
 
+    @testset "rho_latent accessor (drmTMB parity D11)" begin
+        @test rho_latent(fit) === fit.rho_latent
+        @test isfinite(rho_latent(fit))
+        @test -1.0 <= rho_latent(fit) <= 1.0
+    end
+
     @testset "mf_coef" begin
         tbl = mf_coef(fit)
         # three equal-length parallel vectors

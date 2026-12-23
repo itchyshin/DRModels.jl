@@ -3609,6 +3609,7 @@ function _scales_bookkeeping_key(k::Symbol)
           :sigma_fixed, :sigma_random_effect,
           :sigma_random_effect_slope, :sigma_group_index,
           :sigma_population, :mu_population,
+          :eta_rho12,
           :reml_fd_zero_fill) && return true
     k in _COND_FIT_KEYS && return true
     startswith(String(k), "sdtarget_") && return true
@@ -4457,8 +4458,12 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
         Xp, ηp = _predict_design(fit, resp, fixed_p, ndr, p, f.schema_cache, off;
                                  drop_intercept = fit.family isa CumulativeLogit && p === :mu)   # #1000
         val = type === :link ? ηp : _param_response(fit.family, p, ηp)
+        # A fit with an LKJ prior on rho12 has its own guard, not RHO_GUARD.
+        gscale = p === :rho12 && type !== :link ? _rho12_guard(fit) / RHO_GUARD : 1.0
+        gscale == 1.0 || (val = gscale .* val)
         if se
             se_p = _delta_se(Xp, view(V, r, r), ηp, type, fit.family, p)
+            gscale == 1.0 || (se_p = gscale .* se_p)
             out[p] = (; value = val, se = se_p)
         else
             out[p] = val

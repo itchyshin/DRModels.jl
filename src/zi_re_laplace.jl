@@ -33,9 +33,16 @@ function _indep_ad_terms(v, η)
     return v(η), d1(η), w, max(w, zero(w))
 end
 
+# Zero-inflation / hurdle logit terms from the raw logit, as drmTMB's
+# -logspace_add(0, -eta) and -logspace_add(0, eta): stable for any finite logit,
+# with no +-30 clip that would flatten the likelihood (W7D-zi-re-F1).
+# Single-branch softplus, so ForwardDiff duals take one smooth branch at the tie.
+_zr_softplus(x) = x > 0 ? x + log1p(exp(-x)) : log1p(exp(x))
+_zr_log_logistic(η) = -_zr_softplus(-η)
+_zr_log1m_logistic(η) = -_zr_softplus(η)
+
 function _indep_obs_terms(::Val{:zip}, y, η, lσ, ηz)
-    ηzc = clamp(ηz, -30, 30)
-    lπ = _log_logistic(ηzc); l1mπ = _log1m_logistic(ηzc); lf = loggamma(y + 1)
+    lπ = _zr_log_logistic(ηz); l1mπ = _zr_log1m_logistic(ηz); lf = loggamma(y + 1)
     v = h -> begin
         hc = _indep_clampη(h); μ = exp(hc)
         y == 0 ? -_logaddexp(lπ, l1mπ - μ) : -(l1mπ + y * hc - μ - lf)
@@ -44,8 +51,7 @@ function _indep_obs_terms(::Val{:zip}, y, η, lσ, ηz)
 end
 
 function _indep_obs_terms(::Val{:zinb}, y, η, lσ, ηz)
-    ηzc = clamp(ηz, -30, 30)
-    lπ = _log_logistic(ηzc); l1mπ = _log1m_logistic(ηzc)
+    lπ = _zr_log_logistic(ηz); l1mπ = _zr_log1m_logistic(ηz)
     r = exp(-2 * clamp(lσ, -20, 20)); k = round(Int, y)
     v = h -> begin
         μ = exp(clamp(h, -20, 20)); nb = _nb2_logpmf(r, μ, k)

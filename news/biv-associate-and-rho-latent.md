@@ -1,0 +1,1 @@
+- **`biv_associate()` and `rho_latent()` are public, as Experimental functions (drmTMB D10, D11).** `biv_associate(formula_1, formula_2, family; data)` fits the two margins and passes them to `associate_pairs`. `rho_latent(fit)` returns the latent correlation of a cross-family fit.
