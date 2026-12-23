@@ -187,6 +187,9 @@ stayed within about 5e-4 of it. A later Poisson `(1 | g)` comparison
   one fit at a time, cannot check that two fits match. The tag is not the
   integrator: two default fits on different routes, such as `(1 | g)` against
   `(1 | g) + (1 | h)`, use different integrators, and no check catches that.
+  `lrtest` and `anova` here also refuse two families that are not nested (for
+  example `Gaussian` against `LogNormal`), where drmTMB `anova()` still returns
+  a p-value.
 
 The [Laplace vs variational marginals](model-guides/marginal-la-vs-va.md) guide
 covers the approximations in more depth.
