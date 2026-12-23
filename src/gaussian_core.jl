@@ -4502,6 +4502,124 @@ function marginal_parameters(fit::DrmFit)
 end
 
 """
+    marginal_parameters(fit, newdata; dpar = nothing, by = nothing, type = :response)
+
+Summarize population-level predictions over the rows of an explicit Tables.jl
+table. Select distributional parameters with `dpar` and optionally group rows
+by the columns in `by`. Groups are returned in first-seen order within each
+parameter. Reserved grouping column names are prefixed with `newdata_`.
+
+On the response scale, standard deviations use the root mean square and
+residual correlations are averaged on the Fisher-z scale and transformed back.
+All other summaries (including all link-scale summaries) use the arithmetic mean.
+The returned column table contains unweighted point estimates and group counts,
+without uncertainty intervals. The one-argument method remains a stored-value
+accessor.
+"""
+function marginal_parameters(fit::DrmFit, newdata; dpar = nothing, by = nothing,
+                             type::Symbol = :response)
+    type in (:response, :link) || throw(ArgumentError("type must be :response or :link"))
+    cols = Tables.columntable(newdata)
+    nrows = isempty(cols) ? 0 : length(first(cols))
+    nrows > 0 || throw(ArgumentError("newdata must contain at least one row"))
+
+    by_names = unique(_marginal_summary_names(by, :by))
+    for c in by_names
+        haskey(cols, c) || throw(ArgumentError("by column $c is not present in newdata"))
+    end
+
+    preds = predict_parameters(fit, cols; type)
+    params = if dpar === nothing
+        ordered = Symbol[p for (p, _) in fit.blocks if haskey(preds, p)]
+        unique!(append!(ordered, keys(preds)))
+    else
+        _marginal_summary_names(dpar, :dpar)
+    end
+    for p in params
+        haskey(preds, p) || throw(ArgumentError("unknown predicted distributional parameter: $p"))
+    end
+
+    reserved = (:row, :row_label, :dpar, :component, :type, :estimate, :n, :conf_status,
+                :interval_source)
+    by_out = [c in reserved ? Symbol("newdata_", c) : c for c in by_names]
+    # Keep the prescribed names for reserved columns even if the prefix already exists.
+    for (j, c) in enumerate(by_names)
+        c in reserved && continue
+        count(==(c), by_out) == 1 && continue
+        name = Symbol("newdata_", c)
+        while name in by_out
+            name = Symbol("newdata_", name)
+        end
+        by_out[j] = name
+    end
+
+    by_cols = map(c -> getproperty(cols, c), Tuple(by_names))
+    groups = Vector{Int}[]
+    seen = Dict{Tuple,Vector{Int}}()
+    for row in 1:nrows
+        key = map(col -> col[row], by_cols)
+        rows = get!(seen, key) do
+            group = Int[]
+            push!(groups, group)
+            group
+        end
+        push!(rows, row)
+    end
+
+    out_dpar, components, estimates = Symbol[], String[], Float64[]
+    for p in params
+        component = _marginal_summary_component(p)
+        for rows in groups
+            push!(out_dpar, p)
+            push!(components, component)
+            push!(estimates, _marginal_summary_mean(view(preds[p], rows), component, type))
+        end
+    end
+
+    representatives = repeat(first.(groups); outer = length(params))
+    grouping = NamedTuple{Tuple(by_out)}(map(col -> map(i -> col[i], representatives), by_cols))
+    n = repeat(length.(groups); outer = length(params))
+    k = length(estimates)
+    return (; dpar = out_dpar, component = components, type = fill(type, k), grouping...,
+            estimate = estimates, n, conf_status = fill("not_requested", k),
+            interval_source = fill("not_available", k))
+end
+
+function _marginal_summary_names(arg, label)
+    arg === nothing && return Symbol[]
+    items = arg isa Union{Symbol,AbstractString} ? (arg,) : arg
+    message = "$label must be a Symbol, String, or collection of those names"
+    applicable(iterate, items) || throw(ArgumentError(message))
+    names = Symbol[]
+    for name in items
+        name isa Union{Symbol,AbstractString} || throw(ArgumentError(message))
+        push!(names, Symbol(name))
+    end
+    return names
+end
+
+function _marginal_summary_component(p)
+    p in (:mu, :mu1, :mu2) && return "location"
+    p in (:sigma, :sigma1, :sigma2) && return "distributional-scale"
+    p === :rho12 && return "residual-correlation"
+    p === :nu && return "shape"
+    p in (:zi, :hu, :zoi, :coi) && return "probability"
+    (p === :sd || startswith(string(p), "sd(")) && return "random-effect-sd-model"
+    return "distributional-parameter"
+end
+
+function _marginal_summary_mean(vals, component, type)
+    type !== :response && return mean(vals)
+    if component in ("distributional-scale", "random-effect-sd-model")
+        return sqrt(mean(abs2, vals))
+    elseif component == "residual-correlation"
+        limit = 1.0 - 1e-12
+        return tanh(mean(v -> atanh(clamp(v, -limit, limit)), vals))
+    end
+    return mean(vals)
+end
+
+"""
     simulate(fit; nsim = 1, rng = default_rng(), newdata = nothing,
              re = :marginal, data = nothing, K = nothing, A = nothing,
              tree = nothing, coords = nothing)
