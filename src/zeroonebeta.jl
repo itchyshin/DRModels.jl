@@ -231,6 +231,17 @@ function _drm_zeroonebeta_sd_regression(f::DrmFormula, fam::ZeroOneBeta;
         nmsd, grp, g_tol; se, K = nAGQ), f)
 end
 
+# #1050: assess stationarity in SE units even when covariance is not requested.
+# Keep covariance lazy so capped fits with SEs disabled need no Hessian.
+function _zeroonebeta_postfit(nll, res, θ̂)
+    capped = _optim_capped(res)
+    H = capped ? nothing : ForwardDiff.hessian(nll, θ̂)
+    converged = !capped &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    covariance() = _vcov_from_hessian(capped ? ForwardDiff.hessian(nll, θ̂) : H)
+    return covariance, converged
+end
+
 function _fit_zeroonebeta(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, nmμ, nmσ, nmz, nmc, g_tol; offset = nothing)
     n = length(y)
     pμ, pσ, pz, pc = size(Xμ, 2), size(Xσ, 2), size(Xz, 2), size(Xc, 2)
@@ -267,7 +278,9 @@ function _fit_zeroonebeta(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, nmμ, nmσ, nmz
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
                        θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+    θ̂ = Optim.minimizer(res)
+    covariance, converged = _zeroonebeta_postfit(nll, res, θ̂)
+    V = _ctl_se(covariance, θ̂)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :zoi => (i1+1):i2, :coi => (i2+1):i3]
     names = [:mu => nmμ, :sigma => nmσ, :zoi => nmz, :coi => nmc]
     μ̂ = _logistic.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))
@@ -280,7 +293,7 @@ function _fit_zeroonebeta(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, nmμ, nmσ, nmz
                   :coi => coî)
     _warn_at_clamp("zero-one beta", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0)])   # #959
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -354,8 +367,8 @@ function _fit_zeroonebeta_sd_regression(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc,
     res = Optim.optimize(nll, θ0, Optim.LBFGS(),
                          Optim.Options(g_tol = g_tol); autodiff = :forward)
     θ̂ = Optim.minimizer(res)
-    V = se ? _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)) :
-             fill(NaN, length(θ̂), length(θ̂))
+    covariance, converged = _zeroonebeta_postfit(nll, res, θ̂)
+    V = se ? covariance() : fill(NaN, length(θ̂), length(θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :zoi => (i1+1):i2,
               :coi => (i2+1):i3, :sd => (i3+1):(i3+psd)]
     names = [:mu => nmμ, :sigma => nmσ, :zoi => nmz, :coi => nmc,
@@ -375,7 +388,7 @@ function _fit_zeroonebeta_sd_regression(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc,
     _warn_at_clamp("zero-one beta", ["log sigma" =>
         (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0)])
     return _withiterations(_withnll(DrmFit(fam, blocks, names, θ̂, V,
-        -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -427,7 +440,8 @@ function _fit_zeroonebeta_ranef(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, gidx, G, 
     θ0[i3+1] = log(0.5)                        # log σ_b
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     θ̂ = Optim.minimizer(res)
-    V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+    covariance, converged = _zeroonebeta_postfit(nll, res, θ̂)
+    V = _ctl_se(covariance, θ̂)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :zoi => (i1+1):i2, :coi => (i2+1):i3,
               :resd => (i3+1):(i3+1)]
     names = [:mu => nmμ, :sigma => nmσ, :zoi => nmz, :coi => nmc, :resd => [String(grp)]]
@@ -442,7 +456,7 @@ function _fit_zeroonebeta_ranef(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, gidx, G, 
     _warn_at_clamp("zero-one beta", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0)])   # #959
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
