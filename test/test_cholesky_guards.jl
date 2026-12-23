@@ -15,9 +15,7 @@ using LinearAlgebra: Symmetric, cholesky, issuccess, I, PosDefException
 using SparseArrays: sparse
 using StableRNGs: StableRNG
 
-if !isdefined(Main, :D)
-    const D = DRModels
-end
+const D = DRModels
 
 _cg_msg(f) = try f(); "" catch e; sprint(showerror, e) end
 
