@@ -132,15 +132,20 @@ log-Cholesky coefficients are the `Sigma_g:L11/L21/L22` entries of the
 this route. `fit.means` holds `X b` only (the population level, `fitted(fit; re = :zero)`);
 `fitted(fit)` and `residuals(fit)` are conditional on the fitted group effects, as drmTMB's
 are (the two columns mu1, mu2 are returned as `Dict(:mu1 => ..., :mu2 => ...)`), and
-`residuals(fit; re = :zero)` is `y - X b`. The group effects themselves are in `ranef(fit)`.
+`residuals(fit; re = :zero)` is `y - X b`. The group effects themselves are in `ranef(fit)`,
+the 2x2 group covariance is also `vc(fit)[:g]`, and `predict(fit)` (no new data) gives the
+same values as `fitted(fit)`; `predict(fit, data)` is the population level.
 The fit keeps the best of three starts for the group covariance (the default,
 and group SD 0.2 with correlation +0.99 or -0.99); the default result is kept
 unless another start converged with a log-likelihood higher by more than 1e-6.
 This is not a global search. `bootstrap_*` refits use the same three starts.
 `simulate(fit; data)` and `bootstrap_*` draw fresh group effects from
-`Sigma_g` and need the complete fitting `data` (no rows dropped). Random effects
+`Sigma_g` and need the complete fitting `data` (no rows dropped), in the fitted row
+order. Random effects
 on `sigma1`/`sigma2`, `weights`, `V`, `priors`, and incomplete response rows
-(`miss_control(response = "include")`) are refused.
+(`miss_control(response = "include")`) are refused. So are data with one row in
+every group when `sigma1`, `sigma2` and `rho12` have no covariate: only the sum of the
+group covariance and the residual covariance is identified there.
 
 `q4_g_tol` (default `1e-4`) is the gradient tolerance of the q=4 ML and REML
 optimisers. `q4_f_reltol` (default `1e-7`) is the relative objective change at which the

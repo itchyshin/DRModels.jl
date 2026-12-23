@@ -1379,6 +1379,8 @@ function vc(fit::DrmFit)
     if split_logsd !== nothing
         d[Symbol(split_logsd[1])] = split_logsd[4]
     end
+    # Bivariate Gaussian ordinary `(1 | p | g)`: the 2x2 group covariance of the (mu1, mu2) pair.
+    _is_biv_ordinary_re_fit(fit) && (d[Symbol(fit.ranef.group)] = Matrix{Float64}(fit.ranef.Sigma_g))
     for (p, r) in fit.blocks
         split_logsd !== nothing && p === :recov && continue
         if p === :recov && (scalar = _recov_scalar_logsd(fit, r)) !== nothing

@@ -27,7 +27,8 @@ _bro_boxes(x, seen = Base.IdSet{Any}()) = begin
     (x in seen) && return 0
     push!(seen, x)
     x isa Core.Box && return 1 + _bro_boxes(x.contents, seen)
-    startswith(string(nameof(typeof(x))), "#") || return 0
+    # a REML fit stores its closures in a `_FitObjectiveGradient`: look inside it too
+    (x isa DRModels._FitObjectiveGradient || startswith(string(nameof(typeof(x))), "#")) || return 0
     return sum((_bro_boxes(getfield(x, i), seen) for i in 1:nfields(x) if isdefined(x, i)); init = 0)
 end
 

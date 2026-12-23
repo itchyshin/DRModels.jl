@@ -18,7 +18,8 @@
 #
 # Post-fit conventions. `fit.means` holds X b only (population level, no BLUPs). `fitted(fit)` and
 # `residuals(fit)` are conditional, as drmTMB's: X b + u_g, with the BLUPs below (`_biv_ordinary_re_fitted`);
-# `re = :zero` gives X b and y - X b. The BLUPs are in `ranef(fit)`. `simulate(fit; data)`
+# `re = :zero` gives X b and y - X b. `predict(fit)` is `fitted(fit)`. The BLUPs are in `ranef(fit)` and
+# Sigma_g in `vc(fit)`; the R bridge ships both as `group_covariance` (`_bridge_biv_ordinary_re_export`). `simulate(fit; data)`
 # and the parametric bootstrap draw fresh group effects from `fit.ranef.Sigma_g`
 # (`_biv_ordinary_re_simulator`).
 #
@@ -79,6 +80,8 @@ const _BIV_RE_EXTRA_STARTS = ((0.2, 0.99), (0.2, -0.99))
 # this. The package has no multi-start threshold of its own (`DRMControl(multi_start)` keeps any lower
 # objective), so 1e-6 is used: far above optimiser noise, far below the gaps seen between modes (1.6e-4 and up).
 const _BIV_RE_START_GAIN = 1e-6
+# The one value every rejected trial point of this route's objectives returns (`nll_full`, `nll_reml`).
+const _BIV_RE_REJECT = 1e18
 
 # Errors that a start may raise from a wild line-search trial: they cost that start, not the fit.
 _biv_re_start_failure(err) =
@@ -92,16 +95,28 @@ _biv_re_start_failure(err) =
 # Float64 value at a nearly singular point).
 # The default result is kept unless an extra start converged and is lower by more than `_BIV_RE_START_GAIN`,
 # so a fit already at its best optimum is returned unchanged. A start that fails is skipped. If the default
-# start fails, the best converged extra start is used (any finite one if none converged); if every start
+# start fails, the best converged extra start is used (any usable one if none converged); if every start
 # fails, the default start's error is rethrown, as before.
+# A start that ends on the rejection value (`_BIV_RE_REJECT`, a trial the objective refused) or on a
+# non-finite value has not found a likelihood: it counts as a failed start, whatever Optim's flag says
+# (the flat rejection plateau has a zero gradient, so Optim reports it as converged). When no start
+# is left, the fit throws rather than return that point.
 function _biv_re_best_start(run, obj, x0::AbstractVector)
     value(r) = obj(Optim.minimizer(r))
+    usable(v) = isfinite(v) && v < _BIV_RE_REJECT
     res0 = nothing; err0 = nothing; v0 = NaN
     try
         res0 = run(x0); v0 = value(res0)
     catch err
         _biv_re_start_failure(err) || rethrow()
         res0 = nothing; err0 = err
+    end
+    if res0 !== nothing && !usable(v0)
+        res0 = nothing
+        err0 = ArgumentError(
+            "drm: the bivariate ordinary `(1 | p | g)` fit found no usable optimum: every start ended at a " *
+            "point where the likelihood could not be evaluated (objective $(v0)). Check the scale of the " *
+            "responses and predictors, or simplify the model.")
     end
     conv = nothing; vconv = NaN; anyfinite = nothing; vany = NaN
     for (sd0, cr0) in _BIV_RE_EXTRA_STARTS
@@ -114,7 +129,7 @@ function _biv_re_best_start(run, obj, x0::AbstractVector)
             _biv_re_start_failure(err) || rethrow()
             continue
         end
-        isfinite(v) || continue
+        usable(v) || continue
         (anyfinite === nothing || v < vany) && (anyfinite = r; vany = v)
         Optim.converged(r) || continue
         (conv === nothing || v < vconv) && (conv = r; vconv = v)
@@ -124,7 +139,7 @@ function _biv_re_best_start(run, obj, x0::AbstractVector)
         best === nothing && throw(err0)
         return best
     end
-    conv !== nothing && (!isfinite(v0) || vconv < v0 - _BIV_RE_START_GAIN) && return conv
+    conv !== nothing && vconv < v0 - _BIV_RE_START_GAIN && return conv
     return res0
 end
 
@@ -145,6 +160,17 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     gidx, G = _group_index(getproperty(data, grp); col = grp)
     G >= 2 || throw(ArgumentError("drm: grouping factor `$grp` needs at least 2 levels"))
     rows_of = [findall(==(k), gidx) for k in 1:G]
+    # One row per group and the same residual covariance on every row: each pair is then
+    # N(X b, Sigma_g + S), so only the sum Sigma_g + S is identified. Any split of it has the same
+    # likelihood (ML and REML) but gives different group effects and conditional fitted values.
+    _const_rows(X) = all(i -> view(X, i, :) == view(X, 1, :), axes(X, 1))
+    if all(r -> length(r) == 1, rows_of) && _const_rows(Xs1) && _const_rows(Xs2) && _const_rows(Xr)
+        throw(ArgumentError(
+            "drm: every level of `$grp` has one row, and `sigma1`, `sigma2` and `rho12` are the same on " *
+            "every row, so the group covariance of `(1 | $tag | $grp)` cannot be told apart from the " *
+            "residual covariance (only their sum is identified). Fit the model without the random " *
+            "effect, or use data with more than one row in at least one level of `$grp`."))
+    end
     Y = hcat(Vector{Float64}(y1), Vector{Float64}(y2))
     Xi = [begin
               M = zeros(2, pβ)
@@ -273,15 +299,12 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
         Vφ = _vcov_from_hessian(ForwardDiff.hessian(nll_reml, φ̂);
                                 context = "bivariate Gaussian ordinary random-effect REML (variance parameters)")
         Gm = ForwardDiff.jacobian(φ -> (q = pieces(φ); q[4] \ q[3]), φ̂)
-        Vβ = _vcov_from_gram(Matrix(pc[4]); context = "bivariate Gaussian ordinary random-effect REML (mean GLS)") .+
-             Gm * Vφ * transpose(Gm)
+        Vβ = _vcov_from_gram(Matrix(pc[4]); context = "bivariate Gaussian ordinary random-effect REML (mean GLS)")
         θ̂ = vcat(β̂, φ̂)
         npar = length(θ̂)
-        V = zeros(npar, npar)
-        V[1:pβ, 1:pβ] .= Vβ
-        V[1:pβ, (pβ+1):npar] .= Gm * Vφ
-        V[(pβ+1):npar, 1:pβ] .= transpose(Gm * Vφ)
-        V[(pβ+1):npar, (pβ+1):npar] .= Vφ
+        # As on the residual REML route: a variance coordinate the Hessian guard flagged as flat
+        # (NaN in `Vφ`) is held fixed, so it does not turn the fixed-effect covariance into NaN.
+        V = _derived_vcov(v -> _joint_vcov(Vβ, Gm, v), Vφ, (pβ+1):npar)
         ll = -nll_reml(φ̂); ml_ll = -nll_full(θ̂)
     else
         res = _biv_re_best_start(nll_full, θ0) do x
@@ -321,7 +344,21 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     fit = method === :REML ? _withreml(fit, ll, ml_ll) : fit
     re = (; effects = Dict(Symbol(grp) => U), Sigma_g = L * L', axes = (:mu1, :mu2),
           kind = :ordinary, tag = tag, group = grp, group_index = gidx)
-    return _withiterations(_withranef(_withformula(_withnll(fit, nll_full), f), re), Optim.iterations(res))
+    # `fit.nll(theta)` is the ML objective on the full theta (profile and inference code call it). A REML fit
+    # minimised the restricted objective over the variance parameters, so the convergence status must read
+    # that objective and its score: the ML score is not zero at a REML optimum (its derivative along a
+    # common rescaling of all SDs is the number of mean coefficients). The profiled mean slots have score 0.
+    stored = nll_full
+    if method === :REML
+        reml_full_nll(θ) = nll_reml(view(θ, (pβ+1):length(θ)))
+        reml_full_grad!(g, θ) = begin
+            fill!(g, 0.0)
+            g[(pβ+1):end] .= ForwardDiff.gradient(nll_reml, θ[(pβ+1):end])
+            g
+        end
+        stored = _FitObjectiveGradient(reml_full_nll, reml_full_grad!, nll_full)
+    end
+    return _withiterations(_withranef(_withformula(_withnll(fit, stored), f), re), Optim.iterations(res))
 end
 
 # Conditional fitted values for `fitted(fit)` (the default `re = :conditional`): the fixed-effect mean of
@@ -360,6 +397,20 @@ function _biv_ordinary_re_simulator(fit::DrmFit, data)
     gidx == re.group_index || throw(ArgumentError(
         "simulate/bootstrap: the grouping column `$grp` of `data` does not match the fitted groups."))
     σ1, σ2, ρ = fit.scales[:sigma1], fit.scales[:sigma2], fit.scales[:rho12]
+    # The draw uses the fitted row values (means, sigmas, rho12) by position. Two rows of one group that
+    # were swapped pass the group check above, and each draw would then sit beside the wrong predictors.
+    # Rebuild the row values from `data` and require them to be the fitted ones, row for row.
+    rhs, _ = _extract_ordinary_biv_re(Dict(fit.formula.forms))
+    fixed, _ = _bivariate_q4_marker(rhs)
+    dd = _biv_residual_designs(fit.formula, fixed, data)
+    cf(k) = fit.theta[last(first(b for b in fit.blocks if first(b) === k))]
+    same(a, b) = length(a) == length(b) && all(i -> abs(a[i] - b[i]) <= 1e-8 * max(1.0, abs(b[i])), eachindex(b))
+    (same(dd.X1 * cf(:mu1), mu1) && same(dd.X2 * cf(:mu2), mu2) &&
+     same(exp.(dd.Xs1 * cf(:sigma1)), σ1) && same(exp.(dd.Xs2 * cf(:sigma2)), σ2) &&
+     same(RHO_GUARD .* tanh.(dd.Xr * cf(:rho12)), ρ)) || throw(ArgumentError(
+        "simulate/bootstrap: the rows of `data` are not the fitted rows in the fitted order (the " *
+        "predictors of at least one row give another mean, sigma or rho12 than the fit holds for " *
+        "that row). Pass the table the model was fitted to, in the same row order."))
     F = eigen(Symmetric(Matrix{Float64}(re.Sigma_g)))
     Lg = F.vectors * Diagonal(sqrt.(max.(F.values, 0.0)))     # Lg Lg' = Sigma_g, also on the boundary
     return function (rng)

@@ -3892,8 +3892,13 @@ function predict(fit::DrmFit; type::Symbol = :response, se::Bool = false)
         # Gaussian, and LogNormal on the log scale: the stored locations are the linear predictors
         fit.family isa Union{Gaussian,LogNormal} || throw(ArgumentError(
             "predict: call `predict(fit, data)` for this bivariate fit"))
-        _fit_mean_has_random_term(fit) &&
-            throw(ArgumentError(_fitted_no_modes_message(fit, :predict)))
+        if _fit_mean_has_random_term(fit)
+            # the bivariate ordinary `(1 | p | g)` route keeps its group effects: X b + u_g, as `fitted(fit)`
+            _is_biv_ordinary_re_fit(fit) ||
+                throw(ArgumentError(_fitted_no_modes_message(fit, :predict)))
+            cond = _biv_ordinary_re_fitted(fit)
+            return Dict(k => copy(cond[k]) for k in (:mu1, :mu2))
+        end
         return Dict(k => type === :median ? exp.(fit.means[k]) : copy(fit.means[k]) for k in (:mu1, :mu2))
     end
     mu = _fitted_component_mu(fit, :conditional, :predict)   # refuses a route without fitted modes
