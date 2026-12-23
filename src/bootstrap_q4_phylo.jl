@@ -59,10 +59,13 @@ response columns are overwritten per replicate).
 With `failures = :warn` (default) failed refits are dropped and reported in
 `failures`; `failures = :error` rethrows on the first failure.
 """
-function bootstrap_sigma_a(fit::DrmFit; data, B::Real = 300, level::Real = 0.95,
+function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Real = 0.95,
                            rng = Random.default_rng(), failures::Symbol = :warn,
                            check_converged::Bool = true,
                            q4_g_tol::Real = 1e-4, q4_iterations::Int = 300)
+    data === nothing && throw(ArgumentError(
+        "bootstrap_sigma_a: pass `data =` with the table used to fit the model. " *
+        "The fit object does not retain observations."))
     B = _validate_bootstrap_B(B)
     (failures === :warn || failures === :error) ||
         throw(ArgumentError("failures must be :warn or :error"))
