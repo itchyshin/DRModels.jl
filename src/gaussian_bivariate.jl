@@ -532,7 +532,8 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Gaussian, data, rh
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
     scales = Dict(:sigma1 => exp.(Xs1 * θ̂[rng(3)]),
                   :sigma2 => exp.(Xs2 * θ̂[rng(4)]),
-                  :rho12 => rho_guard .* tanh.(Xr * θ̂[rng(5)]))   # report the model's guarded ρ
+                  :rho12 => rho_guard .* tanh.(Xr * θ̂[rng(5)]),   # report the model's guarded ρ
+                  :eta_rho12 => Xr * θ̂[rng(5)])          # linear predictor, for rho12(type = :link)
     return _withiterations(
         _withformula(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n_like, Optim.converged(res), means, obs, scales), nll), f),
         Optim.iterations(res))
@@ -764,7 +765,8 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
     scales = Dict(:sigma1 => exp.(Xs1 * θ̂[rng(3)]),
                   :sigma2 => exp.(Xs2 * θ̂[rng(4)]),
-                  :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(5)]))
+                  :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(5)]),
+                  :eta_rho12 => Xr * θ̂[rng(5)])
 
     # Full-theta PLAIN ML objective for profile intervals, in the same theta
     # layout the ML fitter uses (so downstream inference code sees one layout).
@@ -1376,6 +1378,7 @@ function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         :sigma1 => exp.(Xs1 * β̂.s1),
         :sigma2 => exp.(Xs2 * β̂.s2),
         :rho12 => RHO_GUARD .* tanh.(Xr * β̂.rho),
+        :eta_rho12 => Xr * β̂.rho,
     )
     _, u_hat, _, _ = marginal_nll(prob, Q_cond, θ̂; n_newton = q4_n_newton)
     blups = reshape(Vector{Float64}(u_hat), 4, prob.n_total)   # 4 × G levels
@@ -1596,6 +1599,7 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
         :sigma1 => exp.(Xs1 * β̂.s1),
         :sigma2 => exp.(Xs2 * β̂.s2),
         :rho12 => RHO_GUARD .* tanh.(Xr * β̂.rho),   # report the model's guarded ρ (engine uses RHO_GUARD)
+        :eta_rho12 => Xr * β̂.rho,
     )
     all_blups = reshape(Vector{Float64}(u_hat), 4, prob.n_total)
     keep = setdiff(1:phy.n_total, [phy.root_index])

@@ -53,3 +53,34 @@ using Test, Random
     @test_throws ArgumentError rho12(fit; type = :invalid)
     @test_throws ArgumentError rho12(fit, nd; type = :invalid)
 end
+
+@testset "rho12(fit; type = :link) is the linear predictor at a near-perfect correlation" begin
+    Random.seed!(20261223)
+    n = 200
+    x = randn(n)
+    y1 = 0.2 .+ 0.5 .* x .+ randn(n)
+    y2 = y1 .+ 1e-7 .* randn(n)
+    data = (; y1, y2, x)
+    fit = drm(bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
+                 sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
+                 rho12 = @formula(rho12 ~ 1)), Gaussian(); data = data)
+    r_link = rho12(fit; type = :link)
+    @test all(isfinite, r_link)
+    @test r_link ≈ fill(coef(fit, :rho12)[1], n)
+    @test r_link ≈ predict_parameters(fit, data; type = :link)[:rho12]
+    @test !haskey(sigma(fit), :eta_rho12)
+end
+
+@testset "rho12() uses the fit's own guard under an LKJ prior on rho12" begin
+    data = (y1 = [0.5, -0.2, 0.9, 1.1, -0.3, 0.4], y2 = [0.1, 0.4, -0.5, 0.3, 0.8, -0.2])
+    form = bf(mu1 = @formula(y1 ~ 1), mu2 = @formula(y2 ~ 1),
+              sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
+              rho12 = @formula(rho12 ~ 1))
+    priors = (prior = ["lkj(2)"], class = ["correlation"], coef = ["(Intercept)"],
+              dpar = ["rho12"], group = [""], scale = ["natural_correlation"])
+    fit = drm(form, Gaussian(); data = data, priors = priors)
+    @test DRModels._rho12_guard(fit) != DRModels.RHO_GUARD
+    @test rho12(fit; type = :link) ≈ fill(coef(fit, :rho12)[1], 6) rtol = 1e-12
+    # exact to rounding: with the default RHO_GUARD the two differ by about 1e-6 relative
+    @test rho12(fit, data) ≈ rho12(fit) rtol = 1e-12
+end

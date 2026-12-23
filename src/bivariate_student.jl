@@ -261,7 +261,8 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     scales = Dict(:sigma1 => exp.(Xs1 * θ̂[rng(3)]),
                   :sigma2 => exp.(Xs2 * θ̂[rng(4)]),
                   :nu => 2 .+ exp.(Xν * θ̂[rng(5)]),
-                  :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(6)]))
+                  :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(6)]),
+                  :eta_rho12 => Xr * θ̂[rng(6)])
     return _withiterations(
         _withformula(
             _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n_like,

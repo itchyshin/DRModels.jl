@@ -17,6 +17,13 @@ using Test, DRModels
     v3 = DRModels._phylo_pen_apply_coupled!(g3, pen, [0.0, 0.0, -720.0], 1)
     @test isfinite(v3) && all(isfinite, g3) && g3[2] == 0.0
     @test isapprox(g3[3], DRModels._phylo_pen_sd(pen.rate, -720.0)[2]; atol = 1e-12)
+    # the correlation part at a subnormal scale: 1 / r overflows while dz = 0
+    penc = DRModels.drm_phylo_penalty(sd_u = 1.0, sd_alpha = 0.05, cor_sd = 0.5)
+    for logL22 in (-720.0, -745.0)
+        gc = zeros(3)
+        @test isfinite(DRModels._phylo_pen_apply_coupled!(gc, penc, [0.0, 0.0, logL22], 1))
+        @test all(isfinite, gc)
+    end
     # a huge L21 with a tiny L22: the small L22 gradient (about rate * 1e-300) must not underflow to zero
     g4 = zeros(3)
     DRModels._phylo_pen_apply_coupled!(g4, pen, [0.0, 1e100, log(1e-100)], 1)

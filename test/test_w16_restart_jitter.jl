@@ -1,4 +1,4 @@
-# W16D-03-F4 (decision D2): the multi_start restart jitter is coefficient-relative
+# W16D-03-F4: the multi_start restart jitter is coefficient-relative
 # in DRModels.jl (drmTMB's default is absolute, SD 0.5). This pins the documented
 # law and shows that identical explicit restart vectors make a multi-start
 # comparison independent of random draws. No behaviour change.

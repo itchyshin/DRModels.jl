@@ -611,6 +611,14 @@ Convenience wrapper mirroring drmTMB's `biv_associate()`: fits the two margins
 separately via [`drm`](@ref) (`formula_1` with `family[1]`, `formula_2` with
 `family[2]`) and passes them to [`associate_pairs`](@ref). `family` must be a
 two-element tuple or vector of families, for example `(Gaussian(), Binomial())`.
+
+# Keywords
+
+- `data`: the table both margins are fitted to.
+- `kernel`: the association kernel, [`latent_normal()`](@ref) (default).
+- `association`: the association formula; only the intercept-only form (or `nothing`) is accepted.
+- `control_1`, `control_2`: an optional `DRMControl` for the first and second margin fit.
+- `marginal`: passed to [`associate_pairs`](@ref); `:AGHQ` is refused.
 """
 function biv_associate(formula_1, formula_2, family;
                        data,

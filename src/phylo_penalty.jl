@@ -225,7 +225,7 @@ function _phylo_pen_apply_coupled!(g, pen::PhyloPenalty, θ, i0::Int)
         vc, dz = _phylo_pen_cor(pen.cor_sd, z)
         val += vc
         if g !== nothing
-            g[i0 + 1] += dz * (1.0 / r)            # dz/dL21
+            g[i0 + 1] += dz / r                    # dz/dL21; dz * (1 / r) is 0 * Inf at a subnormal r
             g[i0 + 2] += dz * (-a / r)             # dz/dlogL22
         end
     end

@@ -132,7 +132,25 @@ function rho12(fit::DrmFit; type::Symbol = :response)
     type in (:response, :link) || throw(ArgumentError(
         "rho12: `type` must be :response or :link (got $(repr(type)))"))
     type === :response && return fit.scales[:rho12]
-    return atanh.(fit.scales[:rho12] ./ RHO_GUARD)
+    return _rho12_eta(fit)
+end
+
+# The guard in ρ12 = guard * tanh(η): RHO_GUARD, except under an LKJ prior on rho12.
+function _rho12_guard(fit::DrmFit)
+    meta = fit.penalty
+    meta isa NamedTuple && hasproperty(meta, :correlation_row) &&
+        meta.correlation_row !== nothing || return RHO_GUARD
+    return meta.correlation_row.guard
+end
+
+# The linear predictor of the fitted rows. Taken from the coefficients, not by
+# `atanh` of the stored ρ12, which is Inf once tanh(η) rounds to 1.
+function _rho12_eta(fit::DrmFit)
+    haskey(fit.scales, :eta_rho12) && return fit.scales[:eta_rho12]
+    ρ = fit.scales[:rho12]
+    block = Dict(fit.blocks)[:rho12]
+    Dict(fit.coefnames)[:rho12] == ["(Intercept)"] && return fill(fit.theta[first(block)], length(ρ))
+    return atanh.(ρ ./ _rho12_guard(fit))
 end
 
 function rho12(fit::DrmFit, newdata; type::Symbol = :response)

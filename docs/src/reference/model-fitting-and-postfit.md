@@ -353,6 +353,7 @@ is the post-fit summary.
 
 ```@docs
 associate_pairs
+biv_associate
 latent_normal
 association
 ```
@@ -378,6 +379,10 @@ Accessors for a cross-family `drm(...)` result. The cross-family bivariate route
 coverage, and the dependence it reports is a latent-scale scalar correlation
 (`fit.rho_latent`), not a `rho12` formula. [`mf_coef`](@ref) is the tidy
 coefficient table; the other `mf_*` helpers live beside it in the module.
+
+```@docs
+rho_latent
+```
 
 ## Engine constructors (q=4 and coevolution)
 
