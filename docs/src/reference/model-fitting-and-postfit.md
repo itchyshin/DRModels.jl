@@ -401,6 +401,12 @@ builds that problem and its root-conditioned precision from a phylogeny.
 Starting values must be supplied as either `θ0` (the full parameter vector)
 or `β0` (the mean coefficients).
 
+`fit_q4_sparse_tmb`, `fit_q4_sparse_fisherz`, `fit_coevolution` and
+`fit_coevolution_q2_residual` return a `NamedTuple`. Its `converged` is the raw optimiser
+flag; its `status` applies the rules of [`convergence_status`](@ref), so
+`fit.status === :converged` means what `is_converged(fit)` means for a `drm` fit. The
+check needs a finite-difference Hessian; `check_status = false` skips it.
+
 The documented q=4 marginal evaluator and general-q coevolution bindings are
 listed below.
 

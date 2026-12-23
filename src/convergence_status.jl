@@ -249,8 +249,8 @@ parameters held by prior curvature.
 [`is_converged`](@ref) and [`converged`](@ref) are `true` only for
 `:converged`. The raw optimiser flag is `fit.converged`.
 
-The low-level fitters [`fit_coevolution`](@ref), [`fit_coevolution_q2_residual`](@ref),
-[`fit_q4_sparse_tmb`](@ref) and [`fit_q4_sparse_fisherz`](@ref) return a `NamedTuple`,
+The low-level fitters `fit_coevolution`, `fit_coevolution_q2_residual`,
+`fit_q4_sparse_tmb` and `fit_q4_sparse_fisherz` return a `NamedTuple`,
 whose `status` field holds the result of the same rules.
 """
 function _diagnostic_objective(nll::_AGHQDiagnosticObjective)
