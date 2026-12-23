@@ -21,6 +21,14 @@
 
 using Random: Xoshiro, randn
 
+# #1470: shared restart-picker rule. A finite candidate replaces the incumbent when it
+# is converged and the incumbent is not (whatever the objectives), or when it has a lower
+# objective and is not a converged-to-non-converged downgrade. If no candidate converged
+# the lowest objective is kept as before; the route's own convergence_status/warning
+# machinery then reports it (nothing is masked here).
+_restart_prefer(cand_conv::Bool, cand_obj::Real, best_conv::Bool, best_obj::Real) =
+    (cand_conv && !best_conv) || (cand_conv == best_conv && cand_obj < best_obj)
+
 """
     DRMControl(; maxit = nothing, start = nothing, multi_start = 1, se = true,
                  seed = 1, jitter = 0.5, optimizer = :default)
@@ -685,7 +693,8 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objectiv
         push!(s.optimizer_runs, _ctl_run_record(method, :start, k, xk, res, g_tol, c.maxit; objective = v))
         isfinite(v) || continue
         nll[k] = v
-        if best === nothing || v < best_v
+        if best === nothing ||
+           _restart_prefer(drm_optim_converged(res), v, drm_optim_converged(best), best_v)
             best = res; kept = k; best_v = v
         end
     end
