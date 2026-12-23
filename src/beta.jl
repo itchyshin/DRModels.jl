@@ -83,8 +83,9 @@ function _drm_beta_fit(f::DrmFormula, fam::Beta; data, tree = nothing, K = nothi
         return _drm_ordinary_laplace(f, fam; data = data, tree = tree, K = K, A = A,
                                      coords = coords, g_tol = g_tol, se = se, method = method)
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
-        drm(f, fam; data = data_observed, tree = tree, K = K, A = A,
-            coords = coords, g_tol = g_tol, se = se, marginal = marginal, method = method, ids = ids)
+        K_o, A_o, coords_o = _relatedness_for_observed_rows(f, data, data_observed, K, A, coords, ids)
+        drm(f, fam; data = data_observed, tree = tree, K = K_o, A = A_o,
+            coords = coords_o, g_tol = g_tol, se = se, marginal = marginal, method = method, ids = ids)
     end
     missing_fit !== nothing && return missing_fit
     A = _resolve_relatedness_labels(f, data, A, ids; coords = coords)   # #957: match `A` by label

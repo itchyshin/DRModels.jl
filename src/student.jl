@@ -147,7 +147,8 @@ function _drm_student_fit(f::DrmFormula, fam::Student; data, g_tol::Real = 1e-8,
         "drm (Student): marginal = :$marginal is not available; use `:LA` (default) " *
         "or `:Laplace` (ordinary `(1 | g)` on the mean)."))
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
-        drm(f, fam; data = data_observed, g_tol = g_tol, se = se, marginal = marginal, coords = coords)
+        coords_o = _relatedness_for_observed_rows(f, data, data_observed, nothing, nothing, coords, nothing)[3]
+        drm(f, fam; data = data_observed, g_tol = g_tol, se = se, marginal = marginal, coords = coords_o)
     end
     missing_fit !== nothing && return missing_fit
     coords = _resolve_coords_labels(f, data, coords, nothing)   # #957: match `coords` by site label
