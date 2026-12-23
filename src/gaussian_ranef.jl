@@ -1379,6 +1379,9 @@ Random-effect covariance summary per grouping factor.
 - Independent slope exported as one `:recov` log-SD (`<group>:L11`) by the
   internal `_fit_corr_locscale` (not reached by `drm()`): a 1×1 matrix holding
   that slope's variance `L11²`.
+- Correlated block beside independent intercepts (`(1 + x | g) + (1 | h)`): the block's 2×2
+  covariance under `:g` and each intercept's 1×1 variance under its own grouping, as for
+  the same terms fitted alone. `re_sd` returns the matching SDs.
 - Scalar / structured variance components (`(1 | g)`, `relmat`/`animal`/`phylo`):
   a 1×1 matrix holding that component's variance `σ²`. A fit with two structured
   components (e.g. `phylo(1|species) + relmat(1|id)`) reports both, keyed by
@@ -1388,7 +1391,8 @@ function vc(fit::DrmFit)
     # Location-scale-scale fits (#544): the RE variance varies by group-level
     # covariates, so a single component matrix is ill-defined -- refuse.
     split_logsd = _split_logsd_decode(fit)
-    split_logsd === nothing && _has_sd_regression_block(fit) &&
+    corr_theta = _corr_theta_decode(fit)
+    split_logsd === nothing && corr_theta === nothing && _has_sd_regression_block(fit) &&
         throw(ArgumentError("vc: this fit models the random-effect SD with covariates " *
             "(`sd(group) ~ ...`); use `coef(fit, :sd)` for the log-SD coefficients."))
     d = Dict{Symbol,Matrix{Float64}}()
@@ -1404,8 +1408,16 @@ function vc(fit::DrmFit)
     end
     # Bivariate Gaussian ordinary `(1 | p | g)`: the 2x2 group covariance of the (mu1, mu2) pair.
     _is_biv_ordinary_re_fit(fit) && (d[Symbol(fit.ranef.group)] = Matrix{Float64}(fit.ranef.Sigma_g))
+    if corr_theta !== nothing
+        for b in corr_theta.blocks
+            d[Symbol(b.group)] = b.covariance
+        end
+        for e in corr_theta.extras
+            d[Symbol(e.group)] = fill(e.sd^2, 1, 1)
+        end
+    end
     for (p, r) in fit.blocks
-        split_logsd !== nothing && p === :recov && continue
+        (split_logsd !== nothing || corr_theta !== nothing) && p === :recov && continue
         if p === :recov && (scalar = _recov_scalar_logsd(fit, r)) !== nothing
             # One estimated slope log-SD. Var(b) = L11²; the pinned axis is not exported.
             d[Symbol(scalar.group)] = fill(scalar.sd^2, 1, 1)

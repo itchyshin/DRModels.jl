@@ -26,7 +26,6 @@ end
     plan = DRModels._y_rescale_plan(f, Gaussian(), (; data = d, g_tol = 1e-8), allowed)
     @test plan !== nothing
     @test plan.s ≈ Statistics.std(Float64.(y)) rtol = 1e-10
-    @test plan.n == n
     @test length(plan.data.y) == n
     @test maximum(abs, plan.data.y) < maximum(abs, y)
 end

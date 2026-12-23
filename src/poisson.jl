@@ -303,8 +303,9 @@ function _drm_poisson_fit(f::DrmFormula, fam::Poisson; data, tree = nothing, K =
                                      coords = coords, g_tol = g_tol, se = se, method = method)
 
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
-        drm(f, fam; data = data_observed, tree = tree, K = K, A = A,
-            coords = coords, g_tol = g_tol, se = se, marginal = marginal,
+        K_o, A_o, coords_o = _relatedness_for_observed_rows(f, data, data_observed, K, A, coords, ids)
+        drm(f, fam; data = data_observed, tree = tree, K = K_o, A = A_o,
+            coords = coords_o, g_tol = g_tol, se = se, marginal = marginal,
             method = method, nAGQ = nAGQ_user, ids = ids)
     end
     missing_fit !== nothing && return missing_fit

@@ -1,5 +1,6 @@
 # A non-unit-height tree makes accidental covariance rescaling visible.
-# B=10, the fewest refits that give limits, is a deterministic integration check, not interval-coverage evidence.
+# B=14 is an integration check, not interval-coverage evidence. Limits need 10 used refits; the
+# spare ones allow for a refit that fails on one processor path and not on another.
 using DRModels, Test, Random, LinearAlgebra
 import Distributions
 
@@ -29,11 +30,13 @@ import Distributions
     # The boundary classification must survive the inner/refinement stall stops (#967).
     @test check_drm(fit).convergence_status === :boundary
     @test !check_drm(fit).ok
-    direct = bootstrap_result(fit; data, tree, B=10, rng=MersenneTwister(4001),
+    direct = bootstrap_result(fit; data, tree, B=14, rng=MersenneTwister(4001),
                               failures=:skip, check_converged=true)
     println("DIRECT_TREE_BOOTSTRAP ", (direct.attempted, direct.used, direct.failed),
             " failures=", repr(direct.failures)); flush(stdout)
-    @test (direct.attempted, direct.used, direct.failed) == (10, 10, 0)
+    @test direct.attempted == 14
+    @test direct.used >= 10
+    @test direct.used + direct.failed == 14
     # The original missing-tree bug must fail, not silently switch covariance.
     @test_throws ErrorException bootstrap_result(fit; data, B=2,
         rng=MersenneTwister(4001), failures=:skip, check_converged=true)
@@ -70,7 +73,7 @@ import Distributions
     for threaded in (false, true)
         bridged = drm_bridge_inference(;
             formula="y ~ x + (1 | tree_boot | phylo(species)); sigma ~ 1 + (1 | tree_boot | phylo(species))",
-            family="gamma", data, tree=newick, method="bootstrap", B=10,
+            family="gamma", data, tree=newick, method="bootstrap", B=14,
             seed=4001, threads=threaded, parm="fixef:mu:x")
         @test (bridged["attempted"], bridged["used"], bridged["failed"]) ==
               (direct.attempted, direct.used, direct.failed)

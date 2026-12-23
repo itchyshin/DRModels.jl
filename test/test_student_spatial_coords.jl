@@ -7,7 +7,7 @@
 # ref_student_spatial.R, same folder). Rule fixed before the Julia run:
 #   |logLik diff| <= 1e-4; each fixed effect within 1e-3 R standard errors; each log SD within 5e-3;
 #   R reports is_converged() = TRUE (otherwise the cell is flagged, not counted).
-using DRModels, Test, DelimitedFiles, Random, Logging
+using DRModels, Test, DelimitedFiles, Logging
 
 const _STS_DIR = joinpath(@__DIR__, "fixtures", "student_spatial")
 const _STS_COORDS = joinpath(@__DIR__, "fixtures", "struct_sd_counts", "coords.csv")
@@ -75,8 +75,10 @@ const _STS_COORDS = joinpath(@__DIR__, "fixtures", "struct_sd_counts", "coords.c
         @test q2.nll(t) < 1e17
     end
     # Data without a spatial effect: the SD heads to zero and the fit ends as a boundary fit.
-    let rng = MersenneTwister(2), n = length(d.y)
-        y0 = 0.3 .+ 0.5 .* d.x1 .+ 0.4 .* randn(rng, n) ./ sqrt.([sum(abs2, randn(rng, 5)) / 5 for _ in 1:n])
+    # The response is stored in a file because MersenneTwister draws differ between Julia versions. It is
+    # 0.3 + 0.5 x1 + 0.4 t_5 noise, drawn on Julia 1.13 with MersenneTwister(2).
+    let y0 = vec(readdlm(joinpath(_STS_DIR, "y_no_spatial_effect.csv")))
+        @test length(y0) == length(d.y)
         f0 = with_logger(NullLogger()) do
             drm(bf(@formula(y ~ x1 + spatial(1 | g)), @formula(sigma ~ 1)), Student();
                 data = merge(d, (; y = y0)), coords = coords)
