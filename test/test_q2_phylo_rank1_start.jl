@@ -5,7 +5,7 @@
 # boundary optimum (phylo correlation 0.999999), logLik -519.625841195884. The route now also
 # fits from a rank-1 start (Cholesky L22 near zero) and keeps that fit only if its objective
 # is strictly higher. Under REML the default start already wins, so the REML fit is unchanged.
-using DRModels, Test, DelimitedFiles
+using DRModels, Test, DelimitedFiles, Random
 
 function _q2r1_data()
     dir = joinpath(@__DIR__, "fixtures", "q2_phylo_rank1")
@@ -60,4 +60,21 @@ end
     fr = drm(f, Gaussian(); data = d, tree = tree, method = :REML)
     @test fr.converged
     @test isapprox(loglikelihood(fr), -524.4687675097103; atol = 1e-6)
+end
+
+# The REML half of the BFGS polish. On this noisy copy of the fixture, L-BFGS alone halts
+# on `f_reltol` at -614.8056055939; the polish reaches -614.8056055648.
+@testset "Gaussian q2 phylo: REML BFGS polish improves on the early f_reltol stop" begin
+    d0, tree = _q2r1_data()
+    rng = Xoshiro(1)
+    y = d0.y .+ 0.5 .* randn(rng, length(d0.y))
+    y2 = d0.y2 .+ 0.5 .* randn(rng, length(d0.y))
+    d = (; d0.species, d0.x, y, y2)
+    f = bf(mu1 = @formula(y ~ x + phylo(1 | p | species)),
+           mu2 = @formula(y2 ~ x + phylo(1 | p | species)),
+           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
+           rho12 = @formula(rho12 ~ 1))
+    fr = drm(f, Gaussian(); data = d, tree = tree, method = :REML)
+    @test fr.converged
+    @test loglikelihood(fr) > -614.80560558
 end
