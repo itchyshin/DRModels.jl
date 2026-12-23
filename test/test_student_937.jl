@@ -29,17 +29,17 @@ end
         @test is_converged(fit)
     end
 
-    @testset "sleepstudy marginal = :Laplace: no second start yet, but not reported converged" begin
+    @testset "sleepstudy marginal = :Laplace: the same second start (#937)" begin
         ss = _read_csv_937("sleepstudy.csv")
         sleep = (; Reaction = parse.(Float64, ss[:Reaction]), Days = parse.(Float64, ss[:Days]),
                    Subject = ss[:Subject])
-        # #937 stays open for this route: the fit still ends at the Gaussian limit
-        # (logLik -891.912); the status rules must not call it converged.
+        # The single start used to stop at the Gaussian limit (logLik -891.912, nu
+        # 1e13); the Laplace objective has a better optimum near nu = 4.6.
         fl = drm(bf(@formula(Reaction ~ Days + (1 | Subject)), @formula(sigma ~ Days),
                     @formula(nu ~ 1)), Student(); data = sleep, marginal = :Laplace)
-        @test fl.scales[:nu][1] > 1000
-        @test loglik(fl) ≈ -891.912 atol = 1e-3
-        @test !is_converged(fl)
+        @test loglik(fl) > -887.8
+        @test fl.scales[:nu][1] < 100
+        @test convergence_status(fl) === :converged
     end
 
     @testset "is_converged rejects ν above the cutoff" begin

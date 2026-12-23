@@ -56,10 +56,11 @@ end
 # minimiser wins, compared on a FRESH nll at each minimiser (never `Optim.minimum`, see
 # optim_minimum_guard.jl). `bcache` holds the per-group modes; it is zeroed before the
 # second run and before each comparison, so neither depends on what was evaluated before.
-# A failed second run (a line-search exception) keeps the first result. Only the
-# `(1 | g)` and `(1 + x | g)` quadrature routes call this: the opt-in
-# `marginal = :Laplace` route and the fixed-effects-only route do not (DRModels.jl#937
-# stays open for them); `convergence_status` rejects their ν runoff.
+# A failed second run (a line-search exception) keeps the first result. The `(1 | g)`
+# and `(1 + x | g)` quadrature routes call this; the opt-in `marginal = :Laplace`
+# `(1 | g)` route makes the same second start itself (ordinary_laplace.jl). The
+# fixed-effects-only route has none: there the Gaussian limit is the optimum
+# (DRModels.jl#937), and `convergence_status` rejects the ν runoff.
 function _student_second_start(nll, res, θ1, Xν, iν, g_tol, bcache)
     runoff = _student_nu_runoff(2 .+ exp.(Xν * Optim.minimizer(res)[iν]))
     !runoff && (drm_optim_converged(res) || _ctl_start_converged(nll, res)) && return res
