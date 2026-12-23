@@ -41,11 +41,15 @@
     the group variance. Repeatable data with a mean of 20 to 90 lost digits and
     read `:not_converged`: 26 of 36 fits with a group SD of 1, a residual SD of
     0.05 or 0.1 and a mean of 20 or 50. The responses are now always centred,
-    and all 36 read `:converged`. Still open: when the residual SD is a
-    thousandth of the group SD, 8 of 12 fits read `:not_converged` whatever the
-    mean, as before this change. The rounding error of the likelihood is then
-    above the optimiser's gradient tolerance; the log-likelihood itself agreed
-    to 1e-6 across shifts of the mean.
+    and all 36 read `:converged`. Still open: very repeatable data read
+    `:not_converged` whatever the mean, starting at a residual SD of about
+    0.003 of the group SD. Measured with group SDs 1 and 0.9, 6 data sets and 5
+    means (0 to 1e4) per cell. Residual SD 0.001: 100 groups of 8 to 12 rows,
+    30 of 30 ML and 29 of 30 REML fits; 60 groups of 3 rows, 26 of 30 ML and 11
+    of 30 REML. Residual SD 0.003: 100 groups, 19 of 30 ML and 1 of 30 REML; 60
+    groups, none. Residual SD 0.01 and above: none of 480. The optimiser does
+    not reach its gradient tolerance there (`fit.converged` is `false`); the
+    log-likelihood itself agreed to 6e-7 across the five means.
   - **Bivariate `LogNormal()` with `(1 | p | g)` is now refused by name**, in
     `drm` and through the R bridge. It used to fit, and `simulate`, the
     bootstrap and the fitted median were wrong for it.
@@ -66,3 +70,38 @@
     enough: with `sigma1 ~ x1` and `rho12 ~ x1` on data whose true `rho12` is
     constant, 8 of 8 fits read `:boundary` or `:not_converged`. Such a fit runs
     and `convergence_status` reports it.
+
+  After a third check (23 December 2026):
+  - **A covariate in large units no longer costs standard errors.** The second
+    check's change of units turned the covariance matrix back without telling
+    the Hessian guard, so a provisional flag of the guard was never removed.
+    With a covariate such as body mass in g or elevation in m, good fits lost
+    standard errors (NaN), the remaining ones were slightly too small, and the
+    status read `:degenerate`. Measured on 60 groups, 6 data sets per cell,
+    fits with NaN standard errors before and after: `x1` = 4000 +- 1000 with
+    intercept-only `sigma1`, `sigma2`, `rho12`, ML 6 and 0, REML 0 and 0; with
+    covariates on all three, ML 6 and 0, REML 6 and 0. `x1` = 2500 +- 800: 1, 0,
+    6, 6 before and 0 in every cell after. `x1` = 20000 +- 5000: 6, 0, 6, 6
+    before and 0 after. The log-likelihood and the estimates were right
+    throughout. Not changed: with covariates on `sigma1`, `sigma2` and `rho12`
+    in such units some ML fits stop early and read `:not_converged` (5 of 18
+    here), and a covariate with an SD of 1e-4 or 1e-5 reads `:degenerate` (48 of
+    48), as before the second check.
+  - **The status no longer depends on the units of the responses.** The rule
+    for the size of the gradient was absolute. On 60 data sets, two models and
+    six unit choices the estimates agreed, but with `y1 * 1e6` and `y2 * 1e-6`
+    the status of 22 of 120 ML fits and 11 of 120 REML fits differed from that
+    in the original units, with `y1 * 1e-8` and `y2 * 1e8` that of 95 of 120 ML
+    fits, and with `y1 * 1e-10` that of 115 of 120. `convergence_status` now
+    judges the gradient of this model in the internal units of the fit. After
+    the change the status is the same for all six unit choices in 120 of 120 ML
+    fits and 120 of 120 REML fits; the log-likelihood (with its Jacobian)
+    agrees to 1.3e-10, and among the fits that read `:converged` the
+    coefficients agree to 1e-7 of a standard error.
+  - **A response that its mean model fits exactly is refused by name** (a
+    constant column, or an exact linear function of the predictors). There is
+    no residual or group variance to estimate for it. Before, a constant `y1`
+    under REML could return -1e18 as its log-likelihood, and an exactly linear
+    `y1` under REML read `fit.converged = true` with status `:boundary`. A
+    response with a real spread far below its mean is not refused.
+
