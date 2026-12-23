@@ -4155,6 +4155,8 @@ end
 #   :rho12         → RHO_GUARD .* tanh.(η)  (guarded atanh link; matches fit.scales[:rho12])
 function _param_response(fam, p::Symbol, η)
     if p === :mu || p === :mu1 || p === :mu2
+        # LogNormal μ is the location of log(Y), with an identity link.
+        fam isa LogNormal && return η
         return _mean_response(fam, η)
     elseif p === :sigma || p === :sigma1 || p === :sigma2
         return exp.(η)
@@ -4182,7 +4184,7 @@ end
 function _link_deriv(fam, p::Symbol, η)
     if p === :mu || p === :mu1 || p === :mu2
         if fam isa Poisson || fam isa NegBinomial2 || fam isa TruncatedNegBinomial2 || fam isa TruncatedPoisson ||
-           fam isa Gamma || fam isa LogNormal || fam isa Tweedie
+           fam isa Gamma || fam isa Tweedie
             return exp.(clamp.(η, -30.0, 30.0))               # log link
         elseif fam isa Beta || fam isa Binomial || fam isa BetaBinomial || fam isa ZeroOneBeta
             μ = _logistic.(clamp.(η, -30.0, 30.0))            # logit link
