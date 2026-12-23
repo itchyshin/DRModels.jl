@@ -84,6 +84,10 @@ predict
 predict_parameters
 marginal_parameters
 prediction_grid
+fitted_distribution
+FittedDistribution
+exceedance
+ExceedanceVector
 simulate
 fitted
 residuals
@@ -280,6 +284,8 @@ converged
 deviance
 dof_residual
 r2_constant_sigma
+objective_at
+drm_provenance
 ```
 
 ## Fit summaries and route inventories

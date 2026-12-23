@@ -52,12 +52,14 @@ function _fit_meta_gaussian(fam::Gaussian, y, Xμ, Xσ, vv, nmμ, nmσ, g_tol; r
     βμ0 = Xμ \ y
     # REML (opt-in): drmTMB puts β_μ in TMB's random block with a flat prior, so the
     # Laplace step is exact for this Gaussian-linear mean and
-    #   nll_REML = nll_ML + ½ logdet(Xμ′Ω⁻¹Xμ) − ½ pμ log(2π),   Ω = diag(vᵢ + σᵢ²),
-    # constants included, so the reported logLik is drmTMB's REML logLik.
+    #   nll_REML = nll_ML + ½ logdet(Xμ′ diag(wᵢ/Ωᵢ) Xμ) − ½ pμ log(2π),   Ωᵢ = vᵢ + σᵢ²,
+    # constants included, so the reported logLik is drmTMB's REML logLik. wᵢ is the prior
+    # row weight (1 when none): weights enter the restriction as wᵢ/Ωᵢ (checked against
+    # drmTMB 0.8.1 for continuous and integer weights).
     function nll_reml(θ)
         T = eltype(θ)
         ησ = Xσ * θ[pμ+1:pμ+pσ]
-        w = [1 / (vv[i] + exp(2 * ησ[i])) for i in 1:n]
+        w = [(pw === nothing ? 1.0 : pw[i]) / (vv[i] + exp(2 * ησ[i])) for i in 1:n]
         XtWX = Symmetric(Matrix{T}(Xμ' * (w .* Xμ)))
         return _reml_add_restriction(nll(θ), XtWX, pμ)
     end

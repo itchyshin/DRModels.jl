@@ -163,16 +163,17 @@ weights are changed.
 
 The same refusals as [`lrtest`](@ref) apply before the statistic is formed:
 REML fits whose fixed structure differs, different prior `weights`, a sentinel
-log-likelihood, different marginal approximations, a penalized MAP fit, and fits on different
-observation rows (not only a different `nobs`).
+log-likelihood, different marginal approximations, a penalized MAP fit, fits on different
+observation rows (not only a different `nobs`), and fits from different families where
+`fit_reduced`'s family is not a special case of `fit_full`'s (see `lrtest` for the list).
 
 These guards are the same set `lrtest` runs (#1002; pinned in
 `test/test_lrt_boundary_guards_1002.jl` and `test/test_compare_unconverged_rows_1002.jl`).
 They warn (not refuse) when a compared fit did not pass the shared convergence checks (#1002).
 `lrt_boundary` also refuses a pair where `fit_full` does not have more parameters than
 `fit_reduced` (swapped arguments, equal models) and a `q` outside
-`1:(dof(fit_full) - dof(fit_reduced))`. It does not check the family or that
-`fit_reduced` is truly nested in `fit_full` (#1002).
+`1:(dof(fit_full) - dof(fit_reduced))`. It does not check that the formulas of
+`fit_reduced` are nested in those of `fit_full` (#1002).
 
 # Finite-sample behaviour: Poisson vs NegBinomial2
 The 50:50 mixture is the asymptotic null law, and it is accepted as is for the
@@ -203,6 +204,8 @@ function lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1)
     _marginal_compare_guard(fit_reduced, fit_full, "lrt_boundary")
     _map_compare_guard(fit_reduced, fit_full, "lrt_boundary")
     _nobs_compare_guard(fit_reduced, fit_full, "lrt_boundary")
+    _predictor_compare_guard(fit_reduced, fit_full, "lrt_boundary")
+    _family_compare_guard(fit_reduced, fit_full, "lrt_boundary")
     _unconverged_compare_warn(fit_reduced, fit_full, "lrt_boundary")
     Δdof = dof(fit_full) - dof(fit_reduced)
     Δdof > 0 || throw(ArgumentError(
@@ -211,7 +214,7 @@ function lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1)
         "did you pass the arguments as (fit_reduced, fit_full)?)"))
     q > 0 && q <= Δdof || throw(ArgumentError(
         "lrt_boundary: `q` must satisfy 1 <= q <= dof(full) - dof(reduced) = $Δdof (got q = $q)"))
-    statistic = 2 * (loglik(fit_full) - loglik(fit_reduced))
+    statistic = 2 * (fit_full.loglik - fit_reduced.loglik)   # failed fits were refused above
     # r regular restrictions plus q boundary restrictions (Self & Liang).
     pvalue = _chibar_shifted_pvalue(statistic, q, Δdof - q)
     pvalue_naive = ccdf(Chisq(Δdof), max(statistic, 0.0))

@@ -97,7 +97,7 @@ import Distributions
             bf(@formula(y ~ x + offset(log_exposure) + (1 + x | g))), Poisson();
             data = (; y, x, log_exposure, g),
         )
-        @test_throws ErrorException drm(
+        @test_throws ArgumentError drm(   # #726: `hu` on Poisson() is refused outright
             bf(@formula(y ~ x + offset(log_exposure)), @formula(hu ~ 1)), Poisson();
             data = (; y, x, log_exposure),
         )

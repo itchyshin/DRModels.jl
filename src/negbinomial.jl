@@ -74,6 +74,21 @@ dispersion formula `sigma ~ x` is supported (a per-observation log σ, so a
 per-observation size θ = 1/σ²), while the crossed-intercept route still
 requires `sigma ~ 1`.
 
+When the counts show no overdispersion the NB2 maximum-likelihood estimate is the
+Poisson limit (σ → 0, size → ∞). On the fixed-effects route without `zi`/`hu`, the
+default `(1 | g)` route and the sparse-Laplace routes (`phylo(1 | g)`,
+`relmat`/`animal`/`spatial(1 | g)` and crossed random intercepts, including the Laplace
+start of `marginal = :AGHQ`), a fit that ends at that limit is refitted once from an
+interior σ and the refit is kept only if it is interior with the higher likelihood; a
+fit that stays at the limit comes with a warning. With `maxit`, `start`, `multi_start` or
+`optimizer` set through `control`, there is no refit. The other NB2 routes (`zi`/`hu`,
+`(1 + x | g)`, `marginal = :VA`, `marginal = :Laplace` with `sigma ~ 1`, the coupled
+location–scale `(1 | p | g)`) do neither yet. The sparse-Laplace routes cap the size at `exp(8)`
+(log σ ≥ −4), so there the limit is that cap, the reported σ is not an estimate, and the
+other estimates can stop short of NB2 at the cap (`converged` may be false).
+Prefer `Poisson()` for the location effects, and test overdispersion with the
+½χ²₀ + ½χ²₁ mixture rather than a Wald test on σ.
+
 ```julia
 fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), NegBinomial2(); data = dat)
 fit = drm(bf(@formula(y ~ x + (1 | g) + (1 | h)), @formula(sigma ~ 1)), NegBinomial2(); data = dat)
@@ -837,8 +852,10 @@ function _fit_negbin2_sigma_sd_regression(fam::NegBinomial2, y, Xmu,
             reshape([tau[gi]], 1, 1), rule, [0.0])
         modes[gi] = mode[1]
     end
-    sigma = exp.(eta_sigma .+ loading .* modes[gidx])
+    eta_sigma_cond = eta_sigma .+ loading .* modes[gidx]
+    sigma = _reported_sigma(eta_sigma_cond, -4.0, 4.0)   # the scored value (#1795)
     scales = Dict{Symbol,Vector{Float64}}(:sigma => sigma,
+        :sigma_population => exp.(eta_sigma),   # sigma with the random effect set to zero (`simulate(re = :zero)`)
         :sigma_random_effect => modes, :sd_group => tau, :sd => tau[gidx],
         :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
     blocks = [:mu => (1:pmu), :sigma => ((pmu+1):(pmu+psigma))]
@@ -857,7 +874,7 @@ function _fit_negbin2_sigma_sd_regression(fam::NegBinomial2, y, Xmu,
     # [-8, 8]. Say when the fitted log sigma ends there, without and with the group modes.
     _warn_at_clamp("NB2 sigma SD regression", [
         "log sigma (fixed part)" => (eta_sigma, -4.0, 4.0),
-        "conditional log sigma (with the group modes)" => (log.(sigma), -4.0, 4.0)])
+        "conditional log sigma (with the group modes)" => (eta_sigma_cond, -4.0, 4.0)])
     fit = _withranef(fit, Dict(ranef_name => modes))
     return _withiterations(_withnll(fit, nll), Optim.iterations(result))
 end
@@ -1222,6 +1239,97 @@ function _fit_negbin2_sd_regression(fam::NegBinomial2, y, Xmu, Xsigma, Zg,
         Optim.iterations(res))
 end
 
+# ---------------------------------------------------------------------------
+# #1069 / #1072: NB2 at the Poisson limit.
+#
+# With no overdispersion the NB2 likelihood increases in the size r = 1/sigma^2
+# without bound, so the MLE is on the Poisson boundary (log sigma -> -Inf). The
+# search can also run onto that flat plateau although an interior sigma has a higher
+# likelihood (#1069).
+
+# log sigma at or below this is the Poisson limit: size r = exp(-2 log sigma) > ~1e7,
+# so the NB2 and Poisson log-likelihoods differ by far less than any tolerance.
+const _NB2_POISSON_LIMIT_LOGSIGMA = -8.0
+# interior start used to test whether the plateau hides a higher-likelihood sigma
+const _NB2_INTERIOR_LOGSIGMA = -4.0
+
+# Every row's fitted log sigma is below `limit`.
+_nb2_at_poisson_limit(ησ; limit::Real = _NB2_POISSON_LIMIT_LOGSIGMA) =
+    !isempty(ησ) && !any(isnan, ησ) && maximum(ησ) < limit
+
+# Keep the interior refit `res2` over the plateau fit `res` only if it is interior AND has
+# a lower nll (#1069); `logσ(θ)` is the per-row fitted log sigma. Both nlls are evaluated
+# fresh at the minimizers: on a plateau a failed line search can leave `Optim.minimum`
+# stale (optim_minimum_guard.jl).
+function _nb2_keep_interior(nll, res, res2, logσ, limit)
+    θ2 = Optim.minimizer(res2)
+    (all(isfinite, θ2) && !_nb2_at_poisson_limit(logσ(θ2); limit = limit)) || return res
+    f1 = _objective_at_minimizer(nll, res)
+    f2 = _objective_at_minimizer(nll, res2)   # last, so a stateful nll is left at res2
+    return (isfinite(f2) && f2 < f1 - 1e-6) ? res2 : res
+end
+
+# If the fit `res` landed on the Poisson plateau, refit once from an interior dispersion
+# and keep that fit only if it is interior AND has a lower nll (#1069). `iσ` indexes the
+# dispersion coefficients in θ; `Xσ` is the dispersion design. Skipped when the user took
+# control of the optimiser (`maxit` / `start` / `multi_start` / `optimizer`), so a requested
+# cap or start is honoured.
+function _nb2_interior_refit(nll, res, θ0, iσ, Xσ, g_tol)
+    _nb2_at_poisson_limit(Xσ * Optim.minimizer(res)[iσ]) || return res
+    s = _active_control_scope()
+    s !== nothing && _ctl_optim_requested(s.control) && return res
+    θi = copy(θ0); θi[iσ] .= 0.0; θi[first(iσ)] = _NB2_INTERIOR_LOGSIGMA
+    res2 = try
+        Optim.optimize(nll, θi, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    catch err
+        err isa AssertionError || rethrow()   # the line search asserts on a non-finite step; keep `res`
+        return res
+    end
+    kept = _nb2_keep_interior(nll, res, res2, θ -> Xσ * θ[iσ], _NB2_POISSON_LIMIT_LOGSIGMA)
+    if s !== nothing && !isempty(s.optimizer_runs)   # the fixed-effect route reports its runs
+        push!(s.optimizer_runs, _ctl_run_record(:lbfgs, :interior_refit, 2, θi, res2, g_tol, nothing;
+                                                objective = _objective_at_minimizer(nll, res2)))
+        kept === res2 && (s.selected_optimizer_stage = :interior_refit)
+    end
+    return kept
+end
+
+# The sparse-Laplace NB2 routes (phylo / relmat / animal / spatial / crossed, and the
+# crossed AGHQ route's Laplace prefit) clamp the size at r = exp(8) through
+# `clamp(-2 log sigma, -8, 8)`, so there log sigma >= -4 and the Poisson limit IS that
+# lower clamp. Past it the objective is flat in log sigma while the analytic gradient is
+# the gradient AT the clamp, so a search that crosses it can stop there (or drift on)
+# although an interior sigma has a lower nll (#1069 on these routes).
+const _NB2_LAPLACE_LOGSIGMA_CLAMP = -4.0
+# interior restart; the `marginal = :Laplace` plateau guard restarts from -1.0 too
+const _NB2_LAPLACE_INTERIOR_LOGSIGMA = -1.0
+# at the clamp: every row within `_CLAMP_ACTIVE_TOL` of it, the tolerance `_warn_at_clamp` uses
+_nb2_laplace_poisson_limit() = _NB2_LAPLACE_LOGSIGMA_CLAMP + _CLAMP_ACTIVE_TOL
+
+# Called by the three nuisance spines right after their optimiser returns `res`, before
+# the polish, the covariance, `converged` and the clamp warning, so all of those describe
+# the kept fit and a discarded attempt never warns. An NB2 fit (`kind` `:nb2_fixed` /
+# `:nb2_hetero`) that ended at the lower dispersion clamp is re-run once from an interior
+# start with `optimize_from(θ)` (the spine's own optimiser call) and the re-run is kept
+# only if it is interior AND has a lower nll. A no-op for every other kernel, so the Gamma
+# / Beta / BetaBinomial / Tweedie / ZeroOneBeta fits through the same spines are untouched.
+# `nll` is the spine's objective; `iσ` indexes the dispersion coefficients in θ; `Xσ` is the
+# dispersion design, or `nothing` for a scalar log sigma. `warm` is the spine's inner-mode
+# warm start (`last_b`), which the refit moves: a rejected refit restores it, so the rest
+# of the fit (nll, gradient, finite-difference Hessian) is exactly what it was without one.
+_nb2_laplace_refit(optimize_from, kind, res, nll, θ0, iσ, Xσ; warm = nothing) = res
+function _nb2_laplace_refit(optimize_from, ::Union{Val{:nb2_fixed},Val{:nb2_hetero}}, res, nll, θ0, iσ, Xσ;
+                            warm = nothing)
+    logσ = θ -> Xσ === nothing ? θ[iσ] : Xσ * θ[iσ]
+    limit = _nb2_laplace_poisson_limit()
+    _nb2_at_poisson_limit(logσ(Optim.minimizer(res)); limit = limit) || return res
+    saved = warm === nothing ? nothing : copy(warm)
+    θi = copy(θ0); θi[iσ] .= 0.0; θi[first(iσ)] = _NB2_LAPLACE_INTERIOR_LOGSIGMA
+    kept = _nb2_keep_interior(nll, res, optimize_from(θi), logσ, limit)
+    kept === res && saved !== nothing && copyto!(warm, saved)
+    return kept
+end
+
 # NB2 count GLMM with a random intercept (1|g) on log μ. b_g ~ N(0,σ_b²) is
 # integrated out per group by `_RANEF1D_AGHQ_K`-node adaptive Gauss–Hermite
 # quadrature; the scale `log σ`
@@ -1255,15 +1363,16 @@ function _fit_negbin2_ranef(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ,
     θ0[pμ+pσ+1] = log(0.5)
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    res = _nb2_interior_refit(nll, res, θ0, (pμ+1):(pμ+pσ), Xσ, g_tol)   # #1069
     θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -20.0, 20.0, 3.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
-    return _withiterations(
+    return _warn_nb2_poisson_limit(_withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
-        Optim.iterations(res))
+        Optim.iterations(res)))
 end
 
 # NB2 count GLMM with a CORRELATED random intercept+slope (1 + x | g) on log μ:
@@ -1494,15 +1603,16 @@ function _fit_negbin2(fam::NegBinomial2, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset 
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
                        θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
+    res = _nb2_interior_refit(nll, res, θ0, (pμ+1):(pμ+pσ), Xσ, g_tol)   # #1069
     θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     names = [:mu => nmμ, :sigma => nmσ]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))  # response-scale μ̂
     V, nonexistent = _count_mle_existence_guard(Xμ, y, V, nmμ; idx = 1:pμ)   # sibling of #1109
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -20.0, 20.0, 3.0))
-    fit = _withiterations(
+    fit = _warn_nb2_poisson_limit(_withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
-        Optim.iterations(res))
+        Optim.iterations(res)))   # #1072
     return nonexistent ? _withgeometry(fit, :count_mle_nonexistent) : fit
 end
 

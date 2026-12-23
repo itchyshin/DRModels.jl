@@ -1808,8 +1808,8 @@ end
 """Actionable refusal text for a zero-inflated / hurdle family SPELLING.
 
 Zero-inflation (`zi`) and hurdle (`hu`) are FORMULA parts here, not families:
-the count family stays `poisson` / `nbinom2` and a keyed `zi ~ …` or `hu ~ …`
-entry adds the mixture (see `_bridge_formula` above, `test_zi.jl`,
+the count family stays `poisson` / `nbinom2` and a keyed `zi ~ …` or (`nbinom2` only)
+`hu ~ …` entry adds the mixture (see `_bridge_formula` above, `test_zi.jl`,
 `test_hurdle.jl`). drmTMB spells them the same way -- its `drm_family_type()`
 returns `"poisson"` for a zero-inflated Poisson, and `"zi_poisson"` is only its
 post-fit `model_type` -- so the R bridge never sends these tags. A caller
@@ -2864,8 +2864,8 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
         "fit_failed" => fit.failed,
         "fit_failed_message" => fit.failed ?
             _BRIDGE_FIT_FAILED_MESSAGE : "",
-        "aic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : aic(fit),
-        "bic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : bic(fit),
+        "aic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : _aic_value(fit),
+        "bic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : _bic_value(fit),
         "df" => dof(fit),
         "nobs" => nobs(fit),
         # The optimiser-degeneracy-and-geometry gate, NOT `is_converged` (FX3b):

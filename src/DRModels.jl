@@ -101,12 +101,13 @@ include("location_only.jl")      # #12: opt-in conjugate-EM for the Gaussian phy
 include("student.jl")
 include("rescale_response.jl")   # #936: fit simple Gaussian / Student on y / sd(y), map back (after both entries)
 include("skewnormal.jl")
+include("distribution_families.jl")
 include("poisson.jl")
 include("sparse_laplace_glmm.jl")
 include("negbinomial.jl")
 include("ordinary_q2_sd.jl")   # ordinary labelled (1 + x | p | g) Poisson/NB2 q2 with coef() SD formulas
 include("structured_q2_phylo_spatial.jl")   # phylo/spatial (1 + x | g) q2 with coef() SD formulas
-include("truncated_poisson.jl")   # zero-truncated Poisson + shared hurdle-Poisson spelling
+include("truncated_poisson.jl")   # zero-truncated Poisson
 include("beta.jl")
 include("betabinomial.jl")
 include("separation.jl")
@@ -181,6 +182,11 @@ include("joint_missing_finite.jl") # #563: exact ordinal/categorical finite sums
 include("joint_missing_frontend.jl") # #563: two fixed-effect joint formula routes
 include("joint_missing_bridge.jl") # #563: primitive prepared-array transport
 include("joint_missing_finite_bridge.jl") # #563: ordinal/categorical state transport
+include("objective_at.jl")        # objective_at(fit, at): unpenalized NLL (#1698)
+include("i_term.jl")           # `I(expr)` in @formula: dispatches on `LinearAlgebra.I`, re-exported below
+include("provenance.jl")          # drm_provenance(): drmTMB build-identity fields (#1697)
+include("fitted_distribution.jl") # fitted_distribution(): univariate Gaussian d/p/q (#1699)
+include("exceedance.jl")          # exceedance(): univariate Gaussian tail probability (#1700)
 
 # Public API — the verified single-fit + scaling engine.
 export AugProblem, make_problem,
@@ -203,7 +209,7 @@ export AugProblem, make_problem,
 
 # Public API — the Gaussian distributional-regression front end.
 export AbstractDrmPrior, drm_priors, drm_prior_normal, drm_prior_student_t, drm_prior_ridge, drm_prior_sd_gamma, drm_prior_residual_sd_gamma, drm_prior_lkj, resolve_priors, drm_resolve_priors
-export @formula, poly, bf, drm_formula, drm, Gaussian, Student, SkewNormal, Poisson, NegBinomial2, TruncatedNegBinomial2, TruncatedPoisson, Beta, BetaBinomial, Binomial, Gamma, LogNormal, ZeroOneBeta, Tweedie, CumulativeLogit, cbind, meta_V, relmat, animal, phylo, spatial, temporal, phylo_interaction, offset, sd, sd_phylo, DrmFormula, BivariateDrmFormula, DrmFit,
+export @formula, poly, I, bf, drm_formula, drm, Gaussian, Student, SkewNormal, NegBinomial2, TruncatedNegBinomial2, TruncatedPoisson, BetaBinomial, Binomial, ZeroOneBeta, Tweedie, CumulativeLogit, cbind, meta_V, relmat, animal, phylo, spatial, temporal, phylo_interaction, offset, sd, sd_phylo, DrmFormula, BivariateDrmFormula, DrmFit,
        coef, coefnames, vcov, loglik, loglikelihood, nobs, dof, aic, bic, fixef, re_sd, vc, ranef, sigma, corpairs, rho12, stderror, confint, coeftable, fitted, residuals, predict, predict_parameters, marginal_parameters, prediction_grid, simulate, bootstrap_ci, bootstrap_summary, bootstrap_result, bootstrap_sigma_a, check_drm, family,
        profile_result, profile_curve, parameter_surface, corpairs_data,
        drm_figure, plot_profile, plot_parameter_surface, plot_corpairs,
@@ -223,7 +229,11 @@ export @formula, poly, bf, drm_formula, drm, Gaussian, Student, SkewNormal, Pois
        integration_diagnostics,
        drm_phylo_penalty, drm_phylo_penalty_sweep, PhyloPenalty, PhyloCorPenaltyNeedsTwoSD,
        profile_targets, structured_effects, bridge_diagnostics, temporal_parameters,
-       meta_vcov_bivariate, MetaVcovBivariate
+       meta_vcov_bivariate, MetaVcovBivariate,
+       objective_at,
+       drm_provenance,
+       fitted_distribution, FittedDistribution,
+       exceedance, ExceedanceVector
 
 # Public API — post-fit accessors for the cross-family bivariate fit
 # (`fit_mixed_family`, currently reached as `DRModels.fit_mixed_family`).

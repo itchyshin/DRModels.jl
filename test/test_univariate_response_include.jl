@@ -128,6 +128,10 @@ const _quiet = Logging.NullLogger()
             sd_values(m) = [parse(Float64, r.match) for r in eachmatch(r"\d+\.\d+", only(sd_line(m)))]
             @test sd_values(fi) ≈ sd_values(fc) atol = 2e-4   # printed to 4 decimals
             @test length(simulate(fi; re = :zero, rng = MersenneTwister(1))) == nobs(fi)
+            # the draw is centred on the population mean, on the used rows
+            z = DRModels._fit_random_effects_zero(fi)
+            @test z.means[:mu][used] ≈ fitted(fc; re = :zero) atol = 1e-6
+            @test length(z.means[:mu]) == length(z.scales[:sigma]) == length(d.y)
         end
     end
 

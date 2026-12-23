@@ -37,7 +37,7 @@ _family_dpars(::Student) = (:sigma, :nu)
 _family_dpars(::SkewNormal) = (:sigma, :nu)
 _family_dpars(::Tweedie) = (:sigma, :nu)
 _family_dpars(::NegBinomial2) = (:sigma, :zi, :hu)
-_family_dpars(::Poisson) = (:zi, :hu)
+_family_dpars(::Poisson) = (:zi,)
 _family_dpars(::ZeroOneBeta) = (:sigma, :zoi, :coi)
 _family_dpars(::CumulativeLogit) = ()
 
@@ -61,6 +61,33 @@ function _require_family_dpars(f::DrmFormula, fam)
         throw(ArgumentError("drm: $(_family_label(fam)) has no `$p` parameter, so the " *
             "$what cannot be fitted and would be dropped. This family models $has. " *
             "Remove the `$p` formula or choose a family that has that parameter."))
+    end
+    return nothing
+end
+
+# ── #1626: a non-mean formula with no fixed effects (`sigma ~ 0`, `zi ~ 0`) ──
+#
+# The families below either indexed past the coefficient vector (`BoundsError`) or
+# fitted with the parameter silently fixed at its link's zero (sigma = 1, zi = 0.5).
+# drmTMB refuses `zi ~ 0` by name; Gaussian `sigma ~ 0` is refused here too.
+_models_dpar(fam, p::Symbol) = (a = _family_dpars(fam); a !== nothing && p in a)
+_models_dpar(::TruncatedNegBinomial2, p::Symbol) = p === :sigma || p === :hu
+
+function _has_no_fixed_effects(rhs)
+    terms = _rhs_terms(rhs)
+    any(t -> t isa ConstantTerm && t.n <= 0, terms) || return false
+    any(t -> t isa ConstantTerm && t.n > 0, terms) && return false   # `1 + 0` keeps its intercept
+    return all(t -> t isa ConstantTerm ||
+        (t isa FunctionTerm && (t.f === (|) || _is_structured_or_temporal_marker(t))), terms)
+end
+
+function _require_dpar_fixed_effects(f::DrmFormula, fam)
+    for (p, rhs) in f.forms
+        (_models_dpar(fam, p) && _has_no_fixed_effects(rhs)) || continue
+        value = p in (:sigma, :nu) ? "" : " (a probability of 0.5)"
+        throw(ArgumentError("drm: the `$p` formula has no fixed effects (`$p ~ 0`), which would " *
+            "fix `$p` at a value the data did not choose$value. Use `$p ~ 1` for a constant, " *
+            "or add predictors (e.g. `$p ~ 0 + x`)."))
     end
     return nothing
 end
@@ -96,19 +123,21 @@ end
 # Variables named by the formula, walking marker calls such as `(1 | g)`,
 # `phylo(1 | g)`, `meta_V(v)` and `offset(x)`. The third argument of
 # `temporal(1 | id, time, ar1)` is a structure keyword (`ar1`, `ou`,
-# `homtoep`), not a data column, so it is skipped.
-function _formula_data_symbols!(out::Vector{Symbol}, t)
+# `homtoep`), not a data column, so it is skipped. `random = false` leaves out the
+# columns of random-effect terms and `meta_V(v)`, which population-level prediction ignores.
+function _formula_data_symbols!(out::Vector{Symbol}, t; random::Bool = true)
     if t isa Tuple || t isa AbstractVector
         for s in t
-            _formula_data_symbols!(out, s)
+            _formula_data_symbols!(out, s; random)
         end
     elseif t isa FunctionTerm
+        random || !any(m -> t.f === m, (|, temporal, meta_V)) || return out
         args = t.args
         if t.f === temporal && length(args) == 3
             args = args[1:2]
         end
         for a in args
-            _formula_data_symbols!(out, a)
+            _formula_data_symbols!(out, a; random)
         end
     elseif t isa StatsModels.AbstractTerm
         append!(out, StatsModels.termvars(t))
@@ -118,7 +147,7 @@ end
 
 function _formula_column_symbols(f::DrmFormula)
     cols = Symbol[f.response]
-    f.response2 === nothing || push!(cols, f.response2)
+    append!(cols, _response_symbols(f.response2))
     for (_, rhs) in f.forms
         _formula_data_symbols!(cols, rhs)
     end
@@ -129,6 +158,15 @@ function _formula_column_symbols(f::BivariateDrmFormula)
     cols = Symbol[f.response1, f.response2]
     for (_, rhs) in f.forms
         _formula_data_symbols!(cols, rhs)
+    end
+    return unique(cols)
+end
+
+# Columns of the fixed-effect predictors, over all parameter formulas.
+function _formula_predictor_symbols(f::Union{DrmFormula,BivariateDrmFormula})
+    cols = Symbol[]
+    for (_, rhs) in f.forms
+        _formula_data_symbols!(cols, rhs; random = false)
     end
     return unique(cols)
 end
@@ -279,13 +317,15 @@ end
 
 The input checks every univariate `drm(::DrmFormula, family)` method runs
 first: family parameters (#1027), `offset(...)` placement (#938), formula
-column lengths (#1022) and unused structured keywords (#1010).
+column lengths (#1022), unused structured keywords (#1010) and non-mean formulas
+with no fixed effects (#1626).
 """
 function _drm_entry_guard(f::DrmFormula, fam, data; tree = nothing, K = nothing,
                           A = nothing, Ainv = nothing, coords = nothing)
     _require_no_r_minus_one(f)
     _require_simple_bar_groups(f)
     _require_family_dpars(f, fam)
+    _require_dpar_fixed_effects(f, fam)
     _require_supported_random_terms(f, data)
     _require_offset_supported(f, fam)
     _require_formula_column_lengths(f, data)

@@ -23,6 +23,10 @@ These exported names have no separate entry below:
   [StatsModels.jl documentation](https://juliastats.org/StatsModels.jl/stable/formula/).
 - `drm_formula` is another name for [`bf`](@ref) (drmTMB's spelling); the two
   are the same function.
+- `I(expr)` adds the arithmetic value of `expr` as one column, as in R, for example
+  `@formula(y ~ x + I(x^2))`. It accepts `+`, `-`, `*`, `/` and `^` on numeric columns
+  and numbers, in formulas passed to `bf` or `impute_model`. The name is Julia's own
+  `LinearAlgebra.I`, re-exported. Experimental.
 - `offset(x)` inside the mean formula adds `x` to the linear predictor with its
   coefficient fixed at 1, as in R, for example
   `@formula(y ~ x + offset(log_exposure))`; several offset terms are added, as in R.

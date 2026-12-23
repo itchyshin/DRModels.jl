@@ -137,15 +137,14 @@ _wr_rep(d, w) = (idx = reduce(vcat, [fill(i, Int(w[i])) for i in eachindex(w)]);
         @test drm(f, Gaussian(); data = d, weights = ones(length(d.yi))).theta ≈ base.theta rtol = 1e-10
         rf = drm(f, Gaussian(); data = _wr_rep(d, d.wi))
         @test loglikelihood(drm(f, Gaussian(); data = d, weights = d.wi)) ≈ loglikelihood(rf) atol = 1e-8
-        # a meta model with a random effect is still refused, as is REML
+        # a meta model with a random effect is still refused (REML with meta_V alone: test_meta_v_reml_weights.jl)
         @test_throws ArgumentError drm(bf(@formula(yi ~ x1 + meta_V(vi) + (1 | g)), @formula(sigma ~ 1)),
                                        Gaussian(); data = d, weights = d.w)
-        # `weights` with `meta_V` and REML is refused by name (a weighted restriction term is not
-        # implemented), whether or not `meta_V` REML exists. `meta_V` beside a random intercept is
-        # refused earlier, as a weighted latent-term shape that has no weighted fitter.
-        err = try drm(f, Gaussian(); data = d, weights = d.w, method = :REML); nothing catch e; e end
-        @test err isa ArgumentError
-        @test err isa Exception && occursin("`weights` together with `meta_V` and method = :REML", sprint(showerror, err))
+        # `weights` with `meta_V` and REML fits (pinned to drmTMB in test_meta_v_reml_weights.jl).
+        # `meta_V` beside a random intercept is refused, as a weighted latent-term shape that has
+        # no weighted fitter.
+        wreml = drm(f, Gaussian(); data = d, weights = d.w, method = :REML)
+        @test wreml.estim_method === :REML && wreml.converged
         err = try drm(bf(@formula(yi ~ x1 + meta_V(vi) + (1 | g)), @formula(sigma ~ 1)), Gaussian();
                       data = d, weights = d.w, method = :REML); nothing catch e; e end
         @test err isa ArgumentError

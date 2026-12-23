@@ -22,4 +22,13 @@ using StatsModels: @formula
     msg = sprint(showerror, err)
     @test occursin("parm", msg)
     @test occursin("confint(fit; parm = :rho12)", msg)
+
+    # The other ways of writing a block positionally point to `parm =` as well, and
+    # the suggested call uses Symbols, which `parm` accepts.
+    for (arg, suggested) in (("rho12", ":rho12"), ([:rho12], "[:rho12]"),
+                             (["mu1", "rho12"], "[:mu1, :rho12]"),
+                             ("mu1" => "(Intercept)", ":mu1 => \"(Intercept)\""))
+        @test_throws "confint(fit; parm = $suggested)" confint(fit, arg)
+    end
+    @test_throws "profile_result(fit; parm = :rho12)" profile_result(fit, :rho12)
 end

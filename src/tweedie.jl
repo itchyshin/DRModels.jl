@@ -781,6 +781,7 @@ re_sd(fit_crossed)                          # Dict(:g => ..., :h => ...)
 struct Tweedie end
 
 _logit12(η) = 1 + 1 / (1 + exp(-η))            # (1,2) link for the power p
+_reported_tweedie_power(ην) = _logit12.(clamp.(ην, -12.0, 12.0))   # the power the likelihood scored (#1795)
 
 @drm_entry function drm(f::DrmFormula, fam::Tweedie; data, g_tol::Real = 1e-8,
                          tree = nothing, K = nothing, A = nothing,
@@ -1452,8 +1453,8 @@ function _fit_tweedie_relmat_sd_laplace(fam, y, Xmu, Xsigma, Xnu, Zg,
     marginal_sd_group = sd_group .* sqrt.(kernel_variance)
     means = Dict(:mu => exp.(Xmu * theta_hat[1:pmu]))
     observed = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:sigma => fill(exp(theta_hat[pmu + 1]), n),
-        :nu => fill(_logit12(theta_hat[pmu + 2]), n),
+    scales = Dict(:sigma => fill(exp(clamp(theta_hat[pmu + 1], -15.0, 15.0)), n),   # scored values (#1795)
+        :nu => fill(_logit12(clamp(theta_hat[pmu + 2], -12.0, 12.0)), n),
         :sd_group => sd_group, :sd => sd_group[gidx],
         :marginal_sd_group => marginal_sd_group,
         :marginal_sd => marginal_sd_group[gidx],
@@ -1496,8 +1497,8 @@ function predict_parameters(fit::DrmFit{Tweedie}, newdata;
             throw(ArgumentError(
                 "predict_parameters: `K` is used only for one Tweedie related-matrix SD target"))
     end
-    nd = NamedTuple(pairs(newdata))
-    nrows = length(first(values(nd)))
+    nd = _predict_prepare_newdata(f, newdata; context = "predict_parameters")
+    nrows = _predict_table_nrows(nd)
     ytrain = get(fit.obs, :mu, Float64[])
     response_placeholder = isempty(ytrain) ? 0.0 : first(ytrain)
     ndr = merge(nd, NamedTuple{(f.response,)}((fill(response_placeholder, nrows),)))
@@ -1625,22 +1626,28 @@ function _fit_tweedie_sd_regression(fam::Tweedie, y, Xmu, Xsigma, Xnu, loading, 
     result = Optim.optimize(nll, theta0, optimizer,
         Optim.Options(g_tol = g_tol); autodiff = :forward)
     theta_hat = Optim.minimizer(result)
-    V = se ? _vcov_from_hessian(ForwardDiff.hessian(nll, theta_hat)) :
+    capped = _optim_capped(result)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !se) ? nothing : ForwardDiff.hessian(nll, theta_hat)
+    V = se ? _vcov_from_hessian(H) :
         fill(NaN, length(theta_hat), length(theta_hat))
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !capped &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, theta_hat))
     blocks = [:mu => 1:pmu, :sigma => (pmu+1):i1, :nu => (i1+1):i2,
               :sd => (i2+1):(i2+psd)]
     names = [:mu => nmmu, :sigma => nmsigma, :nu => nmnu, :sd => nmsd]
     sd_group = exp.(Wsd * theta_hat[(i2+1):(i2+psd)])
     means = Dict(:mu => exp.(Xmu * theta_hat[1:pmu]))
     observed = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:sigma => exp.(Xsigma * theta_hat[(pmu+1):i1]),
-                  :nu => _logit12.(Xnu * theta_hat[(i1+1):i2]),
+    scales = Dict(:sigma => _reported_sigma(Xsigma * theta_hat[(pmu+1):i1], -15.0, 15.0),   # scored values (#1795)
+                  :nu => _reported_tweedie_power(Xnu * theta_hat[(i1+1):i2]),
                   :sd_group => sd_group, :sd => sd_group[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
     _warn_at_clamp("Tweedie", ["log sigma" => (Xsigma * theta_hat[(pmu+1):i1], -15.0, 15.0),
                                "power (logit scale)" => (Xnu * theta_hat[(i1+1):i2], -12.0, 12.0)])
     return _withiterations(_withnll(DrmFit(fam, blocks, names, theta_hat, V,
-        -nll(theta_hat), n, drm_optim_converged(result), means, observed, scales), nll),
+        -nll(theta_hat), n, opt_converged, means, observed, scales), nll),
         Optim.iterations(result))
 end
 
@@ -1677,16 +1684,22 @@ function _fit_tweedie(fam::Tweedie, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol; o
         end
     end
     res = _ctl_optimize(run, θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !capped &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :nu => (i1+1):i2]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))   # response-scale μ̂
-    scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):i1]),
-                  :nu => _logit12.(Xν * θ̂[(i1+1):i2]))
+    scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # scored values (#1795)
+                  :nu => _reported_tweedie_power(Xν * θ̂[(i1+1):i2]))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # #959
                                "power (logit scale)" => (Xν * θ̂[(i1+1):i2], -12.0, 12.0)])
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -1739,17 +1752,20 @@ function _fit_tweedie_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     θ0[i1+1] = 0.0                     # p = 1.5
     θ0[i2+1] = log(0.5)                # σ_b
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :nu => (i1+1):i2, :resd => (i2+1):(i2+1)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [String(grp)]]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):i1]),
-                  :nu => _logit12.(Xν * θ̂[(i1+1):i2]))
+    scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # scored values (#1795)
+                  :nu => _reported_tweedie_power(Xν * θ̂[(i1+1):i2]))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # #959
                                "power (logit scale)" => (Xν * θ̂[(i1+1):i2], -12.0, 12.0)])
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -1787,17 +1803,20 @@ function _fit_tweedie_slope_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, xs, gidx, G, n
     θ0[i1+1] = 0.0                     # p = 1.5
     θ0[i2+1] = log(0.5)                # σ_b
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :nu => (i1+1):i2, :resd => (i2+1):(i2+1)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [String(grp)]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):i1]),
-                  :nu => _logit12.(Xν * θ̂[(i1+1):i2]))
+    scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # scored values (#1795)
+                  :nu => _reported_tweedie_power(Xν * θ̂[(i1+1):i2]))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # #959
                                "power (logit scale)" => (Xν * θ̂[(i1+1):i2], -12.0, 12.0)])
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -1989,7 +2008,9 @@ function _fit_tweedie_crossed_laplace(fam::Tweedie, y, Xμ, comps, nmμ, nmσ, n
             break
         end
     end
-    scales = merge(fit.scales, Dict(:nu => fill(p̂, n)))
+    # sigma: the kernel clamps log sigma to ±8, so store that scored value (#1795)
+    scales = merge(fit.scales, Dict(:nu => fill(p̂, n),
+                                    :sigma => fill(exp(clamp(theta[pμ + 1], -8.0, 8.0)), n)))
     out = DrmFit(fam, blocks, names, theta, V, fit.loglik, fit.nobs, fit.converged,
                  fit.means, fit.obs, scales)
     return _tweedie_power_at_bound(p̂) ? _flag_tweedie_power_bound(out, p̂) : out

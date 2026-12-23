@@ -52,10 +52,18 @@ differ, that carry a sentinel log-likelihood, use different marginal approximati
 (`:LA` vs `:Laplace` vs `:VA`), include a penalized MAP fit, or were estimated on
 different observation rows (not only a different `nobs`; #1053). A fit that did not pass
 the shared convergence checks still returns a p-value but emits a **warning** naming the
-fit (#1002); inspect [`convergence_status`](@ref) before relying on the result. Neither
-`lrtest` nor [`lrt_boundary`](@ref) checks that both fits share the same
-[`family`](@ref), and `lrt_boundary` does not verify that `q` matches the number of
-variance-component parameters that differ (#1002).
+fit (#1002); inspect [`convergence_status`](@ref) before relying on the result.
+`lrtest` and [`lrt_boundary`](@ref) also refuse two fits from different families
+(an `ArgumentError`), unless the reduced family is a special case of the full one:
+`Poisson` in `NegBinomial2`, `TruncatedPoisson` in `TruncatedNegBinomial2`, `Gaussian`
+in `Student` or `SkewNormal`, logit `Binomial` in `BetaBinomial`, `Beta` in `ZeroOneBeta`
+and `Gamma` in `Tweedie`. A `Gaussian` fit against a `LogNormal` fit, for example, is
+refused: the two are different models of the same rows, not nested ones (#1002). Apart
+from `SkewNormal`, these nests put the extra parameter at the edge of its range, so the
+plain `χ²` p-value is conservative there, as described below for `Poisson` in
+`NegBinomial2`. Two `Binomial` fits with different links are not checked.
+`lrt_boundary` does not verify that `q` matches the number of variance-component
+parameters that differ (#1002).
 
 !!! warning "Variance components and Poisson ⊂ NB2 are a boundary null"
     The `χ²(dof)` reference is only valid when the extra parameters in `full` are
@@ -133,6 +141,11 @@ independent-components mixture to a pair you name yourself.
 `ArgumentError`): the statistic is only defined when both models use the same
 weighted likelihood. `nothing` and an all-ones vector count as the same
 unweighted likelihood. Refit both with the same `weights`, or none.
+`lrtest` also refuses two fits that used different values of a predictor they share
+(an `ArgumentError`): both models must be fitted to the same table. A predictor that was
+centred or rescaled between the two fits counts as different, even when the two models
+span the same space. Rows that a fit drops for a missing value are not compared.
+Grouping columns are not checked.
 
 References: Self, S. G. and Liang, K.-Y. (1987), Asymptotic properties of maximum
 likelihood estimators and likelihood ratio tests under nonstandard conditions,
@@ -162,13 +175,15 @@ function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
     _marginal_compare_guard(reduced, full, "lrtest")
     _map_compare_guard(reduced, full, "lrtest")
     _nobs_compare_guard(reduced, full, "lrtest")
+    _predictor_compare_guard(reduced, full, "lrtest")
+    _family_compare_guard(reduced, full, "lrtest")
     _unconverged_compare_warn(reduced, full, "lrtest")
     Δdof = dof(full) - dof(reduced)
     Δdof > 0 || throw(ArgumentError(
         "lrtest: `full` must have more parameters than `reduced` " *
         "(dof(full) = $(dof(full)), dof(reduced) = $(dof(reduced)); " *
         "did you pass the arguments as (reduced, full)?)"))
-    statistic = 2 * (loglik(full) - loglik(reduced))
+    statistic = 2 * (full.loglik - reduced.loglik)   # failed fits were refused above
     if mixture
         # `:variance` is the one-SD count gate; `:family` is Poisson ⊂ NegBinomial2.
         # The negative-statistic refusal stays ahead of the label check so a
@@ -176,7 +191,7 @@ function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
         gate = _single_variance_boundary_guard(reduced, full, Δdof)
         # A clearly negative statistic means `reduced` fits better: the pair is not
         # nested or a fit did not converge. The mixture would report p = 0.5 for it.
-        scale = max(1.0, abs(loglik(full)), abs(loglik(reduced)))
+        scale = max(1.0, abs(full.loglik), abs(reduced.loglik))
         statistic < -1e-6 * scale && throw(ArgumentError(
             "lrtest: `mixture = true` got a negative statistic ($statistic): `reduced` " *
             "fits clearly better than `full`, so the pair is not nested or a fit did " *
@@ -508,7 +523,8 @@ function _formula_resd_keys(fit::DrmFit)
             allow_relmat_slope = true, allow_relmat_intercept_slope = true,
             allow_spatial_slope = true, allow_spatial_intercept_slope = true,
             allow_temporal = true)
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return nothing
     end
     _, re, _, structured, structured_slope, _, animal_slope = split
@@ -518,7 +534,8 @@ function _formula_resd_keys(fit::DrmFit)
     for (lhs, grp) in re
         kind_var = try
             _re_kind(lhs)
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
             continue
         end
         kind, var = kind_var
@@ -569,7 +586,8 @@ function _bare_sd_intercept_group(fit::DrmFit, block::AbstractString)
     local re, structured
     try
         _, re, _, structured = _split_ranef(mu)
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return nothing
     end
     if block == "sd_phylo"
@@ -626,6 +644,23 @@ function _sentinel_infocrit_nan(fit::DrmFit, which::AbstractString)
     return true
 end
 
+# #1542 / #1543: a fit that did not converge, or is degenerate, can still store a finite
+# log-likelihood. The accessors keep that number and warn. A `:boundary` fit (a variance
+# at zero, say) is a normal result, so it is quiet, as in `_unconverged_compare_warn`.
+# Each public accessor calls this once; internal callers read `fit.loglik` or
+# `_aic_value` / `_bic_value`, because the status can cost a Hessian evaluation
+# (`se = false`).
+function _unconverged_infocrit_warn(fit::DrmFit, which::AbstractString)
+    fit.failed && return nothing
+    get(task_local_storage(), :drm_quiet_boundary, false) === true && return nothing
+    status = convergence_status(fit)
+    status in (:converged, :boundary) && return nothing
+    @warn "$which: the fit is not usable for model comparison (convergence_status = $status). " *
+          "The value is returned for inspection only. Check `convergence_status(fit)` before " *
+          "ranking models."
+    return nothing
+end
+
 # Block symbols that carry a VARIANCE COMPONENT (random-effect SDs, Cholesky
 # covariance entries, group-level covariances). Dropping one of these between
 # `reduced` and `full` puts the tested null value (variance = 0) on the BOUNDARY of
@@ -654,6 +689,47 @@ function _family_boundary_nest(reduced_fam, full_fam)
 end
 _family_boundary_nest(reduced::DrmFit, full::DrmFit) =
     _family_boundary_nest(reduced.family, full.family)
+
+# Family guard (#1002): two fits from different families are fits of different models.
+# Their likelihood-ratio statistic has a χ² (or chi-bar-square) reference only when the
+# reduced family is a special case of the full one. These are the true nests among the
+# exported families (each checked on simulated data: the full fit reaches the reduced
+# log-likelihood when the data come from the reduced family). Any other pair, for
+# example Gaussian against LogNormal, is refused. drmTMB's `anova` has no family check.
+const _NESTED_FAMILY_PAIRS = (
+    (:Poisson, :NegBinomial2),                     # sigma -> 0
+    (:TruncatedPoisson, :TruncatedNegBinomial2),   # sigma -> 0
+    (:Gaussian, :Student),                         # nu -> Inf
+    (:Gaussian, :SkewNormal),                      # skewness 0, an interior value
+    (:Binomial, :BetaBinomial),                    # sigma -> 0 (logit link)
+    (:Beta, :ZeroOneBeta),                         # zoi -> 0, on data inside (0, 1)
+    (:Gamma, :Tweedie),                            # power -> 2
+)
+
+function _family_nested(reduced_fam, full_fam)
+    kr, kf = nameof(typeof(reduced_fam)), nameof(typeof(full_fam))
+    kr === kf && return true
+    (kr, kf) in _NESTED_FAMILY_PAIRS || return false
+    # BetaBinomial has the logit link only, so a probit or cloglog Binomial is not inside it.
+    return !(reduced_fam isa Binomial) || reduced_fam.link === :logit
+end
+
+function _family_compare_guard(reduced::DrmFit, full::DrmFit, verb::AbstractString)
+    _family_nested(reduced.family, full.family) && return nothing
+    nr, nf = _family_name(reduced.family), _family_name(full.family)
+    rf = reduced.family
+    rf isa Binomial && full.family isa BetaBinomial && throw(ArgumentError(
+        "$verb: the two fits use different families and links, so they are not nested. " *
+        "BetaBinomial (the full fit) uses the logit link and the reduced Binomial fit " *
+        "uses the $(rf.link) link. Refit the Binomial with the logit link."))
+    swap = _family_nested(full.family, reduced.family) ?
+        "The nesting runs the other way: pass the $nf fit as the reduced model. " : ""
+    throw(ArgumentError(
+        "$verb: the two fits use different families ($nr for the reduced fit, $nf for " *
+        "the full fit), and $nr is not a special case of $nf. The models are not nested, " *
+        "so the likelihood-ratio statistic has no reference distribution. $(swap)" *
+        "Refit both models with the same family, or compare the two fits with `aic` or `bic`."))
+end
 
 # Boundary caveat (issue #304, family-dispersion #1115): when `full` carries a
 # variance-component block that `reduced` does not, OR when the pair is Poisson
@@ -839,6 +915,23 @@ function _nobs_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
         "($detail). A likelihood-ratio comparison " *
         "requires the same observations, which a missing-response or imputed " *
         "`update` does not guarantee. Refit both on the same rows."))
+end
+
+# Predictor-values guard (#1562): the same responses with different values of a predictor
+# both fits use (for example a perturbed `x`) make the LR statistic meaningless, even
+# when `nobs` and the observed responses agree.
+function _predictor_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
+    pa = _predictor_digest(a)
+    pb = _predictor_digest(b)
+    (pa === nothing || pb === nothing) && return nothing
+    differ = sort!([c for c in keys(pa) if haskey(pb, c) && pa[c] != pb[c]])
+    isempty(differ) && return nothing
+    throw(ArgumentError(
+        "$verb: the two fits used different values of the predictor(s) " *
+        "$(join(differ, ", ")). A likelihood-ratio comparison requires both models to be " *
+        "fitted to the same table. This includes a predictor that was centred or rescaled " *
+        "between the two fits; give the changed version its own column name, or refit both " *
+        "models to one table."))
 end
 
 # Convergence caveat (#1002): a finite log-likelihood from a fit that failed the
