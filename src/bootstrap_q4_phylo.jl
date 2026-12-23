@@ -38,9 +38,10 @@ Returns a `NamedTuple` with
   unidentified and comes back with a wide interval (e.g. ρ_a(μ1,μ2) spanning the
   sign when a σ-axis pins).
 - `status` — `"bootstrap"` when every replicate is kept, `"bootstrap_incomplete"`
-  when any is dropped and at least two remain, `"bootstrap_at_boundary"` when the
-  retained draws also sit on an SD or correlation bound, or
-  `"bootstrap_unavailable"` when fewer than two remain. A dropped replicate warns.
+  when some are dropped, `"bootstrap_at_boundary"` when the retained draws also sit
+  on an SD or correlation bound, or `"bootstrap_unavailable"` when fewer than
+  `max(10, attempted ÷ 2)` remain. In that last case every `lower` and `upper` is
+  `NaN` and a warning gives the counts. A dropped replicate warns.
 - `estimate_outside_interval` — names of the SDs whose estimate lies outside its own
   interval or is below 1e-4. A warning names them; the interval and `status` are not changed.
 - `attempted`, `used`, `failed`, `failures`, `level`, `draws` (the `used × 4`

@@ -85,7 +85,10 @@ function _bootstrap_param_at_boundary(param::Symbol, values)
 end
 
 function _bootstrap_status(used::Integer, failed::Integer, at_boundary::Bool)
-    used >= 2 || return "bootstrap_unavailable"
+    attempted = used + failed
+    # #1011 item 3 / #1051: `used` alone must not read as success — the same floor
+    # as `_mf_boot_status` and `_mf_boot_ci` (max(10, attempted÷2) retained draws).
+    used >= max(10, attempted ÷ 2) || return "bootstrap_unavailable"
     at_boundary && return "bootstrap_at_boundary"
     failed > 0 && return "bootstrap_incomplete"
     return "bootstrap"
