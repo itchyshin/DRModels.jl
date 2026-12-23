@@ -4286,7 +4286,7 @@ function predict_parameters(fit::DrmFit; type::Symbol = :response, se::Bool = fa
          startswith(String(p), "sdtarget_")) && !haskey(out, p) || continue
         val = _fitted_row_parameter(fit, p, n)
         val === nothing && throw(ArgumentError(
-            "predict_parameters: this fit does not keep `$p` for each fitted row; call " *
+            "predict_parameters: this fit does not keep `$(_sd_block_label(p))` for each fitted row; call " *
             "`predict_parameters(fit, data)` for the values with random effects at zero."))
         out[p] = type === :link ? _fitted_row_parameter_link(fit, p, val) : val
     end
