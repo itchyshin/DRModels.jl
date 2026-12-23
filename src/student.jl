@@ -230,8 +230,7 @@ function _drm_student_fit(f::DrmFormula, fam::Student; data, g_tol::Real = 1e-8,
         return _withformula(_fit_student_structured_laplace(fam, y, Xμ, Xσ, Xν, Csp, labels, slope, sp_slope,
                                                              nmμ, nmσ, nmν, st[2], g_tol; se = se), f)
     end
-    offset_term === nothing || (isempty(re) && mv === nothing && st === nothing) ||
-        _refuse_offset_route(fam, "a random, structured or `meta_V` term on the mean")
+    offset_term === nothing || _refuse_offset_unless_ordinary_intercept!(fam, re, st, mv)   # one `(1 | g)` takes the offset (#1337 design)
     (mv === nothing && st === nothing) ||
         error("Student() does not support meta_V / structured markers")
     for (pname, r) in f.forms          # only the mean may carry a random effect
@@ -273,8 +272,10 @@ function _drm_student_fit(f::DrmFormula, fam::Student; data, g_tol::Real = 1e-8,
         (rk, var) = _re_kind(re[1][1]); grp = re[1][2]; gidx, G = _group_index(getproperty(data, grp); col = grp)
         if rk === :intercept                              # (1 | g) → 1-D GHQ (or opt-in Laplace)
             laplace && return _withformula(_withmarginal(_fit_student_ordinary_laplace(
-                fam, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ, nmν, grp, g_tol; se = se), :Laplace), f)
-            return _withformula(_fit_student_ranef(fam, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ, nmν, grp, g_tol), f)
+                fam, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ, nmν, grp, g_tol; se = se,
+                offset = _offset_for_fit(fam, offset_term, data, length(y))), :Laplace), f)
+            return _withformula(_fit_student_ranef(fam, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ, nmν, grp, g_tol;
+                                                   offset = _offset_for_fit(fam, offset_term, data, length(y))), f)
         elseif rk === :corr                               # (1 + x | g) → 2-D GHQ
             xs = Float64.(getproperty(data, var))
             return _withformula(_fit_student_corr_ranef(fam, y, Xμ, Xσ, Xν, xs, gidx, G, nmμ, nmσ, nmν, grp, g_tol), f)
@@ -504,7 +505,7 @@ end
 # (substitution b = √2 σ_b z, logsumexp over K nodes, normaliser −½ logπ); the
 # scale σ and degrees of freedom ν stay fixed effects. Same scheme as the NB2/Gamma
 # random-intercept GLMMs. θ = [βμ; βσ; βν; log σ_b]. O(n·K) per eval, differentiable.
-function _fit_student_ranef(fam::Student, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ, nmν, grp, g_tol; K::Int = _RANEF1D_AGHQ_K)
+function _fit_student_ranef(fam::Student, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ, nmν, grp, g_tol; K::Int = _RANEF1D_AGHQ_K, offset = nothing)
     n = length(y); pμ, pσ, pν = size(Xμ, 2), size(Xσ, 2), size(Xν, 2)
     members = [Int[] for _ in 1:G]
     for i in 1:n
@@ -513,15 +514,16 @@ function _fit_student_ranef(fam::Student, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     rule = _AGHQRule(1, K); Zre = ones(n, 1); bcache = zeros(1, G)   # #719: per-group AGHQ
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; βν = θ[pμ+pσ+1:pμ+pσ+pν]; σb = exp(θ[pμ+pσ+pν+1])
-        η0 = Xμ * βμ; ησ = Xσ * βσ; ην = Xν * βν     # μ identity → no exp clamp on the mean
+        η0 = _eta_with_offset(Xμ, βμ, offset); ησ = Xσ * βσ; ην = Xν * βν     # μ identity → no exp clamp on the mean
         ll = (i, η) -> (zt = (y[i] - η) * exp(-ησ[i]); _student_logpdf_std(zt, ην[i]) - ησ[i])
         L = reshape([σb], 1, 1)
         return -_aghq_marginal_loglik(ll, members, η0, Zre, L, rule, bcache)
     end
-    βμ0 = Xμ \ y
+    yc = offset === nothing ? y : y .- offset         # #938: start on the offset-free response
+    βμ0 = Xμ \ yc
     θ0 = zeros(pμ + pσ + pν + 1)
     θ0[1:pμ] .= βμ0
-    logs0 = log(std(y - Xμ * βμ0) + eps()); θ0[pμ+1] = logs0   # σ init
+    logs0 = log(std(yc - Xμ * βμ0) + eps()); θ0[pμ+1] = logs0   # σ init
     θ0[pμ+pσ+1] = log(10.0)                           # ν init (mildly heavy-tailed)
     θ0[pμ+pσ+pν+1] = log(0.5)                         # σ_b init
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
@@ -539,7 +541,7 @@ function _fit_student_ranef(fam::Student, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):(pμ+pσ+pν), :resd => (pμ+pσ+pν+1):(pμ+pσ+pν+1)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [String(grp)]]
-    means = Dict(:mu => Xμ * θ̂[1:pμ]); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
+    means = Dict(:mu => _eta_with_offset(Xμ, θ̂[1:pμ], offset)); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]),
                   :nu => 2 .+ exp.(Xν * θ̂[(pμ+pσ+1):(pμ+pσ+pν)]))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`

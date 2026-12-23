@@ -138,7 +138,8 @@ drmTMB. Every univariate family applies it on the fixed-effects mean (for
 with random effects: `Poisson()` with one ordinary `(1 | g)` (`marginal = :LA`,
 `:AGHQ` or `:Laplace`); `NegBinomial2()` with `zi`/`hu` and with one ordinary
 `(1 | g)` (`:LA` or `:Laplace`); `Gamma()` and `Beta()` with one `(1 | g)` under
-`marginal = :Laplace`. Every other route raises an `ArgumentError` that names
+`marginal = :Laplace`; `Student()`, `LogNormal()`, `Tweedie()` and `ZeroOneBeta()` with one
+ordinary `(1 | g)` (`:LA` or `:Laplace`). Every other route raises an `ArgumentError` that names
 it. An offset in any formula other than the mean (`sigma`, `nu`, `zi`, ...) is
 refused, as drmTMB refuses it. Several `offset(...)` terms are added, as drmTMB
 does with `offset(a) + offset(b)`.
@@ -242,7 +243,9 @@ _refuse_offset_route(fam, route) = throw(ArgumentError(
     (fam isa NegBinomial2 ? ", with `zi`/`hu`, and with one ordinary `(1 | g)` " *
                             "(`marginal = :LA` or `:Laplace`)" :
      (fam isa Gamma || fam isa Beta) ? " and with one ordinary `(1 | g)` under " *
-                                       "`marginal = :Laplace`" : "") *
+                                       "`marginal = :Laplace`" :
+     fam isa Union{Student,LogNormal,Tweedie,ZeroOneBeta} ?
+         " and with one ordinary `(1 | g)`" : "") *
     ". Fit without the offset, or add the term as an ordinary covariate if a free " *
     "slope is intended. See issue #938."))
 

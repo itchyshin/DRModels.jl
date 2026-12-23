@@ -88,14 +88,14 @@ function _drm_zeroonebeta_fit(f::DrmFormula, fam::ZeroOneBeta; data, tree = noth
     rhs = Dict(f.forms)
     fixed_mu, re, mv, st = _split_ranef(rhs[:mu])
     fixed_mu, offset_term = _extract_offset(fixed_mu)   # #938: offset(z), coefficient fixed at 1
-    offset_term === nothing || (isempty(re) && mv === nothing && st === nothing) ||
-        _refuse_offset_route(fam, "a random, structured or `meta_V` term on the mean")
+    offset_term === nothing || _refuse_offset_unless_ordinary_intercept!(fam, re, st, mv)   # one `(1 | g)` takes the offset (#1337 design)
     mv === nothing ||
         error("ZeroOneBeta() does not support meta_V markers")
     sd_targets = _sd_target_parts(f)
+    # the `sd(group)` route builds its own design from the stripped formula and applies no offset
+    offset_term === nothing || isempty(sd_targets) || _refuse_offset_route(fam, "an `sd()` variance part")
     if laplace
         isempty(sd_targets) || _zeroonebeta_laplace_reject("an `sd(group) ~ ...` formula")
-        offset_term === nothing || _zeroonebeta_laplace_reject("an `offset(...)`")
         st === nothing || _zeroonebeta_laplace_reject("a phylogenetic/structured random effect")
         nAGQ === nothing || _zeroonebeta_laplace_reject("`nAGQ`")
         length(re) == 1 || _zeroonebeta_laplace_reject(isempty(re) ? "no random effect (there is nothing to integrate)" :
@@ -155,9 +155,11 @@ function _drm_zeroonebeta_fit(f::DrmFormula, fam::ZeroOneBeta; data, tree = noth
             error("ZeroOneBeta() supports `(1 | g)` on the mean, not `(0 + x | g)` or `(1 + x | g)`")
         gidx, G = _group_index(getproperty(data, grp); col = grp)
         laplace && return _withformula(_withmarginal(
-            _fit_zeroonebeta_ranef(fam, y, Xμ, Xσ, Xz, Xc, gidx, G, nmμ, nmσ, nmz, nmc, grp, g_tol; nq = 1), :Laplace), f)
+            _fit_zeroonebeta_ranef(fam, y, Xμ, Xσ, Xz, Xc, gidx, G, nmμ, nmσ, nmz, nmc, grp, g_tol; nq = 1,
+                                   offset = _offset_for_fit(fam, offset_term, data, length(y))), :Laplace), f)
         return _withformula(
-            _fit_zeroonebeta_ranef(fam, y, Xμ, Xσ, Xz, Xc, gidx, G, nmμ, nmσ, nmz, nmc, grp, g_tol), f)
+            _fit_zeroonebeta_ranef(fam, y, Xμ, Xσ, Xz, Xc, gidx, G, nmμ, nmσ, nmz, nmc, grp, g_tol;
+                                   offset = _offset_for_fit(fam, offset_term, data, length(y))), f)
     end
     return _withformula(_fit_zeroonebeta(fam, y, Xμ, Xσ, Xz, Xc, nmμ, nmσ, nmz, nmc, g_tol; offset = _offset_for_fit(fam, offset_term, data, size(Xμ, 1))), f)
 end
@@ -386,7 +388,7 @@ end
 # the quadrature sum changes with δ = √2·σ_b·z_k — the atom log-probabilities
 # (log zoi + log(1-coi) / log zoi + log coi) are added at every node unchanged).
 function _fit_zeroonebeta_ranef(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, gidx, G, nmμ, nmσ, nmz, nmc, grp, g_tol;
-                                nq::Int = _SD_IID_AGHQ_K)
+                                nq::Int = _SD_IID_AGHQ_K, offset = nothing)
     n = length(y)
     pμ, pσ, pz, pc = size(Xμ, 2), size(Xσ, 2), size(Xz, 2), size(Xc, 2)
     i1 = pμ + pσ; i2 = i1 + pz; i3 = i2 + pc
@@ -398,7 +400,7 @@ function _fit_zeroonebeta_ranef(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, gidx, G, 
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:i1]; βz = θ[i1+1:i2]; βc = θ[i2+1:i3]
         σb = exp(θ[i3+1])
-        η0 = Xμ * βμ; ησ = clamp.(Xσ * βσ, -15.0, 15.0)
+        η0 = _eta_with_offset(Xμ, βμ, offset); ησ = clamp.(Xσ * βσ, -15.0, 15.0)
         ηz = clamp.(Xz * βz, -30.0, 30.0); ηc = clamp.(Xc * βc, -30.0, 30.0)
         ll = function (i, η)
             lzoi = _log_logistic(ηz[i])
@@ -418,6 +420,7 @@ function _fit_zeroonebeta_ranef(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, gidx, G, 
     nb = sum(isb); co0 = nb == 0 ? 0.5 : clamp(sum(y .== 1) / nb, 1e-3, 1 - 1e-3)
     θ0 = zeros(i3 + 1)
     θ0[1] = log(p̄ / (1 - p̄))                 # logit μ
+    θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     θ0[pμ+1] = -0.5 * log(10.0)               # σ (φ ≈ 10)
     θ0[i1+1] = log(fb / (1 - fb))             # logit zoi
     θ0[i2+1] = log(co0 / (1 - co0))           # logit coi
@@ -428,7 +431,7 @@ function _fit_zeroonebeta_ranef(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, gidx, G, 
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :zoi => (i1+1):i2, :coi => (i2+1):i3,
               :resd => (i3+1):(i3+1)]
     names = [:mu => nmμ, :sigma => nmσ, :zoi => nmz, :coi => nmc, :resd => [String(grp)]]
-    μ̂ = _logistic.(Xμ * θ̂[1:pμ])   # fixed-effect (b=0) conditional mean, as `_fit_beta_ranef` reports
+    μ̂ = _logistic.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))   # fixed-effect (b=0) conditional mean, as `_fit_beta_ranef` reports
     zoî = _logistic.(Xz * θ̂[(i1+1):i2]); coî = _logistic.(Xc * θ̂[(i2+1):i3])
     means = Dict(:mu => (1 .- zoî) .* μ̂ .+ zoî .* coî)   # unconditional mean (drmTMB fitted)
     obs = Dict(:mu => Vector{Float64}(y))

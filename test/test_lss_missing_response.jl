@@ -255,7 +255,7 @@ using Test, Random, LinearAlgebra, Statistics, StableRNGs
         @test_throws ArgumentError drm(f_multi, Gaussian(); data = (; y, x, species, study))
     end
 
-    @testset "non-lss missing responses: relmat / phylo-hetero still throw (leak guards); (1 | g) and meta_V drop rows (#1089)" begin
+    @testset "non-lss missing responses: relmat / phylo-hetero fit the observed rows; (1 | g) and meta_V drop rows (#1089)" begin
         rng = StableRNG(20260945)
         G = 8
         m = 5
@@ -266,29 +266,28 @@ using Test, Random, LinearAlgebra, Statistics, StableRNGs
         y[2] = missing
         K = Matrix{Float64}(I, G, G)
 
-        # relmat mean structure: still refused
-        err_relmat = nothing
-        try
+        # relmat mean structure: fitted on the observed rows
+        fit_relmat = redirect_stderr(devnull) do
             drm(bf(@formula(y ~ x + relmat(1 | g)), @formula(sigma ~ 1)),
                 Gaussian(); data = (; y, x, g), K = K)
-        catch e
-            err_relmat = e
         end
-        @test err_relmat isa ArgumentError
-        @test occursin("ROUTE-level", sprint(showerror, err_relmat))
+        kept = .!ismissing.(y)
+        hand_relmat = drm(bf(@formula(y ~ x + relmat(1 | g)), @formula(sigma ~ 1)),
+            Gaussian(); data = (; y = Float64.(y[kept]), x = x[kept], g = g[kept]), K = K)
+        @test nobs(fit_relmat) == n - 1
+        @test fit_relmat.loglik == hand_relmat.loglik && fit_relmat.theta == hand_relmat.theta
 
-        # phylo mean with non-constant sigma design: still refused
+        # phylo mean with non-constant sigma design: dense fallback, fitted on the observed rows
         phy = random_balanced_tree(G; branch_length = 1.0)
         z = randn(rng, n)
-        err_phylo_hetero = nothing
-        try
+        fit_phylo_hetero = redirect_stderr(devnull) do
             drm(bf(@formula(y ~ x + phylo(1 | g)), @formula(sigma ~ z)),
                 Gaussian(); data = (; y, x, z, g), tree = phy)
-        catch e
-            err_phylo_hetero = e
         end
-        @test err_phylo_hetero isa ArgumentError
-        @test occursin("ROUTE-level", sprint(showerror, err_phylo_hetero))
+        hand_hetero = drm(bf(@formula(y ~ x + phylo(1 | g)), @formula(sigma ~ z)), Gaussian();
+            data = (; y = Float64.(y[kept]), x = x[kept], z = z[kept], g = g[kept]), tree = phy)
+        @test nobs(fit_phylo_hetero) == n - 1
+        @test fit_phylo_hetero.loglik == hand_hetero.loglik && fit_phylo_hetero.theta == hand_hetero.theta
 
         # Plain (1 | g) WITHOUT sd() and meta_V: #1089 replaced the refusal with
         # R's na.omit. The missing-response row is dropped from the TABLE before

@@ -615,7 +615,7 @@ function _student_obs_terms(yi, μ, lσ, ην)
 end
 
 function _fit_student_ordinary_laplace(fam::Student, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ, nmν,
-                                       grp, g_tol; se::Bool = true)
+                                       grp, g_tol; se::Bool = true, offset = nothing)
     n = length(y); pμ, pσ, pν = size(Xμ, 2), size(Xσ, 2), size(Xν, 2)
     k = pμ + pσ + pν
     yv = Float64.(y)
@@ -662,7 +662,7 @@ function _fit_student_ordinary_laplace(fam::Student, y, Xμ, Xσ, Xν, gidx, G, 
         T = eltype(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; βν = θ[pμ+pσ+1:k]; lsg = θ[k+1]
         abs(_student_fval(lsg)) > 30 && return T(1e18)
-        η0 = Xμ * βμ; ησ = Xσ * βσ; ην = Xν * βν
+        η0 = _eta_with_offset(Xμ, βμ, offset); ησ = Xσ * βσ; ην = Xν * βν
         invg = exp(-2lsg)
         isfinite(_student_fval(invg)) || return T(1e18)
         η0f = _student_fval.(η0); ησf = _student_fval.(ησ); ηνf = _student_fval.(ην)
@@ -686,10 +686,11 @@ function _fit_student_ordinary_laplace(fam::Student, y, Xμ, Xσ, Xν, gidx, G, 
         end
         return total
     end
-    βμ0 = Xμ \ yv
+    yc = offset === nothing ? yv : yv .- offset       # #938: start on the offset-free response
+    βμ0 = Xμ \ yc
     θ0 = zeros(k + 1)
     θ0[1:pμ] .= βμ0
-    θ0[pμ+1] = log(std(yv - Xμ * βμ0) + eps())
+    θ0[pμ+1] = log(std(yc - Xμ * βμ0) + eps())
     θ0[pμ+pσ+1] = log(10.0)
     θ0[k+1] = log(0.5)
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol, iterations = 1000);
@@ -714,7 +715,7 @@ function _fit_student_ordinary_laplace(fam::Student, y, Xμ, Xσ, Xν, gidx, G, 
              fill(NaN, k + 1, k + 1)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):k, :resd => (k+1):(k+1)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [String(grp)]]
-    means = Dict(:mu => Xμ * θ̂[1:pμ]); obs = Dict(:mu => yv)       # population μ (b = 0)
+    means = Dict(:mu => _eta_with_offset(Xμ, θ̂[1:pμ], offset)); obs = Dict(:mu => yv)       # population μ (b = 0)
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]),
                   :nu => 2 .+ exp.(Xν * θ̂[(pμ+pσ+1):k]))
     return _withiterations(
