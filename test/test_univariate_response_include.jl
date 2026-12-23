@@ -16,7 +16,7 @@ function _uni_data(seed; n = 80, miss = (3, 11, 12, 40, 77))
 end
 _complete(d) = (k = findall(!ismissing, d.y); (y = Float64.(d.y[k]), x = d.x[k], g = d.g[k]))
 const _INC = miss_control(response = "include")
-const _quiet = Logging.NullLogger()
+const _quiet_logger = Logging.NullLogger()
 
 @testset "univariate Gaussian response include (P53c)" begin
     d = _uni_data(1); dc = _complete(d); nmiss = count(ismissing, d.y)
@@ -153,10 +153,10 @@ const _quiet = Logging.NullLogger()
         ys = simulate(fi; data = d, rng = MersenneTwister(2))
         @test length(ys) == nobs(fi) && all(isfinite, ys)
         dh = merge(d, (h = repeat(1:10, 8),))   # two crossed random intercepts
-        f2 = with_logger(() -> drm(bf(@formula(y ~ x + (1 | g) + (1 | h))), Gaussian(); data = dh, missing = _INC), _quiet)
+        f2 = with_logger(() -> drm(bf(@formula(y ~ x + (1 | g) + (1 | h))), Gaussian(); data = dh, missing = _INC), _quiet_logger)
         y2 = simulate(f2; data = dh, rng = MersenneTwister(2))
         @test length(y2) == nobs(f2) && all(isfinite, y2)
-        b = with_logger(() -> bootstrap_ci(fi; data = d, B = 10, rng = MersenneTwister(3)), _quiet)
+        b = with_logger(() -> bootstrap_ci(fi; data = d, B = 10, rng = MersenneTwister(3)), _quiet_logger)
         @test all(r -> isfinite(r.lower) && isfinite(r.upper) && r.lower < r.upper, b)
     end
 
