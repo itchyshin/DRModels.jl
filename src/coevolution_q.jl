@@ -310,8 +310,7 @@ historical `½ logdet(P + εI)` with a 1e-10 ridge, which biased `ℓ` upward by
 `Λ` and the size and depth of the tree (measured 0.5 nats for data scaled by 1e3 on
 512 tips with branch length 3). If `Q_cond`
 is not positive definite the ridged per-call factorisation is still used. The q = 4
-engine (`fit_q4_sparse_tmb`) keeps its own ridge, so q = 2 and q = 4 values of `ℓ` now
-differ by that bias. Identical in exact arithmetic to the former
+engine (`fit_q4_sparse_tmb`) uses the exact `logdet P` too. Identical in exact arithmetic to the former
 `P = Q ⊗ Λ⁻¹` form; it stays accurate as `Λ` approaches singularity, where the
 former form lost every digit (l22 = −17: +0.03 nats; ≤ −18: `-Inf`).
 """

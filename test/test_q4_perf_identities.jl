@@ -230,9 +230,7 @@ end
 #
 # det(kron(Q_cond, Lambda^{-1})) = det(Q_cond)^4 * det(Lambda^{-1})^N
 #   => logdet(P) = 4*logdet(Q_cond) - N*logdet(Lambda)     (N = prob.n_total)
-# Compared against the UNRIDGED factorised logdet (cholesky(Symmetric(P))) --
-# not laplace_ll's ridged `P + 1e-10I` version, whose ridge is a deliberate,
-# documented ~1e-8 numerical-safety perturbation unrelated to this identity.
+# Compared against the factorised logdet (cholesky(Symmetric(P))), as in laplace_ll.
 #
 # S5d/G5d.6/S5e CI shard 1 (2026-09-20): the original 1e-12 bound was
 # tighter than a logdet of this size can meet in double precision --

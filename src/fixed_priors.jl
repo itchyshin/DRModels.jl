@@ -198,6 +198,8 @@ function _resolve_fixed_priors(priors, names, intercepts)
         nms = blocks[prior.dpar]; iint = get(intercepts, prior.dpar, nothing)
         idx = prior.coef == "all" ? [i for i in eachindex(nms) if prior.intercept === :include || i != iint] : findall(==(prior.coef), nms)
         isempty(idx) && throw(ArgumentError("prior selection $(prior.dpar):$(prior.coef) matched no coefficient"))
+        prior.coef == "all" || length(idx) == 1 ||
+            throw(ArgumentError("prior selection $(prior.dpar):$(prior.coef) matches $(length(idx)) columns with the same name; rename the columns so that the prior selects one"))
         for i in idx
             key = (prior.dpar, i)
             key in seen && throw(ArgumentError("overlapping prior selection for $(prior.dpar):$(nms[i])"))
@@ -417,6 +419,8 @@ function _resolve_priors_native(f, fam; data, priors)
     residual_sds = _resolve_residual_sd_priors(priors, names, intercepts)
     any(r -> any(f -> f.index == r.index, rows), residual_sds) &&
         throw(ArgumentError("residual_sd prior overlaps a fixed-effect prior on sigma:(Intercept)"))
+    any(p -> p isa CorrelationLKJPrior && p.dpar === :rho12, priors) &&
+        throw(ArgumentError("a rho12 LKJ prior needs a bivariate Gaussian model; this univariate model has no residual correlation"))
     corr_specs = CorrelationLKJPrior[p for p in priors if p isa CorrelationLKJPrior && p.dpar === :mu]
     correlation_rows = NamedTuple[]
     if !isempty(corr_specs)

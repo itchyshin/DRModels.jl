@@ -852,7 +852,8 @@ function _fit_negbin2_sigma_sd_regression(fam::NegBinomial2, y, Xmu,
             reshape([tau[gi]], 1, 1), rule, [0.0])
         modes[gi] = mode[1]
     end
-    sigma = exp.(eta_sigma .+ loading .* modes[gidx])
+    eta_sigma_cond = eta_sigma .+ loading .* modes[gidx]
+    sigma = _reported_sigma(eta_sigma_cond, -4.0, 4.0)   # the scored value (#1795)
     scales = Dict{Symbol,Vector{Float64}}(:sigma => sigma,
         :sigma_population => exp.(eta_sigma),   # sigma with the random effect set to zero (`simulate(re = :zero)`)
         :sigma_random_effect => modes, :sd_group => tau, :sd => tau[gidx],
@@ -873,7 +874,7 @@ function _fit_negbin2_sigma_sd_regression(fam::NegBinomial2, y, Xmu,
     # [-8, 8]. Say when the fitted log sigma ends there, without and with the group modes.
     _warn_at_clamp("NB2 sigma SD regression", [
         "log sigma (fixed part)" => (eta_sigma, -4.0, 4.0),
-        "conditional log sigma (with the group modes)" => (log.(sigma), -4.0, 4.0)])
+        "conditional log sigma (with the group modes)" => (eta_sigma_cond, -4.0, 4.0)])
     fit = _withranef(fit, Dict(ranef_name => modes))
     return _withiterations(_withnll(fit, nll), Optim.iterations(result))
 end

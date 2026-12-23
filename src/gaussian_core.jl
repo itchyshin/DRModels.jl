@@ -3107,10 +3107,10 @@ throws an `ArgumentError` that names the route and points to `re = :zero`; it ne
 returns a population-level value under the conditional default. The routes that do
 keep them are listed in the news note of the change; they include the single
 `relmat(1 | g)`, `animal(1 | g)` and dense `phylo(1 | g)` Gaussian fits and the
-`phylo(1 | g)` Laplace fits of Poisson, Binomial, BetaBinomial, NB2, Gamma and Beta,
-where the modes are the BLUPs or the inner Laplace modes at the fitted parameters. The
+`phylo(1 | g)` Laplace fits of Poisson, Binomial, BetaBinomial, NB2, Gamma, Beta and
+CumulativeLogit, where the modes are the BLUPs or the inner Laplace modes at the fitted parameters. The
 zero-inflated Poisson, zero-inflated NB2 and zero-truncated NB2 fits with one `(1 | g)`
-and the `CumulativeLogit` fit with `(1 | g) + (0 + x | g)` keep them too: the zero
+and the `CumulativeLogit` fits with `(1 | g) + (0 + x | g)` or an `sd(g)` formula keep them too: the zero
 inflation, the truncation and the category scores are applied at the conditional `μ`
 (or linear predictor), as drmTMB does. The Gamma `animal(1 + x | g)` fit with `sigma ~ 1`
 and one `sd()` formula each for the intercept and the slope keeps them as well. A Gamma
