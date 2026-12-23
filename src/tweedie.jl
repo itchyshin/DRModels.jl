@@ -1011,8 +1011,18 @@ function _fit_tweedie(fam::Tweedie, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol; o
     θ0[pμ+1] = 0.0                     # σ = 1 (φ = 1)
     θ0[i1+1] = 0.0                     # p = 1.5
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
-    res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
+    # A wild line-search probe (huge slope, tiny φ) can leave the series window too wide, so the
+    # density is NaN and HagerZhang asserts on it. Retry that start with `_safe_objective` (the
+    # 1e18 sentinel makes the line search backtrack); a fit that never asserts runs exactly as before.
+    function run(x0, opts, method)
+        try
+            return Optim.optimize(nll, x0, method, opts; autodiff = :forward)
+        catch e
+            e isa AssertionError || rethrow()
+            return Optim.optimize(_safe_objective(nll), x0, method, opts; autodiff = :forward)
+        end
+    end
+    res = _ctl_optimize(run, θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
     θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :nu => (i1+1):i2]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν]
