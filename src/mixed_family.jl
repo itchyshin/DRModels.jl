@@ -407,6 +407,7 @@ function fit_mixed_family(; y1, X1, fam1, y2, X2, fam2,
         confint::Bool = true, level::Real = 0.95,
         profile::Bool = false, B::Real = 0, rng = Random.default_rng(),
         aghq::Bool = false, aghq_K::Int = _RANEF1D_AGHQ_K)
+    _check_family_object((fam1, fam2))
     level = _validate_ci_level(level; what="fit_mixed_family")
     # `B = 0` means "do not bootstrap". Any other value is a replicate count.
     # `false == 0`, so a Bool has to be rejected before that comparison.

@@ -384,7 +384,8 @@ function _loconly_profile_beta(prob::LocOnlyProblem, lσ::Real, lσ_phy::Real)
         β = XtVX \ (prob.X' * Vy)
         nll = _loconly_marginal_nll(prob, β, lσ, lσ_phy)
         return β, nll, chM
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
         return nothing, _LOCONLY_PENALTY, nothing
     end
 end
@@ -822,6 +823,11 @@ function _loconly_reml_sparse_ai_information_diagnostic(prob::LocOnlyProblem,
     end
 end
 
+# #1470: a start counts as converged for the restart pickers below when its gradient meets
+# the routes' own acceptance bar. `record.converged` is not used there: these runs also stop
+# on `f_reltol`, so Optim calls a stalled run converged.
+_loconly_start_ok(g_norm::Real, g_tol::Real) = isfinite(g_norm) && g_norm <= max(1e-3, 10 * g_tol)
+
 function _loconly_reml_optimizer_diagnostic(prob::LocOnlyProblem; starts = nothing,
                                             g_tol::Real = 1e-6,
                                             iterations::Integer = 80)
@@ -865,7 +871,9 @@ function _loconly_reml_optimizer_diagnostic(prob::LocOnlyProblem; starts = nothi
                 status = isfinite(nll) ? :finite : :nonfinite,
             )
             push!(records, record)
-            if isfinite(nll) && nll < best_nll
+            if isfinite(nll) && (best === nothing ||
+               _restart_prefer(_loconly_start_ok(record.g_norm, g_tol), nll,
+                               _loconly_start_ok(best.g_norm, g_tol), best_nll))
                 best = record
                 best_nll = nll
             end
@@ -997,7 +1005,9 @@ function _loconly_reml_dense_score_optimizer_diagnostic(prob::LocOnlyProblem; st
                 status = isfinite(nll) && all(isfinite, score) ? :finite : :nonfinite,
             )
             push!(records, record)
-            if record.status === :finite && nll < best_nll
+            if record.status === :finite && (best === nothing ||
+               _restart_prefer(_loconly_start_ok(record.score_norm, g_tol), nll,
+                               _loconly_start_ok(best.score_norm, g_tol), best_nll))
                 best = record
                 best_nll = nll
             end
@@ -1094,7 +1104,9 @@ function _loconly_reml_sparse_score_optimizer_diagnostic(prob::LocOnlyProblem; s
                 status = isfinite(nll) && sparse_score.finite ? :finite : :nonfinite,
             )
             push!(records, record)
-            if record.status === :finite && nll < best_nll
+            if record.status === :finite && (best === nothing ||
+               _restart_prefer(_loconly_start_ok(record.score_norm, g_tol), nll,
+                               _loconly_start_ok(best.score_norm, g_tol), best_nll))
                 best = record
                 best_nll = nll
             end
@@ -1312,7 +1324,8 @@ function _loconly_reml_ai_update_optimizer_diagnostic(prob::LocOnlyProblem; star
             trace = iter_records,
         )
         push!(records, record)
-        if final_score.finite && isfinite(final_nll) && final_nll < best_nll
+        if final_score.finite && isfinite(final_nll) && (best === nothing ||
+           _restart_prefer(record.converged, final_nll, best.converged, best_nll))
             best = record
             best_nll = final_nll
         end
@@ -3280,7 +3293,8 @@ function _loconly_marginal_grad!(g, prob::LocOnlyProblem, θ::AbstractVector, p�
         rss = dot(e2, e2)
         g[pμ + 1] = prob.n - (rss + tr_SMS) / σ²
         g[pμ + 2] = prob.n_keep - (qquad + tr_QM) / σ²_phy
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
         fill!(g, 0.0)
     end
     return g
@@ -3515,6 +3529,16 @@ function _fit_structured_gaussian_em(
     r = em_fit(
         prob; β0=βμ0, σ²_phy0=(s0 / 2)^2, σ²0=s0^2, max_iter=500, reltol=max(1e-12, g_tol^2)
     )
+    # #1224: EM that reaches its step limit without stopping is finished with the
+    # default optimiser (the sparse L-BFGS route, same marginal and same θ scale) from
+    # the EM point. EM crawls when the phylo SD is really zero, so such a fit used to
+    # be `:not_converged` although the default algorithm reports it as a boundary fit.
+    # An EM fit that stops on its own rule is returned as before.
+    if !r.converged && isfinite(r.loglik)
+        return _fit_structured_gaussian_sparse_lbfgs(
+            fam, y, Xμ, Xσ, gidx, G, phy, nmμ, nmσ, grp, g_tol;
+            starts = [[log(sqrt(r.σ²)), log(sqrt(r.σ²_phy))]])
+    end
 
     # θ matches the structured shape: [βμ; log σ (constant); log σ_phy].
     # σ here is the residual SD √σ²; σ_phy is √σ²_phy (the EM's phylo SD).
@@ -3562,7 +3586,7 @@ end
 
 function _fit_structured_gaussian_sparse_lbfgs(
     fam::Gaussian, y, Xμ, Xσ, gidx, G, phy::AugmentedPhy, nmμ, nmσ, grp, g_tol;
-    penalty = nothing, reml::Bool = false
+    penalty = nothing, reml::Bool = false, starts = nothing
 )
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     # #624 item (c). `reml = true` swaps the PROFILE-ML objective over
@@ -3590,11 +3614,12 @@ function _fit_structured_gaussian_sparse_lbfgs(
     βμ0 = Xμ \ y
     res0 = y - Xμ * βμ0
     s0 = std(res0) + eps()
-    starts = [
+    # `starts` is given only by the EM route, to finish from its own stopping point.
+    starts === nothing && (starts = [
         [log(s0 + eps()), log(s0 / 2 + eps())],
         [log(s0 / sqrt(2) + eps()), log(s0 / sqrt(2) + eps())],
         [log(s0 / 2 + eps()), log(s0 + eps())],
-    ]
+    ])
 
     # v = [log sd_residual, log sd_phylo]; the penalty is on the PHYLO SD, v[2].
     # It is added AFTER beta is profiled out, which is exact: the penalty does not
@@ -3658,7 +3683,8 @@ function _fit_structured_gaussian_sparse_lbfgs(
     V = zeros(length(θ̂), length(θ̂))
     V[1:pμ, 1:pμ] .= try
         inv(Symmetric((prob.X' * VX + VX' * prob.X) ./ 2))
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
         fill(NaN, pμ, pμ)
     end
     # #556: the variance-parameter block used to be NaN BY CONSTRUCTION, so

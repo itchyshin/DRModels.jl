@@ -10,7 +10,7 @@ using Test, DRModels
     @test fit.estim_method === :MAP
     # Bootstrap remains available for MAP fits, but the package reports that
     # coverage for the penalized estimator has not been validated.
-    @test_logs (:warn, r"bootstrap: intervals describe the penalized estimator") begin
+    @test_logs (:warn, r"bootstrap: intervals describe the penalized estimator") match_mode = :any begin
         result = bootstrap_result(fit; data=data, B=2)
         @test result.attempted == 2
     end

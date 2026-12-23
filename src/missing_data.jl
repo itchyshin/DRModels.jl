@@ -78,6 +78,46 @@ _subset_kept_rows(col, keep) = _narrow_nomissing(col[keep])
 _subset_rows_narrowed(cols::NamedTuple, keep) =
     NamedTuple{keys(cols)}(map(col -> _subset_kept_rows(col, keep), values(cols)))
 
+# Reserved `schema_cache` key (#1562): a digest of each predictor column over the rows
+# the fit uses, so `lrtest` / `anova` / `lrt_boundary` can refuse two fits to the same
+# responses but different predictor values. Rows with a missing response or predictor are
+# left out, whether or not the route drops them itself. A bivariate fit keeps two digests:
+# `complete` (both responses observed) and `partial` (at least one, for
+# `miss_control(response = "include")`).
+const _PREDICTOR_DIGEST_KEY = :__predictor_digest__
+
+_column_digest(col, rows) = foldl((h, i) -> hash(col[i], h), rows; init = UInt(0))
+
+# Never throws, like `_record_factor_levels!`: a table the fit cannot read is refused by
+# the fit itself, with its own message.
+function _record_predictor_digest!(f, data)
+    hasproperty(f, :schema_cache) && hasproperty(f, :forms) || return nothing
+    try
+        cols = Tables.columntable(data)
+        preds = filter(c -> haskey(cols, c), _predictor_columns(f))
+        isempty(preds) && return nothing
+        observed = [.!_is_response_missing.(_response_column(cols, r))
+                    for r in _formula_responses(f) if r !== nothing]
+        present = reduce((k, c) -> k .& .!ismissing.(cols[c]), preds; init = trues(length(observed[1])))
+        digest(seen) = Dict{Symbol,UInt}(c => _column_digest(cols[c], findall(seen .& present)) for c in preds)
+        f.schema_cache[][_PREDICTOR_DIGEST_KEY] =
+            (; complete = digest(reduce(.&, observed)), partial = digest(reduce(.|, observed)))
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+    end
+    return nothing
+end
+
+# The digests of the rows `fit` used, or `nothing` when none were recorded.
+function _predictor_digest(fit::DrmFit)
+    f = fit.formula
+    hasproperty(f, :schema_cache) || return nothing
+    d = get(f.schema_cache[], _PREDICTOR_DIGEST_KEY, nothing)
+    d === nothing && return nothing
+    partly_observed = f isa BivariateDrmFormula && any(y -> any(isnan, y), values(fit.obs))
+    return partly_observed ? d.partial : d.complete
+end
+
 # `relmat`, `animal` and `spatial` line their matrix (or coordinates) up with
 # the grouping levels in order of first appearance. Dropping rows is safe only
 # when that level sequence survives; otherwise the matrix would silently pair

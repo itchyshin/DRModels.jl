@@ -110,6 +110,10 @@ end
 Return the response family object the model was fitted with, e.g. `Gaussian()`,
 `Poisson()`, `Student()`. This is the post-fit accessor for the `family` slot
 passed to [`drm`](@ref); `family(fit) === fit.family`.
+
+For `Poisson`, `Gamma`, `Beta` and `LogNormal` the result prints with default parameters, for
+example `Poisson(1.0)`. These numbers are placeholders, not estimates; use `coef(fit)` for the
+estimates.
 """
 family(fit::DrmFit) = fit.family
 
@@ -186,13 +190,15 @@ end
     deviance(fit::DrmFit) -> Float64
 
 Deviance of the fitted model, `-2 · loglik(fit)` — drmTMB's `deviance()`.
-`NaN` (with a warning) on a fit stranded on the failed-objective sentinel.
+`NaN` (with a warning) on a fit stranded on the failed-objective sentinel. The value
+stays finite, with a warning, on a fit that did not converge or is degenerate.
 Extends `StatsAPI.deviance`.
 """
 function deviance(fit::DrmFit)
     # A fit stranded on the failed-objective sentinel has no deviance (#1093).
     _sentinel_infocrit_nan(fit, "deviance") && return NaN
-    return -2 * loglik(fit)
+    _unconverged_infocrit_warn(fit, "deviance")
+    return -2 * fit.loglik
 end
 
 """
@@ -213,10 +219,22 @@ dof_residual(fit::DrmFit) = nobs(fit) - dof(fit)
 # (the Gaussian marginal is exact), so those outputs are unchanged. The "has a
 # random effect" test is `_fit_is_re_free` (comparison.jl), not
 # `fit.ranef === nothing`: Poisson / Binomial `(1|g)` never store BLUPs.
+# #1850: `marginal = :Laplace` is refused for a structured random effect (relmat, animal,
+# phylo, spatial, phylo_interaction), so there the note names the integrator only.
+function _has_structured_term(fit::DrmFit)
+    f = fit.formula
+    f isa Union{DrmFormula,BivariateDrmFormula} || return false
+    return any(f.forms) do (_, rhs)
+        any(t -> t isa FunctionTerm && (_is_structured_marker(t) || t.f === phylo_interaction),
+            rhs isa Tuple ? rhs : (rhs,))
+    end
+end
+
 function _marginal_note(fit::DrmFit)
     m = fit.marginal
     (_fit_is_re_free(fit) || (m === :LA && fit.family isa Gaussian)) && return nothing
-    desc = m === :LA      ? "default integrator, not the one-point Laplace drmTMB reports; " *
+    desc = m === :LA && _has_structured_term(fit) ? "default integrator" :
+           m === :LA      ? "default integrator, not the one-point Laplace drmTMB reports; " *
                             "`marginal = :Laplace` matches drmTMB" :
            m === :Laplace ? "one-point Laplace approximation, as drmTMB" :
            m === :VA      ? "variational ELBO, not a log-likelihood" :
@@ -228,7 +246,12 @@ end
 # `grad_source`). Nothing is printed when no gradient could be produced, and a failure here never
 # stops the fit from printing. Costs one gradient evaluation, only for fits whose optimiser did not converge.
 function _final_gradient_note(io::IO, fit::DrmFit)
-    g = try _check_max_abs_grad(fit) catch; return nothing end
+    g = try
+        _check_max_abs_grad(fit)
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        return nothing
+    end
     (g.source in (:none, :unavailable) || !isfinite(g.magnitude)) && return nothing
     println(io, "  final gradient: max|grad| = ", @sprintf("%.3e", g.magnitude),
             g.source === :finite ? " (central finite difference)" : "")

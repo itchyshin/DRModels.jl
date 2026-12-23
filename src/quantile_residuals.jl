@@ -401,7 +401,7 @@ end
 # Zero-truncated Poisson PIT interval [F_t(y−1), F_t(y)], y ≥ 1, with
 # F_t(k) = P(1 ≤ Y ≤ k) / (1 − P(0)), in log space (running `_logaddexp` of the
 # pmf terms; `_log1mexp(-λ)` for the divisor) so a tiny λ cannot make it 0/0.
-# Shared by `TruncatedPoisson()` and the positive part of a hurdle Poisson fit.
+# Used by `TruncatedPoisson()`.
 function _ztpois_pit_interval(λ, yi)
     log1mF0 = _log1mexp(-λ)
     lpmf(j) = j * log(λ) - λ - _logfactorial(j)
@@ -445,10 +445,10 @@ function _ztnb2_pit_interval(r, μi, yi)
     return exp(loga - log1mF0), exp(logb - log1mF0)
 end
 
-# PIT interval [F(y−1), F(y)] of a zero-inflated (`scales[:zi]`) or hurdle
-# (`scales[:hu]`) Poisson / NB2 fit, from the FULL mixture CDF (#922). Both
+# PIT interval [F(y−1), F(y)] of a zero-inflated Poisson / NB2 (`scales[:zi]`) or
+# hurdle NB2 (`scales[:hu]`) fit, from the FULL mixture CDF (#922). Both
 # probabilities are stored on the probability scale (logit link) by
-# `_fit_poisson_zi` / `_fit_negbin2_zi` / `_fit_poisson_hu` / `_fit_negbin2_hu`,
+# `_fit_poisson_zi` / `_fit_negbin2_zi` / `_fit_negbin2_hu`,
 # and `μ` is the COUNT-component mean (`means[:mu]`):
 #   zero-inflated: F(y) = π + (1 − π)·F_c(y),               y ≥ 0;
 #   hurdle:        F(0) = p0, F(y) = p0 + (1 − p0)·F_t(y),   y ≥ 1,
@@ -608,7 +608,7 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
             u[i] = clamp(a + (b - a) * rand(rng), lo, hi)
         end
     elseif haskey(fit.scales, :zi) || haskey(fit.scales, :hu)
-        # Zero-inflated / hurdle Poisson or NB2: the full mixture CDF (#922).
+        # Zero-inflated Poisson / NB2 or hurdle NB2: the full mixture CDF (#922).
         @inbounds for i in 1:n
             a, b = _zi_hurdle_pit_interval(fit, fam, i, round(Int, y[i]); μ = μ, gsis = gsis, mix = mix)
             u[i] = clamp(a + (b - a) * rand(rng), lo, hi)
@@ -643,15 +643,16 @@ function _pearson_residuals(fit::DrmFit)
     haskey(fit.means, :mu) && !haskey(fit.scales, :sigma1) ||
         throw(ArgumentError("residuals(type = :pearson) is univariate only; $fname with a " *
             "bivariate response is not supported"))
-    any(fam isa F for F in _PEARSON_FAMILIES) ||
+    (any(fam isa F for F in _PEARSON_FAMILIES) || fam isa Binomial) ||
         throw(ArgumentError("residuals(type = :pearson) is not implemented for $fname " *
-            "(supported: Gaussian, Poisson, NegBinomial2, Gamma, Beta, LogNormal, fixed-effect fits). " *
+            "(supported: Gaussian, Poisson, NegBinomial2, Gamma, Beta, LogNormal, Binomial, fixed-effect fits). " *
             "drmTMB defines its Pearson residual differently for some other families, " *
             "so no number is returned. Use type = :quantile or type = :response."))
     (any(cn -> first(cn) === :resd, fit.coefnames) || any(p -> first(p) in
         (:range, :temporal_phi, :temporal_decay, :temporal_pac), fit.blocks) ||
         haskey(fit.scales, :zi) || haskey(fit.scales, :hu) || haskey(fit.scales, :nu) ||
-        fit.ranef !== nothing || _wald_withheld(fit) || _is_temporal_fit(fit)) &&
+        fit.ranef !== nothing || _wald_withheld(fit) || _is_temporal_fit(fit) ||
+        _fit_mean_has_random_term(fit)) &&
         throw(ArgumentError("residuals(type = :pearson) is implemented for fixed-effect fits " *
             "only; this $fname fit has a random effect, a structured or temporal term, a " *
             "zero-inflation or hurdle part, or a dense known sampling covariance or `meta_V` with a " *
@@ -666,6 +667,12 @@ function _pearson_residuals(fit::DrmFit)
             # log-median (η_μ); not (y − E[Y]) / √Var[Y]) on the response scale.
             m = max(μ[i], eps())
             return (log(y[i]) - log(m)) / fit.scales[:sigma][i]
+        elseif fam isa Binomial
+            # drmTMB standardises on the proportion scale (successes / trials), not counts.
+            ntri = fit.scales[:trials][i]
+            p = clamp(μ[i], eps(), 1 - eps())
+            yprop = y[i]
+            return (yprop - p) / sqrt(p * (1 - p) / ntri)
         end
         d = _conditional_dist(fam, i; μ = μ, scales = fit.scales, obs = fit.obs,
                               gamma_sigma_is_shape = gsis)

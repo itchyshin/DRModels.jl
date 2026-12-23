@@ -221,7 +221,7 @@ function _phylo_pen_apply_coupled!(g, pen::PhyloPenalty, θ, i0::Int)
 
     # --- correlation, only when asked for ---
     if pen.cor_sd !== nothing
-        z = atanh(clamp(a / r, -0.999999999, 0.999999999))
+        z = asinh(a / b)       # = atanh(a / r), uncapped as in drmTMB, and exact as |cor| -> 1 (#1797)
         vc, dz = _phylo_pen_cor(pen.cor_sd, z)
         val += vc
         if g !== nothing
@@ -248,7 +248,9 @@ value and reports whether the conclusion moves as the prior tightens.
 Returns `(; summary, fits)`. `summary` is a `Vector{NamedTuple}` with fields
 `cor_sd`, `converged`, `vcov_posdef`, `loglik`, `cor`, and `error` — a failed fit
 contributes a row of `NaN`/`missing` plus its message rather than aborting the
-sweep. `fits` is a `Dict` keyed `"cor_sd=<value>"`.
+sweep. `fits` is a `Dict` keyed `"cor_sd=<value>"`, one entry per row of `summary`:
+a value that is repeated gets the key `"cor_sd=<value> (2)"`, `"cor_sd=<value> (3)"`
+and so on.
 
 `phylo_coupled = true` is the default because only the coupled mean↔σ block
 estimates a phylogenetic correlation at all; sweeping `cor_sd` over any other
@@ -292,9 +294,10 @@ function drm_phylo_penalty_sweep(f, fam; data,
 
     summary = NamedTuple[]
     fits = Dict{String,Any}()
-    for s in cs
+    for (i, s) in enumerate(cs)
         pen = drm_phylo_penalty(sd_u = sd_u, sd_alpha = sd_alpha, cor_sd = s)
-        key = "cor_sd=$(s)"
+        k = count(==(s), view(cs, 1:i))            # one fit per entry, repeats included (#1797)
+        key = k == 1 ? "cor_sd=$(s)" : "cor_sd=$(s) ($(k))"
         try
             fit = drm(f, fam; data = data, phylo_coupled = phylo_coupled, penalty = pen, kwargs...)
             fits[key] = fit

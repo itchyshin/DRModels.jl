@@ -183,7 +183,8 @@ const _FAILED_OBJECTIVE = 1e18
 function _loglik_is_sentinel(loglik)::Bool
     ll = try
         Float64(loglik)
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return true
     end
     return !isfinite(ll) || abs(ll + _FAILED_OBJECTIVE) <= 1e-9 * _FAILED_OBJECTIVE ||

@@ -73,8 +73,8 @@ accepted with `zi` on `Poisson()`, with `zi` or `hu` on `NegBinomial2()`, and wi
 or without `hu` on `TruncatedNegBinomial2()`; these fit by the Laplace approximation
 (tagged `marginal = :Laplace`) and agree with drmTMB 0.8.1 on the committed data
 sets. A random effect on `zi` or `hu` itself, random slopes, several random terms,
-structured markers, REML, `offset(...)` and a hurdle Poisson with a random effect
-are refused by name. On a few data sets with a boundary zero-inflation or
+structured markers, REML, `offset(...)` and `hu` on `Poisson()`
+(#726) are refused by name. On a few data sets with a boundary zero-inflation or
 dispersion estimate the fit reports `converged = false`; it then stands below or
 beside drmTMB's value and should not be read as a match. The reverse also happens:
 `converged = true` is not a guarantee that the fit sits at the best mode on
@@ -416,7 +416,7 @@ above, and it does so by delegation rather than by a second engine.
 | Capability | Status |
 |---|---|
 | `lrtest`, `anova`, `aicc`, `update` | **Tested** |
-| `weights(fit)` and `drm(...; weights = w)` | **Tested** on the fixed-effect ML routes of the univariate families (integer weights reproduce row duplication on all 16 routes, `test/test_lane_n3_drmcontrol.jl`); `weights(fit)` is `nothing` when none were given. Also **Tested** against drmTMB 0.8.1 (`test/test_weights_re_parity.jl`): Gaussian with one `(1 | g)` (ML and REML), Poisson with one `(1 | g)` (default marginal and `marginal = :Laplace`), Gaussian `meta_V(v)`, and the residual bivariate Gaussian (ML). Every other random-effect, structured, `sd()`, REML or `control` shape refuses `weights =` by name (#931 tracks the rollout) |
+| `weights(fit)` and `drm(...; weights = w)` | **Tested** on the fixed-effect ML routes of the univariate families (integer weights reproduce row duplication on all 16 routes, `test/test_lane_n3_drmcontrol.jl`); `weights(fit)` is `nothing` when none were given. Also **Tested** against drmTMB 0.8.1 (`test/test_weights_re_parity.jl`): Gaussian with one `(1 | g)` (ML and REML), Poisson with one `(1 | g)` (default marginal and `marginal = :Laplace`), Gaussian `meta_V(v)` (ML, and `method = :REML` in `test/test_meta_v_reml_weights.jl`, where the weights enter the REML restriction as `w/(v + sigma^2)`), and the residual bivariate Gaussian (ML). `meta_V(v)` with a random effect and `weights` refuses by name. Every other random-effect, structured, `sd()`, REML or `control` shape refuses `weights =` by name (#931 tracks the rollout) |
 | `drm(...; control = DRMControl(maxit, start, multi_start, se, optimizer))`, `gradient(fit)`, `hessian(fit)`, `control_info(fit)` | **Tested**: `se = false` on every route; `maxit` / `start` / `multi_start` on fixed-effect univariate ML routes; direct `optimizer = :lbfgs` / `:bfgs` on those routes and Gaussian ML with one mean random intercept. Other random, structured, bivariate and REML routes refuse `maxit` / `start` / `multi_start` by name (#1219; drmTMB accepts them on mixed models); fit-based profile/bootstrap entrypoints refuse explicitly selected fits before refitting. |
 | `aic` / `bic` / `dof` / `nobs` / `deviance` / `dof_residual` | **Tested** |
 | `coef` / `vcov` / `confint` / `stderror` / `coeftable` | **Tested** |
@@ -432,7 +432,7 @@ above, and it does so by delegation rather than by a second engine.
 | `fitted` / `residuals` / response-scale `predict` | **Tested** |
 | `predict_parameters` / `marginal_parameters` / `prediction_grid` / delta-method prediction SEs | **Tested** |
 | `simulate` / `check_drm` / Dunn–Smyth quantile residuals | **Tested** |
-| `residuals(fit; type = :pearson)` | **Tested** against drmTMB 0.8.1 (1e-6) for fixed-effect Gaussian, Poisson, NegBinomial2, Gamma and Beta fits: `(y - E[Y]) / sqrt(Var[Y])` from the fitted distribution; a diagonal `meta_V` without a random effect is supported and matches drmTMB; one entry per row of `data`, `NaN` at rows dropped for a missing response (drmTMB returns the kept rows only). Every other family or route (random effects, structured or temporal terms, zero inflation, hurdles, Student, LogNormal, Binomial, ordinal, bivariate) is refused by name (`test/test_pearson_residuals.jl`) |
+| `residuals(fit; type = :pearson)` | **Tested** against drmTMB 0.8.1 (1e-6) for fixed-effect Gaussian, Poisson, NegBinomial2, Gamma, Beta, LogNormal and Binomial fits: `(y - E[Y]) / sqrt(Var[Y])` from the fitted distribution (`LogNormal()` and `Binomial()` follow drmTMB's log- and proportion-scale definitions); a diagonal `meta_V` without a random effect is supported and matches drmTMB; one entry per row of `data`, `NaN` at rows dropped for a missing response (drmTMB returns the kept rows only). Every other family or route (random effects, structured or temporal terms, zero inflation, hurdles, Student, ordinal, bivariate) is refused by name (`test/test_pearson_residuals.jl`) |
 | Visualization data (`profile_curve` / `parameter_surface` / `corpairs_data`) | **Tested** |
 | Drawing (`drm_figure` / thin `plot_*`; Confidence Eye on `:profile`) | Optional with Makie and AlgebraOfGraphics; package checks cover the no-Makie fallback, not rendered figures |
 

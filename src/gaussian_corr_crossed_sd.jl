@@ -161,12 +161,13 @@ function _drm_gaussian_corr_crossed(f::DrmFormula, fam::Gaussian, split, re, sdp
     ext_ids = [(e.grp, e.mem) for e in ext]
     _refuse_bare_sd_multi_coef(targets, ext_ids, "drm")
     extras = NamedTuple[]
+    ids = vcat(ext_ids, [(bk.grp, m) for bk in blkinfo for m in bk.members])
     for e in ext
         gi2, G2 = _group_index(getproperty(data, e.grp); col = e.grp)
+        # A bare `sd(grp)` also names a slope-only term when it is the grouping's only random-effect
+        # coefficient, counted across the correlated blocks and the independent terms (#1687).
         hit_idx = [k for (k, item) in enumerate(targets)
-                   if item.target.group === e.grp &&
-                      (item.target.member === e.mem ||
-                       (item.target.member === nothing && e.mem === :intercept))]
+                   if _sd_target_binds(item.target, e.grp, e.mem, ids)]
         length(hit_idx) ≤ 1 || throw(ArgumentError(
             "drm: one `sd($(e.grp)$(e.mem === :intercept ? "" : ", coef($(e.mem))")) ~ …` formula per term."))
         if isempty(hit_idx)

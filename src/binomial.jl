@@ -157,9 +157,13 @@ native TMB parity and interval-coverage calibration have not been established.
     adaptive Gauss–Hermite quadrature and corrects this (#761). Its `loglik` is
     not comparable with a Laplace fit's, so `lrtest` refuses mixed `marginal`s.
 
-!!! note
-    `DRModels.Binomial` shadows `Distributions.Binomial`; if you need the
-    distribution too (e.g. to simulate), qualify it as `Distributions.Binomial`.
+!!! note "Using `Distributions` alongside `DRModels`"
+    Both packages export a `Binomial`, so after `using DRModels, Distributions` the
+    unqualified name is ambiguous and Julia asks for a qualified one. Write
+    `DRModels.Binomial()` (or `DRModels.Binomial(link = :probit)`). For a model with one
+    response, `drm` also accepts `Distributions.Binomial()` for the logit link; a two-response
+    model needs `DRModels.Binomial()`. A `Distributions.Binomial` with its own `n`
+    or `p` is refused, because the trials come from the data and the probability is estimated.
 
 ```julia
 fit = drm(bf(@formula(cbind(successes, failures) ~ x)), Binomial(); data = dat)   # logistic regression
@@ -233,6 +237,12 @@ end
     return ll
 end
 
+# `Distributions.Binomial()` stands for this package's `Binomial(link)` (#1534).
+function drm(f::DrmFormula, fam::Distributions.Binomial; link::Symbol = :logit, kwargs...)
+    _check_family_object(fam)
+    return drm(f, Binomial(link); kwargs...)
+end
+
 # FX3b: `se = false` is recorded on the fit (`DrmFit.uncertainty`), so
 # `convergence_status` does not read the skipped (NaN) covariance as a failure.
 @drm_entry function drm(f::DrmFormula, fam::Binomial; se::Bool = true, kwargs...)
@@ -280,7 +290,8 @@ function _binomial_bare_corr_block(f::DrmFormula, fam::Binomial)
         mv === nothing && st === nothing && length(re) == 1 || return false
         vars = _re_multi_corr_vars(re[1][1])
         return vars !== nothing && length(vars) >= 2
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return false
     end
 end
@@ -309,7 +320,7 @@ function _drm_binomial_fit(f::DrmFormula, fam::Binomial; data, tree = nothing,
         isempty(_sd_parts(f)) && isempty(_sdphylo_parts(f)) || throw(ArgumentError("fixed-effect priors do not support SD formulas"))
         for response in _formula_responses(f)
             response === nothing && continue
-            _complete_response(_table_column(data, response)) || throw(ArgumentError("fixed-effect priors require complete responses"))
+            _complete_response(_response_column(data, response)) || throw(ArgumentError("fixed-effect priors require complete responses"))
         end
         _, re0, mv0, st0 = _split_ranef(Dict(f.forms)[:mu])
         isempty(re0) && mv0 === nothing && st0 === nothing || throw(ArgumentError("fixed-effect priors do not support random or structured effects"))
@@ -453,10 +464,10 @@ function _binomial_response(f::DrmFormula, data)
     else                                                  # cbind(successes, failures): n = s + f
         _require_finite_inputs(; response=(_table_column(data, f.response), string(f.response)),
                                response_allow_missing=false)
-        _require_finite_inputs(; response=(_table_column(data, f.response2), string(f.response2)),
+        _require_finite_inputs(; response=(_response_column(data, f.response2), string(f.response2)),
                                response_allow_missing=false)
         s = Float64.(getproperty(data, f.response))       # successes
-        fl = Float64.(getproperty(data, f.response2))     # failures
+        fl = Float64.(_response_column(data, f.response2))     # failures
         (all(si -> si ≥ 0 && isinteger(si), s) && all(fi -> fi ≥ 0 && isinteger(fi), fl)) ||
             error("Binomial() requires non-negative integer successes and failures")
         ntr = s .+ fl                                     # trials
@@ -466,6 +477,7 @@ end
 
 function _fit_binomial(fam::Binomial, s, ntr, Xμ, nmμ, g_tol; offset = nothing, prior_rows = nothing)
     n = length(s); pμ = size(Xμ, 2)
+    pμ == 0 && _refuse_empty_mean("Binomial()")   # #1612
     active_prior = prior_rows !== nothing && !all(r -> r.kind === :ridge && r.precision == 0, prior_rows)
     if active_prior
         penalized = Set(r.index for r in prior_rows if r.kind === :student_t || r.precision > 0)
@@ -488,7 +500,11 @@ function _fit_binomial(fam::Binomial, s, ntr, Xμ, nmμ, g_tol; offset = nothing
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
                        θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ]; names = [:mu => nmμ]
     means = Dict(:mu => _binomial_mean.(Ref(fam), _eta_with_offset(Xμ, θ̂, offset)))                # fitted success probability
     separated = false
@@ -499,7 +515,7 @@ function _fit_binomial(fam::Binomial, s, ntr, Xμ, nmμ, g_tol; offset = nothing
     obs = Dict(:mu => s ./ ntr)                            # observed proportion (for residuals)
     scales = Dict(:trials => Float64.(nint))
     fit = _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
     fit = separated ? _withgeometry(fit, :binomial_separation) : fit
     return prior_rows === nothing ? fit : _with_fixed_priors(fit, prior_rows, data_nll)
@@ -545,7 +561,8 @@ function _fit_binomial_ranef(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp, g_t
     θ0[1] = _binomial_start(fam, p̄); θ0[pμ+1] = log(0.5)
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #1337
     res = _optimize_with_fallback(nll, θ0, g_tol)
-    θ̂ = Optim.minimizer(res); V = _vcov_or_nan(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_or_nan(H)
+    converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :resd => (pμ+1):(pμ+1)]
     names = [:mu => nmμ, :resd => [String(grp)]]
     means = Dict(:mu => _binomial_mean.(Ref(fam), _eta_with_offset(Xμ, θ̂[1:pμ], offset)))
@@ -553,7 +570,7 @@ function _fit_binomial_ranef(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp, g_t
     scales = Dict(:trials => Float64.(nint))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -608,13 +625,14 @@ function _fit_binomial_corr_ranef(fam::Binomial, s, ntr, Xμ, xs, gidx, G, nmμ,
     θ0[1] = _binomial_start(fam, p̄)
     θ0[pμ+1] = log(0.4); θ0[pμ+2] = log(0.4); θ0[pμ+3] = 0.0
     res = _optimize_with_fallback(nll, θ0, g_tol)
-    θ̂ = Optim.minimizer(res); V = _vcov_or_nan(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_or_nan(H)
+    converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :recov => (pμ+1):(pμ+3)]
     names = [:mu => nmμ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => _binomial_mean.(Ref(fam), Xμ * θ̂[1:pμ])); obs = Dict(:mu => s ./ ntr)
     scales = Dict(:trials => Float64.(nint))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
 end

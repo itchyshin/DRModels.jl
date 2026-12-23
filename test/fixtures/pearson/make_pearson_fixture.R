@@ -2,9 +2,10 @@
 # Run on a machine with drmTMB 0.8.1:
 #   Rscript make_pearson_fixture.R <output directory>
 # Each CSV has the data (y, x) and R's residuals(fit, type = "pearson") for one fixed-effect cell.
-# Two extra cells follow the loop: pearson_gaussian_metav.csv (diagonal meta_V, column v) and
+# Three extra cells follow the loop: pearson_gaussian_metav.csv (diagonal meta_V, column v),
 # pearson_poisson_miss.csv (five rows with a missing response; R returns the kept rows only, so the
-# residual is padded with NA at the dropped rows here).
+# residual is padded with NA at the dropped rows here) and pearson_binomial.csv
+# (`cbind(s, fl)` with trials that vary by row; columns s, fl, x).
 suppressPackageStartupMessages(library(drmTMB))
 out <- commandArgs(trailingOnly = TRUE)[1]
 n <- 200
@@ -66,3 +67,16 @@ rfull <- rep(NA_real_, n)
 rfull[-drop] <- r
 write.csv(data.frame(y = d$y, x = d$x, r_pearson = rfull),
           file.path(out, "pearson_poisson_miss.csv"), row.names = FALSE)
+
+# Binomial counts with varying trials. drmTMB standardises on the proportion scale.
+n <- 200
+x <- rnorm(n)
+trials <- sample(1:15, n, replace = TRUE)
+d <- data.frame(x = x)
+d$s <- rbinom(n, trials, plogis(-0.2 + 0.7 * x))
+d$fl <- trials - d$s
+fit <- drmTMB(bf(mu = cbind(s, fl) ~ x), family = binomial(), data = d)
+r <- as.numeric(residuals(fit, type = "pearson"))
+stopifnot(length(r) == n, all(is.finite(r)))
+write.csv(data.frame(s = d$s, fl = d$fl, x = d$x, r_pearson = r),
+          file.path(out, "pearson_binomial.csv"), row.names = FALSE)

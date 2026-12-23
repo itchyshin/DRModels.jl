@@ -41,7 +41,7 @@ A bundle of one linear-predictor formula per distributional parameter, built by
 struct DrmFormula
     response::Symbol
     forms::Vector{Pair{Symbol,Any}}
-    response2::Any   # second response column (failures), for `cbind(s, f)` beta-binomial; else nothing
+    response2::Any   # failures in `cbind(s, f)`: a column (`Symbol`) or arithmetic on columns (`Expr`); else nothing
     # Populated at fit time (`drm(f::DrmFormula, ...)`, gaussian_core.jl) with the
     # `StatsModels.schema(...)` object built from the TRAINING data, one entry per
     # distributional parameter (`:mu`, `:sigma`, …). `predict` / `predict_parameters`
@@ -119,11 +119,15 @@ mis-typed syntax with a clear error: `tau` (the scale is `sigma`), `mu` as a
 separate formula (μ comes from the response), the two-response parameters
 `mu1/mu2/sigma1/sigma2/rho12` in this positional form (use the keyword form),
 unknown parameter names, and a parameter given more than once.
+
+For successes out of trials the response is `cbind(successes, failures)`. The
+failures may be a column or `+`, `-`, `*`, `/` arithmetic on columns, as in
+`cbind(y, trials - y) ~ …`.
 """
 function bf(mu::FormulaTerm, dpars::FormulaTerm...)
     lhs = mu.lhs
     if lhs isa FunctionTerm && lhs.f === cbind        # cbind(successes, failures) ~ …
-        response = lhs.args[1].sym; response2 = lhs.args[2].sym
+        response, response2 = _cbind_response_columns(lhs)
     elseif lhs isa FunctionTerm && lhs.f === (/) && length(lhs.args) == 2
         # drmTMB-style `y / trials ~ x` parses as a FunctionTerm; reading `.sym` leaked
         # "type FunctionTerm has no field sym" (#1538, same failure class as #1336).
@@ -231,6 +235,7 @@ function bf(mu::FormulaTerm, dpars::FormulaTerm...)
     end
     any(p -> first(p) === :sigma, forms) || push!(forms, :sigma => ConstantTerm(1))
     _temporal_check_forms(forms, (:mu,))
+    _i_mark_forms!(forms)                         # `I(expr)` terms (i_term.jl)
     return DrmFormula(response, forms, response2, sd_targets)
 end
 const drm_formula = bf
@@ -293,7 +298,8 @@ struct DrmFit{F}
     # fixed-effect cone screen found no finite MLE (#1109), or
     # `:binomial_separation` when the fixed-effect binomial screen found
     # (quasi-)complete separation (#1186), `:ordinal_separation` when the
-    # fixed-effect cumulative-logit screen did (#1221), or `:power_at_bound` when the crossed
+    # fixed-effect cumulative-logit screen did (#1221), `:betabinomial_separation` when
+    # the fixed-effect beta-binomial screen did (#1220), or `:power_at_bound` when the crossed
     # Tweedie power ended at an end of its search interval. This is the twin
     # `convergence_status` geometry step (FX3b). It is kept apart from `vcov` so
     # the verdict is the same whether or not standard errors were computed. Set
@@ -375,7 +381,7 @@ DrmFit(family, blocks, coefnames, theta, vcov, loglik, nobs, converged, means, o
 # 23-arg compatibility constructor: `control_info` defaults to `nothing`
 # (no `control` / `weights` given), and `uncertainty` and `geometry` default to
 # `:ok`; only a caller that turned standard errors off sets `:skipped`
-# (`_withuncertainty`), and only the Poisson / NB2 cone, binomial and ordinal separation screens set a geometry
+# (`_withuncertainty`), and only the Poisson / NB2 cone and the binomial, ordinal and beta-binomial separation screens set a geometry
 # (`_withgeometry`). Every fitter uses it.
 DrmFit(family, blocks, coefnames, theta, vcov, loglik, nobs, converged, means, obs, scales,
        formula, nll, nllgrad, ranef, estim_method, reml_loglik, ml_loglik, marginal,
@@ -704,7 +710,7 @@ fixed-effects fit), `Student`, `SkewNormal`, `Poisson`, `NegBinomial2`,
 `LogNormal`, `ZeroOneBeta`, `Tweedie`, `CumulativeLogit` — for their fixed-effects
 fit and, where the family has one *and the fitter attaches a count*, its scalar
 `(1 | g)` random-intercept, correlated `(1 + x | g)`, zero-inflated (`zi`),
-hurdle (`hu`), and (Poisson only) AGHQ / coordinate-spatial-range variants.
+hurdle (`hu`, NB2 only), and (Poisson only) AGHQ / coordinate-spatial-range variants.
 The default method on counted `_ctl_optimize` routes is LBFGS. It is not the
 only method: `DRMControl(optimizer = :bfgs)` selects BFGS on qualified routes
 (#1136); the fixed-effect `Beta` route may replace the initial result with an
@@ -844,6 +850,45 @@ function _table_column(data, name::Symbol)
     end
     return getproperty(data, name)
 end
+
+# The successes column in `cbind(successes, failures)` must be a plain column. The
+# failures may be a column (stored as a `Symbol`) or arithmetic on columns, e.g.
+# `cbind(y, trials - y)` (stored as the `Expr`, evaluated row by row where the
+# response is read). The `Expr` is used rather than the parsed term because
+# `@formula` reads `f1 + f2` and `a * b` as sets of model terms, not as sums and
+# products.
+function _cbind_response_columns(lhs::FunctionTerm)
+    length(lhs.args) == 2 || throw(ArgumentError(
+        "bf: `cbind(successes, failures)` needs exactly two response columns; got `$(lhs.exorig)`."))
+    lhs.args[1] isa Term || throw(ArgumentError(
+        "bf: the successes in `cbind(successes, failures)` must be a plain column; compute " *
+        "`$(lhs.exorig.args[2])` as a column of `data` first and use its name."))
+    lhs.args[2] isa Term && return lhs.args[1].sym, lhs.args[2].sym
+    failures = lhs.exorig.args[3]
+    _is_column_arithmetic(failures) && !isempty(_response_symbols(failures)) || throw(ArgumentError(
+        "bf: the failures in `cbind(successes, failures)` must be a column or `+`, `-`, `*`, `/` " *
+        "arithmetic on columns, such as `trials - y`; compute `$failures` as a column of `data` " *
+        "first and use its name."))
+    return lhs.args[1].sym, failures
+end
+
+const _RESPONSE_ARITHMETIC = Dict{Symbol,Function}(:+ => +, :- => -, :* => *, :/ => /)
+
+_is_column_arithmetic(::Any) = false
+_is_column_arithmetic(::Union{Symbol,Real}) = true
+_is_column_arithmetic(ex::Expr) = ex.head === :call && length(ex.args) >= 2 &&
+    haskey(_RESPONSE_ARITHMETIC, ex.args[1]) && all(_is_column_arithmetic, ex.args[2:end])
+
+# The data columns a response is computed from.
+_response_symbols(::Any) = Symbol[]
+_response_symbols(name::Symbol) = Symbol[name]
+_response_symbols(ex::Expr) = unique(reduce(vcat, map(_response_symbols, ex.args[2:end]); init=Symbol[]))
+
+# The values of a response: a column of `data`, or arithmetic on its columns.
+_response_column(data, name::Symbol) = _table_column(data, name)
+_response_column(data, value::Real) = value
+_response_column(data, ex::Expr) =
+    broadcast(_RESPONSE_ARITHMETIC[ex.args[1]], (_response_column(data, a) for a in ex.args[2:end])...)
 
 function _replace_table_column(data, name::Symbol, replacement)
     cols = Tables.columntable(data)
@@ -1157,6 +1202,7 @@ function _record_factor_levels!(f, data)
     catch
     end
     _record_poly_bases!(f, data)
+    _record_predictor_digest!(f, data)   # #1562
     return nothing
 end
 
@@ -1590,7 +1636,12 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
     structured_sd_slope === nothing || temporal_term === nothing ||
         throw(ArgumentError("drm: a structured slope-only effect cannot be combined with `temporal(...)`."))
     fixed_sigma, sigma_re, sigma_meta, structured_sigma = _split_ranef(rhs[:sigma])  # (1|g)→GHQ; structured_sigma = phylo(1|g) on σ
-    prior_re_kind(term) = try first(_re_kind(term)) catch; :unsupported end
+    prior_re_kind(term) = try
+        first(_re_kind(term))
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        :unsupported
+    end
     prior_ri = priors !== nothing && length(re) == 1 && prior_re_kind(first(re)[1]) === :intercept
     prior_two_ri = priors !== nothing && length(re) == 2 && all(r -> prior_re_kind(r[1]) === :intercept, re) && length(unique(last.(re))) == 2
     prior_q2 = has_correlation_prior && length(re) == 1 && prior_re_kind(first(re)[1]) === :corr
@@ -2000,12 +2051,6 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
     end
     phylo_coupled &&
         throw(ArgumentError("drm: `phylo_coupled` is an internal bridge option for Gaussian mu+sigma phylo fits (ML or REML)"))
-    # `meta_V` with prior `weights` fits by ML only. Refused by name here, ahead of the REML
-    # validator below, so the answer stays right whether or not `meta_V` REML is implemented:
-    # a weighted meta-analysis needs a weighted X' Omega^-1 X restriction term.
-    method === :REML && metav !== nothing && _ctl_weights_or_nothing(length(y)) !== nothing &&
-        throw(ArgumentError("drm: `weights` together with `meta_V` and method = :REML is not implemented. " *
-            "Use method = :ML for a weighted `meta_V` fit, or drop `weights` to use REML."))
     # Labelled `(1 | p | g)` in BOTH mu and sigma (one term each, nothing else): REML is served
     # by `_fit_gaussian_musigma_corr_reml` at the dispatch below; the generic REML gate does not apply.
     reml_musigma_corr = method === :REML && length(re) == 1 && length(sigma_re) == 1 &&
@@ -2674,7 +2719,8 @@ end
 function _formula_response_observed_mask(f::DrmFormula, data)
     _, observed1 = _coerce_response_column(_table_column(data, f.response); name=String(f.response))
     f.response2 === nothing && return observed1
-    _, observed2 = _coerce_response_column(_table_column(data, f.response2); name=String(f.response2))
+    _, observed2 = _coerce_response_column(_response_column(data, f.response2);
+                                           name=string(f.response2))
     length(observed1) == length(observed2) ||
         throw(ArgumentError("drm: the two response columns have different lengths"))
     return observed1 .& observed2
@@ -2745,7 +2791,8 @@ end
 function _full_response_obs(f::DrmFormula, data)
     y, observed1 = _coerce_response_column(_table_column(data, f.response); name=String(f.response))
     f.response2 === nothing && return Dict(:mu => y)
-    y2, observed2 = _coerce_response_column(_table_column(data, f.response2); name=String(f.response2))
+    y2, observed2 = _coerce_response_column(_response_column(data, f.response2);
+                                          name=string(f.response2))
     ntr = y .+ y2
     prop = y ./ ntr
     prop[.!(observed1 .& observed2)] .= NaN
@@ -2755,7 +2802,8 @@ end
 function _full_trials(f::DrmFormula, data)
     y, observed1 = _coerce_response_column(_table_column(data, f.response); name=String(f.response))
     f.response2 === nothing && return ones(length(y))
-    y2, observed2 = _coerce_response_column(_table_column(data, f.response2); name=String(f.response2))
+    y2, observed2 = _coerce_response_column(_response_column(data, f.response2);
+                                          name=string(f.response2))
     ntr = y .+ y2
     ntr[.!(observed1 .& observed2)] .= NaN
     return ntr
@@ -3146,15 +3194,17 @@ throws an `ArgumentError` that names the route and points to `re = :zero`; it ne
 returns a population-level value under the conditional default. The routes that do
 keep them are listed in the news note of the change; they include the single
 `relmat(1 | g)`, `animal(1 | g)` and dense `phylo(1 | g)` Gaussian fits and the
-`phylo(1 | g)` Laplace fits of Poisson, Binomial, BetaBinomial, NB2, Gamma and Beta,
-where the modes are the BLUPs or the inner Laplace modes at the fitted parameters. The
+`phylo(1 | g)` Laplace fits of Poisson, Binomial, BetaBinomial, NB2, Gamma, Beta and
+CumulativeLogit, where the modes are the BLUPs or the inner Laplace modes at the fitted parameters. The
 zero-inflated Poisson, zero-inflated NB2 and zero-truncated NB2 fits with one `(1 | g)`
-and the `CumulativeLogit` fit with `(1 | g) + (0 + x | g)` keep them too: the zero
+and the `CumulativeLogit` fits with `(1 | g) + (0 + x | g)` or an `sd(g)` formula keep them too: the zero
 inflation, the truncation and the category scores are applied at the conditional `μ`
 (or linear predictor), as drmTMB does. The Gamma `animal(1 + x | g)` fit with `sigma ~ 1`
 and one `sd()` formula each for the intercept and the slope keeps them as well. A Gamma
 `animal(1 | g)` fit without an `sd()` formula does not, so the default throws there and
 `re = :zero` gives the population value.
+The coupled location-scale fits of NegBinomial2 and Gamma, with `(1 | p | g)` on both
+the mean and `sigma`, keep them too.
 
 **Rows.** Only the rows used in the fit are returned, as in drmTMB: a row whose
 response is missing (`missing` / `NaN`) is not in the vector, so `length(fitted(fit))
@@ -3175,7 +3225,7 @@ response mean, exactly as drmTMB does (the component `μ` stays available as
 | `LogNormal` | `exp(μ + σ²/2)` (the arithmetic mean) | same (checked against an R fit); bivariate: one such vector per response, as an `n × 2` matrix in drmTMB |
 | zero-inflated Poisson / NB2 (`zi`) | `(1 - π) μ` | same (checked against an R fit) |
 | zero-truncated NB2, truncated Poisson | `μ / (1 - P(0))` | same (checked against an R fit for NB2 only) |
-| hurdle Poisson / NB2 (`hu`) | `(1 - π) μ / (1 - P(0))` | same (checked against an R fit for NB2 only) |
+| hurdle NB2 (`hu`) | `(1 - π) μ / (1 - P(0))` | same (checked against an R fit) |
 | `ZeroOneBeta` | `(1 - zoi) μ + zoi coi` | same formula (not checked against an R fit) |
 | `CumulativeLogit` | expected category score | same formula (not checked against an R fit) |
 
@@ -3484,7 +3534,7 @@ Tweedie (no closed-form CDF in `Distributions.jl`) and SkewNormal:
   CumulativeLogit (ordinal);
 - **atomic** (point-mass mixture; the mass is randomized across): ZeroOneBeta.
 
-Zero-inflated and hurdle Poisson / NegBinomial2 fits (`zi ~ …`, `hu ~ …`) are
+Zero-inflated Poisson / NegBinomial2 (`zi ~ …`) and hurdle NegBinomial2 (`hu ~ …`) fits are
 randomized within the jumps of the whole mixture CDF, zero part included:
 `F(y) = π + (1 − π)·F_c(y)` with zero-inflation probability `π`, and
 `F(0) = p₀`, `F(y) = p₀ + (1 − p₀)·F_t(y)` for `y ≥ 1` with hurdle probability
@@ -3497,10 +3547,11 @@ The per-family parameter → distribution map lives in `_conditional_dist`
 
 `type = :pearson` returns `(y − E[Y]) / √Var[Y]` with the mean and variance of the fitted
 distribution of each observation, as drmTMB's `residuals(fit, type = "pearson")`. It is
-implemented for fixed-effect Gaussian, Poisson, NegBinomial2, Gamma, Beta and LogNormal
-fits (`LogNormal()` uses the log-scale `(log y − μ̂) / σ̂`, as drmTMB). Any other family
+implemented for fixed-effect Gaussian, Poisson, NegBinomial2, Gamma, Beta, LogNormal and
+Binomial fits (`LogNormal()` uses the log-scale `(log y − μ̂) / σ̂`; `Binomial()` uses the
+proportion scale `(ŷ − p̂) / √(p̂(1 − p̂) / n)`, as drmTMB). Any other family
 or route (random effects, structured or temporal terms, zero inflation, hurdles,
-Student, Binomial, ordinal, bivariate) throws an
+Student, ordinal, bivariate) throws an
 `ArgumentError` that names it, because drmTMB's definition differs or has not been
 checked there. A diagonal `meta_V(v)` without a random effect is a fixed-effect fit and is
 supported. The result has one entry per kept row, as for `:response` and `:quantile` and as in
@@ -3586,6 +3637,7 @@ function _scales_bookkeeping_key(k::Symbol)
           :cond_blup_unavailable, :cond_logsd_wall, :optimizer_logsd_bound,
           :sigma_fixed, :sigma_random_effect,
           :sigma_random_effect_slope, :sigma_group_index,
+          :sigma_population, :mu_population,
           :reml_fd_zero_fill) && return true
     k in _COND_FIT_KEYS && return true
     startswith(String(k), "sdtarget_") && return true
@@ -3604,7 +3656,10 @@ at the MLE — drmTMB's `sigma()`.
   (`exp.(Xσ·β̂_σ)` on the response scale; for meta-analysis `√(vᵢ + τ²)`).
 - Bivariate co-scale: `Dict(:sigma1 => …, :sigma2 => …)`.
 - Families with no separately fitted scale stored (e.g. Poisson, whose variance
-  is fixed by the mean): returns an empty `Dict` — there is no free dispersion.
+  is fixed by the mean, and Binomial and CumulativeLogit): returns an empty
+  `Dict` — there is no free dispersion. Per-row context stored with the fit (the
+  Binomial trials, the cumulative-logit linear predictor and cut points) is never
+  returned. Beta-binomial returns its `σ_i` vector.
 
 Random effects on sigma: the two engines store different things, and this returns what is stored.
 - Population-level (random effects set to zero), `exp.(Xσ·β̂_σ)`: the single Gaussian `sigma ~ ... + (1 | g)`
@@ -3671,8 +3726,11 @@ function _sigma_all_rows(fit::DrmFit)
     # contract is the fitted residual scale only. Every other fit returns its
     # whole scale table, as before (e.g. `:zi`, `:nu`, `:sigma1`/`:sigma2`).
     sd_route = haskey(fit.scales, :sd_group) || haskey(fit.scales, :sd)
+    # The cumulative-logit linear predictor and cut points are not scales. They stay
+    # out of `_scales_bookkeeping_key` because `simulate(newdata)` rebuilds them.
+    context_keys = (:ordinal_eta, :ordinal_cuts)
     ks = sort!(sd_route ? [k for k in keys(fit.scales) if k in (:sigma, :sigma1, :sigma2)] :
-                          [k for k in keys(fit.scales) if !_sigma_internal_key(k)])
+                          [k for k in keys(fit.scales) if !_sigma_internal_key(k) && !(k in context_keys)])
     has_context = length(ks) != length(fit.scales)
     isempty(ks) && return Dict{Symbol,Vector{Float64}}()
     (length(ks) == 1 && ks[1] === :sigma) && return fit.scales[:sigma]
@@ -3722,6 +3780,9 @@ univariate only. `type = :median` is `exp(Xβ̂)` for `LogNormal`
 (the response-scale median that `type = :response` returned before), one vector
 per response for a bivariate fit. A bivariate `LogNormal` fit follows the same
 rule: `type = :response` is the log-scale `μ`, as in drmTMB.
+A `newdata` of single values, `(; x = 0.5)`, is one row. When other columns are vectors,
+a predictor given as a single value is an `ArgumentError`, and any other single value is
+ignored. An empty `newdata`, or formula columns of different lengths, is an `ArgumentError`.
 Grouping columns in `newdata` (the `(1 | g)` labels) are **ignored** for
 population-level prediction: every row gets the fixed-effect linear predictor
 with random effects at zero, so an unseen site ID or integer group code is
@@ -3767,26 +3828,44 @@ response scale multiplies by the inverse-link derivative `|dμ/dη|` at `η̂`
 (identity → 1, exp → `exp(η)`, logistic → `μ(1−μ)`). It carries the uncertainty
 in `β̂` only; the random-effect variance is not added.
 """
-# Row count from the first vector column (scalar metadata fields are ignored, as at
-# fit time in `_require_formula_column_lengths`).
-function _predict_table_nrows(nd::NamedTuple)
-    isempty(nd) && return 0
-    for v in values(nd)
-        v isa AbstractVector && return length(v)
-    end
-    return 0
-end
+# Row count of a table prepared by `_predict_prepare_newdata`: its columns have one length.
+_predict_table_nrows(nd::NamedTuple) = isempty(nd) ? 0 : length(first(nd))
 
-# Drop non-vector columns from a prediction table so StatsModels / Tables row
-# iteration sees only per-row fields (#1548; same ergonomics as extra `data`
-# metadata at `drm()` fit time).
-function _predict_prepare_newdata(data)
+# Per-row columns of a prediction table. A table of scalars only, `(; x = 0.5)`, is one
+# row (#1577, #1591). Beside vector columns a scalar is metadata and is dropped, as extra
+# `data` fields are at `drm()` fit time (#1548), unless it is a fixed-effect predictor of
+# the formula: that is refused rather than recycled. Zero rows, and formula columns of
+# different lengths, are refused here, before a design is built (#1559, #1560, #1592). A
+# vector the formula does not name (a group-level column on the fit table, such as
+# `zgroup`) is not a prediction row, so it is dropped when its length differs; it gives the
+# row count only when `newdata` holds no formula column (an intercept-only fit).
+function _predict_prepare_newdata(f, data; context::AbstractString = "predict")
     nd = data isa NamedTuple ? data : NamedTuple(pairs(data))
+    one_row = !any(v -> v isa AbstractVector, values(nd))
+    predictors = _formula_predictor_symbols(f)
     keep = Pair{Symbol,Any}[]
     for (k, v) in pairs(nd)
-        v isa AbstractVector && push!(keep, k => v)
+        if v isa AbstractVector
+            push!(keep, k => v)
+        elseif !(v isa Union{AbstractArray,Tuple})
+            one_row && push!(keep, k => [v])
+            one_row || !(k in predictors) || throw(ArgumentError(
+                "$context: `newdata` column `$k` is a single value but other columns are " *
+                "vectors; give `$k` one value per row."))
+        end
     end
-    return NamedTuple(keep)
+    used = _formula_column_symbols(f)
+    rows = [k => length(v) for (k, v) in keep if k in used]
+    isempty(rows) && !isempty(keep) && (rows = [first(keep[1]) => length(last(keep[1]))])
+    i = findfirst(>(0) ∘ last, rows)
+    i === nothing && throw(ArgumentError(
+        "$context: `newdata` has no rows; give each predictor one value per row."))
+    nrows = last(rows[i])
+    bad = ["`$k` has $n" for (k, n) in rows if n != nrows]
+    isempty(bad) || throw(ArgumentError(
+        "$context: `newdata` has $nrows row(s) but column(s) " * join(bad, ", ") *
+        "; every column the formula uses must have one value per row."))
+    return NamedTuple(filter(kv -> length(last(kv)) == nrows, keep))
 end
 
 # Keep a response column that is already in `newdata`, so a missing response
@@ -3912,7 +3991,7 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
     # drmTMB's `predict(type = "response")` for lognormal is the log-scale `mu`
     # (the "response scale" of the location parameter), i.e. the link scale.
     fit.family isa LogNormal && type === :response && (type = :link)
-    nd = _predict_prepare_newdata(newdata)
+    nd = _predict_prepare_newdata(f, newdata)
     nrows = _predict_table_nrows(nd)
     V = se ? vcov(fit) : nothing
     if f isa DrmFormula
@@ -4256,7 +4335,7 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
             p in (:zoi, :coi) && !haskey(forms, p) && (forms[p] = ConstantTerm(1))
         end
     end
-    nd = _predict_prepare_newdata(newdata)
+    nd = _predict_prepare_newdata(f, newdata; context = "predict_parameters")
     # Same label-response handling as `predict` (CumulativeLogit univariate fits only).
     fit.family isa CumulativeLogit && f isa DrmFormula &&
         (nd = _predict_ignore_label_response(nd, f.response))
@@ -4582,7 +4661,7 @@ length-`nsim` `Vector` of such `Dict`s for `nsim > 1` (a matrix of paired
 responses is not well defined).
 
 Supported families: Gaussian (univariate & bivariate), Student-t, SkewNormal,
-Poisson (+ zero-inflated / hurdle), NegBinomial2 (+ zero-inflated / hurdle /
+Poisson (+ zero-inflated), NegBinomial2 (+ zero-inflated / hurdle /
 truncated), Beta, BetaBinomial, Binomial, Gamma, LogNormal, ZeroOneBeta,
 Tweedie, and CumulativeLogit.
 
@@ -4667,7 +4746,8 @@ function _simulate_all_rows(fit::DrmFit; nsim::Integer = 1, rng = default_rng(),
     re in (:marginal, :zero) || throw(ArgumentError(
         "simulate: `re` must be :marginal (fresh random effects, the default) or " *
         ":zero (random effects set to zero), got :$re"))
-    src = newdata === nothing ? fit : _fit_for_simulate_newdata(fit, newdata)
+    src = newdata === nothing ? (re === :zero ? _fit_random_effects_zero(fit) : fit) :
+          _fit_for_simulate_newdata(fit, newdata)
     draw = if newdata === nothing && re === :marginal && _simulate_needs_marginal(fit)
         _simulate_marginal_draw(fit, data; K, A, tree, coords)
     else
@@ -4753,6 +4833,41 @@ function _simulate_marginal_draw(fit::DrmFit, data; K = nothing, A = nothing,
     return sim
 end
 
+# One CONDITIONAL draw from the stored `means` / `scales` (they contain the fitted modes on
+# the older sd-formula engines). The bootstrap fallback without a fresh-draw simulator uses
+# this, as `simulate(fit; re = :zero)` did before P9i.
+function _simulate_conditional(fit::DrmFit, rng)
+    _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("simulate: simulation from a $(_prior_kind_label(fit)) fit is not yet qualified"))
+    return _simulate_once(fit, rng)
+end
+
+# `re = :zero` without `newdata`: draw with every random effect set to zero. Most fits store
+# the population-level `means[:mu]` / `scales[:sigma]` already. The older sd-formula engines
+# store the CONDITIONAL values (the fitted modes are inside them) and keep the population value
+# next to it: `:sigma_fixed` (Gaussian, Gamma, BetaBinomial and structured sigma routes) or
+# `:sigma_population` (NB2) for sigma, and `:mu_population` for the mean. Swap those in, so the
+# draw carries no random-effect variation, as documented (P9i). A Gaussian or LogNormal
+# `phylo(1 | g)` fit keeps its population mean on `fit.ranef`, which `_fitted_component_mu`
+# (the `fitted(fit; re = :zero)` helper) reads. A fit rebuilt over the rows with a missing
+# response already holds population values for every row, so a shorter record is not used.
+function _fit_random_effects_zero(fit::DrmFit)
+    haskey(fit.means, :mu) || return fit
+    n = length(fit.means[:mu])
+    same_rows(v) = v === nothing || length(v) != n ? nothing : v
+    psig = same_rows(get(fit.scales, :sigma_population, get(fit.scales, :sigma_fixed, nothing)))
+    pmu = same_rows(fit.ranef isa LocOnlyRanef ? _fitted_component_mu(fit, :zero, :simulate) :
+                    get(fit.scales, :mu_population, nothing))
+    (psig === nothing && pmu === nothing) && return fit
+    means = copy(fit.means)
+    scales = copy(fit.scales)
+    pmu === nothing || (means[:mu] = pmu)
+    psig === nothing || (scales[:sigma] = psig)
+    return DrmFit(fit.family, fit.blocks, fit.coefnames, fit.theta, fit.vcov,
+                  fit.loglik, fit.nobs, fit.converged, means, fit.obs, scales, fit.formula,
+                  fit.nll, fit.nllgrad, nothing, fit.estim_method, fit.reml_loglik,
+                  fit.ml_loglik, fit.marginal)
+end
+
 # Population-level (RE = 0) parameter table for `simulate(...; newdata)`. Rebuilds
 # a shallow `DrmFit` whose `means` / `scales` have one row per `newdata` row so
 # `_simulate_once` can reuse every family branch unchanged.
@@ -4819,7 +4934,7 @@ end
 function _simulate_newdata_trials(fit::DrmFit, newdata, n::Int)
     nd = NamedTuple(pairs(newdata))
     if haskey(nd, :trials)
-        t = Float64.(nd.trials)
+        t = Float64.(vcat(nd.trials))   # a scalar is one row, as in `predict`
         length(t) == n || throw(ArgumentError(
             "simulate: newdata.trials length $(length(t)) != $n"))
         return t
@@ -5032,10 +5147,19 @@ runaway value: when `fit.failed` is `true` (the stored log-likelihood is the sen
 non-finite, or `≥ 1e15` in magnitude on a fit with `converged = false`), `loglik` returns
 `NaN` and warns. The raw stored number stays available as `fit.loglik`. A converged fit
 is returned unchanged, however large its log-likelihood.
+
+A fit whose [`convergence_status`](@ref) is `:not_converged` or `:degenerate` keeps its
+finite stored value, and each call warns that the value is for inspection only. A
+`:boundary` fit (a variance at zero, say) does not warn. [`aic`](@ref), [`bic`](@ref) and
+[`deviance`](@ref) follow the same rule. For a fit made with `se = false` the check
+evaluates the Hessian on every call; read `fit.loglik` inside a loop.
 """
 function loglik(fit::DrmFit)
     ll = fit.loglik
-    fit.failed || return ll
+    if !fit.failed
+        _unconverged_infocrit_warn(fit, "loglik")
+        return ll
+    end
     get(task_local_storage(), :drm_quiet_boundary, false) === true && return NaN
     @warn "drm: loglik(fit) is NaN because the fit failed (the stored value is $(ll), " *
           "the optimiser's failed-objective sentinel or a runaway value, and converged = " *
@@ -5161,6 +5285,13 @@ a one-time warning is emitted. Use ML for cross-mean-structure selection.
 unpenalized data log-likelihood evaluated at a penalized estimate.
 """
 function aic(fit::DrmFit)
+    value = _aic_value(fit)
+    _unconverged_infocrit_warn(fit, "aic")
+    return value
+end
+
+# `aic` without the convergence warning, for callers that report the status themselves.
+function _aic_value(fit::DrmFit)
     fit.estim_method === :MAP && fit.penalty !== nothing && throw(ArgumentError(
         "aic is unavailable for penalized MAP fits; refit without the penalty"))
     _va_infocrit_guard(fit, "aic")
@@ -5195,6 +5326,12 @@ On a **REML** fit this carries the same variance-only-comparison caveat as
 unpenalized data log-likelihood evaluated at a penalized estimate.
 """
 function bic(fit::DrmFit)
+    value = _bic_value(fit)
+    _unconverged_infocrit_warn(fit, "bic")
+    return value
+end
+
+function _bic_value(fit::DrmFit)
     fit.estim_method === :MAP && fit.penalty !== nothing && throw(ArgumentError(
         "bic is unavailable for penalized MAP fits; refit without the penalty"))
     _va_infocrit_guard(fit, "bic")

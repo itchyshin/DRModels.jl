@@ -214,6 +214,14 @@ end
 # drmTMB names intervals "wald" and "profile"; accept any Symbol casing (#1537).
 _normalize_confint_method(method::Symbol) = Symbol(lowercase(String(method)))
 
+# `parallel` is the drmTMB keyword; the bootstrap functions take it only to name `threads` (#1578).
+function _reject_bootstrap_parallel(entrypoint::AbstractString, parallel)
+    parallel === nothing && return nothing
+    throw(ArgumentError(
+        "$entrypoint: keyword argument `parallel` is not supported; use " *
+        "`threads = true` or `threads = false` instead"))
+end
+
 """
     confint(fit; level = 0.95, method = :wald, threads = false, parm = nothing)
 
@@ -232,6 +240,8 @@ Confidence intervals for every coefficient, as a vector of
   non-Gaussian canonical location–scale fit (`(1 | tag | group)` coupled RE),
   where it routes to a constrained L-BFGS nuisance solve with fresh objective
   and gradient acceptance checks on the variance boundary.
+  A Poisson `(1 | g)` `marginal = :VA` fit that stores a callable `nll` uses
+  the same generic profiler; the objective is the negative ELBO (#1246 item 5).
   The endpoint search uses warm-start continuation (each profiled solve starts
   from the previous point's optimum) and a guarded-Newton root-find driven by the
   envelope-theorem slope `∂nll/∂θ_k`, falling back to bisection. This guarded
@@ -302,13 +312,23 @@ function confint(
 end
 
 # #1593: R's `confint(fit, parm)` takes the block as its second argument; here it is keyword
-# only, so point to `parm =` instead of raising a MethodError.
-function confint(fit::DrmFit, parm::Symbol; kwargs...)
+# only, so point to `parm =` instead of raising a MethodError. `profile_result` is the same.
+const _PositionalParm = Union{Symbol,AbstractString,Pair,AbstractVector}
+
+function _refuse_positional_parm(entrypoint::AbstractString, parm)
+    block(sel) = sel isa AbstractString ? Symbol(sel) :
+        sel isa Pair ? block(first(sel)) => last(sel) : sel
+    suggested = parm isa AbstractVector ? map(block, parm) : block(parm)
     throw(ArgumentError(
-        "confint: coefficient blocks are selected with the keyword argument `parm`, " *
-        "not as a second positional argument (use `confint(fit; parm = $(repr(parm)))` instead).",
+        "$(entrypoint): coefficient blocks are selected with the keyword argument `parm`, " *
+        "not as a second positional argument (use `$(entrypoint)(fit; parm = $(repr(suggested)))` " *
+        "instead).",
     ))
 end
+
+confint(fit::DrmFit, parm::_PositionalParm; kwargs...) = _refuse_positional_parm("confint", parm)
+profile_result(fit::DrmFit, parm::_PositionalParm; kwargs...) =
+    _refuse_positional_parm("profile_result", parm)
 
 # DRModels.jl#631: a failed endpoint arm must NEVER leave the user-facing interval
 # routine as a bound. `profile_result` is the AUDITABLE surface -- it keeps the
@@ -602,7 +622,23 @@ function _wald_ci(fit::DrmFit, level::Real, parm)
             )
         end
     end
+    _warn_wald_infinite_confint(fit, rows)
     return rows
+end
+
+# #1543: an infinite Wald endpoint is not a confidence limit. Quiet when standard errors
+# were turned off (no interval was asked for) and for `NaN` (a flagged boundary, #1383).
+function _warn_wald_infinite_confint(fit::DrmFit, rows)
+    bad = [string(r.param, ":", r.coef) for r in rows if isinf(r.lower) || isinf(r.upper)]
+    isempty(bad) && return nothing
+    report = fit.control_info
+    (fit.uncertainty === :skipped ||
+     (report isa DRMControlReport && report.se in (:discarded, :skipped))) && return nothing
+    get(task_local_storage(), :drm_quiet_boundary, false) === true && return nothing
+    @warn "confint (method = :wald): infinite limit(s) for $(join(bad, ", ")) " *
+          "(convergence_status = $(convergence_status(fit))). An infinite limit is not a " *
+          "confidence bound; try `method = :profile`, `bootstrap_ci`, or a simpler model."
+    return nothing
 end
 
 function _profile_jobs(fit::DrmFit, parm)
@@ -627,7 +663,7 @@ end
 function _ls_profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm=nothing)
     obj = fit.nll::LocScaleObjective
     base = size(obj.Xμ, 2) + size(obj.Xψ, 2)
-    perm = vcat(collect(1:base), [base + 1, base + 3, base + 2])  # involution
+    perm = _ls_recov_perm(obj)  # involution
     θengine = fit.theta[perm]
     se = _stderror(fit)                                   # DrmFit (recov) order
     jobs = _profile_jobs(fit, parm)
@@ -1771,7 +1807,9 @@ function bootstrap_ci(
     check_converged::Bool=true,
     algorithm::Symbol=:auto,
     g_tol::Real=1e-8,
+    parallel=nothing,
 )
+    _reject_bootstrap_parallel("bootstrap_ci", parallel)
     rows = bootstrap_summary(
         formula,
         family;
@@ -1814,7 +1852,9 @@ function bootstrap_ci(
     threads::Bool=false,
     failures::Symbol=:skip,
     check_converged::Bool=true,
+    parallel=nothing,
 )
+    _reject_bootstrap_parallel("bootstrap_ci", parallel)
     rows = bootstrap_summary(
         formula, family; data, B, level, rng, K, A, tree, tree1, tree2, coords, threads, failures,
         check_converged
@@ -1838,8 +1878,10 @@ function bootstrap_ci(
     threads::Bool=false,
     failures::Symbol=:skip,
     check_converged::Bool=true,
+    parallel=nothing,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_ci")
+    _reject_bootstrap_parallel("bootstrap_ci", parallel)
     data = _require_postfit_bootstrap_data(data, "bootstrap_ci")
     rows = bootstrap_summary(
         fit; data, B, level, rng, K, A, tree, tree1, tree2, coords, threads, failures, check_converged
@@ -1863,8 +1905,10 @@ function bootstrap_ci(
     check_converged::Bool=true,
     algorithm::Symbol=:auto,
     g_tol::Real=1e-8,
+    parallel=nothing,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_ci")
+    _reject_bootstrap_parallel("bootstrap_ci", parallel)
     data = _require_postfit_bootstrap_data(data, "bootstrap_ci")
     rows = bootstrap_summary(
         fit;
@@ -1923,7 +1967,9 @@ function bootstrap_summary(
     check_converged::Bool=true,
     algorithm::Symbol=:auto,
     g_tol::Real=1e-8,
+    parallel=nothing,
 )
+    _reject_bootstrap_parallel("bootstrap_summary", parallel)
     result = bootstrap_result(
         formula,
         family;
@@ -1963,7 +2009,9 @@ function bootstrap_summary(
     threads::Bool=false,
     failures::Symbol=:skip,
     check_converged::Bool=true,
+    parallel=nothing,
 )
+    _reject_bootstrap_parallel("bootstrap_summary", parallel)
     result = bootstrap_result(
         formula, family; data, B, level, rng, K, A, tree, tree1, tree2, coords, threads, failures,
         check_converged
@@ -1986,8 +2034,10 @@ function bootstrap_summary(
     threads::Bool=false,
     failures::Symbol=:skip,
     check_converged::Bool=true,
+    parallel=nothing,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_summary")
+    _reject_bootstrap_parallel("bootstrap_summary", parallel)
     data = _require_postfit_bootstrap_data(data, "bootstrap_summary")
     result = bootstrap_result(
         fit; data, B, level, rng, K, A, tree, tree1, tree2, coords, threads, failures, check_converged
@@ -2010,8 +2060,10 @@ function bootstrap_summary(
     check_converged::Bool=true,
     algorithm::Symbol=:auto,
     g_tol::Real=1e-8,
+    parallel=nothing,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_summary")
+    _reject_bootstrap_parallel("bootstrap_summary", parallel)
     data = _require_postfit_bootstrap_data(data, "bootstrap_summary")
     result = bootstrap_result(
         fit;
@@ -2051,6 +2103,9 @@ Auditable parametric bootstrap. Returns a `NamedTuple` with:
   or `"bootstrap_unavailable"` when exactly one replicate remains. If none
   remain, the call raises an error;
 - `boundary_params`: `"param:coef"` names that triggered the boundary status;
+- `estimate_outside_interval`: `"param:coef"` names of random-effect log SDs whose
+  estimate lies outside its own interval, or whose SD is below 1e-4. A warning
+  names them; the interval and `status` are not changed;
 - `seeds`: the per-replicate seeds used for reproducibility;
 - `estimation_method`, `marginal`: the estimator of the seed fit (`:ML`, `:REML` or
   `:MAP`; `:LA`, `:Laplace`, `:VA` or `:AGHQ`);
@@ -2071,7 +2126,9 @@ error: with `check_converged = true` (the default) it is dropped, `status` is
 also sit on a bound), and a warning names that status. A refit at a variance
 boundary is kept: [`convergence_status`](@ref) calls it `:boundary`, but it is a
 real draw. Set `check_converged = false` only to reproduce the old behaviour that counted
-unconverged refits in the interval. Passing an existing `DrmFit`
+unconverged refits in the interval. Whether a refit converged is read from its
+`converged` flag. Many fits now set this flag with a unit-free check, so more refits
+can be kept than in earlier versions, and the intervals can differ, often wider. Passing an existing `DrmFit`
 reuses that point estimate as the bootstrap seed fit and starts directly with
 the `B` simulated refits. `g_tol` controls the optimizer tolerance for the seed
 fit and refits when a formula is supplied, and for refits when an existing fit
@@ -2126,7 +2183,9 @@ function bootstrap_result(
     method::Symbol=:ML,
     marginal::Symbol=:LA,
     penalty=nothing,
+    parallel=nothing,
 )
+    _reject_bootstrap_parallel("bootstrap_result", parallel)
     _check_bootstrap_failure_mode(failures)
     opts = _bootstrap_formula_options(method, marginal, penalty)
     fit0 = drm(formula, family; data, K, A, tree, coords, algorithm, g_tol, opts...)
@@ -2153,8 +2212,10 @@ function bootstrap_result(
     check_converged::Bool=true,
     algorithm::Symbol=:auto,
     g_tol::Real=1e-8,
+    parallel=nothing,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_result")
+    _reject_bootstrap_parallel("bootstrap_result", parallel)
     data = _require_postfit_bootstrap_data(data, "bootstrap_result")
     # Bivariate q=4 phylogenetic fit (also a DrmFit{<:Gaussian}): no scalar SD
     # block to refit-and-recoef — the quantities of interest are the among-axis
@@ -2221,7 +2282,9 @@ function bootstrap_result(
     method::Symbol=:ML,
     marginal::Symbol=:LA,
     penalty=nothing,
+    parallel=nothing,
 )
+    _reject_bootstrap_parallel("bootstrap_result", parallel)
     _check_bootstrap_failure_mode(failures)
     # #480: mirror #479's fit-based fix. Forward a structured-matrix keyword to
     # `drm(...)` only when the caller actually supplied it -- most non-Gaussian
@@ -2276,8 +2339,10 @@ function bootstrap_result(
     failures::Symbol=:skip,
     check_converged::Bool=true,
     g_tol::Real=1e-8,
+    parallel=nothing,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_result")
+    _reject_bootstrap_parallel("bootstrap_result", parallel)
     data = _require_postfit_bootstrap_data(data, "bootstrap_result")
     # Bivariate q=4 phylogenetic fit: there is no scalar SD block to refit-and-
     # recoef; the quantities of interest are the among-axis SDs sqrt.(diag(Σ_a)).
@@ -2688,6 +2753,16 @@ function _mu_has_random_effect(fit::DrmFit)
     return !isempty(re) || structured !== nothing || temporal !== nothing
 end
 
+# `_re_kind`, or `(:other, nothing)` for a bar it cannot read.
+function _re_kind_or_other(lhs)
+    try
+        _re_kind(lhs)
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        (:other, nothing)
+    end
+end
+
 # The ordinary random-effect bars of a fit that has no fresh-draw simulator, or `nothing` when the fit has
 # none, has a structured or `meta_V` term (other routes own those), or keeps its fresh draw.
 # Binomial: every shape except a single `(1 | g)` and several intercept-only terms. Gamma, Beta, Student, LogNormal: two or more ordinary
@@ -2712,11 +2787,11 @@ function _no_fresh_draw_bars(fit::DrmFit)
         # several intercept-only Binomial, Poisson, NB2 or Gaussian terms have a fresh draw (the simulator
         # for several random intercepts)
         fit.family isa Union{Binomial,Poisson,NegBinomial2,Gaussian} &&
-            all(r -> first(try _re_kind(r[1]) catch; (:other, nothing) end) === :intercept, re) && return nothing
+            all(r -> first(_re_kind_or_other(r[1])) === :intercept, re) && return nothing
         return re
     end
     if fit.family isa Binomial
-        k, _ = try _re_kind(re[1][1]) catch; (:other, nothing) end
+        k, _ = _re_kind_or_other(re[1][1])
         return k === :intercept ? nothing : re
     end
     # Gaussian `(0 + x | g)` has a fresh draw; Poisson and NB2 have none for it.
@@ -2730,7 +2805,7 @@ _is_no_fresh_draw_slope_fit(fit::DrmFit) = _no_fresh_draw_bars(fit) !== nothing
 # shapes are reported as "several random-effect terms"; the other families name the shape.
 function _no_fresh_draw_message(fit::DrmFit)
     re = _no_fresh_draw_bars(fit)
-    rk = [try _re_kind(lhs) catch; (:other, nothing) end for (lhs, _) in re]
+    rk = [_re_kind_or_other(lhs) for (lhs, _) in re]
     kinds = first.(rk)
     bar(k, v, lhs, grp) = k === :intercept ? "(1 | $grp)" : k === :slope ? "(0 + $v | $grp)" :
                           k === :corr ? "(1 + $v | $grp)" : "($lhs | $grp)"
@@ -4458,7 +4533,8 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     mu_fixed = try
         v = Vector{Float64}(predict(fit, data))
         length(v) == length(fit.means[:mu]) ? v : nothing
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         nothing
     end
     mu_fixed === nothing && return nothing
@@ -4494,7 +4570,8 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     # duplicating it here.
     eta_fixed = try
         Vector{Float64}(predict(fit, data; type = :link))
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         nothing
     end
     eta_fixed === nothing && return nothing
@@ -4600,15 +4677,22 @@ function _bootstrap_result(
     refit_error = zeros(UInt8, B)
     refit_estimator = fill((:unknown, :unknown), B)
     seeds = rand(rng, UInt, B)
+    if check_converged && _bootstrap_binomial_separation_fit(fit0)
+        @warn "bootstrap: seed fit has (quasi-)complete binomial separation " *
+              "(`geometry` is :binomial_separation; `is_converged` is false). " *
+              "Percentile intervals are not reliable; separated refits are dropped " *
+              "when `check_converged = true`."
+    end
 
     function run_one!(b)
         rr = Random.MersenneTwister(seeds[b])
         try
             # Marginal draw when the fit has random effects (#459); the plain
             # `simulate(fit0; re = :zero)` is conditional and collapses a variance-component CI.
-            # `re = :zero` keeps the fallback's previous draw (#1092 changed the
-            # `simulate` default; this path is reached only without a simulator).
-            ysim = simulate_fn === nothing ? _simulate_all_rows(fit0; rng=rr, re=:zero) : simulate_fn(rr)
+            # This keeps the fallback's previous (conditional) draw (#1092 changed the
+            # `simulate` default; this path is reached only without a simulator). It calls the
+            # draw directly: `simulate(re = :zero)` now uses the population-level values (P9i).
+            ysim = simulate_fn === nothing ? _simulate_conditional(fit0, rr) : simulate_fn(rr)
             datab = _bootstrap_data(formula, data, ysim)
             fitb = _without_boundary_warnings(() -> refit(datab))
             fitb isa DrmFit && (fitb = _bootstrap_retain_prior_table(fit0, fitb))
@@ -4617,7 +4701,8 @@ function _bootstrap_result(
             # own flag happily calls converged (#461). Not `is_converged` either
             # (FX3b): a refit whose variance component lands on its boundary is a
             # real draw, and dropping it would bias the interval away from zero.
-            if check_converged && !_converged_nondegenerate(fitb)
+            # #1570: also drop quasi-complete binomial separation (`geometry`).
+            if check_converged && !_bootstrap_refit_ok(fitb)
                 messages[b] = _BOOTSTRAP_UNCONVERGED
             else
                 draws[b, :] = coef(fitb)
@@ -4625,6 +4710,7 @@ function _bootstrap_result(
                 ok[b] = true
             end
         catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the bootstrap (#1705)
             messages[b] = sprint(showerror, err)
             refit_error[b] = 0x01
         end
@@ -4672,6 +4758,8 @@ function _bootstrap_result(
     boundary_params = _bootstrap_boundary_params(fit0, kept)
     failed_n = length(failure_rows)
     status = _finish_bootstrap_status(used, failed_n, boundary_params)
+    estimate_outside_interval = _bootstrap_estimate_outside_names(fit0, summary)
+    _warn_bootstrap_estimate_outside(estimate_outside_interval)
     seed_method, seed_marginal = _bootstrap_estimator(fit0)
     kept_est = unique(refit_estimator[ok])
     refit_method = length(kept_est) == 1 ? kept_est[1][1] : :mixed
@@ -4700,6 +4788,7 @@ function _bootstrap_result(
         check_converged=check_converged,
         status=status,
         boundary_params=boundary_params,
+        estimate_outside_interval=estimate_outside_interval,
     )
     return prior_fit ? merge(result, (penalised=true, interval_estimand=:penalized_estimator)) : result
 end
@@ -4805,11 +4894,23 @@ function _bootstrap_data(formula::DrmFormula, data, ysim)
     # absent, so coerce both columns through the same NaN convention and let
     # NaN arithmetic carry the mask into the failure column.
     y1, _ = _coerce_response_column(raw1)
-    y2, _ = _coerce_response_column(getproperty(data, formula.response2))
+    y2, _ = _coerce_response_column(_response_column(data, formula.response2))
     ntr = y1 .+ y2
     succ = _restore_response_mask!(collect(Float64, ysim), ntr)
     fail = ntr .- succ
-    return merge(data, NamedTuple{(formula.response, formula.response2)}((succ, fail)))
+    if formula.response2 isa Symbol
+        return merge(data, NamedTuple{(formula.response, formula.response2)}((succ, fail)))
+    end
+    # `cbind(y, trials - y)`: the refit computes the failures from the new successes,
+    # which must give back the original trials.
+    datab = merge(data, NamedTuple{(formula.response,)}((succ,)))
+    refail, _ = _coerce_response_column(_response_column(datab, formula.response2))
+    all(i -> refail[i] == fail[i] || (isnan(refail[i]) && isnan(fail[i])), eachindex(fail)) ||
+        throw(ArgumentError("bootstrap: with the response `cbind($(formula.response), " *
+            "$(formula.response2))` the number of trials changes when `$(formula.response)` is " *
+            "simulated. Write the failures as the trials minus `$(formula.response)`, or compute " *
+            "them as a column of `data` first and use its name."))
+    return datab
 end
 
 function _bootstrap_ci_rows(rows)
@@ -4869,6 +4970,23 @@ function _bootstrap_boundary_params(fit0, draws)
         for (j, col) in enumerate(r)
             _bootstrap_param_at_boundary(pp, @view draws[:, col]) || continue
             push!(names, string(pp, ":", nms[j]))
+        end
+    end
+    return names
+end
+
+# Log-SD rows whose estimate is outside their own interval or below the SD cutoff (#1852).
+# Unlike `_bootstrap_boundary_params` this has no minimum number of draws: it compares the
+# estimate with the interval that is reported, not a share of draws. Cholesky blocks are skipped
+# (one entry is not one SD), except the single exported log SD of an independent slope.
+function _bootstrap_estimate_outside_names(fit0, summary)
+    names = String[]
+    for (pp, nms) in fit0.coefnames
+        pp in _BOOTSTRAP_LOG_SD_PARAMS ||
+            (pp === :recov && length(nms) == 1 && endswith(String(nms[1]), ":L11")) || continue
+        for row in summary
+            row.param === pp && row.coef in nms && _bootstrap_estimate_outside(row, exp) &&
+                push!(names, string(pp, ":", row.coef))
         end
     end
     return names
@@ -5016,8 +5134,7 @@ function _check_max_abs_grad(fit::DrmFit)
         return _check_grad_fallback(isolated, fit.theta)
     end
     if nll isa LocScaleObjective
-        base = size(nll.Xμ, 2) + size(nll.Xψ, 2)
-        perm = vcat(collect(1:base), [base + 1, base + 3, base + 2])  # recov->engine
+        perm = _ls_recov_perm(nll)  # recov->engine
         theta = fit.theta[perm]
         m = _check_grad_attempt(() -> maximum(abs, _ls_objective_gradient(nll, theta)))
         isnan(m) || return (magnitude = m, source = :locscale)
@@ -5117,19 +5234,39 @@ _map_nll_includes_phylo_penalty(fit::DrmFit) =
     fit.penalty isa PhyloPenalty && any(p -> first(p) in (:resd_mu, :resd_sigma, :recov), fit.blocks)
 
 function _prior_data_hessian(data_nll, θ::AbstractVector{<:Real})
-    H = try ForwardDiff.hessian(data_nll, θ) catch; nothing end
+    H = try
+        ForwardDiff.hessian(data_nll, θ)
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        nothing
+    end
     H isa AbstractMatrix && all(isfinite, H) && return Matrix{Float64}(H)
     x = Float64.(θ)
     n = length(x)
     Hfd = fill(NaN, n, n)
     h = eps(Float64)^(1 / 4) .* max.(1.0, abs.(x))
-    f0 = try Float64(data_nll(x)) catch; NaN end
+    f0 = try
+        Float64(data_nll(x))
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        NaN
+    end
     isfinite(f0) || return nothing
     for i in 1:n
         xp = copy(x); xm = copy(x)
         xp[i] += h[i]; xm[i] -= h[i]
-        fp = try Float64(data_nll(xp)) catch; NaN end
-        fm = try Float64(data_nll(xm)) catch; NaN end
+        fp = try
+            Float64(data_nll(xp))
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+            NaN
+        end
+        fm = try
+            Float64(data_nll(xm))
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+            NaN
+        end
         Hfd[i, i] = (fp - 2f0 + fm) / h[i]^2
         for j in (i + 1):n
             xpp = copy(x); xpm = copy(x); xmp = copy(x); xmm = copy(x)
@@ -5137,7 +5274,12 @@ function _prior_data_hessian(data_nll, θ::AbstractVector{<:Real})
             xpm[i] += h[i]; xpm[j] -= h[j]
             xmp[i] -= h[i]; xmp[j] += h[j]
             xmm[i] -= h[i]; xmm[j] -= h[j]
-            vals = try Float64[data_nll(xpp), data_nll(xpm), data_nll(xmp), data_nll(xmm)] catch; fill(NaN, 4) end
+            vals = try
+                Float64[data_nll(xpp), data_nll(xpm), data_nll(xmp), data_nll(xmm)]
+            catch err
+                err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+                fill(NaN, 4)
+            end
             Hfd[i, j] = Hfd[j, i] = (vals[1] - vals[2] - vals[3] + vals[4]) / (4h[i] * h[j])
         end
     end
@@ -5147,7 +5289,12 @@ end
 
 function _map_objective_nll(fit::DrmFit, θ=fit.theta)
     fit.nll === nothing && return NaN
-    value = try fit.nll(θ) catch; NaN end
+    value = try
+        _public_order_objective(fit.nll)(θ)
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        NaN
+    end
     fit.estim_method === :MAP && fit.penalty isa PhyloPenalty || return value
     _map_nll_includes_phylo_penalty(fit) && return value
     penalty = _legacy_phylo_penalty_value(fit, θ)
@@ -5159,7 +5306,12 @@ function _map_objective_gradient(fit::DrmFit)
     g === nothing && return nothing
     if fit.estim_method === :MAP && fit.penalty isa PhyloPenalty &&
        !_map_nll_includes_phylo_penalty(fit)
-        pg = try ForwardDiff.gradient(θ -> _legacy_phylo_penalty_value(fit, θ), fit.theta) catch; nothing end
+        pg = try
+            ForwardDiff.gradient(θ -> _legacy_phylo_penalty_value(fit, θ), fit.theta)
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+            nothing
+        end
         pg isa AbstractVector && all(isfinite, pg) || return nothing
         g .+= pg
     end
@@ -5276,8 +5428,8 @@ Returns a `NamedTuple` and logs a short report:
 - `temporal_boundary` — `nothing` unless the fit has a `temporal()` term; then
   `(at_boundary, findings)`, drmTMB's `temporal_boundary` rules: residual σ̂ below
   1e-3 · sd(y), OU decay × longest series span below 1e-4 or × shortest gap above 30,
-  AR1 |φ̂| above 0.999. drmTMB reports such a fit as `convergence_status() == "boundary"`
-  (so its `is_converged` is false since FX3b). Does not affect `ok`.
+  AR1 |φ̂| above 0.999. When the fit is stationary its [`convergence_status`](@ref) is
+  `:boundary`, as in drmTMB, so `is_converged` and `ok` are `false`.
 - `skew_normal_nu_wald` — `nothing` unless the fit is [`SkewNormal`](@ref); then
   `(near_zero, min_abs_nu, cut)`. `near_zero` is `true` when any fitted slant
   |ν̂| < 0.5 (`cut`): the information matrix is singular at `ν = 0`, so the Wald SE

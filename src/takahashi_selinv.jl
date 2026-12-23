@@ -58,6 +58,11 @@ end
 # `L + Lᵀ` pattern entries are exact regardless of that cost.
 function _selinv_zvals(ch::SparseArrays.CHOLMOD.Factor{Float64}; per_pair::Bool = false,
                        strict_order::Bool = false)
+    # A factor from `cholesky(Q; check = false)` that failed has no valid L; the
+    # recursion would return Inf/-Inf entries as if they were Q⁻¹.
+    issuccess(ch) || throw(ArgumentError(
+        "takahashi_selinv / takahashi_diag need a successful Cholesky factor; " *
+        "the matrix is not positive definite"))
     L = sparse(ch.L)
     perm = ch.p
     n = size(L, 1)

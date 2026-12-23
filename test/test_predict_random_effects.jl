@@ -42,6 +42,24 @@ import Distributions
         @test all(marg .> p)
     end
 
+    # Refs #1564, #1663: a known group, an unseen group and no grouping column all get the
+    # population-level value, and none of them warns.
+    @testset "Gaussian (1 | site): an unseen group is allowed, without a message" begin
+        rng = StableRNG(1564)
+        site = repeat(["A", "B", "C", "D", "E", "F"], inner = 10); x = randn(rng, 60)
+        b = repeat([-1.0, -0.6, -0.2, 0.2, 0.6, 1.0], inner = 10)
+        y = 0.5 .+ 0.7 .* x .+ b .+ 0.3 .* randn(rng, 60)
+        fit = drm(bf(@formula(y ~ x + (1 | site)), @formula(sigma ~ 1)), DRModels.Gaussian();
+                  data = (; y, x, site))
+        p = @test_logs predict(fit, (; x = [0.0]))
+        @test p ≈ coef(fit, :mu)[1:1] rtol = 1e-12
+        @test @test_logs(predict(fit, (; x = [0.0], site = ["A"]))) == p
+        @test @test_logs(predict(fit, (; x = [0.0], site = ["Z"]))) == p
+        @test @test_logs(predict_parameters(fit, (; x = [0.0], site = ["Z"])))[:mu] == p
+        # The group-specific values are what `predict(fit)` gives for the fitted rows.
+        @test !(predict(fit) ≈ predict(fit, (; x, site)))
+    end
+
     @testset "Binomial (1 | g), 0/1 response: logit link" begin
         rng = StableRNG(10920)
         G = 40; m = 15; n = G * m

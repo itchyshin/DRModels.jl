@@ -27,6 +27,55 @@ function _student_logpdf_std(z, ην)
     return -0.5 * log(2π) - r / 4 + r^3 / 24 - (1 + r) / 2 * z^2 * L
 end
 
+# DRModels.jl#937: second start of the single-start Student routes.
+# ν = 2 + exp(ην) is a flat ridge once ην is large: the objective is identical to
+# the Gaussian one to ~1e-12, so a single LBFGS start from ν = 12 can slide down
+# the ridge and stop there while a heavy-tailed optimum sits several nll units
+# lower (sleepstudy, `Student()`, `(1 | Subject)`, `sigma ~ Days`: logLik -891.912 at
+# ν ≈ 1.3e12 against -887.51 at ν ≈ 4.6). Run off means the cut of `_student_nu_boundary`.
+_student_nu_runoff(ν::AbstractVector) = any(v -> 1 / v < _STUDENT_NU_BOUNDARY_INV, ν)
+
+# ν block of the second start: ν = 4 in every row. Without an intercept column the
+# constant is projected on `Xν`; if that is unusable, zeros (ν = 3).
+function _student_nu_second_start(Xν)
+    βν = zeros(size(Xν, 2))
+    if all(isone, @view Xν[:, 1])
+        βν[1] = log(2.0)
+        return βν
+    end
+    βν .= Xν \ fill(log(2.0), size(Xν, 1))
+    ν = 2 .+ exp.(Xν * βν)
+    return all(isfinite, ν) && !_student_nu_runoff(ν) ? βν : zero(βν)
+end
+
+# A second LBFGS start, as the crossed-intercept route restarts (#827). Run only when
+# the first run did not converge or ended with ν at the Gaussian limit. `θ1` is the
+# alternative start: ν back in the heavy-tailed range and the random-effect scale on the
+# scale of the data (the fixed `σ_b = 0.5` first start is what lets sleepstudy slide onto
+# the Gaussian ridge; restarting from θ̂ or from ν = 4 alone stays on it). The better
+# minimiser wins, compared on a FRESH nll at each minimiser (never `Optim.minimum`, see
+# optim_minimum_guard.jl). `bcache` holds the per-group modes; it is zeroed before the
+# second run and before each comparison, so neither depends on what was evaluated before.
+# A failed second run (a line-search exception) keeps the first result. Only the
+# `(1 | g)` and `(1 + x | g)` quadrature routes call this: the opt-in
+# `marginal = :Laplace` route and the fixed-effects-only route do not (DRModels.jl#937
+# stays open for them); `convergence_status` rejects their ν runoff.
+function _student_second_start(nll, res, θ1, Xν, iν, g_tol, bcache)
+    runoff = _student_nu_runoff(2 .+ exp.(Xν * Optim.minimizer(res)[iν]))
+    !runoff && (drm_optim_converged(res) || _ctl_start_converged(nll, res)) && return res
+    bcache .= 0.0
+    res2 = try
+        Optim.optimize(nll, θ1, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    catch err
+        err isa Union{ErrorException,AssertionError} || rethrow()
+        nothing
+    end
+    cold_nll(θ) = (bcache .= 0.0; nll(θ))
+    best = res2 === nothing ? res : _better_restart(cold_nll, res, res2)
+    bcache .= 0.0
+    return best
+end
+
 """
     Student()
 
@@ -429,8 +478,12 @@ function _fit_student_sd_regression(fam::Student, y, Xmu, Xsigma, Xnu, Zre, Zg,
     res = Optim.optimize(nll, theta0, Optim.LBFGS(),
                          Optim.Options(g_tol = g_tol); autodiff = :forward)
     theta_hat = Optim.minimizer(res)
-    V, hess_finite = _vcov_from_hessian_checked(ForwardDiff.hessian(nll, theta_hat),
+    H = ForwardDiff.hessian(nll, theta_hat)
+    V, hess_finite = _vcov_from_hessian_checked(H,
         _all_finite(y, Xmu, Xsigma, Xnu, Zg); context = "Student SD regression")
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = hess_finite && !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, theta_hat))
     blocks = [:mu => 1:pmu, :sigma => (pmu+1):(pmu+psigma),
               :nu => (pmu+psigma+1):(pmu+psigma+pnu),
               :sd => (pmu+psigma+pnu+1):(pmu+psigma+pnu+psd)]
@@ -444,7 +497,7 @@ function _fit_student_sd_regression(fam::Student, y, Xmu, Xsigma, Xnu, Zre, Zg,
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, theta_hat, V, -nll(theta_hat), n,
-                        drm_optim_converged(res) && hess_finite,
+                        opt_converged,
                         means, obs, scales), nll), Optim.iterations(res))
 end
 
@@ -471,14 +524,22 @@ function _fit_student_ranef(fam::Student, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     βμ0 = Xμ \ yc
     θ0 = zeros(pμ + pσ + pν + 1)
     θ0[1:pμ] .= βμ0
-    θ0[pμ+1] = log(std(yc - Xμ * βμ0) + eps())        # σ init
+    logs0 = log(std(yc - Xμ * βμ0) + eps()); θ0[pμ+1] = logs0   # σ init
     θ0[pμ+pσ+1] = log(10.0)                           # ν init (mildly heavy-tailed)
     θ0[pμ+pσ+pν+1] = log(0.5)                         # σ_b init
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    iν = (pμ+pσ+1):(pμ+pσ+pν)
+    θ1 = copy(θ0); θ1[iν] = _student_nu_second_start(Xν)   # #937: second start at ν = 4 ...
+    θ1[pμ+pσ+pν+1] = logs0 - log(2.0)                 # ... and σ_b = half the residual SD (crossed route)
+    res = _student_second_start(nll, res, θ1, Xν, iν, g_tol, bcache)
     θ̂ = Optim.minimizer(res)
     # #961: a non-finite Hessian on finite data is a degenerate fit, not a crash.
-    V, hess_finite = _vcov_from_hessian_checked(ForwardDiff.hessian(nll, θ̂),
+    H = ForwardDiff.hessian(nll, θ̂)
+    V, hess_finite = _vcov_from_hessian_checked(H,
                                                 _all_finite(y, Xμ, Xσ, Xν); context = "Student")
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = hess_finite && !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):(pμ+pσ+pν), :resd => (pμ+pσ+pν+1):(pμ+pσ+pν+1)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [String(grp)]]
     means = Dict(:mu => _eta_with_offset(Xμ, θ̂[1:pμ], offset)); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
@@ -486,7 +547,7 @@ function _fit_student_ranef(fam::Student, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
                   :nu => 2 .+ exp.(Xν * θ̂[(pμ+pσ+1):(pμ+pσ+pν)]))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res) && hess_finite, means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -516,14 +577,22 @@ function _fit_student_corr_ranef(fam::Student, y, Xμ, Xσ, Xν, xs, gidx, G, nm
     βμ0 = Xμ \ y
     θ0 = zeros(pμ + pσ + pν + 3)
     θ0[1:pμ] .= βμ0
-    θ0[pμ+1] = log(std(y - Xμ * βμ0) + eps())        # σ init
+    logs0 = log(std(y - Xμ * βμ0) + eps()); θ0[pμ+1] = logs0   # σ init
     θ0[pμ+pσ+1] = log(10.0)                           # ν init
     θ0[pμ+pσ+pν+1] = log(0.4); θ0[pμ+pσ+pν+2] = log(0.4); θ0[pμ+pσ+pν+3] = 0.0   # log-Cholesky init
     res = _optimize_corr_ranef(nll, θ0, g_tol, bcache)
+    iν = (pμ+pσ+1):(pμ+pσ+pν)
+    θ1 = copy(θ0); θ1[iν] = _student_nu_second_start(Xν)   # #937: second start at ν = 4 ...
+    θ1[pμ+pσ+pν+1] = θ1[pμ+pσ+pν+2] = logs0 - log(2.0)     # ... and L11, L22 at half the residual SD
+    res = _student_second_start(nll, res, θ1, Xν, iν, g_tol, bcache)
     θ̂ = Optim.minimizer(res)
     # #961: a non-finite Hessian on finite data is a degenerate fit, not a crash.
-    V, hess_finite = _vcov_from_hessian_checked(ForwardDiff.hessian(nll, θ̂),
+    H = ForwardDiff.hessian(nll, θ̂)
+    V, hess_finite = _vcov_from_hessian_checked(H,
                                                 _all_finite(y, Xμ, Xσ, Xν); context = "Student")
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = hess_finite && !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):(pμ+pσ+pν), :recov => (pμ+pσ+pν+1):(pμ+pσ+pν+3)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => Xμ * θ̂[1:pμ]); obs = Dict(:mu => Vector{Float64}(y))
@@ -531,7 +600,7 @@ function _fit_student_corr_ranef(fam::Student, y, Xμ, Xσ, Xν, xs, gidx, G, nm
                   :nu => 2 .+ exp.(Xν * θ̂[(pμ+pσ+1):(pμ+pσ+pν)]))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res) && hess_finite, means, obs, scales),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales),
                  _AGHQDiagnosticObjective(nll, diagnostic_nll, bcache)),
         Optim.iterations(res))
 end

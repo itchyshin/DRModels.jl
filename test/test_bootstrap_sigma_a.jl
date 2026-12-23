@@ -71,6 +71,10 @@ import Statistics
     @test rows[:sd_sigma2].upper < rows[:sd_mu1].lower
     @test rows[:sd_sigma2].lower < 0.3      # collapsed axis: lower end near 0
 
+    # #1852: the SDs whose estimate is outside its own interval or below 1e-4 are named.
+    @test br.estimate_outside_interval == [String(r.param) for r in br.summary
+        if !(r.lower <= r.estimate <= r.upper) || r.estimate < 1e-4]
+
     # among-axis correlation CIs (coevolution_cor with uncertainty)
     @test length(br.cor_summary) == 6
     @test [r.param for r in br.cor_summary] == [:cor_mu1_mu2, :cor_mu1_sigma1,

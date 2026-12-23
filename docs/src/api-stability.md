@@ -30,6 +30,7 @@ include:
 
 - `r2_constant_sigma()`, while broader definitions of marginal and conditional
   R² for random-effect models are still being designed;
+- `objective_at()`, which accepts fixed-effect labels only;
 - the R bridge (`drm_bridge`, `drm_bridge_inference`, and `drm_listwise`);
 - cross-family and staged-pair tools (`mf_*`, `associate_pairs`,
   `latent_normal`, `association`, `PairAssociation`, and
