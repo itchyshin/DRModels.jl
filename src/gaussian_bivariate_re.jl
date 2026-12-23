@@ -199,6 +199,10 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     # 0.5 logdet(X'V^-1 X) by -(p1 log s1 + p2 log s2). Both are constants, added back below.
     # A `sigma` design that cannot hold a constant (no intercept and no set of columns summing to one)
     # has no such `c_k`: the model itself is then not unit-free, and that response keeps unit 1.
+    # A response its seed regression fits exactly (a constant, or an exact linear function of the
+    # predictors) is refused: the residuals are then rounding error, which is not a unit (dividing by
+    # it made `theta -> z` lose every digit, and a constant response under REML returned the
+    # rejection value as its log-likelihood), and the likelihood has no finite optimum.
     β1 = X1 \ Vector{Float64}(y1); β2 = X2 \ Vector{Float64}(y2)
     β0 = vcat(β1, β2)
     rms(r) = sqrt(sum(abs2, r) / max(length(r), 1))
@@ -209,6 +213,12 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
         cu = Xs \ ones(size(Xs, 1))
         maximum(abs, Xs * cu .- 1) <= 1e-8 || return 1.0, zeros(size(Xs, 2))
         return su, cu
+    end
+    for (resp, yk, rk) in ((f.response1, y1, y1 - X1 * β1), (f.response2, y2, y2 - X2 * β2))
+        rms(rk) <= 1e-12 * rms(yk) && throw(ArgumentError(
+            "drm: the mean model fits the response `$resp` exactly (its least-squares residuals are " *
+            "rounding error, as for a constant response), so the bivariate `(1 | $tag | $grp)` model has " *
+            "no residual or group variance to estimate for it. Check that column of the data."))
     end
     s1, c1 = _unit(y1 - X1 * β1, Xs1)
     s2, c2 = _unit(y2 - X2 * β2, Xs2)
@@ -367,6 +377,12 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     # `fit.nll(fit.theta) == -fit.ml_loglik` holds exactly.
     ml_ll = -nll_full(θ̂)
     ll = method === :REML ? -reml_theta(θ̂[(pβ+1):end]) : ml_ll
+    # `theta -> z` rounds, so a point the internal objective accepted can be refused when it is
+    # evaluated again through the reported coefficients. The rejection value is never reported as a
+    # log-likelihood: the internal objective at the internal estimate (accepted by
+    # `_biv_re_best_start`) plus the constant is used then.
+    ml_ll > -_BIV_RE_REJECT || (ml_ll = -(nll_centred(ẑ) + jac_ml))
+    ll > -_BIV_RE_REJECT || (ll = method === :REML ? -(nll_reml(ẑ[(pβ+1):end]) + jac_reml) : ml_ll)
 
     θb = θ̂[1:pβ]; φ̂ = θ̂[(pβ+1):end]
     Lz = pieces(ẑ[(pβ+1):end])[5]                           # Cholesky factor of Sigma_g, internal units
