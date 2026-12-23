@@ -9,15 +9,23 @@
 Unpenalized negative log-likelihood of a fitted model at `at`, without
 refitting. `at` is a dictionary or named collection of public labels to
 values, for example `Dict("fixef:mu:(Intercept)" => 0.2, "fixef:mu:x" => 0.5)`.
-Labels that are omitted keep the fitted value. An empty override therefore
-evaluates that objective at the unchanged fitted point. The returned number
-uses the same convention as `-loglik(fit)`, so the fitted point satisfies
-`objective_at(fit, at = <fitted labels>) == -loglik(fit)` for a fit that
-stored its objective.
+Labels that are omitted keep the fitted value. `at` must name at least one
+label, and every value must be a finite number, as in drmTMB. The returned
+number uses the same convention as `-loglik(fit)`, so at the fitted point
+`objective_at(fit, at) == -loglik(fit)`. It is `Inf` where the likelihood
+cannot be evaluated.
 
-`sd:` and `cor:` labels are not accepted here: pass fixed-effect labels
+A fit whose stored objective does not reproduce `-loglik(fit)` at its own
+estimates is refused with an `ArgumentError`. This happens, for example, for a
+Gaussian `method = :REML` fit with two crossed random effects, which stores its
+ML objective. A `method = :REML` fit also refuses labels of the mean (`mu`, `mu1`,
+`mu2`), as drmTMB does: the restricted likelihood has no mean coefficients to set.
+
+drmTMB's `sd:` and `cor:` labels are not accepted here: pass fixed-effect labels
 `fixef:<parameter>:<coef>`. A MAP fit is evaluated on the unpenalized data
 objective when that objective was retained.
+
+This function is experimental.
 
 # Example
 ```julia
@@ -40,12 +48,29 @@ end
 
 function _objective_at(fit::DrmFit, at)
     specs = _objective_at_pairs(at)
-    # No labels means every coefficient keeps its fitted value.
+    isempty(specs) && throw(ArgumentError(
+        "objective_at: `at` is empty. Give at least one `fixef:<parameter>:<coef>` label; " *
+        "at the fitted point the value is `-loglik(fit)`."))
     θ = copy(fit.theta)
     for (label, value) in specs
-        θ[_fixef_label_index(fit, String(label))] = Float64(value)
+        value isa Real && isfinite(value) || throw(ArgumentError(
+            "objective_at: the value for `$label` must be one finite number (got $(repr(value)))."))
+        i = _fixef_label_index(fit, String(label))
+        fit.estim_method === :REML && split(String(label), ':')[2] in ("mu", "mu1", "mu2") &&
+            throw(ArgumentError("objective_at: `$label` cannot be set on a REML fit, because the " *
+                "restricted likelihood does not depend on the mean coefficients. " *
+                "Use a `sigma` label or refit with `method = :ML`."))
+        θ[i] = Float64(value)
     end
-    return _objective_at_nll(fit, θ)
+    # Some routes store another objective than the one behind `loglik` (a crossed Gaussian
+    # REML fit keeps its ML objective). Refuse those rather than return a wrong number.
+    at_fit = _objective_at_nll(fit, fit.theta)
+    abs(at_fit + fit.loglik) <= 1e-6 * max(1.0, abs(fit.loglik)) || throw(ArgumentError(
+        "objective_at: not available for this fit. Its stored objective is $at_fit at the " *
+        "estimates, but -loglik(fit) is $(-fit.loglik), so it is not the objective behind " *
+        "`loglik` (estimation method $(fit.estim_method))."))
+    value = _objective_at_nll(fit, θ)
+    return value >= 1e15 ? Inf : value   # 1e18 is the engine's failed-evaluation marker
 end
 
 function _objective_at_pairs(at::AbstractDict)
@@ -101,5 +126,10 @@ function _objective_at_nll(fit::DrmFit, θ::AbstractVector)
     if nll isa _FitObjectiveGradient && fit.estim_method === :REML
         return Float64(nll.objective(θ))
     end
-    return Float64(nll(θ))
+    if nll isa LocScaleObjective
+        # The engine order ends `[logL11, L21, logL22]`; `theta` ends `[logL11, logL22, L21]`.
+        base = size(nll.Xμ, 2) + size(nll.Xψ, 2)
+        return Float64(nll(θ[vcat(1:base, base + 1, base + 3, base + 2)]))
+    end
+    return Float64(_diagnostic_objective(nll)(θ))
 end

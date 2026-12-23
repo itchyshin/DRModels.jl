@@ -6,6 +6,8 @@ using DRModels
 using Test
 using TOML
 using DelimitedFiles
+using Logging, StableRNGs
+import Distributions
 
 const _OBJ_FIX = joinpath(@__DIR__, "parity", "fixtures", "bridge-minus-term")
 
@@ -44,22 +46,58 @@ end
     theta_before = copy(fit.theta)
     objective_at(fit, moved)
     @test fit.theta == theta_before
-    # An empty override omits every label, so each keeps its fitted value.
-    # That is the unpenalized NLL at the unchanged fitted point.
-    @testset "empty override evaluates the fitted unpenalized NLL" begin
-        fitted_nll = -loglik(fit)
-        for at in (
-            Dict{String,Float64}(),
-            NamedTuple(),
-            Pair{String,Float64}[],
-        )
-            @test objective_at(fit, at) ≈ fitted_nll atol = 1e-8
-            @test objective_at(fit; at) ≈ objective_at(fit, own) atol = 1e-8
+    # drmTMB refuses an empty `at` and a value that is not one finite number.
+    @testset "empty and non-finite `at` are refused" begin
+        for at in (Dict{String,Float64}(), NamedTuple(), Pair{String,Float64}[])
+            @test_throws "`at` is empty" objective_at(fit, at)
+            @test_throws "`at` is empty" objective_at(fit; at)
         end
-        held = copy(fit.theta)
-        @test begin
-            objective_at(fit, Dict{String,Float64}())
-            fit.theta == held
+        for bad in (NaN, Inf, missing, "1", [1.0])
+            @test_throws "one finite number" objective_at(fit, Dict("fixef:mu:x" => bad))
         end
     end
+end
+
+# At the estimates the value is -loglik(fit) on every route, or the call is refused.
+@testset "objective_at equals -loglik at the estimates, by route (#1698)" begin
+    rng = StableRNG(1702)
+    G = 30; m = 12; n = G * m
+    g = repeat(1:G, inner = m); h = repeat(1:20, 18); x = randn(rng, n)
+    b = 0.5 .* randn(rng, G); b2 = 0.6 .* b .+ 0.3 .* randn(rng, G)
+    mu = exp.(0.5 .+ 0.3 .* x .+ b[g]); r = exp.(1.0 .- 2 .* b2[g])
+    y = [Float64(rand(rng, Distributions.NegativeBinomial(r[i], r[i] / (r[i] + mu[i])))) for i in 1:n]
+    yg = 0.3 .+ 0.5 .* x .+ b[g] .+ 0.7 .* randn(rng, n)
+    d = (; y, yg, x, g = string.(g), h = string.(h), big = 1e3 .* yg)
+    s1 = @formula(sigma ~ 1)
+    G_, P_, NB_ = DRModels.Gaussian(), DRModels.Poisson(), NegBinomial2()
+    routes = [
+        ("NB2 linked effects", bf(@formula(y ~ x + (1 | p | g)), @formula(sigma ~ 1 + (1 | p | g))), NB_, (;)),
+        ("Gaussian (1 | g)", bf(@formula(yg ~ x + (1 | g)), s1), G_, (;)),
+        ("Gaussian (1 | g) REML", bf(@formula(yg ~ x + (1 | g)), s1), G_, (; method = :REML)),
+        ("Gaussian fixed REML", bf(@formula(yg ~ x), s1), G_, (; method = :REML)),
+        ("Gaussian sigma ~ x REML", bf(@formula(yg ~ x), @formula(sigma ~ x)), G_, (; method = :REML)),
+        ("Gaussian large response", bf(@formula(big ~ x + (1 | g)), s1), G_, (;)),
+        ("Gaussian (1 + x | g)", bf(@formula(yg ~ x + (1 + x | g)), s1), G_, (;)),
+        ("Gaussian crossed", bf(@formula(yg ~ x + (1 | g) + (1 | h)), s1), G_, (;)),
+        ("Poisson (1 | g)", bf(@formula(y ~ x + (1 | g))), P_, (;)),
+        ("Poisson crossed", bf(@formula(y ~ x + (1 | g) + (1 | h))), P_, (;)),
+        ("NB2 (1 | g)", bf(@formula(y ~ x + (1 | g)), s1), NB_, (;)),
+    ]
+    quiet(f) = with_logger(f, NullLogger())
+    for (nm, f, fam, kw) in routes
+        @testset "$nm" begin
+            fit = quiet(() -> drm(f, fam; data = d, kw...))
+            reml = fit.estim_method === :REML
+            lab, est = reml ? ("fixef:sigma:(Intercept)", coef(fit, :sigma)[1]) :
+                              ("fixef:mu:x", coef(fit, :mu)[2])
+            @test objective_at(fit, Dict(lab => est)) ≈ -fit.loglik rtol = 1e-6
+            step = nm == "Gaussian large response" ? 1000.0 : 1.0
+            @test objective_at(fit, Dict(lab => est + step)) > -fit.loglik + 1
+            # drmTMB refuses these too: REML integrates the mean coefficients out.
+            reml && @test_throws "restricted likelihood" objective_at(fit, Dict("fixef:mu:x" => 0.5))
+        end
+    end
+    # This route keeps the ML objective next to a REML log-likelihood.
+    crossed = quiet(() -> drm(bf(@formula(yg ~ x + (1 | g) + (1 | h)), s1), G_; data = d, method = :REML))
+    @test_throws "not the objective behind" objective_at(crossed, Dict("fixef:sigma:(Intercept)" => 0.1))
 end
