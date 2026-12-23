@@ -5078,6 +5078,7 @@ function aic(fit::DrmFit)
     _va_infocrit_guard(fit, "aic")
     _reml_infocrit_warn(fit, "aic")
     _sentinel_infocrit_nan(fit, "aic") && return NaN
+    _unconverged_status_infocrit_warn(fit, "aic")
     return -2 * fit.loglik + 2 * length(fit.theta)
 end
 
