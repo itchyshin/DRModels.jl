@@ -248,10 +248,6 @@ parameters held by prior curvature.
 
 [`is_converged`](@ref) and [`converged`](@ref) are `true` only for
 `:converged`. The raw optimiser flag is `fit.converged`.
-
-The low-level fitters `fit_coevolution`, `fit_coevolution_q2_residual`,
-`fit_q4_sparse_tmb` and `fit_q4_sparse_fisherz` return a `NamedTuple`,
-whose `status` field holds the result of the same rules.
 """
 function _diagnostic_objective(nll::_AGHQDiagnosticObjective)
     snapshot = copy(nll.bcache)
@@ -469,6 +465,10 @@ degrees of freedom exceed `1000` in every row (`1/nu < 1e-3`, the Gaussian limit
 keeps that status. If standard errors were skipped, this check evaluates the
 objective Hessian when available; it does not add standard errors to the fit.
 This curvature check can be expensive for models with many parameters.
+
+The low-level fitters `fit_coevolution`, `fit_coevolution_q2_residual`,
+`fit_q4_sparse_tmb` and `fit_q4_sparse_fisherz` return a `NamedTuple`,
+whose `status` field holds the result of the same rules.
 """
 function convergence_status(fit::DrmFit)
     objective = NaN
