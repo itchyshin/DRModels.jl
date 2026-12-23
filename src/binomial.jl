@@ -475,6 +475,7 @@ end
 
 function _fit_binomial(fam::Binomial, s, ntr, Xμ, nmμ, g_tol; offset = nothing, prior_rows = nothing)
     n = length(s); pμ = size(Xμ, 2)
+    pμ == 0 && _refuse_empty_mean("Binomial()")   # #1612
     active_prior = prior_rows !== nothing && !all(r -> r.kind === :ridge && r.precision == 0, prior_rows)
     if active_prior
         penalized = Set(r.index for r in prior_rows if r.kind === :student_t || r.precision > 0)

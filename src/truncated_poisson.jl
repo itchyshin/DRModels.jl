@@ -212,6 +212,7 @@ end
 function _fit_truncated_poisson(fam::TruncatedPoisson, y, Xμ, nmμ, g_tol;
                                 se::Bool = true, offset = nothing)
     n = length(y); pμ = size(Xμ, 2)
+    pμ == 0 && _refuse_empty_mean("TruncatedPoisson()"; random = false)   # #1612
     lf = [_logfactorial(round(Int, yi)) for yi in y]
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
     function nll(θ)
