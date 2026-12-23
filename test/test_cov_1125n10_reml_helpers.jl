@@ -74,7 +74,18 @@ end
 end
 
 @testset "cov 1125n10: cond_newton_beta and reml_nll_exact" begin
-    prob, Q = _cov_n10_q4_fixture(seed = 112512)
+    # 6 species x 4 rows (the design of test_reml_q4_chol.jl): with one row per species and
+    # six fixed effects the model is not identified and the REML value does not exist.
+    Random.seed!(112512)
+    phy = DRModels.random_balanced_tree(6; branch_length = 0.4)
+    species = repeat(1:6, inner = 4)
+    n = length(species)
+    x = randn(n)
+    X = hcat(ones(n), x)
+    y1 = 0.5 .+ 0.3 .* x .+ 0.3 .* randn(n)
+    y2 = -0.2 .+ 0.2 .* x .+ 0.3 .* randn(n)
+    prob, Q = DRModels.make_problem(phy, y1, y2, X, X, ones(n, 1), ones(n, 1), zeros(n, 0);
+                                    species = species)
     Λ = Matrix(Symmetric(0.3I(4)))
     P = DRModels.prior_precision(Q, inv(Λ))
     β0 = (mu1 = prob.X1 \ prob.y1, mu2 = prob.X2 \ prob.y2,
@@ -86,22 +97,16 @@ end
     @test all(isfinite, β1.s2)
     φ = DRModels.pack_phi(prob, β0.rho, Λ)
     nll = DRModels.reml_nll_exact(prob, Q, φ; n_newton = 25, joint_iter = 12, joint_tol = 1e-9)
-    @test nll == Inf || (isfinite(nll) && nll > 0)
-    # reml_ll_and_mode whitens internally; warm-start in u-space from the same prior.
-    Pw = DRModels.whitened_prior(Q, DRModels.lc_to_chol(DRModels.unpack_phi(prob, φ)[2], 4).L)
-    u_reml, _, _ = DRModels.estep_mode(prob, Pw, β0; n_newton = 25)
+    @test isfinite(nll)
+    # Same objective at the same mode. From a cold start the alternation in reml_ll_and_mode
+    # can stop before the mode (inner_ok = false), so start it at the certified one.
+    st = DRModels._reml_exact_state(prob, Q, φ; n_newton = 25, joint_iter = 12, joint_tol = 1e-9)
+    @test st.gz < 1e-8
     raw, u_hat, _, beta_hat, _, inner_ok = DRModels.reml_ll_and_mode(prob, Q, φ;
-                                                                      n_newton = 30, u0 = u_reml, beta0 = β0)
-    @test inner_ok in (true, false)
-    if isfinite(nll) && nll > 0
-        @test isfinite(raw)
-        @test -raw ≈ nll rtol = 1e-4 atol = 1e-4
-    else
-        @test nll == Inf
-        # Schur / Laplace barriers: reml_nll_exact maps non-finite ll to Inf;
-        # reml_ll_and_mode returns ll directly (−Inf on non-PD S, or ±Inf).
-        @test raw == Inf || raw == -Inf
-    end
+                                                                      n_newton = 30, u0 = st.u, beta0 = st.beta)
+    @test inner_ok
+    @test isfinite(raw)
+    @test -raw ≈ nll rtol = 1e-6
     @test length(u_hat) == 4 * prob.n_total
     @test length(beta_hat.mu1) == length(β0.mu1)
 end
