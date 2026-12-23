@@ -61,9 +61,14 @@ end
     @test logd.b[2] ≈ log(0.5)
     n = 4
     gfit = _mini_gaussian_fit(rand(n); bivariate = true)
-    out = DRModels._lognormal_jacobian_shift(LogNormal(), gfit, y1, y2, obs1, obs2)
+    out = DRModels._lognormal_jacobian_shift(LogNormal(), gfit, y1, y2, obs1, obs2, nothing)
     jac = sum(i -> obs1[i] ? log(y1[i]) : 0.0, 1:n) +
           sum(i -> obs2[i] ? log(y2[i]) : 0.0, 1:n)
     @test out.loglik ≈ gfit.loglik - jac
     @test haskey(out.means, :mu1)
+    # each observed cell adds its row weight times log y
+    w = [2.0, 0.0, 1.0, 0.5]
+    outw = DRModels._lognormal_jacobian_shift(LogNormal(), gfit, y1, y2, obs1, obs2, w)
+    jacw = 2log(1.0) + 0.5log(4.0) + 2log(1.5) + log(2.0) + 0.5log(3.0)
+    @test outw.loglik ≈ gfit.loglik - jacw
 end
