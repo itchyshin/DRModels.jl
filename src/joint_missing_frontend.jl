@@ -36,10 +36,17 @@ end
 Declare missing-data handling. For the joint missing-predictor frontend, the
 currently verified admission requires `predictor = "model"` and, when responses
 are missing, `response = "include"`; the defaults fail rather than silently
-changing a conventional `drm()` fit. `response = "drop"` (complete cases) is accepted
-only by the bivariate routes, where it is the default when no `missing` is given,
-as in drmTMB; there `response = "include"` keeps partly observed rows and
-`response = "fail"` refuses data with a missing response.
+changing a conventional `drm()` fit.
+
+Without an `mi(x)` term, two kinds of fit take a response policy, as in drmTMB:
+
+- Univariate Gaussian: `response = "drop"` (the default when no `missing` is given)
+  drops rows with a missing response or predictor and warns. `response = "include"`
+  gives the same fit without the warning and keeps the place of each missing response
+  in the fit; a missing predictor value is then an error. `response = "fail"` is refused.
+- Bivariate: `response = "drop"` (the default when no `missing` is given) keeps complete
+  cases, `response = "include"` keeps partly observed rows, and `response = "fail"`
+  refuses data with a missing response.
 """
 function miss_control(; response = "fail", predictor = "fail")
     return JointMissingControl(
@@ -1186,10 +1193,18 @@ function _joint_finite_prediction_se(X::AbstractMatrix, V::AbstractMatrix,
     return result
 end
 
-# No-data call: named refusal rather than a MethodError (#1381).
-predict(fit::JointFiniteDrmFit; kwargs...) = throw(ArgumentError(
-    "predict: new data are required; call `predict(fit, data)` to predict at given rows, " *
-    "or `fitted(fit)` for the fitted values of the fitting data"))
+# Without new data: the rows used in the fit (#1381). `mu` is Gaussian (identity link).
+function predict(fit::JointFiniteDrmFit; dpar = :mu, type = :response, se = false)
+    dpar isa Symbol && dpar in (:mu, :sigma) || throw(ArgumentError(
+        "joint missing-predictor frontend: `dpar` must be :mu or :sigma"))
+    type isa Symbol && type in (:response, :link) || throw(ArgumentError(
+        "joint missing-predictor frontend: `type` must be :response or :link"))
+    se === false || throw(ArgumentError(
+        "joint missing-predictor frontend: standard errors need the data; call `predict(fit, data; se = true)`"))
+    dpar === :mu && return copy(fitted(fit))
+    s = copy(sigma(fit.prepared.fit))
+    return type === :response ? s : log.(s)
+end
 
 """
     predict(fit::JointFiniteDrmFit, newdata; dpar = :mu, type = :response, se = false)

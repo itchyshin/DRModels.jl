@@ -486,10 +486,13 @@ end
 function _augment_zeroonebeta_fit(fit::DrmFit, zoi, coi, nmz, nmc, y, n, nb)
     p0 = length(fit.theta)
     θ̂ = vcat(fit.theta, log(zoi / (1 - zoi)), log(coi / (1 - coi)))
-    V = zeros(p0 + 2, p0 + 2)
-    V[1:p0, 1:p0] .= fit.vcov
-    V[p0+1, p0+1] = 1 / (n * zoi * (1 - zoi))
-    V[p0+2, p0+2] = nb == 0 ? NaN : 1 / (nb * coi * (1 - coi))
+    V = _derived_vcov(fit.vcov, 1:p0) do v
+        out = zeros(p0 + 2, p0 + 2)
+        out[1:p0, 1:p0] .= v
+        out[p0+1, p0+1] = 1 / (n * zoi * (1 - zoi))
+        out[p0+2, p0+2] = nb == 0 ? NaN : 1 / (nb * coi * (1 - coi))
+        out
+    end
     blocks = vcat(fit.blocks, [:zoi => (p0+1):(p0+1), :coi => (p0+2):(p0+2)])
     names = vcat(fit.coefnames, [:zoi => nmz, :coi => nmc])
     μ̂ = fit.means[:mu]                              # `:beta_fixed`-kind fixed-effect (b=0) conditional mean

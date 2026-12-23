@@ -34,6 +34,11 @@ fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian();
 coef(fit, :mu)
 ```
 
+For a univariate Gaussian model, `missing = miss_control(response = "include")`
+says that these gaps are expected. The estimates are the same and there is no
+warning, but a `missing` predictor is then an error instead of a dropped row.
+`miss_control(response = "drop")` is the default behaviour.
+
 For a bivariate model, the default drops a row when either response
 is missing.
 

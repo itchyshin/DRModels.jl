@@ -9,6 +9,20 @@ using Test, LinearAlgebra, Logging
 _awarns(f) = (lg = Test.TestLogger(min_level = Logging.Warn); res = with_logger(f, lg);
               (res, [string(r.message) for r in lg.logs if r.level == Logging.Warn]))
 _arank(ws) = filter(w -> occursin("rank-deficient", w), ws)
+# #1383: a coordinate flagged at a boundary is NaN in `vcov`. On these data only the Student
+# `nu` can be one, so only `nu` may be missing; every other coordinate must be finite.
+_boundary_ix(fit) = fit.family isa Student ?
+    Set(reduce(vcat, [collect(r) for (p, r) in fit.blocks if p === :nu]; init = Int[])) : Set{Int}()
+_vcov_unflagged_finite(fit) = begin
+    V = vcov(fit)
+    keep = setdiff(axes(V, 1), collect(_boundary_ix(fit)))
+    isempty(keep) || all(isfinite, V[keep, keep])
+end
+_finite_se_except(fit, drop) = begin
+    se = sqrt.(abs.(diag(vcov(fit))))
+    keep = setdiff(1:length(se), union(drop, _boundary_ix(fit)))
+    all(isfinite, se[keep])
+end
 
 @testset "aliased fixed-effect design on every route" begin
     h(i) = mod(sin(12.9898i) * 43758.5453, 1)
@@ -44,7 +58,7 @@ _arank(ws) = filter(w -> occursin("rank-deficient", w), ws)
             @test ref.converged
             @test check_drm(ref).fixed_effect_rank_deficiency === nothing
             @test isempty(_arank(wref))
-            @test all(isfinite, ref.vcov)
+            @test _vcov_unflagged_finite(ref)
             # the aliased fit is flagged, with one warning that names the block and the column
             @test !is_converged(fit)
             rw = _arank(ws)
@@ -55,9 +69,9 @@ _arank(ws) = filter(w -> occursin("rank-deficient", w), ws)
             # SE of the aliased coefficient is NaN, the other coefficients keep finite SEs
             idx = findfirst(p -> first(p) === blk, fit.blocks)
             rng = last(fit.blocks[idx])
-            se = sqrt.(abs.(diag(fit.vcov)))
+            se = sqrt.(abs.(diag(vcov(fit))))
             @test isnan(se[rng[end]])
-            @test all(isfinite, se[setdiff(1:length(se), rng[end])])
+            @test _finite_se_except(fit, Set(rng[end]))
             # the likelihood does not move
             @test isapprox(loglikelihood(fit), loglikelihood(ref); atol = 1e-5)
         end
@@ -67,7 +81,7 @@ _arank(ws) = filter(w -> occursin("rank-deficient", w), ws)
         for (label, _, f_drop, fam, _) in cases
             fit, ws = _awarns(() -> drm(f_drop, fam; data))
             @test isempty(_arank(ws))
-            @test all(isfinite, fit.vcov)
+            @test _vcov_unflagged_finite(fit)
         end
     end
 

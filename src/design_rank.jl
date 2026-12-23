@@ -165,23 +165,43 @@ function _apply_design_rank(fit)
     delete!(task_local_storage(), _DESIGN_RANK_KEY)
     (found === nothing || !(fit isa DrmFit)) && return fit
     V = copy(fit.vcov)
+    for c in _aliased_coords(fit, found)
+        V[c, :] .= NaN
+        V[:, c] .= NaN
+    end
+    out = _withcontrolinfo(fit, V, fit.control_info)
+    _register_design_rank!(out, found)
+    return out
+end
+
+function _register_design_rank!(fit, found)
+    lock(_DESIGN_RANK_LOCK) do
+        filter!(kv -> kv[2][1].value !== nothing, _DESIGN_RANK_FITS)
+        _DESIGN_RANK_FITS[objectid(fit.theta)] = (WeakRef(fit.theta), found)
+    end
+    return nothing
+end
+
+# Indices into `fit.theta` of the aliased coefficients named by `found`.
+function _aliased_coords(fit, found)
+    idx = Int[]
+    V = fit.vcov
     for ((p, rng), (_, nms)) in zip(fit.blocks, fit.coefnames)
         i = findfirst(b -> b.param === p, found)
         i === nothing && continue
         for (k, nm) in enumerate(nms)
             if nm in found[i].aliased && k <= length(rng) && last(rng) <= size(V, 1)
-                c = rng[k]
-                V[c, :] .= NaN
-                V[:, c] .= NaN
+                push!(idx, rng[k])
             end
         end
     end
-    out = _withcontrolinfo(fit, V, fit.control_info)
-    lock(_DESIGN_RANK_LOCK) do
-        filter!(kv -> kv[2][1].value !== nothing, _DESIGN_RANK_FITS)
-        _DESIGN_RANK_FITS[objectid(out.theta)] = (WeakRef(out.theta), found)
-    end
-    return out
+    return idx
+end
+
+# The aliased coordinates of a finished fit (empty when its design had full rank).
+function _aliased_coords(fit)
+    found = _design_rank_findings(fit)
+    return found === nothing ? Int[] : _aliased_coords(fit, found)
 end
 
 # check_drm field: `nothing` unless the fit's design was rank-deficient.

@@ -853,6 +853,11 @@ function _fit_negbin2_sigma_sd_regression(fam::NegBinomial2, y, Xmu,
     fit = DrmFit(fam, blocks, names, theta_hat, Matrix(V), -nll(theta_hat), n,
         Optim.converged(result), Dict(:mu => exp.(eta_mu)),
         Dict(:mu => Vector{Float64}(y)), scales)
+    # #959: the objective and the conditional modes above both clamp -2 log sigma to
+    # [-8, 8]. Say when the fitted log sigma ends there, without and with the group modes.
+    _warn_at_clamp("NB2 sigma SD regression", [
+        "log sigma (fixed part)" => (eta_sigma, -4.0, 4.0),
+        "conditional log sigma (with the group modes)" => (log.(sigma), -4.0, 4.0)])
     fit = _withranef(fit, Dict(ranef_name => modes))
     return _withiterations(_withnll(fit, nll), Optim.iterations(result))
 end

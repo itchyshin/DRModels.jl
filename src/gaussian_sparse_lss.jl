@@ -64,7 +64,8 @@ function _fit_phylo_gaussian_lss_sparse(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G,
         ch = if use_ref
             try
                 cholesky!(chol_ref[], H; check = false); chol_ref[]
-            catch
+            catch _e
+                _e isa InterruptException && rethrow()
                 cholesky(Symmetric(H); check = false)
             end
         else

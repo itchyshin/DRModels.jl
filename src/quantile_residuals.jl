@@ -254,7 +254,8 @@ function _structured_mean_re(fit::DrmFit)
     f isa DrmFormula || return false
     st = try
         _split_ranef(Dict(f.forms)[:mu]; allow_phylo_slope = true, allow_temporal = true)[4]
-    catch
+    catch e
+        e isa InterruptException && rethrow()
         nothing
     end
     return st !== nothing
@@ -274,7 +275,8 @@ function _dense_gls_phylo_pit_exact(fit::DrmFit)
     f isa DrmFormula || return false
     st = try
         _split_ranef(Dict(f.forms)[:mu]; allow_phylo_slope = true, allow_temporal = true)[4]
-    catch
+    catch e
+        e isa InterruptException && rethrow()
         nothing
     end
     return st !== nothing && st[1] === :phylo

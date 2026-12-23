@@ -1613,6 +1613,12 @@ end
 
 function _fit_poisson(fam::Poisson, y, Xμ, nmμ, g_tol; offset::AbstractVector{<:Real} = zeros(length(y)))
     n = length(y); pμ = size(Xμ, 2)
+    if pμ == 0                           # nothing to estimate, with or without an offset (#1612)
+        throw(ArgumentError(
+            "Poisson(): the mean formula has no estimable fixed-effect terms " *
+            "(for example `y ~ 0`, or `y ~ 0 + offset(o)`). Add at least one predictor, " *
+            "an intercept (`y ~ 1`), or a random effect such as `(1 | g)`."))
+    end
     lf = [_logfactorial(round(Int, yi)) for yi in y]    # constant log y! term
     off = Float64.(offset)
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)

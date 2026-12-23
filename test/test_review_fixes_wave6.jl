@@ -5,6 +5,15 @@ import Distributions
 const _FX6 = joinpath(@__DIR__, "fixtures", "entry_robust")
 _quiet6(f) = Logging.with_logger(f, Logging.NullLogger())
 
+# Same fit with a failed stored log-likelihood (as `_failed_copy` in test_robust_entry_failed_fits.jl).
+function _failed_copy6(f, ll)
+    names = fieldnames(typeof(f))
+    vals = Any[getfield(f, k) for k in names]
+    vals[findfirst(==(:loglik), names)] = ll
+    vals[findfirst(==(:converged), names)] = false
+    return typeof(f).name.wrapper(vals...)
+end
+
 @testset "(a) information criteria and LR guards share loglik()'s failed-fit rule" begin
     g, _ = readdlm(joinpath(_FX6, "gaussian_q2_x1e6_data.csv"), ','; header = true)
     hdr = vec(readdlm(joinpath(_FX6, "gaussian_q2_x1e6_data.csv"), ','; header = true)[2])
@@ -14,6 +23,20 @@ _quiet6(f) = Logging.with_logger(f, Logging.NullLogger())
     fq = _quiet6(() -> drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1),
                              @formula(sd(g, coef(intercept)) ~ z0), @formula(sd(g, coef(x)) ~ z1)),
                           Gaussian(); data = dq))
+    # Whether this fit really fails is rounding noise, not a property of the model. At absurd
+    # parameter values the objective returns a huge negative number, so an optimiser step that
+    # lands there is accepted and the fit runs away; whether a step lands there changes with the
+    # Julia version and the machine. Measured on main ffe6b6f33, 2026-12-09:
+    #   Linux x86-64,  Julia 1.12.6 : runaway in 2 iterations, stored +2.9e63
+    #   Apple Silicon, Julia 1.10.12: runaway in 2 iterations, stored +3.6e76
+    #   Apple Silicon, Julia 1.13.4 : runaway in 5 iterations, stored +9.5e105
+    #   Apple Silicon, Julia 1.12.6 : converges in 55 iterations, logLik -195.63
+    #   macOS x86-64 (Rosetta), Julia 1.12.7: converges in 50 iterations, logLik -195.63
+    # The rule under test needs a failed fit, so where the real fit converged the same fit is
+    # given the documented runaway value instead.
+    if fq.converged && isfinite(fq.loglik) && abs(fq.loglik) < 1e15
+        fq = _failed_copy6(fq, 3.6e76)
+    end
     @test fq.converged == false
     @test abs(fq.loglik) >= 1e15                       # the runaway +3.6e76 stored value
     for f in (aic, bic, aicc, deviance)

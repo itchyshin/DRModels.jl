@@ -262,7 +262,8 @@ function _ordinary_laplace_optimize(fg, θ0, n::Int, q::Int, g_tol; se::Bool,
         odp = Optim.OnceDifferentiable(nll, grad!, θp)
         Optim.optimize(odp, θp, Optim.LBFGS(),
                        Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-    catch
+    catch e
+        e isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
         res_fast
     end
     θ̂ = Optim.minimizer(res)

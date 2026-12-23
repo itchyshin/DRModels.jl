@@ -137,8 +137,9 @@ end
     @test_throws ArgumentError drm(biv(:y1, :y2), Gaussian(); data = dat)
     @test_throws ArgumentError drm(biv(:y1, :y2), Student(); data = dat)
     @test_throws ArgumentError drm(biv(:y1p, :y2p), DRModels.LogNormal(); data = dat)
-    @test_throws ArgumentError drm(bf(mu1 = @formula(y1 ~ 1 + x + offset(c)), mu2 = @formula(y2 ~ 1 + x)),
-                                   (Gaussian(), Gaussian()); data = dat)
+    # (Gaussian(), Gaussian()) is refused as a pair (#1767), so use a supported pair here.
+    @test_throws ArgumentError drm(bf(mu1 = @formula(y1 ~ 1 + x + offset(c)), mu2 = @formula(y2p ~ 1 + x)),
+                                   (Gaussian(), DRModels.Gamma()); data = dat)
     @test_throws ArgumentError drm(bf(mu1 = @formula(y1 ~ 1 + x + offset(c)), mu2 = @formula(y2p ~ 1 + x)),
                                    (Gaussian(), DRModels.LogNormal()); data = dat)
 end
