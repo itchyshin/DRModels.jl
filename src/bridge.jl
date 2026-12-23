@@ -452,6 +452,16 @@ function drm_bridge_inference(; formula, family::AbstractString, data,
     (!is_biv && (target === nothing || target.kind === :sd) && bridge_method == "profile" &&
      _bridge_has_sigma_phylo(bundle, fam)) &&
         (opts[:profile_ci] = true)
+    # Bivariate ordinary `(1 | p | g)`: the group covariance is a 2x2 matrix, with no single SD row
+    # for the default target, and it has no SD block that `parm` could name. Refuse before the fit.
+    if is_biv && (target === nothing || target.kind !== :fixef) &&
+       _extract_ordinary_biv_re(Dict(bundle.forms))[2] !== nothing
+        throw(ArgumentError(
+            "drm_bridge_inference: a bivariate fit with an ordinary `(1 | p | g)` pair has no single SD " *
+            "target (its group covariance is 2x2: two SDs and a correlation). Name a fixed-effect " *
+            "coefficient with `parm`, or read the group SDs and correlation from `group_covariance` in " *
+            "the `drm_bridge` result. Intervals for the group SDs are not exported by the bridge yet."))
+    end
     tree_obj = tree === nothing ? nothing : _bridge_tree(tree)
     fit = _bridge_fit(bundle, fam, dat; tree = tree_obj, K = K,
                       A = A, coords = coords, options = opts)
@@ -3063,7 +3073,38 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
     if !isempty(q2_point_export)
         out["q2_point_export"] = q2_point_export
     end
+    group_covariance = _bridge_biv_ordinary_re_export(fit)
+    isempty(group_covariance) || (out["group_covariance"] = group_covariance)
     return out
+end
+
+# Bivariate Gaussian with an ordinary `(1 | p | g)` on mu1 and mu2: the 2x2 group covariance and the
+# fitted group effects. The coefficient vector carries this covariance only as three log-Cholesky
+# entries (`groupcov_Sigma_g:L11/L21/L22`), which are not drmTMB's two SDs and a correlation, and
+# `fitted` / `residuals` above are population level. This entry gives the R side the SDs, the
+# correlation and the per-row group effects (`eta_re`) it needs to report the pair as drmTMB does.
+function _bridge_biv_ordinary_re_export(fit)
+    (fit isa DrmFit && _is_biv_ordinary_re_fit(fit)) || return Dict{String,Any}()
+    re = fit.ranef
+    Σ = Matrix{Float64}(re.Sigma_g)
+    d = sqrt.(max.(diag(Σ), 0.0))
+    U = Matrix{Float64}(re.effects[Symbol(re.group)])
+    gi = Vector{Int}(re.group_index)
+    return Dict{String,Any}(
+        "kind" => "biv_ordinary_re_v1",
+        "group" => String(re.group),
+        "label" => String(re.tag),
+        "axes" => String["mu1", "mu2"],
+        "sigma_g" => Σ,
+        "sd" => Dict{String,Float64}("mu1" => d[1], "mu2" => d[2]),
+        # NaN when a group SD is zero: the correlation is then not defined
+        "correlation" => d[1] > 0 && d[2] > 0 ? Σ[1, 2] / (d[1] * d[2]) : NaN,
+        "estimator" => String(fit.estim_method),
+        "n_groups" => size(U, 2),
+        "group_index" => gi,                       # 1-based level of each fitted row, first-appearance order
+        "effects" => U,                            # 2 x n_groups: row 1 mu1, row 2 mu2
+        "eta_re" => Dict{String,Any}("mu1" => U[1, gi], "mu2" => U[2, gi]),
+    )
 end
 
 function _bridge_coef_vector(fit; labels::Union{Nothing,_BridgeFormulaLabels} = nothing,
