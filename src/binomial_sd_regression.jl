@@ -457,7 +457,7 @@ function _fit_binomial_crossed_sd_laplace(fam::Binomial, s, ntr, Xmu, Zg, nmsg,
     names = Pair{Symbol,Vector{String}}[:mu => nmmu,
         target_blocks[1] => nmsg[1], target_blocks[2] => nmsg[2]]
     mu_eta = Xmu * theta_hat[1:pμ]
-    means = Dict(:mu => _logistic.(mu_eta))
+    means = Dict(:mu => _binomial_mean.(Ref(fam), mu_eta))
     obs = Dict(:mu => s ./ ntr)
     tau_g, tau_h, _, _ = scales_at(theta_hat)
     sd_g = _binomial_sd_scale(Zg[1] * theta_hat[group_ranges[1]])
