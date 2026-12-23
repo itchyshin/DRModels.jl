@@ -20,9 +20,13 @@ using Test, LinearAlgebra, StableRNGs
     fit = drm(f, DRModels.Binomial(); data, A, se = false)
     raw = only(coef(fit, :recov))
     cap = DRModels._BINOMIAL_Q2_GAMMA_CAP
-    @test raw > cap + 0.1                               # the fit did end past the cap
-    @test only(fit.scales[:correlation]) == tanh(cap)   # what the likelihood used
-    @test only(fit.scales[:correlation]) < tanh(raw)
+    # The likelihood is flat along this ridge, so where the optimiser stops depends on the
+    # Julia version (past the cap on 1.10 and 1.12, near 8.3 on 1.13). The rule does not.
+    capped_gamma = DRModels._binomial_q2_capped_gamma
+    @test (capped_gamma(cap + 5), capped_gamma(-cap - 5), capped_gamma(3.0)) == (cap, -cap, 3.0)
+    @test raw > 5                                       # the correlation did run to its limit
+    rho = tanh(clamp(raw, -cap, cap))                   # what the likelihood used
+    @test only(fit.scales[:correlation]) == rho
 
     # The likelihood does not change past the cap (up to its own rounding there).
     capped = copy(fit.theta); capped[end] = cap
@@ -34,7 +38,7 @@ using Test, LinearAlgebra, StableRNGs
     z0, z1 = randn(rng, G), randn(rng, G)
     chol = cholesky(Symmetric(A))
     levels = unique(data.group)
-    f0, f1 = DRModels._binomial_animal_q2_correlated_fields(chol, false, z0, z1, tanh(cap))
+    f0, f1 = DRModels._binomial_animal_q2_correlated_fields(chol, false, z0, z1, rho)
     names = [n for (n, _) in fit.blocks]
     sds = [only(unique(fit.scales[n])) for n in names[2:3]]
     eta = predict(fit, data; type = :link) .+ sds[1] .* f0[gi] .+ x .* sds[2] .* f1[gi]
