@@ -4759,8 +4759,8 @@ function _fit_random_effects_zero(fit::DrmFit)
     n = length(fit.means[:mu])
     same_rows(v) = v === nothing || length(v) != n ? nothing : v
     psig = same_rows(get(fit.scales, :sigma_population, get(fit.scales, :sigma_fixed, nothing)))
-    pmu = fit.ranef isa LocOnlyRanef ? _fitted_component_mu(fit, :zero, :simulate) :
-          same_rows(get(fit.scales, :mu_population, nothing))
+    pmu = same_rows(fit.ranef isa LocOnlyRanef ? _fitted_component_mu(fit, :zero, :simulate) :
+                    get(fit.scales, :mu_population, nothing))
     (psig === nothing && pmu === nothing) && return fit
     means = copy(fit.means)
     scales = copy(fit.scales)
