@@ -670,11 +670,17 @@ converged(fit) = is_converged(fit)   # untyped: the joint missing-data wrappers 
 _converged_nondegenerate(fit::DrmFit) = fit.converged && _nondegenerate_fit(fit)
 
 # The bootstrap's refit gate (#1570): also drops a separated binomial refit, whose
-# estimates ran off to infinity while the optimiser reported success. Boundary
+# estimates ran off to infinity while the optimiser reported success. The same holds
+# for a separated Beta-binomial or cumulative-logit refit (#1220, #1221), which is
+# returned as a fit since the non-finite Hessian stopped being an error. Boundary
 # refits are kept (FX3b). The untyped methods serve the joint missing-data fits.
 _bootstrap_refit_ok(fit) = _converged_nondegenerate(fit)
 _bootstrap_refit_ok(fit::DrmFit) =
-    !_bootstrap_binomial_separation_fit(fit) && _converged_nondegenerate(fit)
+    !_bootstrap_separation_fit(fit) && _converged_nondegenerate(fit)
 
+# Binomial only: the seed-fit warning of `bootstrap_result` names this label.
 _bootstrap_binomial_separation_fit(fit) = false
 _bootstrap_binomial_separation_fit(fit::DrmFit) = fit.geometry === :binomial_separation
+
+_bootstrap_separation_fit(fit::DrmFit) =
+    fit.geometry in (:binomial_separation, :betabinomial_separation, :ordinal_separation)

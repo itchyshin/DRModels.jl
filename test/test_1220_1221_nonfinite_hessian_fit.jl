@@ -1,4 +1,4 @@
-using DRModels, Test, Logging
+using DRModels, Test, Logging, Random, StableRNGs
 
 # #1220, #1221: on separated data the Hessian at the stopping point can hold Inf or NaN.
 # The BetaBinomial and CumulativeLogit fixed-effect fitters stopped there with an
@@ -31,6 +31,68 @@ using DRModels, Test, Logging
         end
         @test coef(f) == coef(f0)
         @test loglik(f) == loglik(f0)
+    end
+
+    @testset "BetaBinomial, separated data where the line search stops (#1220)" begin
+        # x in units of 100: the default line search probed a non-finite objective and threw
+        # `AssertionError: isfinite(phi_c) && isfinite(dphi_c)`, with or without standard errors.
+        x0 = randn(StableRNG(244), 40); c = sort(x0)[20]
+        s = Float64.(x0 .> c) .* 12; fl = 12 .- s; xs = 100 .* x0
+        form = bf(@formula(cbind(s, fl) ~ x), @formula(sigma ~ 1))
+        for se in (true, false)
+            f = with_logger(NullLogger()) do
+                drm(form, BetaBinomial(); data = (; s, fl, x = xs), se = se)
+            end
+            @test f.geometry === :betabinomial_separation
+            @test all(isfinite, coef(f))
+            @test isfinite(loglik(f))
+            @test convergence_status(f) in (:not_converged, :degenerate)
+            @test !is_converged(f)
+            se && @test all(!isfinite, stderror(f))
+        end
+        fb = with_logger(NullLogger()) do
+            drm(bf(@formula(cbind(s, fl) ~ x)), Binomial(); data = (; s, fl, x = xs))
+        end
+        @test !is_converged(fb)
+    end
+
+    @testset "bootstrap drops separated BetaBinomial and CumulativeLogit refits (#1570)" begin
+        # The seed fits are ordinary; some simulated responses are separated. Those refits have no
+        # finite estimate and are counted as failed, as for Binomial.
+        slope(r) = only(q for q in r.summary if q.coef == "x")
+        _withgeo(f, g) = DRModels._withgeometry(f, g)
+        function both(fit, data)
+            run(cc) = with_logger(NullLogger()) do
+                bootstrap_result(fit; data, B = 60, rng = MersenneTwister(1), check_converged = cc)
+            end
+            return run(true), run(false)
+        end
+        xb = collect(range(-2, 2, length = 12))
+        s = [0.0, 0, 0, 12, 0, 2, 13, 4, 20, 20, 20, 20]; fl = 20 .- s
+        fit = drm(bf(@formula(cbind(s, fl) ~ x), @formula(sigma ~ 1)), BetaBinomial(); data = (; s, fl, x = xb))
+        @test fit.geometry === :ok
+        @test convergence_status(fit) === :converged
+        kept, all_refits = both(fit, (; s, fl, x = xb))
+        @test 0 < kept.failed < 60
+        @test kept.used + kept.failed == 60
+        @test kept.bootstrap_incomplete
+        @test all_refits.used > kept.used
+        @test slope(kept).upper <= slope(all_refits).upper
+
+        yo = [1.0, 1, 2, 1, 2, 2, 3, 2, 3, 3]; xo = collect(1.0:10.0)
+        fo = drm(bf(@formula(y ~ x)), CumulativeLogit(); data = (; y = yo, x = xo))
+        @test fo.geometry === :ok
+        @test convergence_status(fo) === :converged
+        kept, all_refits = both(fo, (; y = yo, x = xo))
+        @test 0 < kept.failed < 60
+        @test kept.used + kept.failed == 60
+        @test all_refits.used > kept.used
+        # the seed-fit warning of #1570 names Binomial only: it reads the Binomial label
+        @test DRModels._bootstrap_binomial_separation_fit(fo) === false
+        @test DRModels._bootstrap_separation_fit(_withgeo(fo, :ordinal_separation))
+        @test DRModels._bootstrap_separation_fit(_withgeo(fit, :betabinomial_separation))
+        @test !DRModels._bootstrap_refit_ok(_withgeo(fit, :betabinomial_separation))
+        @test DRModels._bootstrap_refit_ok(fit)
     end
 
     @testset "CumulativeLogit, complete separation (#1221)" begin
