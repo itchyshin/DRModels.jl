@@ -39,8 +39,13 @@
   - **A mean far from zero no longer costs digits.** The responses were centred
     only when one sat more than 100 residual SDs from zero, and that SD included
     the group variance. Repeatable data with a mean of 20 to 90 lost digits and
-    read `:not_converged` (11 of 12 fits in the check). The responses are now
-    always centred.
+    read `:not_converged`: 26 of 36 fits with a group SD of 1, a residual SD of
+    0.05 or 0.1 and a mean of 20 or 50. The responses are now always centred,
+    and all 36 read `:converged`. Still open: when the residual SD is a
+    thousandth of the group SD, 8 of 12 fits read `:not_converged` whatever the
+    mean, as before this change. The rounding error of the likelihood is then
+    above the optimiser's gradient tolerance; the log-likelihood itself agreed
+    to 1e-6 across shifts of the mean.
   - **Bivariate `LogNormal()` with `(1 | p | g)` is now refused by name**, in
     `drm` and through the R bridge. It used to fit, and `simulate`, the
     bootstrap and the fitted median were wrong for it.
