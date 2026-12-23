@@ -69,6 +69,29 @@ end
     end
 end
 
+# The status is judged in the internal units of the fit. The shared rule
+# `max(|g| .* max(1, |theta|)) / max(1, |objective|)` is absolute: with y1 * 1e6 and y2 * 1e-6 the
+# status of 22 of 120 ML fits changed, and with y1 * 1e-10 that of 115 of 120, at the same estimates.
+@testset "bivariate ordinary (1 | p | g): the status does not depend on the units either" begin
+    for seed in 1:4, method in (:ML, :REML)
+        d = _bru_sim(seed)
+        ref = _bru_quiet(() -> drm(_BRU_F, Gaussian(); data = d, method = method))
+        @test DRModels.convergence_status(ref) === :converged
+        rg0 = DRModels._relative_objective_gradient(ref)
+        for (a, b) in ((1e6, 1e-6), (1e-8, 1e8), (1e-10, 1.0), (1e9, 1e9))
+            fit = _bru_quiet(() -> drm(_BRU_F, Gaussian(); data = merge(d, (y1 = a .* d.y1, y2 = b .* d.y2)), method = method))
+            @test fit.converged
+            @test DRModels.convergence_status(fit) === :converged
+            rg = DRModels._relative_objective_gradient(fit)
+            @test rg <= 1e-4 && rg <= max(100 * rg0, 1e-7)       # the same size, not only below the limit
+        end
+        # a shift of both responses does not change it
+        fs = _bru_quiet(() -> drm(_BRU_F, Gaussian(); data = merge(d, (y1 = d.y1 .+ 1e4, y2 = d.y2 .- 1e4)), method = method))
+        @test DRModels.convergence_status(fs) === :converged
+        @test DRModels._relative_objective_gradient(fs) <= max(100 * rg0, 1e-7)
+    end
+end
+
 # G groups of m rows, group SDs 1 and about 0.94, residual SD s, both responses around `mean`
 function _bru_mid(seed, G, m, s, mean)
     r = MersenneTwister(seed); gi = repeat(1:G, inner = m); n = G * m

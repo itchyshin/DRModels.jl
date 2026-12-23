@@ -411,8 +411,12 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     # Reorder to the public layout [b_mu1, b_mu2, sigma1, sigma2, rho12, lc] (already so).
     fit = DrmFit(fam, blocks, names, θ̂, V, ll, n, Optim.converged(res), means, obs, scales)
     fit = method === :REML ? _withreml(fit, ll, ml_ll) : fit
+    # `internal` is the change of units of this fit, `theta = shift .+ scale .* z`, and the constant
+    # that the objective the optimiser minimised differs by. `convergence_status` judges the gradient
+    # in those internal units, so the status does not change with the units of the responses.
     re = (; effects = Dict(Symbol(grp) => U), Sigma_g = L * L', axes = (:mu1, :mu2),
-          kind = :ordinary, tag = tag, group = grp, group_index = gidx)
+          kind = :ordinary, tag = tag, group = grp, group_index = gidx,
+          internal = (shift = t0, scale = dT, constant = method === :REML ? jac_reml : jac_ml))
     # `fit.nll(theta)` is the ML objective on the full theta (profile and inference code call it). A REML fit
     # minimised the restricted objective over the variance parameters, so the convergence status must read
     # that objective and its score: the ML score is not zero at a REML optimum (its derivative along a
