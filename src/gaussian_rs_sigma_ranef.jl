@@ -120,7 +120,8 @@ function _fit_rs_sigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, xs, n
         T = eltype(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
         a, b, c, lτ = θ[ia], θ[ia+1], θ[ia+2], θ[ia+3]
-        (max(abs(_rssig_primal(a)), abs(_rssig_primal(b)), abs(_rssig_primal(lτ))) > 30) && return T(1e18)
+        # No fixed box on a, b or log τ (#1771): the whitened form is finite as an SD goes to
+        # zero, and a value that is really not finite is rejected by the checks below.
         l11 = exp(a); l22 = exp(b); τ = exp(lτ)
         r_all = yv .- Xμ * βμ; η_all = Xσ * βσ
         s = zero(T)
