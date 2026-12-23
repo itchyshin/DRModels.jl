@@ -7,7 +7,7 @@
 #   3  likelihood geometry failure                                          :degenerate
 #   4  random-effect or residual correlation at its boundary                :boundary
 #      (also, Julia only, #969: a `Student()` fit at the Gaussian limit,
-#      fitted 1/nu < 1e-3 in any row, when its geometry is ok)
+#      fitted 1/nu < 1e-3 in every row, when its geometry is ok)
 #   5  covariance/Hessian non-positive-definite, invalid SE, inflated SE     :degenerate
 #   6  otherwise                                                            :converged
 # A skipped Hessian is not evidence of positive definiteness.
