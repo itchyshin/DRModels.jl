@@ -142,6 +142,11 @@ divided by the root mean square of those residuals; the coefficients, the
 log-likelihood (ML and REML) and the covariance matrix are then transformed back
 exactly. A `sigma1` or `sigma2` formula without an intercept cannot absorb a
 change of units, so that response is centred but not rescaled.
+`convergence_status` judges the gradient of this fit in the same internal units,
+so the status does not depend on the units of the responses either.
+A response that its mean model fits exactly (a constant column, or an exact
+linear function of the predictors) is refused by name: there is no residual or
+group variance to estimate for it.
 The fit keeps the best of three starts for the group covariance (the default,
 group SD 0.5, and group SD 0.2 with correlation +0.99 or -0.99, all in those
 internal units); the default result is kept

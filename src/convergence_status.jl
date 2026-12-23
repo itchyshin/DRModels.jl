@@ -32,6 +32,21 @@ function _scale_relative_gradient(g::AbstractVector, θ::AbstractVector, objecti
     return maximum(abs.(g) .* max.(1.0, abs.(θ))) / max(1.0, abs(Float64(objective)))
 end
 
+# The bivariate Gaussian ordinary `(1 | p | g)` route fits in internal units (each response centred
+# on its seed regression and divided by its own unit, `theta = shift .+ scale .* z`). Its gradient is
+# judged in those units: the rule above is not unit-free (`max(1, |θ|)` and `max(1, |objective|)`
+# are absolute), and with y1 * 1e6 and y2 * 1e-6 the status of 22 of 120 ML fits changed while the
+# estimates were the same. The gradient with respect to `z` is `scale .* g`, and the objective the
+# optimiser minimised is the stored one minus a constant. Every other fit is judged as it is.
+function _fit_relative_gradient(fit, g::AbstractVector, θ::AbstractVector, objective::Real)
+    if _is_biv_ordinary_re_fit(fit) && haskey(fit.ranef, :internal)
+        u = fit.ranef.internal
+        length(g) == length(θ) == length(u.scale) || return NaN
+        return _scale_relative_gradient(g .* u.scale, (θ .- u.shift) ./ u.scale, objective - u.constant)
+    end
+    return _scale_relative_gradient(g, θ, objective)
+end
+
 function _scale_relative_stationary(g::AbstractVector, θ::AbstractVector, objective::Real)
     relative = _scale_relative_gradient(g, θ, objective)
     return isfinite(relative) && relative <= _TWIN_RELATIVE_GRADIENT_TOLERANCE
@@ -411,7 +426,7 @@ function _relative_objective_gradient(fit::DrmFit)
         return NaN
     end
     isfinite(objective) && all(isfinite, θ) || return NaN
-    return _scale_relative_gradient(g, θ, objective)
+    return _fit_relative_gradient(fit, g, θ, objective)
 end
 
 struct _FitObjectiveGradient{F,G,P}
@@ -494,7 +509,7 @@ function _relative_projected_gradient(fit::DrmFit, g, constraints)
         NaN
     end
     isfinite(objective) || return NaN
-    return _scale_relative_gradient(pg, fit.theta, objective)
+    return _fit_relative_gradient(fit, pg, fit.theta, objective)
 end
 
 # Check curvature only when requested for a fit that deliberately skipped SEs.

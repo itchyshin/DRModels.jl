@@ -199,6 +199,10 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     # 0.5 logdet(X'V^-1 X) by -(p1 log s1 + p2 log s2). Both are constants, added back below.
     # A `sigma` design that cannot hold a constant (no intercept and no set of columns summing to one)
     # has no such `c_k`: the model itself is then not unit-free, and that response keeps unit 1.
+    # A response its seed regression fits exactly (a constant, or an exact linear function of the
+    # predictors) is refused: the residuals are then rounding error, which is not a unit (dividing by
+    # it made `theta -> z` lose every digit, and a constant response under REML returned the
+    # rejection value as its log-likelihood), and the likelihood has no finite optimum.
     β1 = X1 \ Vector{Float64}(y1); β2 = X2 \ Vector{Float64}(y2)
     β0 = vcat(β1, β2)
     rms(r) = sqrt(sum(abs2, r) / max(length(r), 1))
@@ -209,6 +213,12 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
         cu = Xs \ ones(size(Xs, 1))
         maximum(abs, Xs * cu .- 1) <= 1e-8 || return 1.0, zeros(size(Xs, 2))
         return su, cu
+    end
+    for (resp, yk, rk) in ((f.response1, y1, y1 - X1 * β1), (f.response2, y2, y2 - X2 * β2))
+        rms(rk) <= 1e-12 * rms(yk) && throw(ArgumentError(
+            "drm: the mean model fits the response `$resp` exactly (its least-squares residuals are " *
+            "rounding error, as for a constant response), so the bivariate `(1 | $tag | $grp)` model has " *
+            "no residual or group variance to estimate for it. Check that column of the data."))
     end
     s1, c1 = _unit(y1 - X1 * β1, Xs1)
     s2, c2 = _unit(y2 - X2 * β2, Xs2)
@@ -357,13 +367,22 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
                                 context = "bivariate Gaussian ordinary random-effect")
     end
     # Back to the units of the data: theta = t0 + dT .* z, so vcov(theta) = dT vcov(z) dT (exact; a NaN
-    # row and column of a coordinate the Hessian guard flagged stays a NaN row and column).
+    # row and column of a coordinate the Hessian guard flagged stays a NaN row and column). The step
+    # is registered (`_derived_vcov`): the guard flags provisionally, and `_reconcile_guard_flags`
+    # removes a false flag only when it can follow the flagged matrix to the stored covariance.
+    # Without it a covariate with values of a few thousand left NaN standard errors on good fits.
     θ̂ = t0 .+ dT .* ẑ
-    V = Vz .* (dT * dT')
+    V = _derived_vcov(v -> v .* (dT * dT'), Vz, 1:length(ẑ))
     # The reported log-likelihoods are the stored objectives at the reported coefficients, so
     # `fit.nll(fit.theta) == -fit.ml_loglik` holds exactly.
     ml_ll = -nll_full(θ̂)
     ll = method === :REML ? -reml_theta(θ̂[(pβ+1):end]) : ml_ll
+    # `theta -> z` rounds, so a point the internal objective accepted can be refused when it is
+    # evaluated again through the reported coefficients. The rejection value is never reported as a
+    # log-likelihood: the internal objective at the internal estimate (accepted by
+    # `_biv_re_best_start`) plus the constant is used then.
+    ml_ll > -_BIV_RE_REJECT || (ml_ll = -(nll_centred(ẑ) + jac_ml))
+    ll > -_BIV_RE_REJECT || (ll = method === :REML ? -(nll_reml(ẑ[(pβ+1):end]) + jac_reml) : ml_ll)
 
     θb = θ̂[1:pβ]; φ̂ = θ̂[(pβ+1):end]
     Lz = pieces(ẑ[(pβ+1):end])[5]                           # Cholesky factor of Sigma_g, internal units
@@ -392,8 +411,12 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     # Reorder to the public layout [b_mu1, b_mu2, sigma1, sigma2, rho12, lc] (already so).
     fit = DrmFit(fam, blocks, names, θ̂, V, ll, n, Optim.converged(res), means, obs, scales)
     fit = method === :REML ? _withreml(fit, ll, ml_ll) : fit
+    # `internal` is the change of units of this fit, `theta = shift .+ scale .* z`, and the constant
+    # that the objective the optimiser minimised differs by. `convergence_status` judges the gradient
+    # in those internal units, so the status does not change with the units of the responses.
     re = (; effects = Dict(Symbol(grp) => U), Sigma_g = L * L', axes = (:mu1, :mu2),
-          kind = :ordinary, tag = tag, group = grp, group_index = gidx)
+          kind = :ordinary, tag = tag, group = grp, group_index = gidx,
+          internal = (shift = t0, scale = dT, constant = method === :REML ? jac_reml : jac_ml))
     # `fit.nll(theta)` is the ML objective on the full theta (profile and inference code call it). A REML fit
     # minimised the restricted objective over the variance parameters, so the convergence status must read
     # that objective and its score: the ML score is not zero at a REML optimum (its derivative along a
