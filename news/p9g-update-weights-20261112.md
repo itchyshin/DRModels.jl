@@ -1,0 +1,1 @@
+- **The `update()` error and help for weighted fits say when `weights = weights(fit)` is right (#1344).** It is right only for the same `data` in the same row order and when no row was dropped from the fit. Otherwise pass one weight per row of `data`, or `weights = nothing` to refit unweighted on purpose. The refusal itself is unchanged.

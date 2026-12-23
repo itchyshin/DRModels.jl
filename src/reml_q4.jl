@@ -970,7 +970,7 @@ function fit_q4_reml(prob::AugProblem, Q_cond::SparseMatrixCSC;
     # `reml_loglik` improves or ties in every cell, never worsens; fits that
     # already met tolerance come out bit-identical (max |Lambda change| = 0);
     # median wall time unchanged.
-    _g_resid_now = try; Optim.g_residual(res); catch; NaN; end
+    _g_resid_now = try; Optim.g_residual(res); catch _e; _e isa InterruptException && rethrow(); NaN; end
     if !Optim.converged(res) || (isfinite(_g_resid_now) && _g_resid_now > g_tol)
         cur = Optim.minimizer(res)
         res_try = _optimize_phi(cur, g_tol, max(iterations, 1000))
@@ -982,7 +982,7 @@ function fit_q4_reml(prob::AugProblem, Q_cond::SparseMatrixCSC;
         end
         # Adopt the new point ONLY if it is genuinely better, so a rescue that
         # fails to help can never degrade what the caller receives.
-        _g_resid_try = try; Optim.g_residual(res_try); catch; NaN; end
+        _g_resid_try = try; Optim.g_residual(res_try); catch _e; _e isa InterruptException && rethrow(); NaN; end
         if Optim.converged(res_try) || (isfinite(_g_resid_try) && _g_resid_try < _g_resid_now)
             res = res_try
         end
@@ -1008,10 +1008,10 @@ function fit_q4_reml(prob::AugProblem, Q_cond::SparseMatrixCSC;
     # itself a confirmed regression on an earlier attempt at this route.
     if Optim.converged(res)
         _u_snap = u_cache[]; _b_snap = beta_cache[]
-        _g_before = try; Optim.g_residual(res); catch; NaN; end
+        _g_before = try; Optim.g_residual(res); catch _e; _e isa InterruptException && rethrow(); NaN; end
         res_pol = _optimize_phi(Optim.minimizer(res), max(g_tol / 10, 1e-10),
                                 max(iterations, 1000))
-        _g_after = try; Optim.g_residual(res_pol); catch; NaN; end
+        _g_after = try; Optim.g_residual(res_pol); catch _e; _e isa InterruptException && rethrow(); NaN; end
         if Optim.converged(res_pol) && isfinite(_g_after) &&
            Optim.minimum(res_pol) <= Optim.minimum(res) &&
            (!isfinite(_g_before) || _g_after < _g_before)
@@ -1046,7 +1046,7 @@ function fit_q4_reml(prob::AugProblem, Q_cond::SparseMatrixCSC;
     W_hat    = whitened_prior(Q_cond, lc_to_chol(lc_hat, 4).L)
     mlhat    = laplace_ll(prob, W_hat, bhat, u_to_whitened(W_hat, uhat), ch_H)
 
-    g_resid_val = try; Optim.g_residual(res); catch; NaN; end
+    g_resid_val = try; Optim.g_residual(res); catch _e; _e isa InterruptException && rethrow(); NaN; end
 
     # #477: report the NORMALISED Patterson-Thompson restricted log-likelihood.
     # `rhat` is the unnormalised form; lme4, glmmTMB and TMB all add

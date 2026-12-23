@@ -15,18 +15,47 @@ import StatsAPI: stderror, confint
 """
     stderror(fit) -> Vector{Float64}
 
-Wald standard errors (√diag of the covariance), in the fit's coefficient order.
+Wald standard errors (square root of the diagonal of the covariance), in the fit's
+coefficient order, on each parameter's working scale.
 
-A coefficient's Wald SE is defined only where its estimated variance is finite
-and positive. At a singular boundary the observed information is not
-positive-definite, so the stored covariance carries a non-positive (or
-non-finite) variance for the unidentified direction. Rather than return a silent
-`NaN` there, that coefficient reports `Inf` — an undefined, infinitely wide
-standard error — which propagates to an unbounded `(-Inf, Inf)` Wald interval.
-[`check_drm`](@ref) flags the same situation via `vcov_posdef`; drmTMB returns
-all-`NaN` from `sdreport` in this case.
+A coordinate whose estimated variance is finite and positive gets its square root.
+Two other cases are kept apart:
+
+- `NaN` for a coordinate the Hessian guard flagged as a boundary: its curvature cannot
+  be told from zero (a random-effect SD at zero, the size of a negative binomial fitted
+  to Poisson data, a coefficient on a column that is zero), so no variance is computed
+  and `vcov(fit)` holds `NaN` in its row and column. Its Wald interval is `NaN` too. When
+  every coordinate is flagged, every standard error is `NaN`.
+- `Inf` where the estimate itself diverges (complete separation in a binomial fit) or the
+  variance is not finite and positive for another reason. The standard error is then
+  unbounded and the Wald interval is `(-Inf, Inf)`. Every coordinate is also `Inf` when
+  the covariance failed or was skipped (`se = false`), and so is the coefficient of an
+  aliased design column.
+
+So `Inf` means unbounded, and `NaN` means that no number was computed at a flagged
+boundary coordinate. [`check_drm`](@ref) flags the same situations via `vcov_posdef`;
+drmTMB returns all-`NaN` from `sdreport` when the Hessian is not positive definite.
 """
-stderror(fit::DrmFit) = _wald_withheld(fit) ? _homtoep_refuse_wald("stderror") : _stderror(fit)
+stderror(fit::DrmFit) = _wald_withheld(fit) ? _homtoep_refuse_wald("stderror") : _stderror_flagged(fit)
+
+# `_stderror` with NaN (not computed) at a coordinate whose variance is NaN inside an
+# otherwise computed covariance (a flagged boundary coordinate, #1383).
+function _stderror_flagged(fit::DrmFit)
+    se = _stderror(fit)
+    # Every coordinate flagged: the covariance is all NaN, as for a failed fit, so the
+    # fit carries the flag (`uncertainty === :boundary_all`, set by the `drm` entry).
+    fit.uncertainty === :boundary_all && return fill(NaN, length(se))
+    d = diag(fit.vcov)
+    (fit.uncertainty !== :skipped && any(isfinite, d)) || return se
+    for k in eachindex(d)
+        isnan(d[k]) && (se[k] = NaN)
+    end
+    # An aliased design column is not a flagged boundary coordinate: it keeps `Inf`.
+    for k in _aliased_coords(fit)
+        se[k] = Inf
+    end
+    return se
+end
 
 # Internal: the Hessian-based SEs regardless of the public Wald scope (profile
 # step sizes, plots); `_display_se` is what `coeftable` / `show` print.
@@ -40,7 +69,12 @@ _display_se(fit::DrmFit) = (_wald_withheld(fit) || _wald_unreliable(fit) !== not
 # `nothing` when the printed SEs stand. `stderror()` / `vcov()` are unchanged.
 function _wald_unreliable(fit::DrmFit)
     if fit.uncertainty !== :skipped && !_twin_vcov_positive_definite(fit.vcov)
-        return "the Hessian is not positive definite"
+        d = diag(fit.vcov)
+        flagged = isempty(_aliased_coords(fit)) &&
+            (fit.uncertainty === :boundary_all || (any(isnan, d) && any(isfinite, d)))
+        return flagged ?
+            "a coordinate is flagged as a boundary (see `bridge_diagnostics(fit).boundary`)" :
+            "the Hessian is not positive definite"
     end
     status = convergence_status(fit)
     status === :converged && return nothing
@@ -267,6 +301,15 @@ function confint(
     throw(ArgumentError("confint: method must be :wald or :profile (got :$method)"))
 end
 
+# #1593: R's `confint(fit, parm)` takes the block as its second argument; here it is keyword
+# only, so point to `parm =` instead of raising a MethodError.
+function confint(fit::DrmFit, parm::Symbol; kwargs...)
+    throw(ArgumentError(
+        "confint: coefficient blocks are selected with the keyword argument `parm`, " *
+        "not as a second positional argument (use `confint(fit; parm = $(repr(parm)))` instead).",
+    ))
+end
+
 # DRModels.jl#631: a failed endpoint arm must NEVER leave the user-facing interval
 # routine as a bound. `profile_result` is the AUDITABLE surface -- it keeps the
 # ±Inf convention alongside `lower_endpoint_failed` / `upper_endpoint_failed` so
@@ -393,6 +436,10 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
     half = quantile(Chisq(1), level) / 2
     se = _stderror(fit)
     jobs = _profile_jobs(fit, parm)
+    # Random-effect log-SDs fitted at or near zero: the only ones whose constrained
+    # solves can stall on the flat floor (see `_profile_sd_restart`).
+    sd_idx = Int[i for ((pp, r), _) in zip(fit.blocks, fit.coefnames)
+                 if _is_log_sd_profile_param(pp) for i in r if θ̂[i] <= _PROFILE_SD_ZERO_LOG]
     rows = Vector{_CIRow}(undef, length(jobs))
     stats = Vector{_ProfileStatsRow}(undef, length(jobs))
     threaded = threads && Threads.nthreads() > 1
@@ -403,7 +450,7 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
             _with_pinned_blas(true) do
                 Threads.@threads for i in eachindex(jobs)
                     rows[i], stats[i] = _profile_row_result(
-                        jobs[i], nll, nllgrad, θ̂, nllhat, half, se, autodiff
+                        jobs[i], nll, nllgrad, θ̂, nllhat, half, se, autodiff; sd_idx
                     )
                 end
             end
@@ -420,6 +467,7 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
                         se,
                         autodiff;
                         endpoint_threads=endpoint_threaded,
+                        sd_idx,
                     )
                 end
             end
@@ -537,7 +585,7 @@ end
 function _wald_ci(fit::DrmFit, level::Real, parm)
     level = _validate_ci_level(level; what="confint")
     _ci_validate_parm(fit, parm)
-    se = stderror(fit)
+    se = stderror(fit)   # NaN at a flagged coordinate, so its Wald interval is NaN
     z = quantile(Normal(), 1 - (1 - level) / 2)
     rows = _CIRow[]
     for ((p, r), (_, nms)) in zip(fit.blocks, fit.coefnames)
@@ -1019,6 +1067,7 @@ function _profile_nuisance_result(
     primary_iterations::Union{Nothing,Int}=nothing,
     fallback_iterations::Union{Nothing,Int}=nothing,
     primary_attempt=nothing,
+    sd_idx::AbstractVector{Int}=Int[],
 )
     p = length(θ̂)
     idx = [i for i in 1:p if i != k]
@@ -1058,11 +1107,41 @@ function _profile_nuisance_result(
     else
         nothing
     end
-    return _profile_optimize_result(
+    result = _profile_optimize_result(
         obj, u0, autodiff;
         (grad!)=grad_u!, primary_iterations, fallback_iterations,
         primary_attempt,
     )
+    sd_u = [t for (t, i) in enumerate(idx) if i in sd_idx]
+    return _profile_sd_restart(
+        result, obj, sd_u, autodiff, grad_u!, primary_iterations, fallback_iterations,
+    )
+end
+
+# A random-effect log-SD solved down to the floor leaves a flat direction: the
+# objective depends on it only through exp(2 log sd), so its gradient is about
+# zero and the optimiser never leaves, even where an interior SD gives a lower
+# objective (a solve at a shifted coefficient can prefer one). The profiled
+# deviance is then overstated and the limit falls short. When a solve ends with a
+# log-SD at or below `_PROFILE_SD_ZERO_LOG`, solve once more from that point with
+# those log-SDs moved to `_PROFILE_SD_RESTART_LOG`, and keep the lower objective.
+# A solve that does not end at the floor is returned untouched.
+const _PROFILE_SD_RESTART_LOG = -2.0
+
+function _profile_sd_restart(
+    result, obj, sd_u, autodiff, grad_u!, primary_iterations, fallback_iterations
+)
+    (result.accepted && !isempty(sd_u) &&
+     any(t -> result.minimizer[t] <= _PROFILE_SD_ZERO_LOG, sd_u)) || return result
+    start = copy(result.minimizer)
+    for t in sd_u
+        start[t] <= _PROFILE_SD_ZERO_LOG && (start[t] = _PROFILE_SD_RESTART_LOG)
+    end
+    alt = _profile_optimize_result(
+        obj, start, autodiff; (grad!)=grad_u!, primary_iterations, fallback_iterations,
+    )
+    margin = max(1e-10, 8 * max(eps(abs(result.value)), eps(abs(alt.value))))
+    return (alt.accepted && alt.value < result.value - margin) ? alt : result
 end
 
 function _profile_attempt(obj, u0, method::Symbol, autodiff::Symbol;
@@ -1249,7 +1328,8 @@ function _profile_endpoint(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u0, auto
 end
 
 function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u0, autodiff;
-                                 allow_lower_boundary::Bool=false)
+                                 allow_lower_boundary::Bool=false,
+                                 sd_idx::AbstractVector{Int}=Int[])
     target = nllhat + half
     p = length(θ̂)
     nidx = p - 1
@@ -1261,7 +1341,7 @@ function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u
     # nuisance state.
     function heval(t)
         nuisance = _profile_nuisance_result(
-            nll, θ̂, k, θ̂[k] + dir * t, û; autodiff, nllgrad,
+            nll, θ̂, k, θ̂[k] + dir * t, û; autodiff, nllgrad, sd_idx,
         )
         evaluations += 1
         nuisance.accepted || return (ok=false, h=NaN, hp=NaN, nuisance=nuisance)
@@ -1510,6 +1590,7 @@ end
 function _profile_row_result(
     job, nll, nllgrad, θ̂, nllhat, half, se, autodiff;
     endpoint_threads::Bool=false,
+    sd_idx::AbstractVector{Int}=Int[],
 )
     k = job.k
     est = θ̂[k]
@@ -1525,20 +1606,20 @@ function _profile_row_result(
     if endpoint_threads && Threads.nthreads() > 1
         left = Threads.@spawn _profile_endpoint_result(
             nll, nllgrad, θ̂, k, nllhat, half, s, -1, u0, autodiff;
-            allow_lower_boundary=allow_lower,
+            allow_lower_boundary=allow_lower, sd_idx,
         )
         right = Threads.@spawn _profile_endpoint_result(
-            nll, nllgrad, θ̂, k, nllhat, half, s, +1, u0, autodiff
+            nll, nllgrad, θ̂, k, nllhat, half, s, +1, u0, autodiff; sd_idx
         )
         lo, lstats = fetch(left)
         hi, rstats = fetch(right)
     else
         lo, lstats = _profile_endpoint_result(
             nll, nllgrad, θ̂, k, nllhat, half, s, -1, u0, autodiff;
-            allow_lower_boundary=allow_lower,
+            allow_lower_boundary=allow_lower, sd_idx,
         )
         hi, rstats = _profile_endpoint_result(
-            nll, nllgrad, θ̂, k, nllhat, half, s, +1, u0, autodiff
+            nll, nllgrad, θ̂, k, nllhat, half, s, +1, u0, autodiff; sd_idx
         )
     end
     rewritten = _rewrite_log_sd_boundary_ci(job, est, lo, hi, lstats, rstats)
@@ -1651,7 +1732,8 @@ Julia Binomial `phylo_interaction()` SD route.
 The fit-based form refuses a fit with an explicit `DRMControl.optimizer`
 before any bootstrap refit; the formula-based form keeps its default solver.
 
-The intervals are plain percentile intervals. For a `sigma` coefficient in a mixed
+The intervals are plain percentile intervals, with Hyndman-Fan type 8 percentiles
+(`quantile(v, p; alpha = 1/3, beta = 1/3)`) as drmTMB uses. For a `sigma` coefficient in a mixed
 model (a model with random effects) they are too narrow, and `bootstrap_ci` warns
 and recommends `confint(fit, method = :profile)` (percentile covered 83 to 90% at a
 nominal 95% in a simulated Gaussian location-scale model with a mean random
@@ -1727,7 +1809,7 @@ end
 
 function bootstrap_ci(
     fit::DrmFit;
-    data,
+    data=nothing,
     B::Real=300,
     level::Real=0.95,
     rng=default_rng(),
@@ -1742,6 +1824,7 @@ function bootstrap_ci(
     check_converged::Bool=true,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_ci")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_ci")
     rows = bootstrap_summary(
         fit; data, B, level, rng, K, A, tree, tree1, tree2, coords, threads, failures, check_converged
     )
@@ -1751,7 +1834,7 @@ end
 
 function bootstrap_ci(
     fit::DrmFit{<:Gaussian};
-    data,
+    data=nothing,
     B::Real=300,
     level::Real=0.95,
     rng=default_rng(),
@@ -1766,6 +1849,7 @@ function bootstrap_ci(
     g_tol::Real=1e-8,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_ci")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_ci")
     rows = bootstrap_summary(
         fit;
         data,
@@ -1873,7 +1957,7 @@ end
 
 function bootstrap_summary(
     fit::DrmFit;
-    data,
+    data=nothing,
     B::Real=300,
     level::Real=0.95,
     rng=default_rng(),
@@ -1888,6 +1972,7 @@ function bootstrap_summary(
     check_converged::Bool=true,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_summary")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_summary")
     result = bootstrap_result(
         fit; data, B, level, rng, K, A, tree, tree1, tree2, coords, threads, failures, check_converged
     )
@@ -1896,7 +1981,7 @@ end
 
 function bootstrap_summary(
     fit::DrmFit{<:Gaussian};
-    data,
+    data=nothing,
     B::Real=300,
     level::Real=0.95,
     rng=default_rng(),
@@ -1911,6 +1996,7 @@ function bootstrap_summary(
     g_tol::Real=1e-8,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_summary")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_summary")
     result = bootstrap_result(
         fit;
         data,
@@ -2038,7 +2124,7 @@ end
 
 function bootstrap_result(
     fit::DrmFit{<:Gaussian};
-    data,
+    data=nothing,
     B::Real=300,
     level::Real=0.95,
     rng=default_rng(),
@@ -2053,6 +2139,7 @@ function bootstrap_result(
     g_tol::Real=1e-8,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_result")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_result")
     # Bivariate q=4 phylogenetic fit (also a DrmFit{<:Gaussian}): no scalar SD
     # block to refit-and-recoef — the quantities of interest are the among-axis
     # SDs sqrt.(diag(Σ_a)). Route to the dedicated parametric bootstrap, which
@@ -2158,7 +2245,7 @@ end
 
 function bootstrap_result(
     fit::DrmFit;
-    data,
+    data=nothing,
     B::Real=300,
     level::Real=0.95,
     rng=default_rng(),
@@ -2175,6 +2262,7 @@ function bootstrap_result(
     g_tol::Real=1e-8,
 )
     _refuse_selected_optimizer_refit(fit, "bootstrap_result")
+    data = _require_postfit_bootstrap_data(data, "bootstrap_result")
     # Bivariate q=4 phylogenetic fit: there is no scalar SD block to refit-and-
     # recoef; the quantities of interest are the among-axis SDs sqrt.(diag(Σ_a)).
     # Route to the dedicated parametric bootstrap (boundary-honest percentile CIs).
@@ -2212,9 +2300,10 @@ function bootstrap_result(
         # Binomial SD fits expose their quadrature order only through the
         # internal fit route. Preserve it on bootstrap refits rather than
         # silently switching to the public route's default order.
+        warm = (haskey(fit.scales, :correlation) || haskey(fit.scales, :corpars)) ? fit.theta : nothing
         refit = datab -> _drm_binomial_sd_regression(
             formula, fit.family; data=datab, K, A, Ainv, tree, tree1, tree2, coords,
-            marginal=fit.marginal, nq=binomial_nq, g_tol,
+            marginal=fit.marginal, nq=binomial_nq, g_tol, theta_warm=warm,
         )
     else
         Ainv !== nothing && (extra[:Ainv] = Ainv)
@@ -3914,7 +4003,7 @@ function _ordinary_multi_marginal_simulator(fit::DrmFit, data, re)
         labels = getproperty(data, g)
         any(ismissing, labels) && return nothing
         gidx, G = _group_index(labels; col = g)
-        length(gidx) == fit.nobs || return nothing
+        length(gidx) == (fit.family isa Gaussian ? length(fit.means[:mu]) : fit.nobs) || return nothing
         sd = Float64(sds[g])
         isfinite(sd) || return nothing
         push!(comps, (gidx, G, sd))
@@ -4218,7 +4307,7 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
 
     # Which grouping factor, and what covariance does its random effect have?
     phylo_leaf = nothing   # row → tree-leaf index, set for a phylo field
-    re_weight = ones(Float64, fit.nobs)
+    re_weight = ones(Float64, haskey(fit.means, :mu) ? length(fit.means[:mu]) : fit.nobs)   # one per design row
     grp, Kg = if structured !== nothing
         g = structured[2]
         hasproperty(data, g) || return nothing
@@ -4546,6 +4635,14 @@ function _bootstrap_result(
     return prior_fit ? merge(result, (penalised=true, interval_estimand=:penalized_estimator)) : result
 end
 
+function _require_postfit_bootstrap_data(data, entrypoint::AbstractString)
+    data === nothing && throw(ArgumentError(
+        "$(entrypoint): pass `data =` with the table used to fit the model " *
+        "(and `tree` / `K` / `A` / `coords` for structured random effects when needed). " *
+        "The fit object does not retain grouping columns."))
+    return data
+end
+
 function _check_bootstrap_failure_mode(failures::Symbol)
     failures === :error && return nothing
     failures === :skip && return nothing
@@ -4708,6 +4805,16 @@ function _bootstrap_boundary_params(fit0, draws)
     return names
 end
 
+# Bootstrap percentile endpoint: Hyndman-Fan type 8 (median-unbiased), the
+# convention drmTMB uses (`stats::quantile(..., type = 8)` in
+# `bootstrap_percentile_interval`, R/profile.R). `Statistics.quantile`'s default
+# is type 7; type 8 is `alpha = beta = 1/3`. Every bootstrap percentile path goes
+# through this helper: `_bootstrap_summary_rows` (bootstrap_ci /
+# bootstrap_summary / bootstrap_result, all methods), `_q4_boot_row`
+# (q4 phylo bootstrap) and `_mf_boot_ci` (mixed-family latent rho). Held
+# decision D18, #1689.
+_bootstrap_percentile(v, p::Real) = Statistics.quantile(v, p; alpha = 1 / 3, beta = 1 / 3)
+
 function _bootstrap_summary_rows(fit0, draws, est, level)
     α = (1 - level) / 2
     rows = _BootstrapSummaryRow[]
@@ -4726,8 +4833,8 @@ function _bootstrap_summary_rows(fit0, draws, est, level)
                     coef=nms[j],
                     estimate=est[col],
                     std_error=Statistics.std(v),
-                    lower=Statistics.quantile(v, α),
-                    upper=Statistics.quantile(v, 1 - α),
+                    lower=_bootstrap_percentile(v, α),
+                    upper=_bootstrap_percentile(v, 1 - α),
                 ),
             )
         end

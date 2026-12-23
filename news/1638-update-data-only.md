@@ -1,0 +1,1 @@
+- **`update(fit; data = newdata)` refits with the stored formula (#1638, refs #1617).** The formula no longer has to be repeated to refit the same model on new data. The family and the stored estimation options are reused as in `update(fit, formula; data = ...)`, and the same rules apply to prior `weights` and a non-default `control`.

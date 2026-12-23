@@ -145,6 +145,10 @@ table from [`mf_coef`](@ref), the latent correlation `ρ` with its available CIs
 invisibly. Pass `nobs` (the number of observation pairs) to include BIC.
 """
 function mf_summary(fit; nobs = nothing, io::IO = stdout)
+    # Check `nobs` before printing anything: `mf_bic` needs a positive Integer, and
+    # failing there left a half-printed summary followed by a MethodError.
+    nobs === nothing || (nobs isa Integer && nobs > 0) || throw(ArgumentError(
+        "mf_summary: nobs must be a positive integer (the number of observation pairs); got $nobs"))
     tbl = mf_coef(fit)
     println(io, "Cross-family bivariate fit (shared-latent GHQ)")
     println(io, "  converged: ", fit.converged, "   iterations: ", fit.iterations)

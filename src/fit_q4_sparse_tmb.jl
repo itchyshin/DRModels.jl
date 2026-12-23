@@ -500,8 +500,9 @@ Maximum-likelihood fit of the q=4 sparse Laplace engine by L-BFGS on the exact
 gradient. Supply `θ0` or `(β0, Λ0)`; `lc_zero` pins log-Cholesky indices (1..10)
 to zero for a constrained among-axis covariance. Returns `θ`, `β`, `Λ`, `nll`,
 `loglik`, `converged`, `iterations`, `g_residual`, `f_calls` and `g_calls`.
-`f_reltol` is the relative objective change that stops L-BFGS (default `1e-7`, which can stop up
-to about `1e-3` in log-likelihood short of the optimum on flat ridges; `1e-12` converges tightly).
+`g_tol` is the tolerance on the gradient of the mean (per-observation) objective; `drm` passes its
+own default, `1e-4`. `f_reltol` is the relative objective change that stops L-BFGS (default `1e-7`).
+Either rule can stop the fit, so tight convergence needs both, e.g. `g_tol = 1e-5, f_reltol = 1e-12`.
 Public fitting goes through `drm`; this is the engine entry point.
 """
 function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;

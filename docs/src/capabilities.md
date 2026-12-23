@@ -280,7 +280,7 @@ public formula route are **tested**.
 | `relmat`, `animal`, and fixed-range `spatial` structured providers | **Tested**; spatial range is fixed (default: median positive pairwise distance with a 1e-6 ridge, drmTMB's native kernel; `spatial_range` overrides it) |
 | `vc(fit)`, `ranef(fit)`, and `coevolution_cor` summaries | **Tested**; `fit.ranef.Sigma_a` is ordered `mu1, mu2, sigma1, sigma2` |
 | Fixed-effect covariance and Wald standard errors (`q4_vcov=true`) | **Tested** |
-| `q4_f_reltol` (default `1e-7`) | The relative objective change at which the q=4 ML optimiser stops. The default can end up to about `1e-3` in log-likelihood short of the optimum on flat q=4 ridges; `q4_f_reltol = 1e-12` converges tightly at a higher run time. REML q=4 ignores it. The R bridge forwards it. |
+| `q4_f_reltol` (default `1e-7`) | The relative objective change at which the q=4 ML optimiser stops; the gradient tolerance is `q4_g_tol` (default `1e-4`, ML and REML). With both defaults a fit usually stops within `0.005` in log-likelihood of the optimum, and occasionally further away on a flat q=4 ridge; `q4_g_tol = 1e-5, q4_f_reltol = 1e-12` converges tightly at about twice the run time. REML q=4 ignores it. The R bridge forwards it. |
 | Bootstrap intervals for coevolution correlations | **Tested for tree-based phylogeny**; non-tree structured providers return point summaries only |
 
 ## Structured q=2 bivariate Gaussian (mu1/mu2 only)
@@ -417,7 +417,7 @@ above, and it does so by delegation rather than by a second engine.
 |---|---|
 | `lrtest`, `anova`, `aicc`, `update` | **Tested** |
 | `weights(fit)` and `drm(...; weights = w)` | **Tested** on the fixed-effect ML routes of the univariate families (integer weights reproduce row duplication on all 16 routes, `test/test_lane_n3_drmcontrol.jl`); `weights(fit)` is `nothing` when none were given. Also **Tested** against drmTMB 0.8.1 (`test/test_weights_re_parity.jl`): Gaussian with one `(1 | g)` (ML and REML), Poisson with one `(1 | g)` (default marginal and `marginal = :Laplace`), Gaussian `meta_V(v)`, and the residual bivariate Gaussian (ML). Every other random-effect, structured, `sd()`, REML or `control` shape refuses `weights =` by name (#931 tracks the rollout) |
-| `drm(...; control = DRMControl(maxit, start, multi_start, se, optimizer))`, `gradient(fit)`, `hessian(fit)`, `control_info(fit)` | **Tested**: `se = false` on every route; `maxit` / `start` / `multi_start` on fixed-effect univariate ML routes; direct `optimizer = :lbfgs` / `:bfgs` on those routes and Gaussian ML with one mean random intercept. Other random, structured, bivariate and REML routes refuse an explicit method; fit-based profile/bootstrap entrypoints refuse explicitly selected fits before refitting. |
+| `drm(...; control = DRMControl(maxit, start, multi_start, se, optimizer))`, `gradient(fit)`, `hessian(fit)`, `control_info(fit)` | **Tested**: `se = false` on every route; `maxit` / `start` / `multi_start` on fixed-effect univariate ML routes; direct `optimizer = :lbfgs` / `:bfgs` on those routes and Gaussian ML with one mean random intercept. Other random, structured, bivariate and REML routes refuse `maxit` / `start` / `multi_start` by name (#1219; drmTMB accepts them on mixed models); fit-based profile/bootstrap entrypoints refuse explicitly selected fits before refitting. |
 | `aic` / `bic` / `dof` / `nobs` / `deviance` / `dof_residual` | **Tested** |
 | `coef` / `vcov` / `confint` / `stderror` / `coeftable` | **Tested** |
 | `fixef` / `re_sd` / `vc` / `ranef` / `sigma` / `corpairs` | **Tested** |

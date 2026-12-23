@@ -111,7 +111,8 @@ function fit_phylo_interaction(y::AbstractVector, X::AbstractMatrix,
     V = try
         _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂);
                            context = "phylo interaction")
-    catch
+    catch _e
+        _e isa InterruptException && rethrow()
         fill(NaN, pμ + 2, pμ + 2)
     end
 

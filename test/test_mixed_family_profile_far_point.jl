@@ -52,12 +52,16 @@ end
         @test isapprox(lo, tanh(3.0 - 2 * sqrt(3.841458820694124)); atol = 3e-3)
     end
 
-    @testset "other cross-family fits unchanged" begin
+    # Endpoints re-recorded for #1766 (rho held fixed instead of a fixed penalty). An
+    # independent profile with rho eliminated from the parameters has deviance 3.851,
+    # 3.837 (Gaussian x Poisson) and 3.832, 3.858 (Gamma x Poisson) at these endpoints,
+    # against the cutoff 3.841; the penalty endpoints had 3.888, 3.915 and 3.925, 3.900.
+    @testset "other cross-family fits" begin
         g = _mfpf_fit("gaussian_poisson", DRM.Gaussian(), DRM.Poisson())
-        @test g.rho_ci_profile[1] ≈ 0.3268811 atol = 1e-6
-        @test g.rho_ci_profile[2] ≈ 0.5857561 atol = 1e-6
+        @test g.rho_ci_profile[1] ≈ 0.3275976 atol = 1e-6
+        @test g.rho_ci_profile[2] ≈ 0.5847197 atol = 1e-6
         h = _mfpf_fit("gamma_poisson", DRM.Gamma(), DRM.Poisson())
-        @test h.rho_ci_profile[1] ≈ 0.0360536 atol = 1e-6
-        @test h.rho_ci_profile[2] ≈ 0.3253959 atol = 1e-6
+        @test h.rho_ci_profile[1] ≈ 0.0377753 atol = 1e-6
+        @test h.rho_ci_profile[2] ≈ 0.3245925 atol = 1e-6
     end
 end

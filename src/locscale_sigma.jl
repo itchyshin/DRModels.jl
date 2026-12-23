@@ -198,7 +198,8 @@ function _fit_sigma_axis_re(fam, kind, y, Xμ, Xψ, gidx, G, nmμ, nmσ, grp::St
                 V[i, i] > 0 || (V[i, i] = NaN)
             end
             Matrix(V)
-        catch
+        catch _e
+            _e isa InterruptException && rethrow()
             fill(NaN, length(θ̂), length(θ̂))
         end
     else

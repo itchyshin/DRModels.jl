@@ -1,0 +1,1 @@
+- **`confint(fit, :rho12)` now says to use `parm =` (#1593).** Passing a coefficient block as the second positional argument, as in R, raised a bare `MethodError`. It is still refused, but with an `ArgumentError` that gives the call to use, `confint(fit; parm = :rho12)`.

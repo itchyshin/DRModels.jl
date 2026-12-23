@@ -15,7 +15,6 @@ const _TWIN_INFLATED_SE_RATIO = 1000.0
 const _TWIN_RE_SD_BOUNDARY = 1e-4
 const _TWIN_LOG_RE_SD_BOUNDARY = log(_TWIN_RE_SD_BOUNDARY)
 const _TWIN_RHO12_BOUNDARY = 0.98
-const _TWIN_SENTINEL_LOGLIK = -1e15
 const _TWIN_RELATIVE_GRADIENT_TOLERANCE = 1e-4
 
 # One scale-relative stationarity rule, shared with drmTMB
@@ -149,6 +148,31 @@ function _twin_rho12_values(fit::DrmFit)
     return r isa AbstractVector ? collect(Float64, r) : Float64[]
 end
 
+# A `:recov` block that holds one `g:atanh_rho` coordinate (the Poisson / NegBinomial2 / Binomial
+# q = 2 labelled routes, including SD-regression and spatial fits that `vc` refuses). The
+# correlation the likelihood used is `_Q2_RHO_BOUND * tanh(theta)` (the Binomial SD route uses
+# `tanh`, at most 1e-6 away). Returns `(name, rho)` pairs;
+# the cut-off is the same 0.98 as every other correlation (drmTMB `rho_boundary`, R/check.R).
+function _twin_recov_correlations(fit)
+    out = Tuple{String,Float64}[]
+    for (p, r) in fit.blocks
+        p === :recov || continue
+        i = findfirst(cn -> cn[1] === :recov, fit.coefnames)
+        i === nothing && continue
+        nms = fit.coefnames[i][2]
+        (length(nms) == 1 && length(r) == 1 && endswith(nms[1], ":atanh_rho")) || continue
+        push!(out, (nms[1], _Q2_RHO_BOUND * tanh(fit.theta[first(r)])))
+    end
+    return out
+end
+
+# `(name, kind)` for each coordinate the `:boundary` rule reads as sitting on its boundary.
+# Only the `:recov` correlation coordinate is reported here (kind `:rho`, drmTMB's term).
+function _twin_boundary_params(fit::DrmFit)
+    return [(string("recov:", nm), :rho) for (nm, r) in _twin_recov_correlations(fit)
+            if isfinite(r) && abs(r) > _TWIN_RHO12_BOUNDARY]
+end
+
 function _twin_re_correlation_values(fit::DrmFit)
     covariances = try
         vc(fit)
@@ -181,6 +205,7 @@ the penalized objective for MAP fits and the data objective otherwise.
 3. `:degenerate` when a geometry screen fires: a Poisson or NegBinomial2
    fixed-effect MLE that does not exist (#1109), a fixed-effect-only Binomial
    fit with (quasi-)complete separation (#1186; drmTMB `binomial_separation`),
+   a fixed-effect-only CumulativeLogit fit with (quasi-)complete separation (#1221),
    a Gaussian residual-scale collapse, or an aliased fixed-effect column.
 4. `:boundary` only when a random-effect SD is below `1e-4`, a residual or
    random-effect correlation has absolute value above `0.98`, or a random-
@@ -193,6 +218,10 @@ the penalized objective for MAP fits and the data objective otherwise.
    median of standard errors below 50 (or the smallest standard error when
    none is below 50).
 6. `:converged` otherwise.
+
+A q=2 structured REML fit whose final finite-difference gradient replaced a
+non-finite probe with 0 is `:boundary` before these rules run (refs #946).
+That 0 is not a real score, so it is not treated as stationarity.
 
 A skipped or unavailable Hessian is not evidence of positive definiteness.
 For a prior fit the penalized Hessian determines convergence. The
@@ -405,7 +434,10 @@ Classify a fitted model as `:converged`, `:not_converged`, `:boundary`, or
 boundaries, fit geometry, and Hessian-based uncertainty checks. When a prior is
 active, the status checks the penalized fit objective. Use [`is_converged`](@ref)
 for the corresponding Boolean predicate. The raw optimizer flag is available
-as `fit.converged`. If standard errors were skipped, this check evaluates the
+as `fit.converged`. A [`Student`](@ref) fit (univariate or bivariate) whose fitted
+degrees of freedom exceed `1000` in every row (`1/nu < 1e-3`, the Gaussian limit) is
+`:boundary` instead of `:converged`; a fit already `:not_converged` or `:degenerate`
+keeps that status. If standard errors were skipped, this check evaluates the
 objective Hessian when available; it does not add standard errors to the fit.
 This curvature check can be expensive for models with many parameters.
 """
@@ -419,14 +451,20 @@ function convergence_status(fit::DrmFit)
             NaN
         end
     end
-    objective_ok = isfinite(objective) && isfinite(fit.loglik) &&
-        fit.loglik > _TWIN_SENTINEL_LOGLIK
+    objective_ok = isfinite(objective) && !fit.failed   # `failed` covers a non-finite loglik
+    # q=2 structured REML: a non-finite finite-difference probe was filled with
+    # 0, which is not a score. Report that fit as `:boundary` (refs #946).
+    # The raw optimiser flag stays `fit.converged`.
+    if objective_ok && haskey(fit.scales, :reml_fd_zero_fill)
+        return :boundary
+    end
     active_bounds = _twin_active_logsd_bounds(fit)
     at_boundary = haskey(fit.scales, :cond_logsd_wall) ||
         !isempty(active_bounds.lower) || !isempty(active_bounds.upper) ||
         _twin_re_sd_below_boundary(fit) ||
         any(r -> isfinite(r) && abs(r) > _TWIN_RHO12_BOUNDARY,
-            vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit)))
+            vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit),
+                 last.(_twin_recov_correlations(fit))))
     penalized = fit.estim_method === :MAP
     constraints = at_boundary ? _boundary_constraint_indices(fit) : nothing
     gradient = at_boundary ? _map_objective_gradient(fit) : nothing
@@ -451,7 +489,7 @@ function convergence_status(fit::DrmFit)
             inflated_se = false
         end
     end
-    return _fit_convergence_status(
+    status = _fit_convergence_status(
         optimizer_ok=fit.converged,
         objective_ok=objective_ok,
         relative_gradient=relative_gradient,
@@ -464,6 +502,12 @@ function convergence_status(fit::DrmFit)
         standard_errors_ok=standard_errors_ok,
         inflated_se=inflated_se,
     )
+    # DRModels-only (#969, #937; drmTMB has no counterpart): a `Student` fit whose fitted
+    # degrees of freedom are at the Gaussian limit (1/nu < 1e-3 in every row) is
+    # not an interior optimum. The likelihood is flat in the nu coordinate, the Hessian is
+    # singular there, and the pseudo-inverse can report a variance of ~0, which passes every
+    # Wald check above. This rule only ever turns `:converged` into `:boundary`.
+    return (status === :converged && _student_all_gaussian_limit(fit)) ? :boundary : status
 end
 
 """

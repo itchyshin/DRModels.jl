@@ -19,7 +19,7 @@
 """
     bootstrap_sigma_a(fit; data, B = 300, level = 0.95, rng = default_rng(),
                       failures = :warn, check_converged = true,
-                      q4_g_tol = 1e-3, q4_iterations = 300) -> NamedTuple
+                      q4_g_tol = 1e-4, q4_iterations = 300) -> NamedTuple
 
 Parametric bootstrap of the among-axis standard deviations `sqrt.(diag(Σ_a))`
 for a bivariate q=4 phylogenetic location–scale fit
@@ -60,7 +60,7 @@ With `failures = :warn` (default) failed refits are dropped and reported in
 function bootstrap_sigma_a(fit::DrmFit; data, B::Real = 300, level::Real = 0.95,
                            rng = Random.default_rng(), failures::Symbol = :warn,
                            check_converged::Bool = true,
-                           q4_g_tol::Real = 1e-3, q4_iterations::Int = 300)
+                           q4_g_tol::Real = 1e-4, q4_iterations::Int = 300)
     B = _validate_bootstrap_B(B)
     (failures === :warn || failures === :error) ||
         throw(ArgumentError("failures must be :warn or :error"))
@@ -227,8 +227,8 @@ function _q4_boot_row(param::Symbol, estimate::Real, col::AbstractVector, α::Re
     ok = length(v) >= 2
     return (param = param, coef = String(param), estimate = Float64(estimate),
             std_error = ok ? (allequal(v) ? 0.0 : Statistics.std(v)) : NaN,
-            lower = ok ? Statistics.quantile(v, α) : NaN,
-            upper = ok ? Statistics.quantile(v, 1 - α) : NaN)
+            lower = ok ? _bootstrap_percentile(v, α) : NaN,
+            upper = ok ? _bootstrap_percentile(v, 1 - α) : NaN)
 end
 
 # The 6 unique among-axis correlations from a 4×4 Σ_a, in `pairs` order. A

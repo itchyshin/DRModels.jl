@@ -136,15 +136,12 @@ end
 #
 # Sentinel bar. A failed objective evaluation is reported as a 1e18 sentinel nll,
 # so a fit stuck on that plateau has loglik = -1e18: FINITE, and (a zero-gradient
-# plateau) even "converged" per Optim. `_laplace_outer_converged` rejects
-# nll >= 1e17 on the nll scale; loglik <= -1e15 is the same bar taken a couple of
-# decades more conservatively on the loglik scale, so no genuine fit is caught
-# (a real loglik of -1e15 would need ~1e14 observations at O(10) nats each).
+# plateau) even "converged" per Optim. `DrmFit` flags it as `failed`.
 #
-# The same rule as `loglik()` (`_loglik_is_failed`): the sentinel, a non-finite value, OR a runaway
+# The same flag as `loglik()` (set by `_loglik_is_failed`): the sentinel, a non-finite value, OR a runaway
 # magnitude (>= 1e15) on a fit with converged = false (a Gaussian q2 fit with a covariate scaled by
 # 1e6 stored +3.6e76, which would otherwise give the best-looking AIC and a huge LR statistic).
-_sentinel_loglik(fit::DrmFit) = _loglik_is_failed(fit.loglik, fit.converged)
+_sentinel_loglik(fit::DrmFit) = fit.failed
 
 function _nondegenerate_fit(fit::DrmFit)
     _sentinel_loglik(fit) && return false
@@ -160,7 +157,7 @@ function _nondegenerate_fit(fit::DrmFit)
     # bootstrap replicate of a boundary temporal fit.
     _is_temporal_fit(fit) && return true
     haskey(fit.scales, :sigma) || return true
-    s = fit.scales[:sigma]
+    s = _on_used_rows(fit, fit.scales[:sigma])   # a row left out of the fit can hold NaN
     smax = maximum(abs, s)
     isfinite(smax) || return false
     # Scale-free bar: a residual SD a millionth of the response SD is
@@ -266,7 +263,8 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
     if !_wald_withheld(fit)
         why = _wald_unreliable(fit)
         why === nothing || println(io, "  Wald SEs withheld: ", why, ".\n",
-            "  Std.Error, z and p are NaN; `stderror(fit)` keeps the Hessian values.")
+            "  Std.Error, z and p are NaN; `stderror(fit)` still reports the Hessian values " *
+            "(NaN at a flagged coordinate).")
     end
 
     # Residual SD on the RESPONSE scale + residual dof (issue #752). An R user
@@ -280,7 +278,7 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
     # -- so the range is printed and labelled as varying rather than collapsing it
     # to one number the reader would take as "the" residual SD.
     if fit.family isa Gaussian && haskey(fit.scales, :sigma)
-        sg = fit.scales[:sigma]
+        sg = _on_used_rows(fit, fit.scales[:sigma])   # a row left out of the fit can hold NaN
         if !isempty(sg) && all(isfinite, sg)
             lo, hi = extrema(sg)
             # A single residual SD only when the fitted SDs are identical; a relative

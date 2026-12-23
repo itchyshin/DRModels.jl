@@ -111,7 +111,7 @@ end
 """
     drm(formula::BivariateDrmFormula, Gaussian(); data, tree = nothing,
         K = nothing, A = nothing, coords = nothing, g_tol = 1e-8,
-        q4_g_tol = 1e-3, q4_f_reltol = 1e-7, q4_iterations = 300,
+        q4_g_tol = 1e-4, q4_f_reltol = 1e-7, q4_iterations = 300,
         q4_n_newton = 40, q4_vcov = true, method = :ML) -> DrmFit
 
 Fit a bivariate Gaussian distributional regression model.
@@ -120,10 +120,12 @@ With no structured-effect marker, this is the residual-correlation model:
 `mu1`, `mu2`, `sigma1`, `sigma2`, and residual `rho12` each have their own fixed
 effect formula.
 
-`q4_f_reltol` (default `1e-7`) is the relative objective change at which the q=4 ML
-optimiser stops (it ignores `q4_g_tol` near a flat ridge). The default can stop up to
-about `1e-3` in log-likelihood short of the optimum on flat q=4 ridges; use
-`q4_f_reltol = 1e-12` to converge tightly, at a higher run time. REML q=4 ignores it.
+`q4_g_tol` (default `1e-4`) is the gradient tolerance of the q=4 ML and REML
+optimisers. `q4_f_reltol` (default `1e-7`) is the relative objective change at which the
+q=4 ML optimiser stops (it ignores `q4_g_tol` near a flat ridge). With both defaults a fit
+usually stops within `0.005` in log-likelihood of the optimum, and occasionally further
+away on a flat q=4 ridge; use `q4_g_tol = 1e-5, q4_f_reltol = 1e-12` to converge
+tightly, at about twice the run time. REML q=4 ignores `q4_f_reltol`.
 
 With matching structured markers on `mu1` and `mu2` only, this routes to the
 q=2 exact-Gaussian point-fit cell, `method = :ML` (default) or `method =
@@ -167,7 +169,7 @@ fit = drm(
 @drm_entry function drm(f::BivariateDrmFormula, fam::Gaussian; data, tree = nothing,
              K = nothing, A = nothing, coords = nothing,
              spatial_range = nothing,
-             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-3,
+             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-4,
              q4_f_reltol::Real = 1e-7, q4_iterations::Int = 300, q4_n_newton::Int = 40,
              q4_vcov::Bool = true, method::Symbol = :ML, V = nothing,
              marginal::Union{Nothing,Symbol} = nothing, missing = nothing, priors = nothing)
@@ -699,8 +701,19 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
 
     # Restricted NEGATIVE log-likelihood over phi alone.
     function nll_reml(φ)
-        β, a, b, c, logdetS, H = _profile(φ)
-        return _ml_nll(β, a, b, c, logdetS) + 0.5 * logdet(H) - 0.5 * pβ * log(2π)
+        a, b, c, logdetS = _weights(φ)
+        H, rhsv = _hessian_rhs(a, b, c)
+        # A line-search trial with an extreme log-sigma overflows or underflows the S^-1
+        # weights: H is then non-finite (the solve threw `matrix contains Infs or NaNs`)
+        # or numerically not positive definite (an LU `logdet` threw a DomainError).
+        # Report an infinite objective there; the optimiser sees it through
+        # `_safe_objective` below. H is SPD wherever the objective is defined, so one
+        # Cholesky factor serves the GLS solve and the log-determinant.
+        (all(isfinite, H) && all(isfinite, rhsv)) || return oftype(logdetS, Inf)
+        F = cholesky(Symmetric(H); check = false)
+        issuccess(F) || return oftype(logdetS, Inf)
+        β = F \ rhsv
+        return _ml_nll(β, a, b, c, logdetS) + 0.5 * logdet(F) - 0.5 * pβ * log(2π)
     end
 
     # Keep the full ML closure for profile inference, and report stationarity
@@ -724,7 +737,10 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
     φ0[1] = _seed_ls(y1_obs - X1_obs * β1_ols, y1_obs)
     φ0[ps1+1] = _seed_ls(y2_obs - X2_obs * β2_ols, y2_obs)
 
-    res = Optim.optimize(nll_reml, φ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    # `_safe_objective` maps a non-finite value OR ForwardDiff partial (an overflowing
+    # trial can keep the value finite while its partials overflow) to the finite
+    # sentinel, since HagerZhang asserts finiteness inside its bracketing steps.
+    res = Optim.optimize(_safe_objective(nll_reml), φ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     φ̂ = Optim.minimizer(res)
     β̂, â, b̂, ĉ, logdetŜ, Ĥ = _profile(φ̂)
     θ̂ = vcat(β̂, φ̂)
@@ -735,14 +751,8 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
     Vφ = _vcov_from_hessian(ForwardDiff.hessian(nll_reml, φ̂);
                             context = "bivariate Gaussian REML (variance parameters)")
     G = ForwardDiff.jacobian(φ -> _profile(φ)[1], φ̂)      # d bhat / d phi
-    Vβ = _vcov_from_gram(Matrix(Ĥ); context = "bivariate Gaussian REML (mean GLS)") .+
-         G * Vφ * transpose(G)
-    Cβφ = G * Vφ
-    V = zeros(pβ + pφ, pβ + pφ)
-    V[1:pβ, 1:pβ] .= Vβ
-    V[1:pβ, (pβ+1):(pβ+pφ)] .= Cβφ
-    V[(pβ+1):(pβ+pφ), 1:pβ] .= transpose(Cβφ)
-    V[(pβ+1):(pβ+pφ), (pβ+1):(pβ+pφ)] .= Vφ
+    Vβ = _vcov_from_gram(Matrix(Ĥ); context = "bivariate Gaussian REML (mean GLS)")
+    V = _derived_vcov(v -> _joint_vcov(Vβ, G, v), Vφ, (pβ+1):(pβ+pφ))
 
     reml_ll = -nll_reml(φ̂)
     ml_ll = -_ml_nll(β̂, â, b̂, ĉ, logdetŜ)
@@ -924,6 +934,21 @@ end
 # A design is intercept-only when it is a single column of ones.
 _q2_intercept_only(X) = size(X, 2) == 1 && all(isone, X)
 
+# Per-row scales of a q=2 structured fit. For REML, a non-finite finite-difference
+# probe was stored as 0; `convergence_status` reads `:reml_fd_zero_fill` and
+# returns `:boundary` (refs #946).
+function _q2_structured_scales(fit_q2, n::Integer, method::Symbol)
+    scales = Dict(
+        :sigma1 => fill(fit_q2.σ_res[1], n),
+        :sigma2 => fill(fit_q2.σ_res[2], n),
+        :rho12 => fill(fit_q2.rho12, n),
+    )
+    if method === :REML && fit_q2.status === :boundary
+        scales[:reml_fd_zero_fill] = [1.0]
+    end
+    return scales
+end
+
 function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, data,
                                       fixed, marker, tree, K, A, coords;
                                       spatial_range = nothing,
@@ -1097,11 +1122,7 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     end
     means = Dict(:mu1 => X1 * fit_q2.β[:, 1], :mu2 => X2 * fit_q2.β[:, 2])
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
-    scales = Dict(
-        :sigma1 => fill(fit_q2.σ_res[1], length(y1)),
-        :sigma2 => fill(fit_q2.σ_res[2], length(y1)),
-        :rho12 => fill(fit_q2.rho12, length(y1)),
-    )
+    scales = _q2_structured_scales(fit_q2, length(y1), method)
 
     all_blups = reshape(Vector{Float64}(fit_q2.u_hat), 2, prob.N)
     blups = if kind === :phylo

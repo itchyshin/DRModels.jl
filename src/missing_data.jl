@@ -138,6 +138,81 @@ function _drop_missing_predictor_rows(f::Union{DrmFormula,BivariateDrmFormula}, 
     return _subset_rows_narrowed(cols, keep)
 end
 
+# Univariate response-missingness policy, drmTMB's `miss_control(response = ...)` (P53c). The
+# design is that of the bivariate `include` (train 4, #1409): no new marker and no new output
+# shape. A row with a missing response contributes no likelihood term (a Gaussian response with
+# conditionally independent rows integrates out), and the marker is `NaN` in `fit.obs[:mu]`, which
+# `_used_row_mask` reads, so `fitted`, `residuals`, `sigma` and the quantile residuals return the
+# rows used (`nobs(fit)`), as for the default. `"include"` differs from `"drop"` in being silent
+# (nothing is dropped by accident), in keeping the marker on every route, and in refusing a missing
+# predictor, as drmTMB does; the all-default control is refused. The estimates are those of the
+# observed rows.
+const _INCLUDE_RESPONSE_KEY = :DRModels_include_response
+
+function _with_included_response(f, include::Bool)
+    include || return f()
+    return task_local_storage(f, _INCLUDE_RESPONSE_KEY, true)
+end
+
+# The "dropped ... rows" notice of every observed-rows route; silent under `response = "include"`.
+function _warn_dropped_response(msg::AbstractString)
+    get(task_local_storage(), _INCLUDE_RESPONSE_KEY, false) === true && return nothing
+    @warn msg
+    return nothing
+end
+
+# Returns `(kwargs_without_missing, include::Bool)`. A `miss_control` on a formula without `mi(x)`
+# used to be refused outright; its response policy is now honoured and its predictor policy must
+# stay "fail" (modelling a predictor needs an `mi(x)` formula).
+function _univariate_response_policy(f::DrmFormula, kwargs)
+    mc = get(kwargs, :missing, nothing)
+    (mc isa JointMissingControl && !_has_joint_mi(f) && get(kwargs, :impute, nothing) === nothing) ||
+        return kwargs, false
+    mc.predictor === :fail || throw(ArgumentError(
+        "drm: `miss_control(predictor = \"model\")` needs an additive `mi(x)` joint-model formula."))
+    # The all-default control (response and predictor both "fail") carries no policy for this
+    # route and stays refused, as before; name `response = "include"` or `"drop"` to use it.
+    mc.response === :fail && throw(ArgumentError(
+        "drm: `miss_control(response = \"fail\")`, the default of `miss_control()`, applies only to " *
+        "bivariate fits. A univariate Gaussian fit takes `miss_control(response = \"include\")` or " *
+        "`miss_control(response = \"drop\")`; without `missing = ...` it drops rows with a missing response."))
+    rest = (; (k => v for (k, v) in pairs(kwargs) if k !== :missing)...)
+    include_response = mc.response === :include
+    include_response && haskey(kwargs, :data) && _refuse_missing_predictor_rows(f, kwargs[:data])
+    return rest, include_response
+end
+
+# drmTMB stops on a missing predictor under `miss_control(response = "include")`; the default and
+# `"drop"` still drop those rows (`_drop_missing_predictor_rows`).
+function _refuse_missing_predictor_rows(f::DrmFormula, data)
+    Tables.istable(data) || return nothing
+    cols = Tables.columntable(data)
+    bad = filter(c -> haskey(cols, c) && any(ismissing, cols[c]), _predictor_columns(f))
+    isempty(bad) && return nothing
+    nbad = count(i -> any(c -> ismissing(cols[c][i]), bad), eachindex(cols[bad[1]]))
+    throw(ArgumentError("drm: $nbad rows have a missing predictor value ($(join(bad, ", "))), which " *
+        "`miss_control(response = \"include\")` does not accept. Keep the predictors complete, use " *
+        "`miss_control(response = \"drop\")` to drop those rows, or model one missing predictor with `mi(x)`."))
+end
+
+# The routes that fit a table already cut to the observed rows return one value per USED row. Under
+# `response = "include"` put them back on the input rows, with `NaN` at a missing response, so the
+# marker is the same on every route. `include` refuses missing predictors, so the missing responses
+# are the only rows cut. Temporal fits keep their own row record (`fit.ranef.temporal`).
+function _mark_included_response_rows(fit::DrmFit, f::DrmFormula, data)
+    _is_temporal_fit(fit) && return fit
+    observed = _formula_response_observed_mask(f, data)
+    (all(observed) || length(fit.obs[:mu]) != count(observed)) && return fit
+    for (d, k) in ((fit.obs, :mu), (fit.means, :mu), (fit.scales, :sigma),
+                   (fit.scales, :cond_fit_eta_re), (fit.scales, :cond_eta_re))
+        (haskey(d, k) && length(d[k]) == count(observed)) || continue
+        full = fill(NaN, length(observed))
+        full[observed] = d[k]
+        d[k] = full
+    end
+    return fit
+end
+
 # Drop the rows with a missing/NaN response (warning with the count), for the
 # Gaussian routes that have no observed-rows path of their own.
 function _drop_missing_response_rows(f::DrmFormula, data)
@@ -148,9 +223,9 @@ function _drop_missing_response_rows(f::DrmFormula, data)
     ndrop < n || throw(ArgumentError("drm: at least one response row must be observed"))
     cols = Tables.columntable(data)
     _check_drop_keeps_levels(f, cols, observed)
-    @warn "drm: $ndrop of $n rows have a missing/NaN response and were dropped (the fit " *
+    _warn_dropped_response("drm: $ndrop of $n rows have a missing/NaN response and were dropped (the fit " *
           "uses the complete cases, like R's `na.omit`). Use `drm_listwise` to drop them " *
-          "explicitly and silence this."
+          "explicitly and silence this.")
     _drop_scope_weight_rows!(observed)
     return _subset_rows_narrowed(cols, observed)
 end
@@ -201,6 +276,30 @@ function _apply_bivariate_response_policy(f::BivariateDrmFormula, data, missing_
     return _subset_rows_narrowed(cols, observed)
 end
 
+_drm_listwise_looks_like_family(data) =
+    any(_ -> true, methods(drm, (Union{DrmFormula, BivariateDrmFormula}, typeof(data))))
+
+function _drm_listwise_refuse_bad_keywords(data, kwargs)
+    isempty(kwargs) && return
+    has_data_kw = :data in keys(kwargs)
+    if has_data_kw && _drm_listwise_looks_like_family(data)
+        throw(ArgumentError(
+            "drm_listwise: pass the column table as the second positional argument, not as `data = …`. " *
+            "This call gave $(_family_label(data)) in the second slot " *
+            "(that belongs in `drm(formula, family(); data = …)`, not in `drm_listwise`). " *
+            "Use `drm_listwise(formula, data; verbose = …)`."))
+    end
+    has_data_kw &&
+        throw(ArgumentError(
+            "drm_listwise does not accept a `data` keyword; pass the table positionally: " *
+            "`drm_listwise(formula, data; verbose = …)`."))
+    extra = [k for k in keys(kwargs) if k !== :verbose]
+    isempty(extra) ||
+        throw(ArgumentError(
+            "drm_listwise does not accept the keyword" * (length(extra) > 1 ? "s " : " ") *
+            join(("`$k`" for k in extra), ", ") * "; only `verbose` is allowed."))
+end
+
 """
     drm_listwise(formula, data; verbose = true) -> NamedTuple
 
@@ -235,10 +334,17 @@ warning (the drop still happens). If no rows are dropped the columns are returne
 as they came, except that a `Union{Missing,T}` column that holds no `missing` is
 narrowed to `T` (as it is on the dropping branch), so it fits as numbers.
 """
-function drm_listwise(formula::Union{DrmFormula,BivariateDrmFormula}, data; verbose::Bool = true)
-    Tables.istable(data) ||
+function drm_listwise(formula::Union{DrmFormula,BivariateDrmFormula}, data; verbose::Bool = true, kwargs...)
+    _drm_listwise_refuse_bad_keywords(data, kwargs)
+    if !Tables.istable(data)
+        _drm_listwise_looks_like_family(data) &&
+            throw(ArgumentError(
+                "drm_listwise: the second argument must be `data` (a column table), not a response " *
+                "family ($(_family_label(data))). Use `drm_listwise(formula, data)`, then fit with " *
+                "`drm(formula, family(); data = …)`."))
         throw(ArgumentError("drm_listwise: `data` must be a Tables.jl-compatible column table " *
                             "(e.g. a NamedTuple of vectors or a DataFrame)."))
+    end
     cols = Tables.columntable(data)
     used = _model_columns(formula)
     for c in used

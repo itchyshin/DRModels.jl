@@ -255,6 +255,10 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
     # except the focal log σ, which is pinned by the ratio constraint.
     free = setdiff(1:length(θ̂), focal)
 
+    # Random-effect log-SDs (the `:resd` block) that the fit put at or near zero.
+    sd_floor = [i for (p, r) in fit.blocks if p === :resd for i in r
+                if i != focal && θ̂[i] <= log(1e-4)]
+
     # Map a free-parameter vector `z` (in `free` order) + trial ratio `v` to the
     # full θ, deriving θ[focal] from the ratio and the CURRENT (re-optimised) others.
     function build_θ(z, v)
@@ -295,6 +299,27 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
             return NaN
         end
         (Optim.converged(res) && !_profile_eval_failed(val)) || return NaN
+        # A random-effect SD solved down to the floor leaves a flat log-SD direction
+        # (the objective moves with exp(2 log sd), so Nelder--Mead sees nothing), even
+        # where an interior SD gives a lower objective at this ratio: the profiled
+        # deviance is then overstated and the arm falls short. Solve once more from
+        # the minimiser with those log-SDs moved to -2 and keep the lower objective.
+        zmin = Optim.minimizer(res)
+        zsd = [t for (t, idx) in enumerate(free) if idx in sd_floor && zmin[t] <= log(1e-4)]
+        if !isempty(zsd)
+            zr = copy(zmin)
+            zr[zsd] .= -2.0
+            res2 = try
+                Optim.optimize(obj, zr, Optim.NelderMead(),
+                               Optim.Options(iterations = 2000, g_tol = 1e-8))
+            catch
+                nothing
+            end
+            if res2 !== nothing && Optim.converged(res2)
+                val2 = try _objective_at_minimizer(obj, res2) catch; NaN end
+                !_profile_eval_failed(val2) && val2 < val - 1e-10 && (val = val2)
+            end
+        end
         return val
     end
 
@@ -588,11 +613,21 @@ function _conditional_ratio(fit::DrmFit, newdata; kind::Symbol, level::Real, wha
     d = 2 .* (Xsd * α .- Xσ * γ)
     est = 1 ./ (1 .+ exp.(-d))
     se = similar(d)
+    # A coordinate the fit flagged as a boundary has NaN variance in `V`. `0 * NaN` is NaN,
+    # so a row whose gradient is zero there would lose its standard error. Drop the flagged
+    # coordinates for such a row; if the row depends on one, the NaN stays.
+    flagged = findall(i -> isnan(V[i, i]), 1:length(fit.theta))
+    keep = setdiff(1:length(fit.theta), flagged)
     for i in 1:nrows
         c = zeros(length(fit.theta))
         c[isd] .= 2 .* Xsd[i, :]
         c[isg] .= -2 .* Xσ[i, :]
-        se[i] = sqrt(max(dot(c, V * c), 0.0))
+        if !isempty(flagged) && all(iszero, c[flagged])
+            ck = c[keep]
+            se[i] = sqrt(max(dot(ck, V[keep, keep] * ck), 0.0))
+        else
+            se[i] = sqrt(max(dot(c, V * c), 0.0))
+        end
     end
     z = quantile(Normal(), 1 - (1 - level) / 2)
     lo = 1 ./ (1 .+ exp.(-(d .- z .* se)))

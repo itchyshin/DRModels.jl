@@ -572,10 +572,10 @@ function _fit_gaussian_sigma_sd_laplace_reml(fam::Gaussian, y, Xμ, Xσ, sigma_r
             end
             Hinv = Matrix(inv(Cĥ))
             Jβ = J[(m+1):q, :]
-            Cββ = Hinv[(m+1):q, (m+1):q] + Jβ * Vα * Jβ'
-            Cβα = Jβ * Vα
-            V = [Cββ Cβα; Cβα' Vα]
-            V = (V .+ V') ./ 2
+            V = _derived_vcov(Vα, (p+1):ntheta) do v
+                W = _joint_vcov(Hinv[(m+1):q, (m+1):q], Jβ, v)
+                (W .+ W') ./ 2
+            end
         end
     end
     # ML Laplace value at the REML estimate (reference, comparable across models only under ML).
@@ -1231,10 +1231,10 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
             end
             Hinv = Matrix(inv(Cĥ))
             Jβ = J[(2G+1):q, :]
-            Cββ = Hinv[(2G+1):q, (2G+1):q] + Jβ * Vα * Jβ'
-            Cβα = Jβ * Vα
-            V = [Cββ Cβα; Cβα' Vα]
-            V = (V .+ V') ./ 2
+            V = _derived_vcov(Vα, (p+1):(p+3)) do v
+                W = _joint_vcov(Hinv[(2G+1):q, (2G+1):q], Jβ, v)
+                (W .+ W') ./ 2
+            end
         end
     end
     c = exp(α̂[1]); d = exp(α̂[2])
