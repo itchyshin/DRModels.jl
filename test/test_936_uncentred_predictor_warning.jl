@@ -106,10 +106,6 @@ import Distributions
             @test isempty(warned)
             _, warned = fitted_with_logs(bf(@formula(y ~ 0 + t + copy)), Gaussian(), e)
             @test length(warned) == 1
-            # Known limit: the columns of a factor add up to the intercept column, but no
-            # coordinate is named as one, so this ordinary fit still warns.
-            _, warned = fitted_with_logs(bf(@formula(y ~ 0 + f + t)), Gaussian(), e)
-            @test_broken isempty(warned)
         end
 
         t = sets[1][2]
@@ -118,13 +114,100 @@ import Distributions
         # A bare matrix does not say which coordinate is the intercept.
         @test_logs (:warn, r"numerically singular") DRModels._vcov_from_hessian(H)
         @test DRModels._inverse_if_unit_diagonal_regular(H) === nothing
-        V = DRModels._inverse_if_unit_diagonal_regular(H, [1 => [2]])
+        V = DRModels._inverse_if_unit_diagonal_regular(H, [2 => [1]])
         T = [1.0 -sum(t)/m; 0.0 1.0]      # (1, centred) = (1, t) * T
         @test V ≈ T * inv(T' * H * T) * T' rtol = 1e-6
         # Still singular once centred: a copy of the predictor, and a constant column.
         X3 = hcat(X, t .+ 1e-6 .* randn(rng, m))
-        @test DRModels._inverse_if_unit_diagonal_regular(X3' * X3, [1 => [2, 3]]) === nothing
+        @test DRModels._inverse_if_unit_diagonal_regular(X3' * X3, [2 => [1], 3 => [1]]) === nothing
         Xc = hcat(ones(m), fill(2023.0, m))
-        @test DRModels._inverse_if_unit_diagonal_regular(Xc' * Xc, [1 => [2]]) === nothing
+        @test DRModels._inverse_if_unit_diagonal_regular(Xc' * Xc, [2 => [1]]) === nothing
+    end
+
+    # refs #1649, third check. Sweeping the intercept alone centres `t` and `t & x`, but
+    # `t & x` is then still almost `mean(t) * x`: an interaction is swept against all its
+    # margins. Without an intercept, a factor coded with all its levels stands in for it.
+    @testset "interactions and a factor without an intercept" begin
+        m = 240
+        sets = (("two adjacent years", Float64.(rand(rng, 2023:2024, m))),
+                ("Dates.value over one year", 738156.0 .+ rand(rng, 0:364, m)))
+        se_of(fit, block, name) = stderror(fit)[only(r[findfirst(==(name), nms)]
+            for ((p, r), (_, nms)) in zip(fit.blocks, fit.coefnames) if p === block)]
+        @testset "$label" for (label, t) in sets
+            c = t .- sum(t) / m
+            sd = sqrt(sum(abs2, c) / m)
+            x = randn(rng, m)
+            g = repeat(1:24, 10)
+            f = repeat(["a", "b", "c"], 80)
+            eta = 0.6 .+ 0.3 .* c ./ sd .+ 0.2 .* x
+            y = eta .+ 0.7 .* randn(rng, m)
+            yg = y .+ (0.5 .* randn(rng, 24))[g]
+            e = (; t, c, x, g, f, y, yg, pos = exp.(y),
+                 count = [rand(rng, Distributions.Poisson(exp(v))) for v in eta],
+                 copy = t .+ 1e-6 .* sd .* randn(rng, m))
+            # (family, model with `t`, the same with `c`, the same beside a copy of `t`,
+            #  block, coefficients that do not depend on the origin of `t`)
+            cases = (
+                ("t*x", Gaussian(), bf(@formula(y ~ t * x)), bf(@formula(y ~ c * x)),
+                 bf(@formula(y ~ t * x + copy)), :mu, ("t" => "c", "t & x" => "c & x")),
+                ("t*x", Poisson(), bf(@formula(count ~ t * x)), bf(@formula(count ~ c * x)),
+                 bf(@formula(count ~ t * x + copy)), :mu, ("t" => "c", "t & x" => "c & x")),
+                ("t*x", Gamma(), bf(@formula(pos ~ t * x)), bf(@formula(pos ~ c * x)),
+                 bf(@formula(pos ~ t * x + copy)), :mu, ("t" => "c", "t & x" => "c & x")),
+                ("t*f", Gaussian(), bf(@formula(y ~ t * f)), bf(@formula(y ~ c * f)),
+                 bf(@formula(y ~ t * f + copy)), :mu,
+                 ("t" => "c", "t & f: b" => "c & f: b", "t & f: c" => "c & f: c")),
+                ("t*f", Poisson(), bf(@formula(count ~ t * f)), bf(@formula(count ~ c * f)),
+                 bf(@formula(count ~ t * f + copy)), :mu,
+                 ("t" => "c", "t & f: b" => "c & f: b", "t & f: c" => "c & f: c")),
+                ("t*x + (1 | g)", Gaussian(), bf(@formula(yg ~ t * x + (1 | g))),
+                 bf(@formula(yg ~ c * x + (1 | g))), bf(@formula(yg ~ t * x + copy + (1 | g))),
+                 :mu, ("t" => "c", "t & x" => "c & x")),
+                ("sigma ~ t*x", Gaussian(), bf(@formula(y ~ x), @formula(sigma ~ t * x)),
+                 bf(@formula(y ~ x), @formula(sigma ~ c * x)),
+                 bf(@formula(y ~ x), @formula(sigma ~ t * x + copy)), :sigma,
+                 ("t" => "c", "t & x" => "c & x")),
+                ("0 + f + t", Gaussian(), bf(@formula(y ~ 0 + f + t)), bf(@formula(y ~ 0 + f + c)),
+                 bf(@formula(y ~ 0 + f + t + copy)), :mu, ("t" => "c",)),
+                ("0 + f + t", Poisson(), bf(@formula(count ~ 0 + f + t)),
+                 bf(@formula(count ~ 0 + f + c)), bf(@formula(count ~ 0 + f + t + copy)), :mu,
+                 ("t" => "c",)),
+                ("0 + f + f & t", Gaussian(), bf(@formula(y ~ 0 + f + f & t)),
+                 bf(@formula(y ~ 0 + f + f & c)), bf(@formula(y ~ 0 + f + f & t + copy)), :mu,
+                 ("f: a & t" => "f: a & c", "f: c & t" => "f: c & c")))
+            @testset "$model, $(nameof(typeof(fam)))" for (model, fam, raw, centred, twice, block, same) in cases
+                fit, warned = fitted_with_logs(raw, fam, e)
+                @test isempty(warned)
+                @test all(isfinite, stderror(fit))
+                ref, _ = fitted_with_logs(centred, fam, e)
+                for (a, b) in same
+                    @test se_of(fit, block, a) ≈ se_of(ref, block, b) rtol = 1e-4
+                end
+                # A near copy of the predictor is still reported.
+                _, warned = fitted_with_logs(twice, fam, e)
+                @test length(warned) == 1
+            end
+        end
+
+        # The sweep on a bare matrix: `(1, t, x, t & x)`.
+        t = sets[1][2]
+        x = randn(rng, m)
+        X = hcat(ones(m), t, x, t .* x)
+        H = X' * X
+        @test DRModels._inverse_if_unit_diagonal_regular(H, [2 => [1], 3 => [1], 4 => [1]]) === nothing
+        V = DRModels._inverse_if_unit_diagonal_regular(H, [2 => [1], 3 => [1], 4 => [1, 2, 3]])
+        tc = t .- sum(t) / m
+        Xc = hcat(ones(m), tc, x, tc .* x)
+        B = Xc \ X                        # X = Xc * B
+        @test V ≈ B \ inv(Xc' * Xc) / B' rtol = 1e-6
+        # The names give the margins.
+        @test DRModels._coef_variables("(Intercept)") == Set{String}()
+        @test DRModels._coef_variables("t & f: b") == Set(["t", "f"])
+        # Columns of a factor with all its levels add up to the constant column.
+        F = Float64.(hcat(repeat([1, 0, 0], 80), repeat([0, 1, 0], 80), repeat([0, 0, 1], 80)))
+        @test DRModels._constant_column_sets(["f: a", "f: b", "f: c", "t"], hcat(F, t)) ==
+              [["f: a", "f: b", "f: c"]]
+        @test isempty(DRModels._constant_column_sets(["f: b", "f: c", "t"], hcat(F[:, 2:3], t)))
+        @test isempty(DRModels._constant_column_sets(["(Intercept)", "f: b"], hcat(ones(m), F[:, 2])))
     end
 end

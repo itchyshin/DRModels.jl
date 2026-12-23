@@ -73,10 +73,10 @@ well conditioned, only the units of a predictor made `H` look singular, and
 the ordinary inverse is returned without a warning. Otherwise the guard uses the
 Moore-Penrose pseudo-inverse and warns. A bare matrix does not say which coordinate is
 an intercept, so while a `drm` fit is being built that warning waits until the
-coordinates are named: the `drm` entry sweeps the intercept of each block out of the
-other coefficients of that block, which centres every predictor, and warns only if the
-Hessian is still singular (#1649; `year` in {2023, 2024} is not, `year` beside a copy of
-itself is). The
+coordinates are named: the `drm` entry sweeps the margins of each coefficient out of it
+(the intercept out of `year`; the intercept, `year` and `x` out of `year & x`), which
+centres every predictor, and warns only if the Hessian is still singular (#1649; `year` in
+{2023, 2024} is not, `year` beside a copy of itself is). The
 decision is made from the eigenvalues rather than from whether `inv` happens to throw,
 so the result does not depend on the LAPACK build or CPU.
 
@@ -204,29 +204,33 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "",
     return V
 end
 
-# Smallest share of a slope's curvature that may be left after its intercept is swept out
-# (see `_inverse_if_unit_diagonal_regular`): below it fewer than four digits survive.
+# Smallest share of a coefficient's curvature that may be left after its margins are swept
+# out (see `_inverse_if_unit_diagonal_regular`): below it fewer than four digits survive.
 const _SWEEP_MIN_SHARE = 1e-12
 
 # Inverse of `Hs` computed on its unit-diagonal form `D Hs D`, `D = diag(Hs)^(-1/2)`, or
 # `nothing` when that form is not clearly positive definite (or a curvature is not positive).
 #
-# `origin` (#1649) lists `intercept => slopes` in the coordinates of `Hs`, one entry per
-# block of coefficients with an intercept. Unit diagonal removes the units of a predictor
-# but not its origin: `year` in {2023, 2024}, or `Dates.value` over one year, is nearly
-# proportional to the intercept column (sd / mean below about 3.5e-4 puts the smallest
-# eigenvalue of the unit-diagonal form under `_VCOV_RTOL`), in a fit whose standard errors
-# are those of the centred fit. So when the plain form is not regular, each intercept is
-# swept out of the slopes of its block first: `T' Hs T` with `T[i, j] = -Hs[i, j] / Hs[i, i]`,
-# which is the Hessian of the same model with every predictor of the block centred at its
-# weighted mean. Singular there is singular for any units and any origin (two predictors
-# that cannot be told apart stay so after centring).
+# `origin` (#1649) lists `coefficient => margins` in the coordinates of `Hs`, margins before
+# the coefficients that are swept against them (see `_origin_plan`). Unit diagonal removes
+# the units of a predictor but not its origin: `year` in {2023, 2024}, or `Dates.value` over
+# one year, is nearly proportional to the intercept column (sd / mean below about 3.5e-4
+# puts the smallest eigenvalue of the unit-diagonal form under `_VCOV_RTOL`), in a fit whose
+# standard errors are those of the centred fit. So when the plain form is not regular, each
+# coefficient is replaced by what is left of it after its margins: `T' Hs T`, where column
+# `j` of `T` is `e_j` minus the regression of `j` on its margins in the metric of `Hs`. For
+# a slope whose only margin is the intercept that is the Hessian of the same model with the
+# predictor centred at its weighted mean. For `t & x` the margins are the intercept, `t`
+# and `x`: centring `t` alone leaves `t & x` almost equal to `mean(t) * x`. Coefficients
+# that are not margins of one another are never swept against one another, so two
+# predictors that cannot be told apart stay so: singular there is singular for any units
+# and any origin.
 #
-# The sweep subtracts nearly equal numbers. `r`, the smallest share of a slope's curvature
-# left after it, says how many digits survived: at most `_SWEEP_MIN_SHARE` means none worth
-# judging (a slope that is itself proportional to the intercept), and the rounding error
-# that is left, about `eps / r` on the unit-diagonal form, raises the tolerance so that
-# noise is not read as a regular matrix.
+# The sweep subtracts nearly equal numbers. `r`, the smallest share of a coefficient's
+# curvature left after it, says how many digits survived: at most `_SWEEP_MIN_SHARE` means
+# none worth judging (a slope that is itself proportional to the intercept), and the
+# rounding error that is left, about `eps / r` on the unit-diagonal form, raises the
+# tolerance so that noise is not read as a regular matrix.
 function _inverse_if_unit_diagonal_regular(Hs::AbstractMatrix,
         origin::AbstractVector{<:Pair{Int,<:AbstractVector{Int}}} = Pair{Int,Vector{Int}}[])
     d = diag(Hs)
@@ -238,8 +242,18 @@ function _inverse_if_unit_diagonal_regular(Hs::AbstractMatrix,
     isempty(origin) && return nothing
     n = size(Hs, 1)
     T = Matrix{Float64}(I, n, n)
-    for (i, js) in origin, j in js
-        T[i, j] = -Hs[i, j] / Hs[i, i]
+    for (j, ms) in origin
+        Tm = T[:, ms]
+        A = Tm' * Hs * Tm
+        A = Matrix(Symmetric(_sym_mid.(A, A')))
+        da = diag(A)
+        all(>(0), da) || return nothing
+        sa = 1 ./ sqrt.(da)
+        Ca = Symmetric(A .* sa .* sa')
+        eva = eigvals(Ca)
+        # Margins that cannot be told apart from one another: singular for any origin.
+        minimum(eva) > _VCOV_RTOL * maximum(eva) || return nothing
+        T[:, j] .-= Tm * (sa .* (Ca \ (sa .* (Tm' * Hs[:, j]))))
     end
     Ht = T' * Hs * T
     Ht = Matrix(Symmetric(_sym_mid.(Ht, Ht')))
@@ -254,23 +268,46 @@ function _inverse_if_unit_diagonal_regular(Hs::AbstractMatrix,
     return Matrix(Symmetric(_sym_mid.(V, V')))
 end
 
-# `intercept => slopes` for every block of coefficients of `fit` that has an intercept, in
-# the coordinates of a guard record whose coordinates are `idx` in `fit.theta`.
-function _origin_groups(fit, idx::AbstractVector{<:Integer})
-    groups = Pair{Int,Vector{Int}}[]
+# The variables behind a coefficient name: `t & f: b` is made of `t` and `f`. The intercept
+# has none.
+_coef_variables(nm::AbstractString) = nm == "(Intercept)" ? Set{String}() :
+    Set{String}(String(first(split(c, ": "))) for c in split(nm, " & "))
+
+# `coefficient => margins` for every block of coefficients of `fit`, in the coordinates of
+# a guard record whose coordinates are `idx` in `fit.theta`, margins first. The margins of a
+# coefficient are the coefficients of its block made of fewer of the same variables: the
+# intercept for `t`; the intercept, `t` and `x` for `t & x`; the intercept, `t` and every
+# level of `f` for `t & f: b`. In a block without an intercept, the columns of a factor
+# coded with all its levels add up to the constant column (`recs.constant` holds the sets
+# the designs of this call had), so those coefficients stand in for the intercept.
+function _origin_plan(fit, idx::AbstractVector{<:Integer}, recs)
+    plan = Pair{Int,Vector{Int}}[]
+    constant = lock(() -> copy(recs.constant), recs.lock)
     for ((p, rng), (_, nms)) in zip(fit.blocks, fit.coefnames)
         (p in _COEF_BLOCKS || _is_sd_regression_block(p)) || continue
-        k0 = findfirst(k -> k <= length(nms) && String(nms[k]) == "(Intercept)", eachindex(rng))
-        k0 === nothing && continue
-        i0 = findfirst(==(rng[k0]), idx)
-        i0 === nothing && continue
-        js = Int[]
+        names = String[]
+        coords = Int[]
         for (k, i) in enumerate(rng)
-            k == k0 || append!(js, findall(==(i), idx))
+            k <= length(nms) || break
+            c = findfirst(==(i), idx)
+            c === nothing && continue
+            push!(names, String(nms[k]))
+            push!(coords, c)
         end
-        isempty(js) || push!(groups, i0 => js)
+        vars = _coef_variables.(names)
+        stand_in = Int[]
+        if !("(Intercept)" in names)
+            g = findfirst(set -> all(in(names), set), constant)
+            g === nothing || (stand_in = findall(in(constant[g]), names))
+        end
+        for k in sortperm(length.(vars))
+            k in stand_in && continue
+            ms = [m for m in eachindex(names)
+                  if m != k && (m in stand_in || (length(vars[m]) < length(vars[k]) && issubset(vars[m], vars[k])))]
+            isempty(ms) || push!(plan, coords[k] => coords[ms])
+        end
     end
-    return groups
+    return plan
 end
 
 # Covariance of the unflagged block of `Hs`; flagged rows and columns are NaN.
@@ -357,8 +394,12 @@ mutable struct _GuardRecords
     # Squared norm of each design column built during the call, by coefficient name
     # (the smallest when a name occurs more than once); see `_note_design_norms!`.
     norms::Dict{String,Float64}
+    # Names of the columns of a factor coded with all its levels, one set per such factor
+    # of a design built during the call: they add up to the constant column (`_origin_plan`).
+    constant::Vector{Vector{String}}
 end
-_GuardRecords() = _GuardRecords(ReentrantLock(), _GuardItem[], _GuardLink[], Dict{String,Float64}())
+_GuardRecords() = _GuardRecords(ReentrantLock(), _GuardItem[], _GuardLink[], Dict{String,Float64}(),
+                                Vector{String}[])
 
 # `build(V)`, noted so that a flag the guard recorded for `V` is found again on the
 # covariance the route finally stores. Outside a `drm` call, or when nothing was flagged,
@@ -404,8 +445,30 @@ function _note_design_norms!(names, X::AbstractMatrix)
             key = String(nm)
             r.norms[key] = haskey(r.norms, key) ? min(r.norms[key], v) : v
         end
+        for set in _constant_column_sets(names, X)
+            set in r.constant || push!(r.constant, set)
+        end
     end
     return nothing
+end
+
+# The factors of a design without an intercept whose columns are 0 or 1 and add up to one
+# in every row (a factor coded with all its levels, as in `y ~ 0 + f + t`): the names of
+# their columns, one vector per factor.
+function _constant_column_sets(names, X::AbstractMatrix)
+    out = Vector{String}[]
+    nms = [String(nm) for nm in names]
+    (length(nms) == size(X, 2) && !("(Intercept)" in nms)) || return out
+    groups = Dict{String,Vector{Int}}()
+    for (j, nm) in enumerate(nms)
+        (occursin(" & ", nm) || !occursin(": ", nm)) && continue
+        push!(get!(groups, String(first(split(nm, ": "))), Int[]), j)
+    end
+    for js in values(groups)
+        all(x -> x == 0 || x == 1, view(X, :, js)) || continue
+        all(==(1), sum(view(X, :, js); dims = 2)) && push!(out, nms[js])
+    end
+    return out
 end
 
 function _warn_singular_hessian(context, flat, rcond)
@@ -455,6 +518,7 @@ function _keep_guard_records!(recs::_GuardRecords)
         append!(r.items, recs.items)
         append!(r.links, recs.links)
         mergewith!(min, r.norms, recs.norms)
+        union!(r.constant, recs.constant)
     end
     return nothing
 end
@@ -639,7 +703,7 @@ function _reconcile_guard_flags(fit, recs::_GuardRecords)
     # the predictors still warns: two nearly equal predictors in large units, for example.
     # One that only looked singular (#1649: `year` in {2023, 2024}, not centred) does not,
     # and its covariance is the ordinary inverse.
-    Vreg = isempty(flat) ? _inverse_if_unit_diagonal_regular(rec.H, _origin_groups(fit, idx)) : nothing
+    Vreg = isempty(flat) ? _inverse_if_unit_diagonal_regular(rec.H, _origin_plan(fit, idx, recs)) : nothing
     rec.warn && Vreg === nothing && _warn_singular_hessian(rec.context, idx[flat], rec.rcond)
     # The stored covariance is replaced when a flag was removed, and when the guard used a
     # pseudo-inverse for a Hessian that is regular once the origin is removed.
