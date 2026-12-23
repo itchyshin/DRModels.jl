@@ -845,6 +845,7 @@ macro drm_entry(fdef)
     # user's `bf(...)` object, so a formula reused on other data (a second fit, a cross-validation
     # loop, two threads) behaves like a fresh one.
     fdef.args[2] = quote
+        _check_family_object($famname)
         $extra_check
         $pre
         let $fname = _fit_formula($fname)

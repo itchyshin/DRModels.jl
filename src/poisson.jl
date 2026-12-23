@@ -2,8 +2,8 @@
 # (λ = exp(Xμβ)); no residual dispersion parameter (see the negative-binomial
 # family for overdispersed counts). Fixed and random effects, maximum likelihood.
 # Mirrors drmTMB's
-# `poisson`. The log-pmf is written out explicitly (y·log λ − λ − log y!) so the
-# Family marker `Poisson()` is `Distributions.Poisson` (see `distribution_families.jl`, #1534).
+# `poisson`. The log-pmf is written out explicitly (y·log λ − λ − log y!). The family
+# marker `Poisson()` is `Distributions.Poisson` (see `distribution_families.jl`, #1534).
 
 """
     Poisson()

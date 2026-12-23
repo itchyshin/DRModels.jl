@@ -32,8 +32,11 @@ parameters (`nu`, `zoi`, `coi`, ordinal cutpoints).
 
 A handful of families share the name of a `Distributions.jl` distribution
 (`Gaussian` excepted: `Poisson`, `Binomial`, `Beta`, `Gamma`, `LogNormal`).
-DRModels exports its own *family* object of that name; when a snippet also needs the
-distribution to simulate, it qualifies it as `Distributions.Poisson` etc.
+`Poisson`, `Beta`, `Gamma` and `LogNormal` are the `Distributions.jl` types themselves, so
+they can be used unqualified with both packages loaded. In `drm` write them without
+parameters: `Poisson(3.0)` is refused, because the parameters are estimated. `Binomial` is
+DRModels' own *family* object (it carries the link), so with both packages loaded write
+`DRModels.Binomial()` for the family and `Distributions.Binomial` for the distribution.
 
 ## Continuous, real-valued
 
