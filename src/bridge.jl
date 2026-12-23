@@ -4558,15 +4558,19 @@ function _bridge_bivariate_inference(fit, dat, method::AbstractString;
         # from gaussian_bivariate.jl), so no re-fit is needed.
         elapsed = @elapsed result = profile_sigma_a(fit; level = level)
         rows = result.summary
+        unresolved = count(r -> isnan(r.lower) && isnan(r.upper), rows)
+        message = fit.estim_method === :REML ?
+            "profile_sigma_a (ML profile-likelihood CIs; the fit is REML)" :
+            "profile_sigma_a (hessian-free profile-likelihood CIs)"
+        unresolved > 0 && (message *= "; both limits unresolved for $unresolved axes " *
+            "(for example when the fit is not at the best optimum)")
         return _bridge_inference_flatten_multi_profile(
             rows;
             method = "profile",
             status = "profile",
-            attempted = length(rows), used = length(rows), failed = 0,
+            attempted = length(rows), used = length(rows) - unresolved, failed = unresolved,
             elapsed = elapsed,
-            message = fit.estim_method === :REML ?
-                "profile_sigma_a (ML profile-likelihood CIs; the fit is REML)" :
-                "profile_sigma_a (hessian-free profile-likelihood CIs)")
+            message = message)
     elseif method == "wald"
         throw(ArgumentError("drm_bridge_inference: `wald` CIs are not available for the " *
             "bivariate q=4 phylogenetic fit's among-axis SDs (boundary variance components — " *
