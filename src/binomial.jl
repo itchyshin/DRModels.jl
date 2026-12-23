@@ -157,9 +157,12 @@ native TMB parity and interval-coverage calibration have not been established.
     adaptive Gauss–Hermite quadrature and corrects this (#761). Its `loglik` is
     not comparable with a Laplace fit's, so `lrtest` refuses mixed `marginal`s.
 
-!!! note
-    `DRModels.Binomial` shadows `Distributions.Binomial`; if you need the
-    distribution too (e.g. to simulate), qualify it as `Distributions.Binomial`.
+!!! note "Using `Distributions` alongside `DRModels`"
+    Both packages export a `Binomial`, so after `using DRModels, Distributions` the
+    unqualified name is ambiguous and Julia asks for a qualified one. Write
+    `DRModels.Binomial()` (or `DRModels.Binomial(link = :probit)`). `drm` also accepts
+    `Distributions.Binomial()` for the logit link; one with its own `n` or `p` is refused,
+    because the trials come from the data and the probability is estimated.
 
 ```julia
 fit = drm(bf(@formula(cbind(successes, failures) ~ x)), Binomial(); data = dat)   # logistic regression
@@ -231,6 +234,12 @@ end
     failures = n - k
     failures > 0 && (ll -= failures * exp(eta))
     return ll
+end
+
+# `Distributions.Binomial()` stands for this package's `Binomial(link)` (#1534).
+function drm(f::DrmFormula, fam::Distributions.Binomial; link::Symbol = :logit, kwargs...)
+    _check_family_object(fam)
+    return drm(f, Binomial(link); kwargs...)
 end
 
 # FX3b: `se = false` is recorded on the fit (`DrmFit.uncertainty`), so
