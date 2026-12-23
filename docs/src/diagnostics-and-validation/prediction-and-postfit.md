@@ -54,7 +54,9 @@ level"); it is never silently coded as the reference level.
 **Grouping columns** (the site / group ID in a `(1 | g)` term) are not part of the
 fixed-effect design for population-level `predict`: labels are ignored and an
 unseen site or integer group code is allowed, with every random effect set to
-zero (see [`predict`](@ref) docstring).
+zero (see [`predict`](@ref) docstring). A site the model did see gets this same
+population-level value, so there is no warning for either. For values that include
+the fitted group effects, call `predict(fit)` without `newdata`.
 
 ### Standard errors (the delta method)
 
