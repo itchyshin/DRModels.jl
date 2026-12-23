@@ -93,6 +93,10 @@ pp = predict_parameters(fit, nd; se = true)
 pp[:sigma].value, pp[:sigma].se  # fitted σ and its SE at x = -1, 0, 1
 ```
 
+Without new data, `predict_parameters(fit)` returns the parameters for the rows used in
+the fit. As in `predict(fit)`, the random and structured effects are at their fitted
+modes. An error names any parameter that the fit does not keep for each row.
+
 ## Sweeping a predictor: `prediction_grid`
 
 To trace a parameter across a covariate, build a grid with

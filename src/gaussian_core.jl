@@ -4237,6 +4237,102 @@ function _delta_se(Xp::AbstractMatrix, Vp::AbstractMatrix, η::AbstractVector,
 end
 
 """
+    predict_parameters(fit; type = :response) -> Dict{Symbol,Vector{Float64}}
+
+Without `newdata`: every distributional parameter for the rows used in the fit, as
+[`predict`](@ref)`(fit)` does for the location. Random and structured effects are at their
+fitted modes, not at zero; a fit without them gives the values of
+`predict_parameters(fit, data)`. For the values with random effects at zero call
+`predict_parameters(fit, data)`.
+
+The scale of each parameter is the one it has with new data. So for `LogNormal` with
+`type = :response`, `:mu` is `exp` of the log-scale location (the median), as in
+`predict_parameters(fit, data)`, while `predict(fit)` returns the log-scale location.
+Rows dropped for a missing response are not returned.
+
+The fit does not keep its data, so an `ArgumentError` that names the parameter is thrown when
+the fit does not keep it for each row (for example a `sigma` with a random effect whose modes
+are not kept, or `sigma ~ x` beside `meta_V(v)`), when `type = :link` and the linear predictor
+cannot be recovered from the kept value, and for `se = true`.
+"""
+function predict_parameters(fit::DrmFit; type::Symbol = :response, se::Bool = false)
+    type in (:response, :link) || throw(ArgumentError(
+        "predict_parameters: `type` must be :response or :link"))
+    se && throw(ArgumentError("predict_parameters: standard errors need the data; " *
+        "call `predict_parameters(fit, data; se = true)`"))
+    # `predict(fit)` returns the log-scale location of a LogNormal fit; `:median` is `exp` of it
+    loc = predict(fit; type = type === :response && fit.family isa LogNormal ? :median : type)
+    out = loc isa AbstractDict ? Dict{Symbol,Vector{Float64}}(loc) :
+          Dict{Symbol,Vector{Float64}}(:mu => loc)
+    n = length(first(values(out)))
+    for (p, _) in fit.blocks
+        (p in _UNIVARIATE_DPARS || p in _BIVARIATE_DPARS || p === :sd || p === :sd_phylo ||
+         startswith(String(p), "sdtarget_")) && !haskey(out, p) || continue
+        val = _fitted_row_parameter(fit, p, n)
+        val === nothing && throw(ArgumentError(
+            "predict_parameters: this fit does not keep `$p` for each fitted row; call " *
+            "`predict_parameters(fit, data)` for the values with random effects at zero."))
+        out[p] = type === :link ? _fitted_row_parameter_link(fit, p, val) : val
+    end
+    return out
+end
+
+# Response-scale value of parameter `p` for the `n` rows used in the fit, or `nothing` when the
+# fit does not keep it for each row (or keeps another quantity under that name).
+function _fitted_row_parameter(fit::DrmFit, p::Symbol, n::Int)
+    sc = fit.scales
+    forms = fit.formula === nothing ? Dict{Symbol,Any}() : Dict(fit.formula.forms)
+    key = p
+    if !(p === :sd || p === :sd_phylo || startswith(String(p), "sdtarget_")) &&
+       haskey(forms, p) && _rhs_has_random_term(forms[p])
+        # Most routes keep `sigma` with its random effect at zero. The conditional value is in
+        # `:cond_fit_sigma`, or in `:sigma` itself when the zero-effect value is kept next to it.
+        p === :sigma || return nothing
+        fixed = get(sc, :sigma_fixed, get(sc, :sigma_population, nothing))
+        if haskey(sc, :cond_fit_sigma)
+            key = :cond_fit_sigma
+        elseif fixed === nothing || length(fixed) != length(get(sc, :sigma, Float64[]))
+            return nothing
+        end
+    elseif p === :sigma && any(_rhs_has_meta_V, values(forms))
+        # `scales[:sigma]` is sqrt(v + sigma^2) here; only a constant sigma can be given back
+        _block_coefnames(fit, p) == ["(Intercept)"] || return nothing
+        return fill(exp(only(coef(fit, p))), n)
+    end
+    haskey(sc, key) || return nothing
+    val = _fitted_used_rows(fit, sc[key])
+    return length(val) == n && all(isfinite, val) ? collect(Float64, val) : nothing
+end
+
+_rhs_has_meta_V(rhs) = any(t -> t isa FunctionTerm && t.f === meta_V, rhs isa Tuple ? rhs : (rhs,))
+
+# Linear predictor of a kept parameter value. The likelihoods clamp some linear predictors, so a
+# value at (or beyond) the narrowest clamp in use, or one that carries too few digits, is refused.
+function _fitted_row_parameter_link(fit::DrmFit, p::Symbol, val::Vector{Float64})
+    fam = fit.family
+    is_sd = p === :sd || p === :sd_phylo || startswith(String(p), "sdtarget_")
+    p === :nu && fam isa SkewNormal && return val
+    logit(v) = log(v) - log1p(-v)
+    link = is_sd || p in (:sigma, :sigma1, :sigma2) ? log :
+           p === :rho12 ? v -> atanh(v / RHO_GUARD) :
+           p === :nu ? (fam isa Tweedie ? v -> logit(v - 1) : v -> log(v - 2)) : logit
+    refuse() = throw(ArgumentError(
+        "predict_parameters: the linear predictor of `$p` cannot be recovered from the kept values " *
+        "of this fit (some are at the edge of their range); call `predict_parameters(fit, data; type = :link)`"))
+    eta = try
+        link.(val)
+    catch err
+        err isa DomainError || rethrow()
+        refuse()
+    end
+    bound = is_sd ? (fam isa Binomial ? 12.0 : 29.9) : p === :nu && fam isa Tweedie ? 11.999 :
+            p === :sigma && !(fam isa Union{Gaussian,LogNormal,Student,SkewNormal}) ? 14.999 : 29.9
+    slope = is_sd ? val : _link_deriv(fam, p, eta)
+    all(i -> abs(eta[i]) < bound && eps(val[i]) <= 1e-8 * abs(slope[i]), eachindex(val)) || refuse()
+    return eta
+end
+
+"""
     predict_parameters(fit, newdata; type = :response, se = false)
         -> Dict{Symbol,Vector{Float64}}  (se = false)
         -> Dict{Symbol,NamedTuple}        (se = true)

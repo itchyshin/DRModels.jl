@@ -131,6 +131,7 @@ These coefficients are on the log residual standard-deviation scale.
 | `predict(fit, newdata)` (response scale, random effects at zero) | `predict(fit, newdata; type = :response)` |
 | `predict(fit)` (the fitted rows, random effects at their fitted modes) | `predict(fit)` |
 | predict **every** distributional parameter at new data | `predict_parameters(fit, newdata; type = :response)` |
+| predict **every** distributional parameter for the fitted rows (random effects at their fitted modes) | `predict_parameters(fit)` |
 | in-sample fitted per-observation parameters | `marginal_parameters(fit)` |
 | build a covariate grid for prediction | `prediction_grid(reference; predictor = values, …)` |
 | `simulate(fit)` (fresh random effects, `re.form = NA`) | `simulate(fit; data)` (fresh random effects, `re = :marginal`; `re = :zero` sets them to zero; random-effect fits need `data`, except temporal fits can simulate their full marginal chain without it) |
