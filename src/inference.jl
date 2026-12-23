@@ -4008,6 +4008,10 @@ function _ordinary_multi_marginal_simulator(fit::DrmFit, data, re)
     fit.family isa ZeroOneBeta && return nothing
     fit = _fit_with_simulate_trials(fit, data)
     fit === nothing && return nothing
+    # Non-Gaussian fit that dropped rows with a missing response: draw for the observed rows only.
+    obs = fit.family isa Gaussian ? nothing :
+        _marginal_observed_rows(fit, data, haskey(fit.means, :mu) ? length(fit.means[:mu]) : fit.nobs)
+    fit.family isa Gaussian || obs !== nothing || return nothing
     groups = Symbol[g for (_, g) in re]
     length(unique(groups)) == length(groups) || return nothing
     all(t -> first(_re_kind(t[1])) === :intercept, re) || return nothing
@@ -4018,7 +4022,7 @@ function _ordinary_multi_marginal_simulator(fit::DrmFit, data, re)
         (hasproperty(data, g) && haskey(sds, g)) || return nothing
         labels = getproperty(data, g)
         any(ismissing, labels) && return nothing
-        gidx, G = _group_index(labels; col = g)
+        gidx, G = _group_index(obs === nothing ? labels : labels[obs]; col = g)
         length(gidx) == (fit.family isa Gaussian ? length(fit.means[:mu]) : fit.nobs) || return nothing
         sd = Float64(sds[g])
         isfinite(sd) || return nothing
@@ -4048,10 +4052,12 @@ function _ordinary_multi_marginal_simulator(fit::DrmFit, data, re)
         e isa InterruptException && rethrow()
         nothing
     end
-    (eta_fixed === nothing || length(eta_fixed) != fit.nobs) && return nothing
+    (eta_fixed === nothing || length(eta_fixed) != length(obs)) && return nothing
+    fit_d = all(obs) ? fit : _fit_on_rows(fit, obs)
+    eta_fixed = eta_fixed[obs]
     return function (rng)
-        mu_star = _mean_response(fit.family, eta_fixed .+ draw_re(rng))
-        return _simulate_once(fit, rng; mu = mu_star)
+        mu_star = _mean_response(fit_d.family, eta_fixed .+ draw_re(rng))
+        return _marginal_scatter_rows(_simulate_once(fit_d, rng; mu = mu_star), obs)
     end
 end
 
@@ -4492,26 +4498,73 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
         nothing
     end
     eta_fixed === nothing && return nothing
-    length(eta_fixed) == fit.nobs || return nothing
+    # A fit that dropped rows with a missing response has `nobs` observed rows, but `predict` and the
+    # stored scales run over every row of `data`. Draw for the observed rows only, on the fit's own
+    # group levels, so the stream matches a fit on hand-dropped data; the dropped rows are NaN, and
+    # `_bootstrap_data` masks them again. A shape that cannot be matched returns `nothing`, as before.
+    obs = _marginal_observed_rows(fit, data, length(eta_fixed))
+    obs === nothing && return nothing
+    fit_d = fit
+    if !all(obs)
+        structured === nothing && isempty(lss_sd) && isempty(lss_phy) || return nothing
+        gidx, G = _group_index(getproperty(data, grp)[obs]; col = grp)
+        sd_g = fill(sd_g[1], G)
+        L = cholesky(Symmetric(Matrix{Float64}(LinearAlgebra.I, G, G))).L
+        re_weight = re_weight[obs]
+        eta_fixed = eta_fixed[obs]
+        fit_d = _fit_on_rows(fit, obs)
+    end
     return function (rng)
         u = sd_g .* (L * randn(rng, G))
         eta_star = eta_fixed .+ re_weight .* u[gidx]
-        if fit.family isa ZeroOneBeta
+        if fit_d.family isa ZeroOneBeta
             # The beta component has its own mean parameter. `_simulate_once`
             # normally reads that fitted mean from the fit, so passing `mu_star`
             # through its generic `mu` keyword would discard the newly drawn
             # random effect. Draw the mixture directly using the updated mean.
             mu_beta = _logistic.(clamp.(eta_star, -30.0, 30.0))
-            sigma = _scale_vector(fit, :sigma)
+            sigma = _scale_vector(fit_d, :sigma)
             phi = @. 1 / (sigma * sigma)
-            zoi = _scale_vector(fit, :zoi)
-            coi = _scale_vector(fit, :coi)
-            return Float64[_rand_zeroonebeta(rng, mu_beta[i], phi[i], zoi[i], coi[i])
-                           for i in eachindex(mu_beta)]
+            zoi = _scale_vector(fit_d, :zoi)
+            coi = _scale_vector(fit_d, :coi)
+            return _marginal_scatter_rows(Float64[_rand_zeroonebeta(rng, mu_beta[i], phi[i], zoi[i], coi[i])
+                                                  for i in eachindex(mu_beta)], obs)
         end
-        mu_star = _mean_response(fit.family, eta_star)
-        return _simulate_once(fit, rng; mu = mu_star)
+        mu_star = _mean_response(fit_d.family, eta_star)
+        return _marginal_scatter_rows(_simulate_once(fit_d, rng; mu = mu_star), obs)
     end
+end
+
+# Rows of `data` that the fit used, for a fit whose `nobs` is smaller than the rows of `data` because
+# `drm` dropped the rows with a missing response (`_fit_observed_response_rows`). `n` is the length of a
+# prediction made on `data`. All `true` when nothing was dropped; `nothing` when the rows cannot be matched.
+function _marginal_observed_rows(fit::DrmFit, data, n::Integer)
+    n == fit.nobs && return trues(n)
+    fit.formula isa DrmFormula && haskey(fit.means, :mu) && n == length(fit.means[:mu]) || return nothing
+    obs = try
+        _formula_response_observed_mask(fit.formula, data)
+    catch e
+        e isa InterruptException && rethrow()
+        return nothing
+    end
+    return length(obs) == n && count(obs) == fit.nobs ? obs : nothing
+end
+
+# The fit with every per-row vector (means, scales) cut to the rows in `obs`.
+function _fit_on_rows(fit::DrmFit, obs::AbstractVector{Bool})
+    cut(v) = v isa AbstractVector && length(v) == length(obs) ? v[obs] : v
+    means = Dict(k => cut(v) for (k, v) in fit.means)
+    scales = Dict(k => cut(v) for (k, v) in fit.scales)
+    return DrmFit((f === :means ? means : f === :scales ? scales : getfield(fit, f)
+                   for f in fieldnames(typeof(fit)))...)
+end
+
+# A draw for the observed rows, put back at their places among the rows of `data` (NaN elsewhere).
+function _marginal_scatter_rows(y::AbstractVector, obs::AbstractVector{Bool})
+    all(obs) && return y
+    out = fill(NaN, length(obs))
+    out[obs] = y
+    return out
 end
 
 function _bootstrap_result(
