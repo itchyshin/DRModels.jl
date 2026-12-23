@@ -37,6 +37,8 @@ end
         # (logLik -891.912); the status rules must not call it converged.
         fl = drm(bf(@formula(Reaction ~ Days + (1 | Subject)), @formula(sigma ~ Days),
                     @formula(nu ~ 1)), Student(); data = sleep, marginal = :Laplace)
+        @test fl.scales[:nu][1] > 1000
+        @test loglik(fl) ≈ -891.912 atol = 1e-3
         @test !is_converged(fl)
     end
 
@@ -48,7 +50,7 @@ end
         # se = false skips the covariance rules, so the Wald-matrix screens do not
         # catch the limit first.
         fit = drm(f, Student(); data = gauss, se = false)
-        @test fit.scales[:nu][1] > DRModels._STUDENT_NU_CUTOFF
+        @test DRModels._student_nu_boundary(fit) !== nothing
         @test convergence_status(fit) === :boundary
         @test !is_converged(fit)
     end
@@ -63,10 +65,38 @@ end
         @test norm(gradient(tight), Inf) / n <= 1e-6
         # A loose optimiser tolerance stops with a gradient far above the bar. Since
         # #1218 the raw `fit.converged` flag is unit-free too, so it is already false
-        # here; the status must be :degenerate either way.
+        # here, which the shared status rules call :not_converged.
         loose = drm(f, Student(); data = heavy, se = false, g_tol = 1.0)
         @test norm(gradient(loose), Inf) / n > 1e-6
-        @test convergence_status(loose) === :degenerate
+        @test convergence_status(loose) === :not_converged
         @test !is_converged(loose)
+    end
+
+    @testset "the second start sets the whole ν block" begin
+        ν(X) = 2 .+ exp.(X * DRModels._student_nu_second_start(X))
+        x = collect(range(1.0, 10.0; length = 20))
+        @test ν(hcat(ones(20), x)) ≈ fill(4.0, 20)
+        @test ν(hcat(x .< 5, x .>= 5)) ≈ fill(4.0, 20)      # cell means, no intercept column
+        # `nu ~ 0 + x`: log(2) on the slope alone would start at ν = 1026 for x = 10.
+        @test maximum(ν(reshape(x, :, 1))) < 10
+    end
+
+    @testset "the second start does not depend on the first run's mode cache" begin
+        Random.seed!(3)
+        g = repeat(1:12, inner = 8); x = randn(96)
+        d = (; y = 100 .+ 20 .* x .+ 15 .* randn(12)[g] .+ 10 .* rand(TDist(3), 96), x, g)
+        f = bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1), @formula(nu ~ 0 + x))
+        fit = drm(f, Student(); data = d)
+        @test isfinite(loglik(fit))
+        @test drm(f, Student(); data = d).theta == fit.theta
+        # The bookkeeping: the cache is zeroed before the second run and the scoring.
+        O = DRModels.Optim
+        cache = fill(7.0, 1, 2); seen = Float64[]
+        nll(θ) = (push!(seen, sum(cache)); cache .= 7.0; sum(abs2, θ .- 1))
+        first_run = O.optimize(θ -> sum(abs2, θ .- 1), [30.0], O.LBFGS(), O.Options(iterations = 0))
+        best = DRModels._student_second_start(nll, first_run, [0.5], ones(1, 1), 1:1, 1e-8, cache)
+        @test O.minimizer(best) ≈ [1.0]
+        @test seen[1] == 0 && seen[end] == 0 && seen[end-1] == 0
+        @test all(iszero, cache)
     end
 end
