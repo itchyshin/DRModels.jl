@@ -67,15 +67,15 @@ using Random
     end
 
     @testset "bootstrap_result: replicates run and return finite endpoints" begin
-        res = bootstrap_result(fit; data = data, B = 8, rng = MersenneTwister(2))
+        res = bootstrap_result(fit; data = data, B = 10, rng = MersenneTwister(2))
         @test res.failed == 0
-        @test res.used == 8
+        @test res.used == 10
         @test length(res.summary) == 8
         @test all(isfinite(r.lower) && isfinite(r.upper) for r in res.summary)
     end
 
     @testset "bootstrap_ci: same, via the CI-only surface" begin
-        ci = bootstrap_ci(fit; data = data, B = 8, rng = MersenneTwister(3))
+        ci = bootstrap_ci(fit; data = data, B = 10, rng = MersenneTwister(3))
         @test length(ci) == 8
         @test all(isfinite(r.lower) && isfinite(r.upper) for r in ci)
     end

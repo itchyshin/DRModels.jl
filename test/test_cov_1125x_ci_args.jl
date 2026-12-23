@@ -59,12 +59,12 @@ end
     incomplete = (; used = 40, failed = 2, boundary_params = String[])
     @test DRModels._bridge_bootstrap_status(incomplete) == "bootstrap_incomplete"
 
-    bare = (; used = 15, failed = 0, boundary_params = ["resd"])
+    bare = (; used = 20, failed = 0, boundary_params = ["resd"])
     @test DRModels._bridge_bootstrap_status(bare, :resd) == "bootstrap_at_boundary"
 end
 
 @testset "ci_args: _finish_bootstrap_status warnings" begin
   @test_logs (:warn,) match_mode = :any DRModels._finish_bootstrap_status(12, 2, ["resd"])
-    st = DRModels._finish_bootstrap_status(18, 0, String[])
+    st = DRModels._finish_bootstrap_status(12, 0, String[])
     @test st == "bootstrap"
 end

@@ -194,8 +194,9 @@ end
         bs(fit) = bootstrap_result(fit; data = d, B = 6, rng = MersenneTwister(5), check_converged = false).summary
         f0 = drm(fb, Gaussian(); data = d)
         f1 = drm(fb, Gaussian(); data = d, weights = ones(n))
-        @test bs(f1) == bs(f0)            # unit weights = no weights, same seed
-        @test bs(fw) != bs(f0)            # real weights change the refits
+        # `isequal`: 6 refits are below the floor for an interval, so the limits are NaN (#1650).
+        @test isequal(bs(f1), bs(f0))     # unit weights = no weights, same seed
+        @test !isequal(bs(fw), bs(f0))    # real weights change the refits
         # Sensitive to the refit closure: replay the two replicates by hand (same seeds, same simulated
         # data) and refit WITH and WITHOUT the weights. The bootstrap std_error of the first coefficient
         # must equal the weighted replay, and the unweighted replay must differ from it.

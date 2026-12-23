@@ -318,6 +318,7 @@ function drm_bridge_q2_phylo(; Y, X, species, tree, options = Dict{String,Any}()
         iterations = Int(get(opts, :iterations, 180)),
         g_tol = Float64(get(opts, :g_tol, 1e-4)),
         fd_h = Float64(get(opts, :fd_h, 1e-6)),
+        check_status = false,
     )
     return _bridge_q2_point_export(fit; family = "biv_gaussian",
                                    structured_type = "phylo")
@@ -363,6 +364,7 @@ function drm_bridge_q2_known_precision(; Y, X, group, Q,
         iterations = Int(get(opts, :iterations, 180)),
         g_tol = Float64(get(opts, :g_tol, 1e-4)),
         fd_h = Float64(get(opts, :fd_h, 1e-6)),
+        check_status = false,
     )
     out = _bridge_q2_point_export(
         fit;
@@ -480,7 +482,7 @@ function drm_bridge_inference(; formula, family::AbstractString, data,
     if bridge_method == "profile"
         # Preserve the implicit SD target set, but an explicit fixed-effect
         # request must profile only that coefficient, not its entire block.
-        profile_parm = target === nothing ? [:resd_sigma, :resd, :resd_mu] :
+        profile_parm = target === nothing ? _present_blocks(fit, [:resd_sigma, :resd, :resd_mu]) :
             target.kind === :fixef ? rawtarget.param => rawtarget.coef : target.param
         result = profile_result(fit; level = level, threads = threads, parm = profile_parm)
         row = target === nothing ? _bridge_pick_sd_row(result.ci) :
@@ -558,7 +560,7 @@ function drm_bridge_inference(; formula, family::AbstractString, data,
             worker_threads = result.worker_threads,
             julia_threads = result.julia_threads,
             blas_threads = result.blas_threads,
-            message = "$(result.used)/$(result.attempted) successful refits",
+            message = _bootstrap_refit_message(result.used, result.attempted),
         )
     end
     throw(ArgumentError("drm_bridge_inference: unsupported method `$method`; " *
@@ -4594,7 +4596,7 @@ function _bridge_bivariate_inference(fit, dat, method::AbstractString;
             status = _bridge_bootstrap_status(result),
             attempted = result.attempted, used = result.used, failed = result.failed,
             elapsed = result.elapsed,
-            message = "$(result.used)/$(result.attempted) successful refits")
+            message = _bootstrap_refit_message(result.used, result.attempted))
     elseif method == "profile"
         # PROFILE-likelihood CIs for the among-axis SDs — hessian-free, so valid exactly
         # where the boundary Hessian is singular (a collapsed axis returns lower = 0).

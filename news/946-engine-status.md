@@ -1,7 +1,1 @@
-- **`fit_coevolution`, `fit_coevolution_q2_residual`, `fit_q4_sparse_fisherz` and `fit_q4_sparse_tmb` now return a `status` (refs #946).**
-  `status` is `:converged` only when the optimiser flag is set and the scale-free
-  gradient at the reported point passes; `:boundary` when a finite-difference
-  probe there was not finite (the two coevolution fits); otherwise
-  `:not_converged`. `converged` is unchanged and can be `true` while `status` is
-  `:not_converged`. The q=2 REML fit (`fit_coevolution_q2_reml`) now applies the
-  same gradient rule before it reports `:converged`. No Hessian is checked.
+- **The low-level fitters now say whether the fit converged by the shared rule (refs #946).** `fit_coevolution`, `fit_coevolution_q2_residual`, `fit_q4_sparse_tmb` and `fit_q4_sparse_fisherz`, called directly, returned only the raw optimiser flag `converged`. They now also return `status`, which is `:converged`, `:not_converged`, `:boundary` or `:degenerate` under the rules `convergence_status(fit)` uses for a `drm()` fit. The raw flag, its thresholds and all estimates are unchanged. The check needs a finite-difference Hessian; `check_status = false` skips it and gives `:not_assessed`. `drm()` does not run it, so its timing is unchanged. The q=2 REML fit (`fit_coevolution_q2_reml`) now needs the same scale-free gradient rule to pass before it reports `:converged`.

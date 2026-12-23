@@ -268,7 +268,8 @@ Confidence intervals for every coefficient, as a vector of
   refused before profiling, because nuisance refits cannot yet forward it.
 - `parm = :resd` or `parm = [:mu, :resd]` — restrict intervals to one or more
   parameter blocks. This is especially useful for profiling random-effect SDs
-  without also profiling fixed-effect coefficients.
+  without also profiling fixed-effect coefficients. `parm = :mu => "x"` selects one
+  coefficient. A name the fit does not have is an error that lists the available ones.
   A random-effect SD (`:resd`) whose lower arm reaches the numerical floor
   without an LR crossing is reported on the SD scale as `[0, u]` (drmTMB
   `profile.boundary`), not as a thrown error and not as `(-Inf, Inf)`.
@@ -568,10 +569,7 @@ function _ci_param_selected(param::Symbol, parm)
     if parm isa AbstractVector
         return any(sel -> param === _ci_block_of(sel), parm)
     end
-    throw(ArgumentError(
-        "confint: parm must be nothing, a Symbol, a `:block => \"coef\"` Pair, " *
-        "or a Vector of those",
-    ))
+    throw(ArgumentError(_CI_PARM_TYPES))
 end
 
 # A `parm` that names a coefficient which does not exist must THROW, not quietly
@@ -589,19 +587,17 @@ function _ci_validate_parm(fit::DrmFit, parm)
             push!(known, (p, String(nm)))
         end
     end
-    # A bare block Symbol naming a block this fit does not have is NOT an error:
-    # callers legitimately pass a SUPERSET of block names covering several model
-    # shapes (e.g. [:mu, :sigma, :resd, :resd_sigma]) and expect absent blocks to
-    # be skipped. Rejecting that would break existing callers for no benefit.
-    #
-    # A Pair is different -- it names one specific coefficient -- but only when
-    # its block is actually present. Absent block => same superset logic, skip it.
-    # So the check fires exactly where a typo is the only plausible explanation:
-    # the block exists, and the coefficient in it does not.
+    # Every selector must name something this fit has, as in drmTMB (`confint(fit, parm =)`
+    # refuses an unknown target even beside known ones). A caller that covers several model
+    # shapes picks the blocks the fit has first (`_present_blocks`).
     for sel in sels
+        blk = _ci_block_of(sel)
+        blk isa Symbol || throw(ArgumentError(_CI_PARM_TYPES))
+        blk in blocks || throw(ArgumentError(
+            "confint: this fit has no parameter `:$(blk)`. Available parameters: " *
+            "$(join(repr.(first.(fit.blocks)), ", ")). To select one coefficient write, for " *
+            "example, `parm = $(_ci_parm_example(fit))`."))
         sel isa Pair || continue
-        blk = first(sel)
-        blk in blocks || continue
         if !((blk, String(last(sel))) in known)
             avail = sort([c for (b, c) in known if b === blk])
             throw(ArgumentError(
@@ -612,6 +608,17 @@ function _ci_validate_parm(fit::DrmFit, parm)
     end
     return nothing
 end
+
+const _CI_PARM_TYPES = "confint: parm must be nothing, a Symbol, a `:block => \"coef\"` Pair, " *
+    "or a Vector of those"
+
+function _ci_parm_example(fit::DrmFit)
+    p, nms = first(fit.coefnames)
+    return repr(p => String(last(nms)))
+end
+
+# The blocks of `candidates` this fit has, for a caller that covers several model shapes.
+_present_blocks(fit::DrmFit, candidates) = Symbol[b for b in candidates if any(p -> first(p) === b, fit.blocks)]
 
 # Full selection: block AND coefficient name. A bare block selector admits every
 # coefficient in it, so this reduces to `_ci_param_selected` unless a Pair names
@@ -627,10 +634,7 @@ function _ci_coef_selected(param::Symbol, coef::AbstractString, parm)
                 param === sel
         end
     end
-    throw(ArgumentError(
-        "confint: parm must be nothing, a Symbol, a `:block => \"coef\"` Pair, " *
-        "or a Vector of those",
-    ))
+    throw(ArgumentError(_CI_PARM_TYPES))
 end
 
 function _wald_ci(fit::DrmFit, level::Real, parm)
@@ -1804,7 +1808,8 @@ to [`drm`](@ref). Use `bootstrap_result` when you need attempted/used/failed
 counts and per-replicate failure messages. A thrown refit is recorded and
 dropped (default `failures = :skip`): the intervals use the completed draws and a
 warning names how many of the `B` draws failed. Pass `failures = :error` to abort
-instead.
+instead. When fewer than `max(10, B ÷ 2)` refits succeed the limits are `NaN` and a
+warning says why; with `B` below 10 there is never an interval.
 If you already have
 `fit = drm(...)`, pass the fit directly to avoid refitting the base model before
 the bootstrap replicates. A homogeneous Toeplitz `temporal()` fit returns the
@@ -2127,11 +2132,13 @@ Auditable parametric bootstrap. Returns a `NamedTuple` with:
 - `attempted`, `used`, `failed`: replicate counts (`used` is the denominator of
   every summary);
 - `bootstrap_incomplete`: `true` when any replicate was dropped;
-- `status`: `"bootstrap_unavailable"` when fewer than `max(10, attempted ÷ 2)`
-  refits were retained. Otherwise `"bootstrap_at_boundary"` when the retained draws
-  pile up on a variance-component or correlation bound, `"bootstrap_incomplete"`
-  when any replicate was dropped, and `"bootstrap"` when every replicate was kept.
-  If none remain, the call raises an error;
+- `status`: `"bootstrap"` when every replicate was kept, `"bootstrap_incomplete"`
+  when some were dropped, `"bootstrap_at_boundary"` when the retained draws pile up
+  on a variance-component or correlation bound, or `"bootstrap_unavailable"` when
+  fewer than `max(10, attempted ÷ 2)` replicates remain. In that last case every
+  `lower` and `upper` is `NaN` and a warning gives the counts, as in drmTMB. A call
+  with `B` below 10 can therefore never return an interval, and says so before the
+  refits start. If no replicate remains, the call raises an error;
 - `boundary_params`: `"param:coef"` names that triggered the boundary status;
 - `estimate_outside_interval`: `"param:coef"` names of random-effect log SDs whose
   estimate lies outside its own interval, or whose SD is below 1e-4. A warning
@@ -4641,6 +4648,7 @@ function _bootstrap_result(
     prior_fit && @warn "bootstrap: intervals describe the penalized estimator; coverage has not been validated"
     B = _validate_bootstrap_B(B)
     level = _validate_ci_level(level; what="bootstrap")
+    _inform_small_bootstrap(B)
     est = coef(fit0)
     p = length(est)
     draws = Matrix{Float64}(undef, B, p)
@@ -4732,7 +4740,7 @@ function _bootstrap_result(
         throw(ErrorException("all $B bootstrap replicates failed$extra"))
     end
     kept = draws[ok, :]
-    summary = _homtoep_bootstrap_rows(fit0, _bootstrap_summary_rows(fit0, kept, est, level))
+    summary = _homtoep_bootstrap_rows(fit0, _bootstrap_summary_rows(fit0, kept, est, level, B))
     prior_fit && (summary = [merge(row, (penalised=true,)) for row in summary])
     boundary_params = _bootstrap_boundary_params(fit0, kept)
     failed_n = length(failure_rows)
@@ -4981,8 +4989,9 @@ end
 # decision D18, #1689.
 _bootstrap_percentile(v, p::Real) = Statistics.quantile(v, p; alpha = 1 / 3, beta = 1 / 3)
 
-function _bootstrap_summary_rows(fit0, draws, est, level)
+function _bootstrap_summary_rows(fit0, draws, est, level, attempted = size(draws, 1))
     α = (1 - level) / 2
+    enough = size(draws, 1) >= _bootstrap_floor(attempted)
     rows = _BootstrapSummaryRow[]
     # Index by the stored UnitRange `r` of each block, NOT a private sequential
     # counter (issue #325.3): `coef`/`vcov`/`draws` columns are in θ order, so the
@@ -4999,8 +5008,8 @@ function _bootstrap_summary_rows(fit0, draws, est, level)
                     coef=nms[j],
                     estimate=est[col],
                     std_error=Statistics.std(v),
-                    lower=_bootstrap_percentile(v, α),
-                    upper=_bootstrap_percentile(v, 1 - α),
+                    lower=enough ? _bootstrap_percentile(v, α) : NaN,
+                    upper=enough ? _bootstrap_percentile(v, 1 - α) : NaN,
                 ),
             )
         end

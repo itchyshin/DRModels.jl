@@ -84,10 +84,22 @@ function _bootstrap_param_at_boundary(param::Symbol, values)
     return false
 end
 
+# Retained-refit floor below which a bootstrap interval is not given (#1650, #1011,
+# #1051): the limits are `NaN` and the status is `bootstrap_unavailable`. The rule of
+# drmTMB `bootstrap_retained_refit_floor` (drmTMB #2015). Every percentile route
+# reads it from here.
+_bootstrap_floor(attempted::Integer) = max(10, attempted ÷ 2)
+
+# `B` below the floor can never give an interval, so say it before the refits start.
+function _inform_small_bootstrap(B::Integer)
+    B < _bootstrap_floor(B) && @info "bootstrap: B = $B cannot give a bootstrap interval: at " *
+        "least $(_bootstrap_floor(B)) successful refits are needed, so the limits will be NaN. " *
+        "Increase `B`; the default of the `bootstrap_*` functions is 300."
+    return nothing
+end
+
 function _bootstrap_status(used::Integer, failed::Integer, at_boundary::Bool)
-    # #1011: a few surviving refits of many are not an interval. Same floor as
-    # `_mf_boot_status`: max(10, half of the attempted refits).
-    used >= max(10, (used + failed) ÷ 2) || return "bootstrap_unavailable"
+    used >= _bootstrap_floor(used + failed) || return "bootstrap_unavailable"
     at_boundary && return "bootstrap_at_boundary"
     failed > 0 && return "bootstrap_incomplete"
     return "bootstrap"
@@ -112,13 +124,35 @@ end
 
 function _warn_bootstrap_incomplete(; status::AbstractString, failed::Integer,
                                     used::Integer, attempted::Integer)
-    failed > 0 || return nothing
+    report = failed > 0 &&
+        (status == "bootstrap_incomplete" || status == "bootstrap_at_boundary")
+    report || return nothing
     @warn "Bootstrap intervals were computed after dropping $failed of $attempted refits ($used retained). Failed refits are often the hard draws, so the percentile interval can be too narrow or shifted. The status is `$status`, not a clean `bootstrap` interval."
     return nothing
 end
 
+# Silent when `B` itself was below the floor: `_inform_small_bootstrap` has said so.
+function _warn_bootstrap_unavailable(used::Integer, attempted::Integer)
+    attempted < _bootstrap_floor(attempted) && return nothing
+    @warn "No bootstrap interval: only $used of $attempted refits succeeded and at least " *
+        "$(_bootstrap_floor(attempted)) are needed (the larger of 10 and half of the refits). " *
+        "The limits are NaN and the status is `bootstrap_unavailable`."
+    return nothing
+end
+
+# The one-line count the R bridge ships with a bootstrap row.
+function _bootstrap_refit_message(used::Integer, attempted::Integer)
+    counts = "$used/$attempted successful refits"
+    used >= _bootstrap_floor(attempted) && return counts
+    return "$counts; need at least $(_bootstrap_floor(attempted)) for an interval"
+end
+
 function _finish_bootstrap_status(used::Integer, failed::Integer, boundary_params)
     status = _bootstrap_status(used, failed, !isempty(boundary_params))
+    if status == "bootstrap_unavailable"
+        _warn_bootstrap_unavailable(used, used + failed)
+        return status
+    end
     _warn_bootstrap_boundary(boundary_params)
     _warn_bootstrap_incomplete(; status, failed, used, attempted = used + failed)
     return status

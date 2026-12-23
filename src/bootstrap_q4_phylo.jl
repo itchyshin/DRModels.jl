@@ -37,10 +37,11 @@ Returns a `NamedTuple` with
   `coevolution_cor`, now with CIs. A correlation whose axis collapses is
   unidentified and comes back with a wide interval (e.g. ρ_a(μ1,μ2) spanning the
   sign when a σ-axis pins).
-- `status` — `"bootstrap_unavailable"` when fewer than `max(10, attempted ÷ 2)`
-  refits are retained. Otherwise `"bootstrap_at_boundary"` when the retained draws
-  sit on an SD or correlation bound, `"bootstrap_incomplete"` when any replicate is
-  dropped, and `"bootstrap"` when every replicate is kept. A dropped replicate warns.
+- `status` — `"bootstrap"` when every replicate is kept, `"bootstrap_incomplete"`
+  when some are dropped, `"bootstrap_at_boundary"` when the retained draws also sit
+  on an SD or correlation bound, or `"bootstrap_unavailable"` when fewer than
+  `max(10, attempted ÷ 2)` remain. In that last case every `lower` and `upper` is
+  `NaN` and a warning gives the counts. A dropped replicate warns.
 - `estimate_outside_interval` — names of the SDs whose estimate lies outside its own
   interval or is below 1e-4. A warning names them; the interval and `status` are not changed.
 - `attempted`, `used`, `failed`, `failures`, `level`, `draws` (the `used × 4`
@@ -48,7 +49,8 @@ Returns a `NamedTuple` with
 - `prior_ridge` — the absolute ridge added to `Σ_a` before the replicate random
   effects are drawn: `0.0` unless `Σ_a` is numerically singular, in which case a
   warning names it. A correlation draw whose axis SD is exactly 0 is `NaN` and
-  is left out of that correlation's interval.
+  is left out of that correlation's interval, whose limits are `NaN` when fewer than
+  `max(10, attempted ÷ 2)` draws are left.
 
 The interval is the honest report at a boundary: when a scale axis carries no
 phylogenetic signal its SD collapses and the percentile interval includes ~0,
@@ -67,6 +69,7 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
         "bootstrap_sigma_a: pass `data =` with the table used to fit the model. " *
         "The fit object does not retain observations."))
     B = _validate_bootstrap_B(B)
+    _inform_small_bootstrap(B)
     (failures === :warn || failures === :error) ||
         throw(ArgumentError("failures must be :warn or :error"))
     level = _validate_ci_level(level; what="bootstrap_sigma_a")
@@ -192,11 +195,11 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
                       Tuple{Symbol,String,Float64,Float64,Float64,Float64}}
     summary = RowT[]
     for a in 1:4
-        push!(summary, _q4_boot_row(axes[a], est[a], @view(used_sd[:, a]), α))
+        push!(summary, _q4_boot_row(axes[a], est[a], @view(used_sd[:, a]), α, B))
     end
     cor_summary = RowT[]
     for c in 1:6
-        push!(cor_summary, _q4_boot_row(cor_names[c], cor_est[c], @view(used_cor[:, c]), α))
+        push!(cor_summary, _q4_boot_row(cor_names[c], cor_est[c], @view(used_cor[:, c]), α, B))
     end
 
     boundary_params = String[]
@@ -231,13 +234,14 @@ end
 
 # One percentile row over the finite draws of a column. A correlation draw is
 # NaN when an axis SD is exactly 0 in that replicate (#1004); those draws are
-# left out of the interval instead of entering as fake zeros. Fewer than two
-# finite draws give NaN limits.
-function _q4_boot_row(param::Symbol, estimate::Real, col::AbstractVector, α::Real)
+# left out of the interval instead of entering as fake zeros. Fewer finite draws
+# than `_bootstrap_floor(attempted)` give NaN limits, whatever the run's own status.
+function _q4_boot_row(param::Symbol, estimate::Real, col::AbstractVector, α::Real,
+                      attempted::Integer = length(col))
     v = filter(isfinite, col)
-    ok = length(v) >= 2
+    ok = length(v) >= _bootstrap_floor(attempted)
     return (param = param, coef = String(param), estimate = Float64(estimate),
-            std_error = ok ? (allequal(v) ? 0.0 : Statistics.std(v)) : NaN,
+            std_error = length(v) >= 2 ? (allequal(v) ? 0.0 : Statistics.std(v)) : NaN,
             lower = ok ? _bootstrap_percentile(v, α) : NaN,
             upper = ok ? _bootstrap_percentile(v, 1 - α) : NaN)
 end

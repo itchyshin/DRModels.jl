@@ -16,7 +16,7 @@ prob,Q_cond=make_problem(phy,y1,y2,X1,X2,Xs1,Xs2,Xr)
 Λ0=Matrix(Symmetric([0.30 0.05 0.03 0.03;0.05 0.30 0.03 0.03;0.03 0.03 0.30 0.03;0.03 0.03 0.03 0.30]))
 
 function trial(label, ls)
-    fit()=fit_q4_sparse_tmb(prob,Q_cond;β0=β0,Λ0=Λ0,g_tol=1e-3,iterations=400,n_newton=40,linesearch=ls)
+    fit()=fit_q4_sparse_tmb(prob,Q_cond;β0=β0,Λ0=Λ0,g_tol=1e-3,iterations=400,n_newton=40,linesearch=ls, check_status = false)
     try
         fit()                                   # warmup
         t=@elapsed r=fit()

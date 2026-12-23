@@ -78,9 +78,9 @@ using Test, Random, Logging
         @test DR._bootstrap_param_at_boundary(:cor_leaf, cor_vals)
 
         @test DR._bootstrap_status(1, 0, false) == "bootstrap_unavailable"
-        @test DR._bootstrap_status(12, 0, false) == "bootstrap"
-        @test DR._bootstrap_status(12, 2, false) == "bootstrap_incomplete"
-        @test DR._bootstrap_status(12, 0, true) == "bootstrap_at_boundary"
+        @test DR._bootstrap_status(20, 0, false) == "bootstrap"
+        @test DR._bootstrap_status(20, 2, false) == "bootstrap_incomplete"
+        @test DR._bootstrap_status(20, 0, true) == "bootstrap_at_boundary"
 
         res = (; used = 30, failed = 1, boundary_params = ["resd:g:(Intercept)"])
         @test DR._bridge_bootstrap_status(res) == "bootstrap_at_boundary"

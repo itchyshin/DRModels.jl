@@ -68,7 +68,10 @@ to unit diagonal, so that the units of y and X do not decide it (the raw Hessian
 when a diagonal entry is non-positive or vanished), is a variance boundary and warns, naming the flat coordinates; those flagged coordinates are
 dropped from the Hessian before the rest is inverted, and their rows and columns of
 the result are `NaN`. If no single coordinate is flagged (the singular direction is
-a combination of several), the Moore-Penrose pseudo-inverse is used as before. The
+a combination of several), the Hessian scaled to a unit diagonal decides: when that is
+well conditioned, only the units or the origin of a predictor made `H` look singular, and
+the ordinary inverse is returned without a warning. Otherwise the guard warns and uses the
+Moore-Penrose pseudo-inverse. The
 decision is made from the eigenvalues rather than from whether `inv` happens to throw,
 so the result does not depend on the LAPACK build or CPU.
 
@@ -157,7 +160,13 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "",
         # warned about by name; do not also blame a variance boundary.
         warn_singular = !_design_rank_pending()
         rcond = scale == 0 ? 0.0 : minimum(abs, ev) / scale
-        if isempty(flat) || !flag_flat
+        # #936: with no flat coordinate, the ratio above can be small only because of the
+        # units and origin of a predictor (`year` near 2000, not centred, gives 1e-11).
+        # The unit-diagonal Hessian decides: singular there is singular in any units.
+        V_units = isempty(flat) ? _inverse_if_unit_diagonal_regular(Hs) : nothing
+        if V_units !== nothing
+            V0 = V_units
+        elseif isempty(flat) || !flag_flat
             V0 = pinv(Hs)
             warn_singular && _warn_singular_hessian(context, flat, rcond)
         else
@@ -178,6 +187,18 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "",
     V = Matrix(Symmetric(_sym_mid.(V0, V0')))
     isempty(flagged_here) || _note_guard_flag!(Hs, V, flagged_here, context, rcond_here, warn_here)
     return V
+end
+
+# Inverse of `Hs` computed on its unit-diagonal form `D Hs D`, `D = diag(Hs)^(-1/2)`, or
+# `nothing` when that form is not clearly positive definite (or a curvature is not positive).
+function _inverse_if_unit_diagonal_regular(Hs::AbstractMatrix)
+    d = diag(Hs)
+    all(>(0), d) || return nothing
+    s = 1 ./ sqrt.(d)
+    C = Symmetric(Hs .* s .* s')
+    ev = eigvals(C)
+    minimum(ev) > _VCOV_RTOL * maximum(ev) || return nothing
+    return Matrix(Symmetric(inv(C) .* s .* s'))
 end
 
 # Covariance of the unflagged block of `Hs`; flagged rows and columns are NaN.
@@ -341,6 +362,11 @@ function _note_guard_flag!(H::AbstractMatrix, V::AbstractMatrix, flat::AbstractV
     end
     return nothing
 end
+
+# Run a fit that only supplies starting values. What the guard flags in its covariance is
+# dropped: nobody sees that covariance, the final fit is judged on its own, and the units of
+# a predictor (`year`, not centred) could flag a coordinate of the start alone (#936).
+_starting_fit(body::Function) = task_local_storage(body, _GUARD_RECORDS_KEY, _GuardRecords())
 
 _identity_location_family(fam) = fam isa Gaussian || fam isa Student || fam isa SkewNormal
 
@@ -518,7 +544,10 @@ function _reconcile_guard_flags(fit, recs::_GuardRecords)
     relog = _re_logsd_coords(fit)
     re_floor = [i for i in rec.flat if idx[i] in relog && fit.theta[idx[i]] <= _RE_LOGSD_FLOOR]
     flat = sort!(union(flat, re_floor))
-    rec.warn && !isempty(flat) && _warn_singular_hessian(rec.context, idx[flat], rec.rcond)
+    # With every flag removed, a Hessian that is singular in any units still warns: two
+    # nearly equal predictors in large units, for example.
+    rec.warn && (!isempty(flat) || _inverse_if_unit_diagonal_regular(rec.H) === nothing) &&
+        _warn_singular_hessian(rec.context, idx[flat], rec.rcond)
     V = if flat == rec.flat
         fit.vcov
     else

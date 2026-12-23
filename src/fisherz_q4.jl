@@ -233,8 +233,6 @@ Fit the q=4 PLSM in the separation (`D·R·D`) OUTER parameterization, with
 `Σ_a = D R D`, `D = diag(exp.(d))` and `R = C Cᵀ` a correlation matrix. The inner
 engine is the UNTOUCHED `marginal_and_exact_grad`. Returns `Σ_a` and the 6
 among-axis correlations directly, alongside the usual fit diagnostics.
-`converged` is the optimiser's own flag; `status` is `:converged` only when that
-flag is set and the scale-free gradient at `ψ` passes, else `:not_converged`.
 
 !!! warning "The name says Fisher-z; the map is not Fisher-z"
     `fisherz` here, and the `fz_` prefix throughout, is historical. `R` is built
@@ -245,6 +243,14 @@ flag is set and the scale-free gradient at `ψ` passes, else `:not_converged`.
     property carries over from the verified q=2 Fisher-z path, not the link
     itself. The 6 among-axis correlations are returned already on the `ρ` scale,
     so prefer them to inverting `θ_R` by hand.
+
+The field `status` applies the rules of `convergence_status(fit)` for a
+[`drm`](@ref) fit: `:converged`, `:not_converged`, `:boundary` or `:degenerate`. The field
+`converged` is the raw optimiser flag, which says only that a stopping rule was met; use
+`fit.status === :converged` where you would use [`is_converged`](@ref) on a
+`drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
+returns `:not_assessed`.
+The rules are applied in the coordinates of a `drm` fit (log-Cholesky `Σ_a`).
 """
 function fit_q4_sparse_fisherz(prob::AugProblem, Q_cond::SparseMatrixCSC;
                                β0 = nothing, Λ0 = nothing, Σa0 = nothing,
@@ -252,7 +258,8 @@ function fit_q4_sparse_fisherz(prob::AugProblem, Q_cond::SparseMatrixCSC;
                                g_tol::Float64 = 1e-3, iterations::Int = 200,
                                n_newton::Int = 40, show_trace::Bool = false,
                                time_limit::Float64 = 25.0,
-                               linesearch = Optim.LineSearches.MoreThuente())
+                               linesearch = Optim.LineSearches.MoreThuente(),
+                               check_status::Bool = true)
     if ψ0 === nothing
         β0 === nothing && error("supply ψ0 or (β0, Λ0/Σa0)")
         Σstart = Σa0 !== nothing ? Matrix(Σa0) :
@@ -307,9 +314,6 @@ function fit_q4_sparse_fisherz(prob::AugProblem, Q_cond::SparseMatrixCSC;
     Σa_hat = fz_DRD(Vector{Float64}(φa_hat))
     cors = fz_correlations(Vector{Float64}(φa_hat))
     nll_mean = _objective_at_minimizer_fg(fg!, res)   # NOT Optim.minimum(res): see optim_minimum_guard.jl
-    G = fill(NaN, length(ψ_hat))
-    fg!(true, G, ψ_hat)
-    status = _engine_fit_status(Optim.converged(res), false, nobs .* G, ψ_hat, nll_mean * nobs)
     return (
         ψ = ψ_hat,
         φa = Vector{Float64}(φa_hat),
@@ -321,7 +325,10 @@ function fit_q4_sparse_fisherz(prob::AugProblem, Q_cond::SparseMatrixCSC;
         nll = nll_mean * nobs,
         loglik = -nll_mean * nobs,
         converged = Optim.converged(res),
-        status = status,
+        status = check_status && all(isfinite, ψ_hat) ?
+            _q4_fit_status(prob, Q_cond, fz_psi_to_theta(prob, ψ_hat), -nll_mean * nobs,
+                           Optim.converged(res); n_newton = n_newton) :
+            check_status ? :not_converged : :not_assessed,
         iterations = Optim.iterations(res),
         g_residual = Optim.g_residual(res),
         f_calls = Optim.f_calls(res),
