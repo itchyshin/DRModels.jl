@@ -185,7 +185,9 @@ _ranef_link(::NegBinomial2) = (μ -> log(max(μ, eps())), exp)
 _ranef_link(::TruncatedNegBinomial2) = (μ -> log(max(μ, eps())), exp)
 _ranef_link(::Gamma) = (μ -> log(max(μ, eps())), exp)
 _ranef_link(::LogNormal) = (μ -> log(max(μ, eps())), exp)
-_ranef_link(::Binomial) = (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic)
+_ranef_link(fam::Binomial) = fam.link === :logit ?
+    (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic) :
+    (p -> _binomial_start(fam, p), η -> _binomial_mean(fam, η))
 _ranef_link(::Beta) = (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic)
 _ranef_link(::BetaBinomial) = (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic)
 _ranef_link(::ZeroOneBeta) = (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic)
@@ -435,11 +437,12 @@ function _ztnb2_pit_interval(r, μi, yi)
     log1mF0 = _log1mexp(_nb2_logpmf(r, μi, 0))
     if isinf(log1mF0)
         # μ underflowed to ~0 in float64: the untruncated model puts
-        # (numerically) all its mass at 0, so the zero-truncated tail
-        # probability for any observed y ≥ 1 is ~1 — saturate rather than
-        # divide 0/0. The caller's `lo`/`hi` clamp still maps this to a finite
-        # (large) residual, matching every other branch in this file.
-        return 1.0, 1.0
+        # (numerically) all its mass at 0, so the zero-truncated law puts all
+        # its mass at 1. For y = 1 the PIT interval is therefore [0, 1]; only
+        # for y > 1 is the tail probability ~1. Saturate rather than divide
+        # 0/0. The caller's `lo`/`hi` clamp still maps this to a finite
+        # residual, matching every other branch in this file.
+        return yi <= 1 ? (0.0, 1.0) : (1.0, 1.0)
     end
     loga = -Inf
     for j in 1:(yi - 1)
@@ -447,6 +450,21 @@ function _ztnb2_pit_interval(r, μi, yi)
     end
     logb = yi >= 1 ? _logaddexp(loga, _nb2_logpmf(r, μi, yi)) : loga
     return exp(loga - log1mF0), exp(logb - log1mF0)
+end
+
+# Marginal zero-truncated NB2 PIT interval [E_b F_t(y−1), E_b F_t(y)] for row i,
+# averaging the per-node log-space intervals of the nodes of the mean-axis
+# random-intercept mixture with their Gauss-Hermite weights.
+function _ztnb2_marginal_pit_interval(fit::DrmFit, i, yi; mix)
+    r = 1 / (fit.scales[:sigma][i]^2)
+    a = 0.0; b = 0.0
+    @inbounds for k in eachindex(mix.z)
+        μk = mix.invlink(mix.eta0[i] + _mix_rt2σb(mix, i) * mix.z[k])
+        ak, bk = _ztnb2_pit_interval(r, μk, yi)
+        a += mix.wk[k] * ak
+        b += mix.wk[k] * bk
+    end
+    return a, b
 end
 
 # PIT interval [F(y−1), F(y)] of a zero-inflated Poisson / NB2 (`scales[:zi]`) or
@@ -600,14 +618,12 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
                 r = 1 / (fit.scales[:sigma][i]^2)       # NB2 size; scales[:sigma] = σ
                 a, b = _ztnb2_pit_interval(r, μ[i], round(Int, y[i]))
             else
-                # σ_b-marginal reference (#760): truncate the Gauss–Hermite
-                # mixture of untruncated NB2 CDFs.
+                # σ_b-marginal reference (#760).
                 yi = round(Int, y[i])
-                F0 = _cdf_value(fam, i, 0; μ = μ, scales = fit.scales, obs = fit.obs, gsis = gsis, mix = mix)
-                denom = 1 - F0
-                # zero-truncated CDF: F_t(k) = (NB.cdf(k) − F0)/(1 − F0), k ≥ 1
-                a = (_cdf_value(fam, i, yi - 1; μ = μ, scales = fit.scales, obs = fit.obs, gsis = gsis, mix = mix) - F0) / denom
-                b = (_cdf_value(fam, i, yi; μ = μ, scales = fit.scales, obs = fit.obs, gsis = gsis, mix = mix) - F0) / denom
+                # Average the zero-truncated NB2 PIT interval over the
+                # random-intercept nodes (mix the truncated distributions),
+                # rather than truncate the averaged untruncated CDFs.
+                a, b = _ztnb2_marginal_pit_interval(fit, i, yi; mix = mix)
             end
             u[i] = clamp(a + (b - a) * rand(rng), lo, hi)
         end
