@@ -344,7 +344,7 @@ function _drm_cumulative_fit(f::DrmFormula, fam::CumulativeLogit; data, tree = n
                 grp = r[2]; gidx, G = _group_index(getproperty(data, grp); col = grp)
                 (ones(length(yi)), gidx, G, String(grp))
             end
-            return _withformula(_fit_cumulative_crossed_laplace(fam, yi, Xμ, K, comps, nmμ, g_tol), f)
+            return _withformula(_fit_cumulative_crossed_laplace(fam, yi, Xμ, K, comps, nmμ, g_tol; se = se), f)
         end
         length(re) == 1 ||
             error("CumulativeLogit() supports only a single `(1 | g)` random intercept or " *
@@ -519,6 +519,7 @@ function _fit_cumulative_sd_regression(fam::CumulativeLogit, y::Vector{Int}, Xμ
     scales = Dict(:ordinal_eta => η̂, :ordinal_cuts => Float64.(cuts_hat),
                   :sd_group => sd_group, :sd => sd_group[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(nq)])
+    _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)` (#1804)
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n,
                         drm_optim_converged(res), means, obs, scales), nll),
@@ -863,6 +864,8 @@ function _cumulative_phylo_laplace_fg(y::Vector{Int}, K::Int, nc::Int, n::Int, X
     Qb = Q * b
     Pu = invσ2 .* Qb
     gσ = q - invσ2 * (dot(b, Qb) + traceSQ) + dot(implicit, Pu)
+    # Past the clamp the objective does not depend on the log SD, so its slope is 0 (#1804).
+    -8.0 <= θ[pμ+nc+1] <= 3.0 || (gσ = zero(gσ))
     return val, vcat(gβ, gδ, [gσ]), b, true
 end
 
@@ -968,6 +971,9 @@ function _fit_cumulative_phylo_laplace(fam::CumulativeLogit, y::Vector{Int}, Xμ
     score = _cumulative_score(η̂, cuts_hat, K)
     means = Dict(:mu => score); obs = Dict(:mu => Float64.(y))
     scales = Dict(:ordinal_eta => η̂, :ordinal_cuts => Float64.(cuts_hat))
+    mode_at = (θ, b0) -> _cumulative_phylo_laplace_fg(y, K, nc, n, Xμ, leaf_node, Q, logdetQ, θ;
+                                                      grad = false, b0 = b0)
+    _record_laplace_modes!(scales, mode_at, θ̂, last_b, leaf_node)   # for `fitted(fit)` (#1804)
     fit = DrmFit(fam, blocks, names, θ̂, Matrix(V), -nllhat, n, converged, means, obs, scales)
     _warn_laplace_clamp(fit)   # #959 / D3: record a log-SD wall this sparse-Laplace route ends on
     return _withnll(fit, nll, grad!)
@@ -1020,7 +1026,27 @@ _laplace_d3(::Val{:cumlogit_fixed}, aux, i, η) =
 _laplace_mean(::Val{:cumlogit_fixed}, η) = NaN
 _laplace_obs(::Val{:cumlogit_fixed}, aux, i) = Float64(aux.y[i])
 
-function _fit_cumulative_crossed_laplace(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, comps, nmμ, g_tol)
+# Crossed Laplace objective as a function of ALL parameters, θ = [β; log σ_g; log σ_h; δ],
+# cutpoint increments included: what the joint Hessian of the standard errors needs (#1804).
+# The inner mode is solved cold at tolerance `tol`, so a stencil sees the same solve everywhere.
+function _cumulative_crossed_joint_nll(y, K, nc, Xμ, comps, θ, tol)
+    pμ = size(Xμ, 2)
+    (_, gidx, G, _), (_, hidx, H, _) = comps
+    logσ = clamp.(θ[(pμ+1):(pμ+2)], -8.0, 3.0)
+    aux = (y = y, cuts = _cumulative_cuts(θ[(pμ+3):end]), K = K, nc = nc)
+    kind = Val(:cumlogit_fixed)
+    η0 = Xμ * θ[1:pμ]
+    b, ch, _, ok = _crossed_mean_mode(kind, aux, η0, gidx, G, hidx, H, logσ;
+                                      b0 = zeros(G + H), tol = tol, maxiter = _SE_MODE_MAXITER)
+    ok || return NaN
+    data = sum(_laplace_value(kind, aux, i, η0[i] + b[gidx[i]] + b[G+hidx[i]]) for i in eachindex(y))
+    prior = 0.5 * exp(-2 * logσ[1]) * sum(abs2, @view b[1:G]) +
+            0.5 * exp(-2 * logσ[2]) * sum(abs2, @view b[(G+1):(G+H)])
+    return data + prior + G * logσ[1] + H * logσ[2] + 0.5 * logdet(ch)
+end
+
+function _fit_cumulative_crossed_laplace(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, comps, nmμ, g_tol;
+                                         se::Bool = true)
     length(comps) == 2 || error("_fit_cumulative_crossed_laplace requires two random-intercept components")
     n = length(y); pμ = size(Xμ, 2); nc = K - 1
     θβ0 = zeros(pμ)
@@ -1078,10 +1104,20 @@ function _fit_cumulative_crossed_laplace(fam::CumulativeLogit, y::Vector{Int}, X
     blocks = vcat(fit.blocks, [:cutpoints => (nblk + 1):(nblk + nc)])
     names = vcat(fit.coefnames, [:cutpoints => ["theta$k" for k in 1:nc]])
     theta = vcat(fit.theta, δ̂)
-    V = _derived_vcov(fit.vcov, 1:nblk) do v
-        out = fill(NaN, length(theta), length(theta))
-        out[1:nblk, 1:nblk] .= v
-        out
+    # The inner fits hold the cutpoints fixed, so their covariance would leave the cutpoint
+    # uncertainty out of every SE. Difference the joint objective instead, as the crossed
+    # Tweedie route does (#1804).
+    V = fill(NaN, length(theta), length(theta))
+    if se
+        for tol in _SE_MODE_TOLS
+            Hθ = _finite_hessian(θ -> _cumulative_crossed_joint_nll(y, K, nc, Xμ, comps, θ, tol),
+                                 theta; h = _fd_hessian_step(n))
+            if all(isfinite, Hθ)
+                V = _vcov_with_clamped_logsd_fixed(Hθ, theta, (pμ2 + 1):(pμ2 + 2);
+                    context = "sparse-Laplace CumulativeLogit (crossed random intercepts, joint Hessian)")
+                break
+            end
+        end
     end
 
     β̂ = fit.theta[1:pμ2]
@@ -1097,6 +1133,11 @@ function _fit_cumulative_crossed_laplace(fam::CumulativeLogit, y::Vector{Int}, X
         haskey(fit.scales, k) && (scales[k] = fit.scales[k])
     end
 
-    return DrmFit(fam, blocks, names, theta, V, fit.loglik, fit.nobs, fit.converged,
-                 means, obs, scales)
+    # Keep the joint objective: `convergence_status` checks its gradient (#1804).
+    function nll_joint(θ)
+        v = _cumulative_crossed_joint_nll(y, K, nc, Xμ, comps, θ, 1e-10)
+        return isfinite(v) ? v : 1e18
+    end
+    return _withnll(DrmFit(fam, blocks, names, theta, V, fit.loglik, fit.nobs, fit.converged,
+                           means, obs, scales), nll_joint)
 end
