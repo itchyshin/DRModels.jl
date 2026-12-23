@@ -50,8 +50,17 @@ _c1508_routes() = [
         @test length(info.optimizer_runs) == 4
         @test all(r -> r.stage === :start && r.method === :lbfgs, info.optimizer_runs)
         @test info.actual_optimizer === :lbfgs
-        # the first start is the default fit to the last bit, restart or refit included
-        @test info.start_logliks[1] == _c1508_ll(base)
+        # The first start is the default fit, restart or refit included. On the Gaussian routes
+        # its recorded log-likelihood equals the default fit's to the last bit. On the Poisson
+        # and NegBinomial2 routes that score is evaluated once more at the minimiser, with the
+        # quadrature's warm-start cache in another state, so the last digits can differ; the
+        # exact checks for those routes are the `kept_start == 1` block below and the
+        # `maxit = 5000` check in the next testset.
+        if fam isa Gaussian
+            @test info.start_logliks[1] == _c1508_ll(base)
+        else
+            @test isapprox(info.start_logliks[1], _c1508_ll(base); atol = 1e-9)
+        end
         @test 1 <= info.kept_start <= 4
         # a converged default fit is replaced only by a start that is at least as good
         @test base.converged && ms.converged
@@ -88,6 +97,73 @@ _c1508_routes() = [
         # a `start` of the wrong length is named
         @test occursin("`start` has 1 values", _c1508_msg(() ->
             drm(f, fam; data = _C1508, control = DRMControl(start = [1.0]), kw...)))
+    end
+
+    # The default Gaussian ML fit of a response with SD outside 0.01 to 100 runs on y / sd(y)
+    # and is mapped back (#936). The fields run on the same rescaled response, so start 1 is
+    # still the default fit. REML is not rescaled, by default or with the fields.
+    @testset "response far from unit scale: y * $sc, $meth" for sc in (1e6, 1e-6), meth in (:ML, :REML)
+        d = merge(_C1508, (; y = _C1508.y .* sc))
+        # No `age^2` here: a function term takes the default fit off the rescaled route.
+        f = bf(@formula(y ~ age + (1 | Seed)), @formula(sigma ~ age))
+        kw = meth === :ML ? (;) : (; method = :REML)
+        # the ML default call of this model is on the rescaled route, so the checks below bite
+        @test (DRModels._y_rescale_plan(f, Gaussian(), (; data = d, kw...), (:data, :g_tol)) !== nothing) ==
+              (meth === :ML)
+        fit(; c...) = _c1508_quiet(() -> drm(f, Gaussian(); data = d, kw..., c...))
+        base = fit()
+        @test base.converged
+        # multi_start: start 1 is the default fit
+        ms = fit(control = DRMControl(multi_start = 4))
+        info = control_info(ms)
+        @test length(info.start_logliks) == 4 && length(info.optimizer_runs) == 4
+        @test info.start_logliks[1] == _c1508_ll(base)
+        @test ms.converged && _c1508_ll(ms) >= _c1508_ll(base)
+        @test _c1508_ll(ms) == info.start_logliks[info.kept_start] == maximum(info.start_logliks)
+        @test all(r -> -r.objective == info.start_logliks[r.start_index], info.optimizer_runs)
+        if info.kept_start == 1
+            @test ms.theta == base.theta && isequal(ms.vcov, base.vcov) && ms.loglik == base.loglik
+        end
+        # the recorded starts are on the scale of the data: start 1 is the fitter's own
+        # start, whose intercept is close to the fitted one
+        @test isapprox(info.optimizer_runs[1].start[1], base.theta[1]; rtol = 0.5)
+        @test info.optimizer_runs[2].start != info.optimizer_runs[1].start
+        # one start with a cap that does not bind is start 1 alone: the default fit, bit for bit
+        roomy = fit(control = DRMControl(maxit = 5000))
+        @test roomy.theta == base.theta && isequal(roomy.vcov, base.vcov) && roomy.loglik == base.loglik
+        @test roomy.converged
+        @test isequal(roomy.means, base.means) && isequal(roomy.ranef, base.ranef)
+        # a user `start` is on the scale of the data and is recorded as given
+        st = fit(control = DRMControl(start = base.theta))
+        @test only(control_info(st).optimizer_runs).start == Tuple(base.theta)
+        @test isapprox(_c1508_ll(st), _c1508_ll(base); atol = 1e-8)
+        @test isapprox(st.theta, base.theta; rtol = 1e-6)
+        # one step from the optimum stays there, so `start` was read on the right scale
+        st1 = fit(control = DRMControl(start = base.theta, maxit = 1))
+        @test isapprox(_c1508_ll(st1), _c1508_ll(base); atol = 1e-6)
+        # and a start away from the optimum, given on the scale of the data, reaches it
+        far = copy(base.theta); far[1] *= 0.8; far[end] += 0.3
+        st2 = fit(control = DRMControl(start = far))
+        @test only(control_info(st2).optimizer_runs).start == Tuple(far)
+        @test st2.converged && isapprox(_c1508_ll(st2), _c1508_ll(base); atol = 1e-6)
+    end
+
+    @testset "response far from unit scale: a fit that cannot be mapped back" begin
+        # Without a sigma intercept the default call fits y / sd(y), cannot map the result
+        # back, and fits the original response. The fields follow the same two steps, and the
+        # record holds the second fit only.
+        d = merge(_C1508, (; y = _C1508.y .* 1e6))
+        f = bf(@formula(y ~ age + (1 | Seed)), @formula(sigma ~ 0 + age))
+        base = _c1508_quiet(() -> drm(f, Gaussian(); data = d))
+        ms = _c1508_quiet(() -> drm(f, Gaussian(); data = d, control = DRMControl(multi_start = 3)))
+        info = control_info(ms)
+        @test length(info.start_logliks) == 3 && length(info.optimizer_runs) == 3
+        @test info.start_logliks[1] == _c1508_ll(base)
+        roomy = _c1508_quiet(() -> drm(f, Gaussian(); data = d, control = DRMControl(maxit = 5000)))
+        @test roomy.theta == base.theta
+        st = _c1508_quiet(() -> drm(f, Gaussian(); data = d, control = DRMControl(start = base.theta)))
+        @test only(control_info(st).optimizer_runs).start == Tuple(base.theta)
+        @test isapprox(_c1508_ll(st), _c1508_ll(base); atol = 1e-6 * (1 + abs(_c1508_ll(base))))
     end
 
     @testset "a converged start is kept over one that did not converge (#1669)" begin

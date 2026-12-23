@@ -980,6 +980,10 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
     # near n ~ 4e7. Far outside any dataset this route is built for, but if that
     # ever changes, normalise the objective by n the way fit_q4_sparse_tmb.jl and
     # reml_q4.jl do -- do NOT add a #491-style fallback, which only papers over it.
+    # A user `start` reaches this fitter on the original scale; tell the control scope where
+    # the mean block, the sigma intercept and the log SD sit (a no-op off the rescaled route).
+    j0σ = findfirst(==("(Intercept)"), nmσ)
+    _y_rescale_layout!(1:pμ, j0σ === nothing ? [pμ + pσ + 1] : [pμ + j0σ, pμ + pσ + 1])
     res = _re_lbfgs_with_restart(nll, θ0, θ0_restart, g_tol, pμ + pσ + 1, std(res0))
     θ̂ = Optim.minimizer(res)
     H = ForwardDiff.hessian(nll, θ̂)

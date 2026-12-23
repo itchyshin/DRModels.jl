@@ -60,7 +60,9 @@ drmTMB's `drm_control()`.
   `(1 | g)` on the mean** and no other random term, for `Gaussian` (ML or REML),
   `Poisson` (ML) and `NegBinomial2`, on the default fitting route (#1219). There
   the first start of `multi_start` is the default fit itself, and the other
-  starts are compared with it. Any other model with random, structured
+  starts are compared with it. A Gaussian ML fit of a response whose SD is
+  outside 0.01 to 100 runs on the rescaled response there, as the default fit
+  does; `start` stays on the scale of the data. Any other model with random, structured
   (`phylo`, `relmat`, `spatial`, …) or `meta_V` terms, a bivariate model, and a
   random-intercept model with `priors` or sent to another route by `marginal`,
   `nAGQ`, `algorithm` and the like, refuses these fields with an `ArgumentError` before
@@ -178,6 +180,9 @@ Fields:
   residual, stopping settings and finite/error status. The objective and
   gradient residual on fixed-effect routes are Optim.jl's reported values;
   Gaussian random-intercept entries recompute both at the returned minimizer.
+  When the fit ran on the rescaled response (a Gaussian response with an SD
+  outside 0.01 to 100), `start` and `objective` are given on the original
+  scale, and `gradient_inf` is the value on the fitting scale.
 - `selected_optimizer_stage`: the stage that supplied the returned fit.
 - `native_controls`: a per-fit snapshot of `maxit`, `start`, `multi_start`,
   `seed`, `jitter` and `se`.
@@ -239,7 +244,15 @@ mutable struct _ControlScope
     kept::Int
     optimizer_runs::Vector{NamedTuple}
     selected_optimizer_stage::Symbol
+    # `nothing`, or the response scale `(; s, n, ...)` while this scope's fit runs on
+    # y / sd(y) (src/rescale_response.jl): a user `start` is then mapped to that scale.
+    rescale::Union{Nothing,NamedTuple}
 end
+
+_ControlScope(control, weights, formula, used_optim, used_se, used_weights, start_nll, kept,
+              optimizer_runs, stage) =
+    _ControlScope(control, weights, formula, used_optim, used_se, used_weights, start_nll, kept,
+                  optimizer_runs, stage, nothing)
 
 const _CTL_KEY = :DRModels_drm_control_scope
 
@@ -747,7 +760,7 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objectiv
             throw(ArgumentError("DRMControl: `start` has $(length(c.start)) values but this " *
                 "model has $(length(x0)) parameters (in `coef(fit)` order; see " *
                 "`fit.coefnames` of a default fit)"))
-        x0 = copy(c.start)
+        x0 = _y_rescale_start(s, c.start)   # a copy; on the fitting scale when the response is rescaled
     end
     opts = c.maxit === nothing ? Optim.Options(g_tol = g_tol) :
                                  Optim.Options(g_tol = g_tol, iterations = c.maxit)

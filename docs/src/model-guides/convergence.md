@@ -159,7 +159,12 @@ control_info(fit5).starts_agree      # false (and a warning) if they disagree
 univariate families, and on a model with one random intercept `(1 | g)` on the
 mean and no other random term for `Gaussian` (ML or REML), `Poisson` (ML) and
 `NegBinomial2`, on the default fitting route. There the first start of
-`multi_start` is the default fit itself. On any other model with a random,
+`multi_start` is the default fit itself. This holds whatever the units of the
+response. A default Gaussian ML fit of a response whose SD is outside 0.01 to
+100 runs on a rescaled copy and is mapped back, and with these fields the
+random-intercept fit does the same: `start` is given on the scale of the data,
+and so are the starts and log-likelihoods in `control_info(fit)`. REML fits are
+not rescaled, with or without these fields. On any other model with a random,
 structured or `meta_V` term (and on bivariate models) they are refused with an
 `ArgumentError` before fitting, although drmTMB's `drm_control(multi_start =)`
 accepts them there (#1219). You can request `:lbfgs` or `:bfgs` directly on the
