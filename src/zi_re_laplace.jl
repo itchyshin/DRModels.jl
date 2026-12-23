@@ -258,7 +258,8 @@ end
 # 0, -1, 1, random-effect log SD log(0.3). Refits run only on default starts.
 # A refit replaces the first fit only if its log-likelihood is higher (or equal and it converged).
 # If restarts find no valid candidate, `converged` is cleared so a spike with non-PD vcov is not
-# returned as converged.
+# returned as converged. One exception (#1470): a fit whose only fault is the zero-mass predictor
+# at 15 or beyond keeps the optimiser flag and is marked as a boundary fit (`:boundary`).
 # Zero-inflated Poisson with `zi ~ x` on `(1 | g)` can converge at a worse mode (DRModels.jl#1371);
 # restarts run whenever the default fit fails the validity gate (including converged defaults with
 # non-PD vcov); an interior probe can also expose a higher plateau on multi-covariate `zi`.
