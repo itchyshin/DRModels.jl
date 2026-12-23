@@ -110,8 +110,14 @@ function meta_vcov_bivariate(v1::AbstractVector{<:Real}, v2::AbstractVector{<:Re
     # Each 2x2 sampling block must be PSD on its own — a cov12 exceeding
     # sqrt(v1*v2) is not a covariance matrix, and refusing here beats letting a
     # later fit wander into an indefinite total covariance.
+    # The bound is scale-relative (CCE-18 D20-F2): the old absolute slack
+    # (c^2 <= v1*v2 + 1e-12) let clearly indefinite blocks through whenever the
+    # variances were small, e.g. v1 = v2 = 1e-8 with cov12 = 5e-7 (eigenvalues
+    # about 5.1e-7 and -4.9e-7). sqrt(v1)*sqrt(v2) avoids underflow of v1*v2, and
+    # the 4 eps relative slack only absorbs rounding in cor12 * sqrt(v1*v2), so a
+    # sampling correlation of exactly +/-1 is still accepted as before.
     for i in 1:n
-        c[i]^2 <= v1[i] * v2[i] + 1e-12 || throw(ArgumentError(
+        abs(c[i]) <= sqrt(Float64(v1[i])) * sqrt(Float64(v2[i])) * (1 + 4 * eps(Float64)) || throw(ArgumentError(
             "meta_vcov_bivariate: study $(i) has |cov12| > sqrt(v1*v2) " *
             "($(c[i]) vs $(sqrt(v1[i]*v2[i]))) — not a valid sampling covariance block"))
     end
