@@ -199,6 +199,7 @@ def match_params(row_id, Rp, Jp):
             pairs[i] = (k, (re_, rse), (math.exp(je), math.exp(je) * jse))
     return pairs, ur, uj, notes
 
+LL_FLOOR = 0.01  # 21 Dec 2026: feature rows may emit 'loglik_floor'; Julia must be >= R - LL_FLOOR (one-sided; a higher Julia logLik passes)
 ABS_FLOOR, ABS_FLOOR_BELOW, DF_SKIP = 1e-4, 0.05, 1e3  # 4 Dec 7:38 PM: #1649 floor extended to #1689 (scorecard only)
 
 def tolparse(t):
@@ -293,9 +294,16 @@ def compare_row(row, R, J, rcR, rcJ):
     else:
         ks = sorted(set(R["val"]) & set(J["val"]))
         miss = sorted(set(R["val"]) ^ set(J["val"]))
-        for k in ks: chk("val:" + k, R["val"][k], J["val"][k]); ncomp += 1
+        for k in ks:
+            if k == "loglik_floor":
+                a, b = R["val"][k], J["val"][k]; ncomp += 1
+                notes.append(f"logLik R={a:.6f} Julia={b:.6f} (one-sided: Julia >= R - {LL_FLOOR})")
+                if not b >= a - LL_FLOOR: fails.append((reldiff(a, b), "val:" + k))
+                continue
+            chk("val:" + k, R["val"][k], J["val"][k]); ncomp += 1
         for k in set(R["txt"]) & set(J["txt"]):
             if R["txt"][k] != J["txt"][k]: fails.append((float("inf"), f"txt:{k} R={R['txt'][k][:30]} J={J['txt'][k][:30]}"))
+        if "loglik_floor" in miss: fails.append((float("inf"), "keyset:loglik_floor"))
         if miss and not ks: fails.append((float("inf"), "keyset:" + ",".join(miss[:5])))
         elif miss: notes.append("keys on one side only: " + ",".join(miss[:5]))
         if not ks and not R["txt"] and not miss: notes.append("no numeric outputs")

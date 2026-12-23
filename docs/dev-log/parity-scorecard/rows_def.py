@@ -26,7 +26,7 @@ fit("fe_tnbinom2", "truncated_nbinom2", "zero-truncated NB2", M, "ytnb ~ x + f, 
 fit("fe_tnbinom2_hu", "truncated_nbinom2", "hurdle NB2 hu ~ z", M, "yhnb ~ x + f, sigma ~ 1, hu ~ z", "tnb")
 fit("fe_trunc_poisson", "truncated_poisson", "zero-truncated Poisson (Julia-only family)", M, "ytp ~ x + f", "tpois",
     rcode="stop('truncated_poisson is not an exported drmTMB family')")
-fit("fe_poisson_hu", "poisson(log)", "hurdle Poisson hu ~ 1 (Julia-only per docs)", M, "yhnb ~ x + f, hu ~ 1", "poisson")
+fit("fe_poisson_hu", "poisson(log)", "hurdle Poisson hu ~ 1 (refused by both, DRModels.jl#726)", M, "yhnb ~ x + f, hu ~ 1", "poisson")
 fit("fe_beta_const", "beta_family", "FE constant sigma", M, "ybeta ~ x + f, sigma ~ 1", "beta")
 fit("fe_beta_ls", "beta_family", "sigma ~ z", M, "ybeta ~ x + f, sigma ~ z", "beta")
 fit("fe_zob", "zero_one_beta", "zoi ~ 1, coi ~ 1", M, "yzob ~ x + f, sigma ~ 1, zoi ~ 1, coi ~ 1", "zob")
@@ -107,7 +107,7 @@ fit("ph_gaussian", "gaussian", "phylo(1|species) mean", P, "y ~ x + phylo(1 | sp
 fit("ph_gaussian_ls", "gaussian", "phylo mean + sigma ~ z", P, "y ~ x + phylo(1 | species, tree = tree), sigma ~ z", "gaussian")
 fit("ph_gaussian_sd_z", "gaussian", "phylo + sd(species, phylogenetic) ~ x (LSS)", P, "y ~ x + phylo(1 | species, tree = tree), sigma ~ 1, sd(species, level = \"phylogenetic\") ~ spz", "gaussian",
     jcode='fit = drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ 1), @formula(sd(species, phylogenetic) ~ spz)), Gaussian(); data = d, tree = tree)')
-fit("ph_gaussian_reml", "gaussian", "phylo mean REML", P, "y ~ x + phylo(1 | species, tree = tree), sigma ~ 1", "gaussian", rkw="REML = TRUE", jkw="method = :REML", rule="exact(REML)", notes="coefficients and REML logLik agree to 1e-9; SEs differ by 0.4% under REML only (ML SEs agree in ph_gaussian): small SE-convention difference, not a harness artefact")
+fit("ph_gaussian_reml", "gaussian", "phylo mean REML", P, "y ~ x + phylo(1 | species, tree = tree), sigma ~ 1", "gaussian", rkw="REML = TRUE", jkw="method = :REML", rule="exact(REML)", notes="coefficients and REML logLik agree to 1e-9; SEs agree since DRModels.jl#1091 (joint REML SEs, as drmTMB); before, they differed by 0.4%")
 fit("ph_gaussian_plus_iid", "gaussian", "phylo(1|species) + (1|species)", P, "y ~ x + phylo(1 | species, tree = tree) + (1 | species), sigma ~ 1", "gaussian")
 for key, resp, extra, nm in [("poisson","ypo","","poisson(log)"),("nbinom2","ynb",", sigma ~ 1","nbinom2"),("gamma","ygam",", sigma ~ 1","Gamma(log)"),
         ("beta","ybeta",", sigma ~ 1","beta_family"),("lognormal","yln",", sigma ~ 1","lognormal")]:

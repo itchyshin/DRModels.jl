@@ -1,10 +1,24 @@
 #!/usr/bin/env python3
-"""summarize.py scorecard.csv SUMMARY.md [stamp]"""
-import sys, csv
+"""summarize.py scorecard.csv SUMMARY.md [stamp] [versions.txt]"""
+import sys, csv, os, glob
 from collections import Counter
 sc, out = sys.argv[1:3]; stamp = sys.argv[3] if len(sys.argv) > 3 else "2026-12-03"
 rows = list(csv.DictReader(open(sc)))
 c = Counter(r["status"] for r in rows); n = len(rows)
+vf = sys.argv[4] if len(sys.argv) > 4 else ""
+ver = [l.strip() for l in open(vf) if l.strip() and not l.startswith("drmTMB_path=")] if vf and os.path.exists(vf) else ["drmTMB_version=UNKNOWN (no versions file)"]
+# loud warning when MISSING_IN_R jumps against the previous scorecard-*.csv (by stamp in the file name) in the same folder; MISSING_R_WARN = rows [5] and at least 25% over the baseline
+d = os.path.dirname(os.path.abspath(sc)); cur = os.path.basename(sc)
+prev = sorted(p for p in glob.glob(os.path.join(d, "scorecard-*.csv")) if os.path.basename(p) < cur)
+warn = []
+if prev:
+    base = sum(r["status"] == "MISSING_IN_R" for r in csv.DictReader(open(prev[-1])))
+    if c["MISSING_IN_R"] - base >= max(int(os.environ.get("MISSING_R_WARN", 5)), 0.25 * base):
+        warn = [f"**WARNING: MISSING_IN_R = {c['MISSING_IN_R']} vs {base} in {os.path.basename(prev[-1])}. Check the drmTMB version above before reading any PASS share.**", ""]
+        print(warn[0], file=sys.stderr)
+elif c["MISSING_IN_R"]:
+    warn = [f"Note: no earlier scorecard-*.csv found, so no MISSING_IN_R baseline; MISSING_IN_R = {c['MISSING_IN_R']}.", ""]
+    print(warn[0], file=sys.stderr)
 red_status = {"FAIL", "ERROR_JULIA", "ERROR_R", "TIMEOUT", "MISSING_IN_JULIA", "HARNESS_ERROR"}
 FAMW = {"gaussian": 10, "poisson": 9, "nbinom2": 8, "binomial": 8, "beta": 6, "gamma": 6, "student": 5, "lognormal": 5, "biv": 7, "tweedie": 3, "skew": 3, "cumulative": 3, "truncated": 3, "zero_one": 3, "beta_binomial": 4}
 def impact(r):
@@ -19,6 +33,7 @@ def impact(r):
     return w * sev
 red = sorted([r for r in rows if r["status"] in red_status], key=lambda r: -impact(r))[:10]
 L = [f"# drmTMB (R) vs DRModels.jl (Julia) parity scorecard, {stamp}", "",
+     "Scored against: " + "; ".join(ver), "", *warn,
      f"Rows: {n}.  PASS: {c['PASS']} ({100 * c['PASS'] / n:.1f}%).  PASS share among rows where both sides ran a comparison "
      f"(PASS+FAIL): {100 * c['PASS'] / max(1, c['PASS'] + c['FAIL']):.1f}%.  EXISTS_ONLY rows ({c['EXISTS_ONLY']}) compare no values and are not counted as PASS.  KNOWN_GAP rows ({c['KNOWN_GAP']}) are FAIL (or accepted MISSING_IN_JULIA) rows with a documented cause (see below); they are reported separately and are in neither the PASS nor the FAIL count above.", "", "## Status counts", "", "| status | rows |", "|---|---|"]
 for k, v in sorted(c.items(), key=lambda kv: -kv[1]): L.append(f"| {k} | {v} |")

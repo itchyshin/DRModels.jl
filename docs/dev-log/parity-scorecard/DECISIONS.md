@@ -179,3 +179,15 @@ Applied by Antigravity (lane antigravity-scorecard-labels-1217) on the committed
 - `ft_make_mesh`: MISSING_IN_JULIA -> **KNOWN_GAP**, added to `known_gaps.tsv`. No Julia counterpart to drmTMB's INLA-style `make_mesh`; accepted, not chased. Because the label mechanism relabelled only FAIL rows, `compare.py` now also relabels a listed MISSING_IN_JULIA row (one-line change; a row whose Julia feature appears reverts to its own status). `summarize.py` wording updated to say KNOWN_GAP can be FAIL or accepted MISSING_IN_JULIA.
 
 Totals (472 rows): before PASS 416, FAIL 11, MISSING_IN_JULIA 10, KNOWN_GAP 3; after PASS 416, FAIL 10, MISSING_IN_JULIA 9, KNOWN_GAP 5. PASS share among PASS+FAIL rows 97.4% -> 97.7%. Other statuses unchanged (MISSING_IN_R 18, EXISTS_ONLY 10, REFUSED_BOTH 4).
+
+## D21. Status of open items when this folder was merged (22 Dec 2026)
+
+No full scorecard was re-run for this note, and the committed tables predate the changes below. Five rows were run on 22 Dec against drmTMB 0.9.0: `ph_gaussian`, `ph_gaussian_reml` (2.7e-7), `ft_icc` and `bx_coevolution_vc` (SDs within 0.7%) PASS, and `fe_poisson_hu` is REFUSED_BOTH.
+
+- D4 (`ft_icc`, `ft_repeatability`) is settled: #1821 (merged 19 Dec) centres the delta interval on the plug-in ratio, as drmTMB does.
+- `ft_confint_bootstrap` (D2, D7) is settled: #1822 uses Hyndman-Fan type 8 percentiles, as drmTMB does.
+- `bx_coevolution_vc`: the four SDs may differ by up to 5% (was 1%), and Julia's log-likelihood may be at most 0.01 below R's (approved by the repository owner, 21 Dec). The likelihood is flat along these SDs.
+- `bx_biv_phylo_q2` and `bx_biv_phylo_q2_s2` are recorded as KNOWN_GAP (approved by the repository owner, 22 Dec). Tolerances are unchanged.
+- `re_gaussian_mu_sigma_re` was proposed as a KNOWN_GAP on 21 Dec. No approval is recorded, so it stays FAIL.
+- `ph_gaussian_reml` (D1, D19): #1091 changes this route to the joint REML standard errors, as drmTMB reports, following an owner decision of 23 Oct 2026. D1 (3 Dec) says the opposite, so the owner needs to confirm which one holds. The `known_gaps.tsv` row stays; it has no effect while the row passes.
+- `fe_poisson_hu`: DRModels.jl now refuses `hu` on `Poisson()`, as drmTMB does (#726).
