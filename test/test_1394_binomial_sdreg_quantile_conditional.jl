@@ -8,6 +8,8 @@
 # Wrong-answer variant: the same interval at the population mean `fit.means[:mu]` (the old
 # behaviour) must NOT contain every draw, so the check can tell the two apart.
 # Tolerance (fixed before the first run): 1e-8 on the interval edges.
+module Test1394BinomialSdregQuantileConditional
+
 using DRModels, Test, Random
 import Distributions as D
 
@@ -34,3 +36,5 @@ import Distributions as D
     @test inside(fitted(fit)) == n
     @test inside(fit.means[:mu]) < n
 end
+
+end # module

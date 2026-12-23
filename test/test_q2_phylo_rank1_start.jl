@@ -24,8 +24,11 @@ end
            sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
            rho12 = @formula(rho12 ~ 1))
     fit = drm(f, Gaussian(); data = d, tree = tree)
-    # drmTMB (parity scorecard, R tsv of bx_biv_phylo_q2_s2): logLik and mean coefficients
-    @test isapprox(loglikelihood(fit), -519.625841195884; atol = 1e-6)
+    # drmTMB (parity scorecard, R tsv of bx_biv_phylo_q2_s2): logLik and mean coefficients.
+    # atol is 1e-5 because the optimiser stops up to about 1.5e-6 short here, by an amount that
+    # depends on rounding: with y shifted by 1e-11, about 1 fit in 25 missed 1e-6, with or without
+    # the closed-form logdet P. The interior optimum this test guards against is 1.13 lower.
+    @test isapprox(loglikelihood(fit), -519.625841195884; atol = 1e-5)
     ref = [-0.273896075224645, 0.571012463042564, -0.245448166439189, -0.306468229216721,
            -0.117629592674929, -0.62454511816188]
     se = [0.959639669929383, 0.0572009087681411, 0.047139558972286, 0.0333201472800105,

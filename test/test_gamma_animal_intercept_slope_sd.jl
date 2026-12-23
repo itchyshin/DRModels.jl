@@ -59,9 +59,14 @@ function _gamma_animal_intercept_slope_dense_laplace(theta, y, Xmu, x,
     mode = DRModels.Optim.minimizer(result)
     hessian = DRModels.ForwardDiff.hessian(joint, mode)
     Qjoint = [Matrix(Q) zeros(G, G); zeros(G, G) Matrix(Q)]
-    return joint(mode) + 0.5 * logdet(Symmetric(hessian)) -
-           0.5 * logdet(Symmetric(Qjoint))
+    nll = joint(mode) + 0.5 * logdet(Symmetric(hessian)) -
+          0.5 * logdet(Symmetric(Qjoint))
+    return (; nll, mode, eta0, load0, load1)
 end
+
+# Fitted means implied by the oracle, given its intercept modes b0 and slope modes b1.
+_gamma_animal_intercept_slope_oracle_means(oracle, b0, b1, gidx) =
+    exp.(oracle.eta0 .+ oracle.load0 .* b0[gidx] .+ oracle.load1 .* b1[gidx])
 
 @testset "Gamma animal independent intercept and slope SD regression" begin
     fixture = _gamma_animal_intercept_slope_fixture()
@@ -92,6 +97,13 @@ end
 
     fit = drm(formula, Gamma(); data, A = fixture.A)
     @test fit.converged
+    conditional = fitted(fit)
+    zero_effect = fitted(fit; re = :zero)
+    @test length(conditional) == length(data.y)
+    @test all(isfinite, conditional)
+    @test maximum(abs, conditional .- zero_effect) > 0.1
+    @test residuals(fit) ≈ data.y .- conditional
+    @test residuals(fit; re = :zero) ≈ data.y .- zero_effect
     bridge_fit = drm_bridge(; formula = bridge_formula, family = "gamma",
                             data, A = fixture.A)
     @test bridge_fit["converged"]
@@ -164,8 +176,26 @@ end
     theta = [0.2, 0.3, log(fixture.sigma), fixture.alpha0..., fixture.alpha1...]
     dense_nll = _gamma_animal_intercept_slope_dense_laplace(
         theta, data.y, Xmu, data.x, hcat(ones(length(data.y)), data.z0),
-        hcat(ones(length(data.y)), data.z1), fixture.gidx, fixture.A)
+        hcat(ones(length(data.y)), data.z1), fixture.gidx, fixture.A).nll
     @test fit.nll(theta) ≈ dense_nll atol = 5e-3
+
+    # The conditional fitted means must use the inner mode at the fitted parameters.
+    # The oracle finds that mode with its own dense objective and optimizer. The 1e-6
+    # tolerance was fixed before the first run (test_structured_conditional_export.jl uses it).
+    mode_tol = 1e-6
+    oracle = _gamma_animal_intercept_slope_dense_laplace(
+        fit.theta, data.y, Xmu, data.x, hcat(ones(length(data.y)), data.z0),
+        hcat(ones(length(data.y)), data.z1), fixture.gidx, fixture.A)
+    G = size(fixture.A, 1)
+    b0_mode, b1_mode = oracle.mode[1:G], oracle.mode[(G + 1):(2G)]
+    oracle_gap(b0, b1) = maximum(abs, conditional .-
+        _gamma_animal_intercept_slope_oracle_means(oracle, b0, b1, fixture.gidx))
+    @test oracle_gap(b0_mode, b1_mode) < mode_tol
+    # Wrong modes must sit far outside the tolerance: intercept and slope modes swapped,
+    # slope modes dropped, group order reversed.
+    @test oracle_gap(b1_mode, b0_mode) > 1000 * mode_tol
+    @test oracle_gap(b0_mode, zero(b1_mode)) > 1000 * mode_tol
+    @test oracle_gap(reverse(b0_mode), reverse(b1_mode)) > 1000 * mode_tol
 
     constant_formula = bf(@formula(y ~ x + animal(1 + x | g)),
         @formula(sigma ~ 1),
@@ -188,7 +218,7 @@ end
         coef(constant_fit, constant_blocks[1]), coef(constant_fit, constant_blocks[2]))
     constant_dense_nll = _gamma_animal_intercept_slope_dense_laplace(
         constant_theta, data.y, Xmu, data.x,
-        ones(length(data.y), 1), ones(length(data.y), 1), fixture.gidx, fixture.A)
+        ones(length(data.y), 1), ones(length(data.y), 1), fixture.gidx, fixture.A).nll
     @test constant_fit.nll(constant_theta) ≈ constant_dense_nll atol = 5e-3
 
     boot = bootstrap_result(fit; data, A = fixture.A, B = 1,

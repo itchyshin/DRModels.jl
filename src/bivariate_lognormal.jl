@@ -1,3 +1,6 @@
+# The R bridge checks this before forwarding an incomplete Lognormal pair.
+const _BRIDGE_BIVARIATE_LOGNORMAL_PARTIAL_PAIRS_V1 = true
+
 # bivariate_lognormal.jl — bivariate lognormal model, the Julia twin of
 # drmTMB's `biv_lognormal()`.
 #
@@ -29,11 +32,14 @@
 # two response columns. drmTMB's vignette makes that scale part of the
 # scientific interpretation; so does this docstring.
 
+# A weighted lognormal fit uses the residual Gaussian route on logged data.
+_ctl_weights_latent_ok(f::BivariateDrmFormula, ::LogNormal) = _ctl_weights_latent_ok(f, Gaussian())
+
 """
     drm(f::BivariateDrmFormula, ::LogNormal; data, tree = nothing, K = nothing,
         A = nothing, coords = nothing, spatial_range = nothing, g_tol = 1e-8,
-        q4_g_tol = 1e-3, q4_f_reltol = 1e-7, q4_iterations = 300, q4_n_newton = 40,
-        q4_vcov = true, method = :ML)
+        q4_g_tol = 1e-4, q4_f_reltol = 1e-7, q4_iterations = 300, q4_n_newton = 40,
+        q4_vcov = true, method = :ML, weights = nothing)
 
 Fit a bivariate **lognormal** residual-correlation model — drmTMB's
 `biv_lognormal()`.
@@ -42,6 +48,10 @@ Both responses must be strictly positive. `log(y1), log(y2)` are modelled as
 bivariate normal, so `mu1`/`mu2` are means **on the log scale** (identity link)
 and `rho12` is the **log-residual** correlation — not the Pearson correlation of
 the raw responses. `sigma1`/`sigma2` are log-scale SDs (log link).
+
+For a fixed-effect fit, `weights` supplies one prior weight per input row. Each
+weight multiplies the full log-density on the original response scale. Weighted
+fits require complete response pairs after row filtering.
 
 ## Structured markers (`phylo`/`relmat`/`animal`/`spatial`)
 
@@ -77,14 +87,14 @@ d = (; y1 = exp.(0.4 .+ randn(200)), y2 = exp.(0.1 .+ randn(200)), x = randn(200
 fit = drm(bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
              sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
              rho12 = @formula(rho12 ~ 1)),
-          LogNormal(); data = d)
+          LogNormal(); data = d, weights = repeat([0.5, 1.5], 100))
 coef(fit)      # mu1/mu2 on the log scale
 corpairs(fit)  # log-residual rho12
 ```
 """
 @drm_entry function drm(f::BivariateDrmFormula, fam::LogNormal; data, tree = nothing,
              K = nothing, A = nothing, coords = nothing, spatial_range = nothing,
-             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-3, q4_f_reltol::Real = 1e-7,
+             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-4, q4_f_reltol::Real = 1e-7,
              q4_iterations::Int = 300,
              q4_n_newton::Int = 40, q4_vcov::Bool = true, method::Symbol = :ML,
              missing = nothing)
@@ -105,6 +115,16 @@ corpairs(fit)  # log-residual rho12
     y2, _ = _coerce_response_column(getproperty(cols, f.response2); name = String(f.response2))
     obs1 = _observed_response_mask(y1)
     obs2 = _observed_response_mask(y2)
+    # rho12 is estimated from rows that observe both responses; name the family here
+    # rather than let the Gaussian route refuse in its own words.
+    count(obs1 .& obs2) > 0 ||
+        throw(ArgumentError("drm: at least one row must observe both bivariate lognormal " *
+            "responses to estimate rho12"))
+    prior_weights = _ctl_weights_or_nothing(length(y1))
+    if prior_weights !== nothing && !(all(obs1) && all(obs2))
+        throw(ArgumentError("drm: weighted bivariate lognormal fits require complete response pairs. " *
+            "Use the default missing-response policy to drop incomplete pairs."))
+    end
 
     # Positivity is a modelling precondition, not a numerical accident: log(y)
     # of a non-positive observation is not a smaller likelihood, it is undefined.
@@ -122,22 +142,26 @@ corpairs(fit)  # log-residual rho12
     gfit = drm(f, Gaussian(); data = logdata, tree = tree, K = K, A = A,
                coords = coords, spatial_range = spatial_range, g_tol = g_tol,
                q4_g_tol = q4_g_tol, q4_f_reltol = q4_f_reltol, q4_iterations = q4_iterations,
-               q4_n_newton = q4_n_newton, q4_vcov = q4_vcov, method = method)
-    return _lognormal_jacobian_shift(fam, gfit, y1, y2, obs1, obs2)
+               q4_n_newton = q4_n_newton, q4_vcov = q4_vcov, method = method,
+               missing = missing)
+    return _lognormal_jacobian_shift(fam, gfit, y1, y2, obs1, obs2, prior_weights)
 end
 
-# log f_Y(y) = log phi_2(log y; .) - sum over OBSERVED cells of log y. Parameter-free,
+# The same prior row weights apply to the Jacobian and Gaussian log density.
+# Each observed cell contributes its row weight times log y. Parameter-free,
 # so theta-hat, vcov, and ranef carry over untouched from the Gaussian fit on
 # log(y); only the likelihood VALUE (and everything derived from it: aic/bic/
 # deviance) shifts by the Jacobian. This holds for every route the Gaussian
 # dispatcher can return (residual, q=2, q=4 phylo/structured) because none of
 # them make the Jacobian depend on theta — so the gradient callback (`nllgrad`)
 # also carries over unchanged.
-function _lognormal_jacobian_shift(fam::LogNormal, gfit::DrmFit, y1, y2, obs1, obs2)
+function _lognormal_jacobian_shift(fam::LogNormal, gfit::DrmFit, y1, y2, obs1, obs2, prior_weights)
     jac = zero(Float64)
     @inbounds for i in eachindex(y1)
-        obs1[i] && (jac += log(y1[i]))
-        obs2[i] && (jac += log(y2[i]))
+        w = prior_weights === nothing ? 1.0 : prior_weights[i]
+        iszero(w) && continue
+        obs1[i] && (jac += w * log(y1[i]))
+        obs2[i] && (jac += w * log(y2[i]))
     end
     gnll = gfit.nll
     # Preserve the optimizer objective and score for convergence diagnostics;

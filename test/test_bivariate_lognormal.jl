@@ -130,6 +130,7 @@ using LinearAlgebra
                  rho12 = @formula(rho12 ~ 1))
 
     # q4 runs below request no covariance, so their Hessian is not evaluated.
+    # They pass `q4_g_tol = 1e-3`, which stops early enough to leave a large score.
     # The optimizer finishes and the raw score is finite, but the score after
     # applying any identified active-bound KKT projection still fails the
     # convergence tolerance. A boundary label must not hide that failure.
@@ -160,10 +161,10 @@ using LinearAlgebra
             h = phylo_tree_height(phy)
             @test !isapprox(h, 1.0; atol = 1e-6)   # never test only the invisible height-1 case
 
-            fit  = drm(form_q4, LogNormal(); data = dat, tree = phy, q4_vcov = false)
+            fit  = drm(form_q4, LogNormal(); data = dat, tree = phy, q4_vcov = false, q4_g_tol = 1e-3)
             gfit = drm(form_q4, Gaussian();  data = (; y1 = log.(dat.y1), y2 = log.(dat.y2),
                                                        x = dat.x, species = dat.species),
-                       tree = phy, q4_vcov = false)
+                       tree = phy, q4_vcov = false, q4_g_tol = 1e-3)
             _assert_q4_rejected_by_convergence_contract(fit, expected_status)
             _assert_q4_rejected_by_convergence_contract(gfit, expected_status)
             # Same theta, same group-level Sigma_a — the scale trap would show up
@@ -206,9 +207,9 @@ using LinearAlgebra
                   sigma1 = @formula(sigma1 ~ 1 + relmat(1 | g)),
                   sigma2 = @formula(sigma2 ~ 1 + relmat(1 | g)),
                   rho12 = @formula(rho12 ~ 1))
-        fit  = drm(form, LogNormal(); data = dat, K = K, q4_vcov = false)
+        fit  = drm(form, LogNormal(); data = dat, K = K, q4_vcov = false, q4_g_tol = 1e-3)
         gfit = drm(form, Gaussian();  data = (; y1 = log.(y1), y2 = log.(y2), x = x, g = grp),
-                   K = K, q4_vcov = false)
+                   K = K, q4_vcov = false, q4_g_tol = 1e-3)
         _assert_q4_rejected_by_convergence_contract(fit, :not_converged)
         _assert_q4_rejected_by_convergence_contract(gfit, :not_converged)
         @test coef(fit) ≈ coef(gfit) atol = 1e-8
@@ -228,4 +229,60 @@ using LinearAlgebra
                   sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
         @test_throws ErrorException drm(bad, LogNormal(); data = dat, tree = phy)
     end
+end
+
+@testset "bivariate lognormal refuses data with no complete response pair" begin
+    # rho12 is estimated from rows that observe both responses. With none, the
+    # fit has nothing to estimate it from, so it stops and says so in lognormal
+    # terms, the same way the bivariate Student-t route does.
+    rng = MersenneTwister(23)
+    n = 40
+    x = randn(rng, n)
+    y1 = Union{Missing,Float64}[exp.(randn(rng, n))...]
+    y2 = Union{Missing,Float64}[exp.(randn(rng, n))...]
+    y1[1:20] .= missing
+    y2[21:40] .= missing
+    f = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
+           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
+           rho12 = @formula(rho12 ~ 1))
+    err = try
+        drm(f, LogNormal(); data = (; y1, y2, x), missing = miss_control(response = "include"))
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    @test occursin("lognormal", lowercase(err.msg))
+    @test !occursin("Gaussian", err.msg)
+    @test occursin("both", err.msg)
+    # One complete pair is enough to proceed past this check.
+    y1[1] = 1.5; y2[1] = 1.2
+    @test drm(f, LogNormal(); data = (; y1, y2, x), missing = miss_control(response = "include")) isa DRModels.DrmFit
+end
+
+@testset "bivariate lognormal residuals: response only" begin
+    # `residuals(fit)` returns observed minus fitted for each response. Pearson
+    # and quantile residuals are for one response at a time, so both are
+    # refused here with an ArgumentError that says why.
+    rng = MersenneTwister(29)
+    n = 60
+    x = randn(rng, n)
+    y1 = Union{Missing,Float64}[exp.(0.2 .+ 0.3 .* x .+ 0.4 .* randn(rng, n))...]
+    y2 = Union{Missing,Float64}[exp.(-0.1 .- 0.2 .* x .+ 0.6 .* randn(rng, n))...]
+    y1[3] = missing
+    y2[8] = missing
+    f = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
+           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
+           rho12 = @formula(rho12 ~ 1))
+    fit = drm(f, LogNormal(); data = (; y1, y2, x), missing = miss_control(response = "include"))
+    r = residuals(fit; type = :response)
+    @test sort(collect(keys(r))) == [:mu1, :mu2]
+    @test length(r[:mu1]) == length(r[:mu2]) == n
+    pearson = try residuals(fit; type = :pearson); nothing catch e e end
+    @test pearson isa ArgumentError
+    @test pearson.msg ==
+          "residuals(type = :pearson) is univariate only; LogNormal() with a bivariate response is not supported"
+    quantile = try residuals(fit; type = :quantile); nothing catch e e end
+    @test quantile isa ArgumentError
+    @test quantile.msg == "residuals(type=:quantile) is univariate-only"
 end

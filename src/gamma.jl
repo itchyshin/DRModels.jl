@@ -462,6 +462,16 @@ function _fit_gamma_animal_intercept_slope_laplace(fam, y, Xmu, Xsigma,
     scales[blocks[2]] = sd1[gidx]
     scales[Symbol(string(blocks[1]), "_group")] = sd0
     scales[Symbol(string(blocks[2]), "_group")] = sd1
+    # Gradient and Hessian evaluations leave the mode cache at a nearby theta.
+    # Refresh it at the fitted parameters before storing the response-row contribution.
+    final_nll = nll(theta)
+    if isfinite(final_nll) && final_nll < 1e18
+        n_groups = size(Q, 1)
+        eta_re = sd0[gidx] .* last_b[gidx] .+ x .* sd1[gidx] .* last_b[n_groups .+ gidx]
+        _record_cond_fit!(scales, eta_re)
+    else
+        scales[:cond_fit_failed] = [1.0]
+    end
     fit = DrmFit(fam, block_list, name_list, theta, Matrix(V), -nll_hat,
         length(y), _laplace_outer_converged(result, nll_hat, gf, theta,
         length(y), g_tol), Dict(:mu => exp.(Xmu * theta[1:pmu])),
