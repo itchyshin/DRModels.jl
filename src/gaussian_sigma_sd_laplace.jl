@@ -914,41 +914,48 @@ end
 # of w, p = p_mu + p_sigma, and only alpha = (log s_mu, log s_sigma, atanh rho) outer. This is the
 # structured-sigma REML objective above with the correlated per-group prior, so it is an
 # APPROXIMATE restricted likelihood (the sigma integral is a Laplace one), as native reports.
+#
+# The code evaluates the same value in the WHITENED coordinates the ML route uses (see `_gsl_joint`,
+# `cor_eta`; #1366): w = (za, zb, beta_mu, beta_sigma) with va = za, vb = tanh(eta) za + sech(eta) zb
+# and an identity prior, so there is no 1 / (1 - rho^2) factor (it made the Float64 value wrong and
+# stalled the mode solve when rho neared 1). 1/2 log det of the z-Hessian already holds the
+# (G/2) log(1 - rho^2) term, so the caller does not add it.
 # ---------------------------------------------------------------------------------------------
-function _gmsc_joint_reml(y, Xμ, Xσ, g, G::Int, c, d, ρ, w; deriv::Bool)
+function _gmsc_joint_reml(y, Xμ, Xσ, g, G::Int, c, d, cor_eta, w; deriv::Bool)
     n = length(y); pμ = size(Xμ, 2); pσ = size(Xσ, 2)
-    T = promote_type(typeof(c), typeof(d), typeof(ρ), eltype(w))
+    T = promote_type(typeof(c), typeof(d), typeof(cor_eta), eltype(w))
     va = @view w[1:G]; vb = @view w[(G+1):(2G)]
     rμ = (2G+1):(2G+pμ); rσ = (2G+pμ+1):(2G+pμ+pσ)
     lin = Xμ * w[rμ]; eta = Xσ * w[rσ]
-    sr = 1 / (1 - ρ * ρ)
-    F = 0.5 * sr * (sum(abs2, va) - 2 * ρ * dot(va, vb) + sum(abs2, vb))
+    da = d * tanh(cor_eta); db = d * _gsl_sech(cor_eta)     # d eta / d za, d eta / d zb
+    F = 0.5 * (sum(abs2, va) + sum(abs2, vb))
     fa = Vector{T}(undef, n); fe = similar(fa); faa = similar(fa); fae = similar(fa); fee = similar(fa)
     @inbounds for i in 1:n
-        f, a, e, aa, ae, ee = _gsl_kernel(Gaussian(), y[i], lin[i] + c * va[g[i]], eta[i] + d * vb[g[i]])
+        f, a, e, aa, ae, ee = _gsl_kernel(Gaussian(), y[i], lin[i] + c * va[g[i]],
+                                          eta[i] + da * va[g[i]] + db * vb[g[i]])
         F += f; fa[i] = a; fe[i] = e; faa[i] = aa; fae[i] = ae; fee[i] = ee
     end
     deriv || return F, nothing, nothing
     q = 2G + pμ + pσ
     gr = zeros(T, q); H = zeros(T, q, q)
     @inbounds for k in 1:G
-        gr[k] += sr * (va[k] - ρ * vb[k]); gr[G+k] += sr * (vb[k] - ρ * va[k])
-        H[k, k] += sr; H[G+k, G+k] += sr
-        H[k, G+k] -= ρ * sr; H[G+k, k] -= ρ * sr
+        gr[k] += va[k]; gr[G+k] += vb[k]
+        H[k, k] += 1; H[G+k, G+k] += 1
     end
     @inbounds for i in 1:n
         k = g[i]
-        gr[k] += c * fa[i]; gr[G+k] += d * fe[i]
-        H[k, k] += c * c * faa[i]; H[G+k, G+k] += d * d * fee[i]
-        x = c * d * fae[i]
+        gr[k] += c * fa[i] + da * fe[i]; gr[G+k] += db * fe[i]
+        H[k, k] += c * c * faa[i] + 2 * c * da * fae[i] + da * da * fee[i]
+        H[G+k, G+k] += db * db * fee[i]
+        x = c * db * fae[i] + da * db * fee[i]
         H[k, G+k] += x; H[G+k, k] += x
         for a in 1:pμ
-            h1 = c * faa[i] * Xμ[i, a]; h2 = d * fae[i] * Xμ[i, a]
+            h1 = (c * faa[i] + da * fae[i]) * Xμ[i, a]; h2 = db * fae[i] * Xμ[i, a]
             H[k, 2G+a] += h1; H[2G+a, k] += h1
             H[G+k, 2G+a] += h2; H[2G+a, G+k] += h2
         end
         for a in 1:pσ
-            h1 = c * fae[i] * Xσ[i, a]; h2 = d * fee[i] * Xσ[i, a]
+            h1 = (c * fae[i] + da * fee[i]) * Xσ[i, a]; h2 = db * fee[i] * Xσ[i, a]
             H[k, 2G+pμ+a] += h1; H[2G+pμ+a, k] += h1
             H[G+k, 2G+pμ+a] += h2; H[2G+pμ+a, G+k] += h2
         end
@@ -970,7 +977,7 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
         "engine limited to $(_GSL_MAX_LATENT) latent coordinates (got $q under REML)."))
     rank(Xμ) == pμ || throw(ArgumentError("drm: method = :REML requires a full-rank `mu` fixed-effect design."))
     rμ = (2G+1):(2G+pμ); rσ = (2G+pμ+1):q
-    joint_at(α) = (w, deriv) -> _gmsc_joint_reml(y, Xμ, Xσ, gidx, G, exp(α[1]), exp(α[2]), tanh(α[3]), w;
+    joint_at(α) = (w, deriv) -> _gmsc_joint_reml(y, Xμ, Xσ, gidx, G, exp(α[1]), exp(α[2]), α[3], w;
                                                  deriv = deriv)
     β0 = Xμ \ y
     sd0 = std(y - Xμ * β0) + eps()
@@ -988,7 +995,8 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
         F, _, H = joint(w, true)
         C = cholesky(Symmetric(H); check = false)
         issuccess(C) || return T(REML_NONPD_PENALTY)
-        return F + 0.5 * logdet(C) + 0.5 * G * log(1 - tanh(α[3])^2) - 0.5 * p * log(2π)
+        # w is whitened (see `_gmsc_joint_reml`), so logdet(C) holds the (G/2) log(1 - rho^2) term.
+        return F + 0.5 * logdet(C) - 0.5 * p * log(2π)
     end
 
     fg = function (α, b0, grad)
@@ -1034,7 +1042,7 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
         if all(isfinite, Hα)
             Vα = Matrix(_vcov_from_hessian(Hα))
             J = ForwardDiff.jacobian(α̂) do t
-                _, g, H = _gmsc_joint_reml(y, Xμ, Xσ, gidx, G, exp(t[1]), exp(t[2]), tanh(t[3]), ŵ; deriv = true)
+                _, g, H = _gmsc_joint_reml(y, Xμ, Xσ, gidx, G, exp(t[1]), exp(t[2]), t[3], ŵ; deriv = true)
                 ŵ .- (cholesky(Symmetric(H)) \ g)
             end
             Hinv = Matrix(inv(Cĥ))
@@ -1045,21 +1053,22 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
             V = (V .+ V') ./ 2
         end
     end
-    c = exp(α̂[1]); d = exp(α̂[2]); ρ = tanh(α̂[3])
+    c = exp(α̂[1]); d = exp(α̂[2])
     cv = fill(c, n); dv = fill(d, n)
     ml_nll = let
         jm = (v, deriv) -> _gsl_joint(fam, y, Xμ * βμ, Xσ * βσ, gidx, cv, gidx, dv, nothing,
-                                      @view(v[1:G]), @view(v[(G+1):2G]), G, G; deriv = deriv, rho = ρ)
+                                      @view(v[1:G]), @view(v[(G+1):2G]), G, G; deriv = deriv, cor_eta = α̂[3])
         vml, okm = _gsl_mode(jm, zeros(2G))
         if okm
             Fm, _, Hm = jm(vml, true)
             Cm = cholesky(Symmetric(Hm); check = false)
-            issuccess(Cm) ? Fm + 0.5 * logdet(Cm) + 0.5 * G * log(1 - ρ^2) : NaN
+            issuccess(Cm) ? Fm + 0.5 * logdet(Cm) : NaN
         else
             NaN
         end
     end
-    ab = c .* ŵ[1:G]; bb = d .* ŵ[(G+1):2G]
+    # whitened (za, zb) -> standardised (va, vb) = (za, tanh(eta) za + sech(eta) zb)
+    ab = c .* ŵ[1:G]; bb = d .* (tanh(α̂[3]) .* ŵ[1:G] .+ _gsl_sech(α̂[3]) .* ŵ[(G+1):2G])
     eta_fixed = Xσ * βσ; mean_fixed = Xμ * βμ
     means = Dict(:mu => mean_fixed .+ ab[gidx])
     obs = Dict(:mu => Vector{Float64}(y))
