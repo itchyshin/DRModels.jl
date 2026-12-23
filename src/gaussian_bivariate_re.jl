@@ -357,9 +357,12 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
                                 context = "bivariate Gaussian ordinary random-effect")
     end
     # Back to the units of the data: theta = t0 + dT .* z, so vcov(theta) = dT vcov(z) dT (exact; a NaN
-    # row and column of a coordinate the Hessian guard flagged stays a NaN row and column).
+    # row and column of a coordinate the Hessian guard flagged stays a NaN row and column). The step
+    # is registered (`_derived_vcov`): the guard flags provisionally, and `_reconcile_guard_flags`
+    # removes a false flag only when it can follow the flagged matrix to the stored covariance.
+    # Without it a covariate with values of a few thousand left NaN standard errors on good fits.
     θ̂ = t0 .+ dT .* ẑ
-    V = Vz .* (dT * dT')
+    V = _derived_vcov(v -> v .* (dT * dT'), Vz, 1:length(ẑ))
     # The reported log-likelihoods are the stored objectives at the reported coefficients, so
     # `fit.nll(fit.theta) == -fit.ml_loglik` holds exactly.
     ml_ll = -nll_full(θ̂)
