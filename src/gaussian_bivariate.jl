@@ -1036,6 +1036,7 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             rho0 = ρ0,
             g_tol = g_tol,
             iterations = 300,
+            check_status = false,
         )
     end
     fit_q2 = fit_from(Matrix(Symmetric([0.25 0.02; 0.02 0.25])))
@@ -1337,6 +1338,7 @@ function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             iterations = q4_iterations,
             n_newton = q4_n_newton,
             lc_zero = lc_zero,
+            check_status = false,
         )
     end
 
@@ -1506,6 +1508,7 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
             iterations = q4_iterations,
             n_newton = q4_n_newton,
             lc_zero = lc_zero,
+            check_status = false,
         )
     end
 

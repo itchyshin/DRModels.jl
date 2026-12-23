@@ -197,13 +197,15 @@ function _twin_re_correlation_values(fit::DrmFit)
     correlations = Float64[]
     for Σ in values(covariances)
         Σ isa AbstractMatrix && size(Σ, 1) == size(Σ, 2) && size(Σ, 1) > 1 || continue
-        sd = sqrt.(max.(diag(Σ), 0.0))
-        for i in 1:(length(sd) - 1), j in (i + 1):length(sd)
-            den = sd[i] * sd[j]
-            push!(correlations, den > 0 ? Σ[i, j] / den : NaN)
-        end
+        append!(correlations, _covariance_correlations(Σ))
     end
     return correlations
+end
+
+function _covariance_correlations(Σ::AbstractMatrix)
+    sd = sqrt.(max.(diag(Σ), 0.0))
+    return Float64[(den = sd[i] * sd[j]; den > 0 ? Σ[i, j] / den : NaN)
+                   for i in 1:(length(sd) - 1) for j in (i + 1):length(sd)]
 end
 
 """
@@ -246,6 +248,10 @@ parameters held by prior curvature.
 
 [`is_converged`](@ref) and [`converged`](@ref) are `true` only for
 `:converged`. The raw optimiser flag is `fit.converged`.
+
+The low-level fitters [`fit_coevolution`](@ref), [`fit_coevolution_q2_residual`](@ref),
+[`fit_q4_sparse_tmb`](@ref) and [`fit_q4_sparse_fisherz`](@ref) return a `NamedTuple`,
+whose `status` field holds the result of the same rules.
 """
 function _diagnostic_objective(nll::_AGHQDiagnosticObjective)
     snapshot = copy(nll.bcache)
@@ -295,6 +301,11 @@ function _fit_objective_gradient(fit::DrmFit)
 
     # Some exact Float64 objectives are not dual-number safe. A central
     # difference of the same objective keeps stationarity as a live gate.
+    return _central_difference_gradient(objective, θ)
+end
+
+# `nothing` when any probe is not finite: a failed probe is not a zero score.
+function _central_difference_gradient(objective, θ::AbstractVector)
     g = zeros(length(θ))
     for i in eachindex(θ)
         step = 1e-5 * max(abs(θ[i]), 1.0)
@@ -529,6 +540,39 @@ function convergence_status(fit::DrmFit)
     # singular there, and the pseudo-inverse can report a variance of ~0, which passes every
     # Wald check above. This rule only ever turns `:converged` into `:boundary`.
     return (status === :converged && _student_all_gaussian_limit(fit)) ? :boundary : status
+end
+
+# The status of a fit returned as a `NamedTuple` by an engine called directly
+# (`fit_coevolution`, `fit_coevolution_q2_residual`, `fit_q4_sparse_tmb`,
+# `fit_q4_sparse_fisherz`), under the rule `convergence_status` applies to a `drm` fit
+# (#946). The engine's own `converged` flag and stopping rules are not changed.
+#
+# `gradient` and `hessian` belong to the summed negative log-likelihood at `θ` and return
+# `nothing` when they cannot be computed. The Hessian is the expensive part, so it is asked
+# for only when the earlier checks pass. `Λ` is the random-effect covariance; one too close
+# to singular (`_q2_lambda_admissible`) counts as an optimiser failure, as on the `drm`
+# routes (#509).
+function _engine_fit_status(gradient, hessian, θ::AbstractVector; optimizer_ok::Bool,
+                            loglik::Real, Λ::AbstractMatrix, rho12 = Float64[])
+    finished = optimizer_ok && isfinite(loglik) && all(isfinite, θ) &&
+        _q2_lambda_admissible(Λ)
+    finished || return :not_converged
+    g = gradient(θ)
+    relative_gradient = g === nothing ? NaN : _scale_relative_gradient(g, θ, loglik)
+    at_boundary = any(<(_TWIN_RE_SD_BOUNDARY), sqrt.(max.(diag(Λ), 0.0))) ||
+        any(r -> isfinite(r) && abs(r) > _TWIN_RHO12_BOUNDARY,
+            vcat(_covariance_correlations(Λ), collect(Float64, rho12)))
+    needs_hessian = !at_boundary && isfinite(relative_gradient) &&
+        relative_gradient <= _TWIN_RELATIVE_GRADIENT_TOLERANCE
+    H = needs_hessian ? hessian(θ) : nothing
+    V = H === nothing || !all(isfinite, H) ? fill(NaN, length(θ), length(θ)) :
+        _inverse_units_free(H)
+    se = _twin_standard_errors(V)
+    return _fit_convergence_status(; optimizer_ok = true, objective_ok = true,
+        relative_gradient, geometry_ok = true, at_boundary,
+        boundary_kkt_valid = true,      # no coordinate of `θ` has an optimizer bound
+        hessian_pd = _twin_vcov_positive_definite(V),
+        standard_errors_ok = all(isfinite, se), inflated_se = _twin_inflated_se(se))
 end
 
 """

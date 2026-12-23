@@ -318,6 +318,7 @@ function drm_bridge_q2_phylo(; Y, X, species, tree, options = Dict{String,Any}()
         iterations = Int(get(opts, :iterations, 180)),
         g_tol = Float64(get(opts, :g_tol, 1e-4)),
         fd_h = Float64(get(opts, :fd_h, 1e-6)),
+        check_status = false,
     )
     return _bridge_q2_point_export(fit; family = "biv_gaussian",
                                    structured_type = "phylo")
@@ -363,6 +364,7 @@ function drm_bridge_q2_known_precision(; Y, X, group, Q,
         iterations = Int(get(opts, :iterations, 180)),
         g_tol = Float64(get(opts, :g_tol, 1e-4)),
         fd_h = Float64(get(opts, :fd_h, 1e-6)),
+        check_status = false,
     )
     out = _bridge_q2_point_export(
         fit;

@@ -498,7 +498,7 @@ coevo_pack(β::AbstractMatrix, Λ::AbstractMatrix, σ_res::AbstractVector) =
     vcat(vec(Float64.(β)), cov_to_lc(Λ), log.(Float64.(σ_res)))
 
 """
-    fit_coevolution(prob, Q_cond; β0, Λ0, σ0, g_tol, iterations) -> NamedTuple
+    fit_coevolution(prob, Q_cond; β0, Λ0, σ0, g_tol, iterations, check_status = true) -> NamedTuple
 
 Fit the general-q coevolution model by maximising the EXACT (conjugate-Gaussian)
 Laplace marginal over (β, log-Cholesky Λ, log σ_res). Uses `LBFGS` with a
@@ -506,12 +506,19 @@ central finite-difference gradient: the marginal is a single sparse solve, so FD
 is cheap, and a quasi-Newton method converges far faster than a simplex on the
 `k·q + q(q+1)/2 + q`-dimensional θ. ForwardDiff cannot flow through the CHOLMOD
 factor (the same constraint the q=4 engine hits), hence FD rather than AD here.
-Returns `(; β, Λ, σ_res, loglik, converged, iterations, θ)`.
+Returns `(; β, Λ, σ_res, loglik, converged, status, iterations, θ)`.
+
+The field `status` applies the rules of `convergence_status(fit)` for a
+[`drm`](@ref) fit: `:converged`, `:not_converged`, `:boundary` or `:degenerate`. The field
+`converged` is the raw optimiser flag, which says only that a stopping rule was met; use
+`fit.status === :converged` where you would use [`is_converged`](@ref) on a
+`drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
+returns `:not_assessed`.
 """
 function fit_coevolution(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
                          β0 = nothing, Λ0 = nothing, σ0 = nothing,
                          g_tol::Float64 = 1e-6, iterations::Int = 1000,
-                         fd_h::Float64 = 1e-6)
+                         fd_h::Float64 = 1e-6, check_status::Bool = true)
     q = prob.q
     if β0 === nothing
         β0 = prob.X \ prob.Y                      # k × q OLS
@@ -556,11 +563,27 @@ function fit_coevolution(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
                                        f_reltol = 1e-10, successive_f_tol = 2))
     θ̂ = Optim.minimizer(res)
     β̂, Λ̂, σ̂ = coevo_unpack(prob, θ̂)
+    loglik = -_objective_at_minimizer(negℓ, res) * n
     return (; β = β̂, Λ = Λ̂, σ_res = σ̂,
-            loglik = -_objective_at_minimizer(negℓ, res) * n,
+            loglik = loglik,
             converged = Optim.converged(res),
+            status = check_status ?
+                _coevo_fit_status(prob, θ -> negℓ(θ) * n, θ̂, Λ̂, loglik, Optim.converged(res)) :
+                :not_assessed,
             iterations = Optim.iterations(res),
             θ = θ̂)
+end
+
+# `_engine_fit_status` for the two fitters of this file. `nll` is the summed negative
+# log-likelihood. Its derivatives are finite differences, with the steps the `drm` q=2
+# route uses, because ForwardDiff cannot pass the CHOLMOD factor.
+function _coevo_fit_status(prob::CoevoProblem, nll, θ, Λ, loglik, optimizer_ok; rho12 = Float64[])
+    h = _fd_hessian_step(length(prob.Y))
+    hessian(t) = Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+        _finite_hessian(nll, t; h = h)
+    end
+    return _engine_fit_status(t -> _central_difference_gradient(nll, t), hessian,
+                              Vector{Float64}(θ); optimizer_ok, loglik, Λ, rho12)
 end
 
 coevo_q2_residual_theta_len(prob::CoevoProblem) =
@@ -600,13 +623,20 @@ Fit the q=2 phylogenetic coevolution model with a bivariate residual covariance.
 This is the same target as drmTMB's bivariate Gaussian q2 location route:
 two phylogenetic random-effect axes (`mu1`, `mu2`) plus residual `rho12`.
 It is ML-only and complete-response only at the caller level.
+
+The field `status` applies the rules of `convergence_status(fit)` for a
+[`drm`](@ref) fit: `:converged`, `:not_converged`, `:boundary` or `:degenerate`. The field
+`converged` is the raw optimiser flag, which says only that a stopping rule was met; use
+`fit.status === :converged` where you would use [`is_converged`](@ref) on a
+`drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
+returns `:not_assessed`.
 """
 function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
                                      β0 = nothing, Λ0 = nothing,
                                      σ0 = nothing, rho0 = 0.0,
                                      g_tol::Float64 = 1e-6,
                                      iterations::Int = 1000,
-                                     fd_h::Float64 = 1e-6)
+                                     fd_h::Float64 = 1e-6, check_status::Bool = true)
     prob.q == 2 || throw(ArgumentError("fit_coevolution_q2_residual requires q = 2"))
     if β0 === nothing
         β0 = prob.X \ prob.Y
@@ -690,13 +720,17 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
          e isa LinearAlgebra.SingularException) || rethrow(e)
         ℓ = NaN; û = zeros(prob.q * prob.N); cholesky_ok = false
     end
+    # A boundary optimum can leave Λ̂ outside `_q2_lambda_admissible` (cond > 1e12)
+    # with a finite factored loglik; report the loglik but not convergence there,
+    # as the q4 route does (#509).
+    converged = cholesky_ok && Optim.converged(res) &&
+                _q2_lambda_admissible(Matrix{Float64}(Λ̂))
     return (; β = β̂, Λ = Λ̂, residual_cov = D̂, σ_res = σ̂, rho12 = ρ̂,
             loglik = ℓ,
-            # A boundary optimum can leave Λ̂ outside `_q2_lambda_admissible` (cond > 1e12)
-            # with a finite factored loglik; report the loglik but not convergence there,
-            # as the q4 route does (#509).
-            converged = cholesky_ok && Optim.converged(res) &&
-                        _q2_lambda_admissible(Matrix{Float64}(Λ̂)),
+            converged = converged,
+            status = check_status ?
+                _coevo_fit_status(prob, θ -> negℓ(θ) * n, θ̂, Λ̂, ℓ, converged; rho12 = ρ̂) :
+                :not_assessed,
             restarted = restarted,
             iterations = first_pass_iterations + Optim.iterations(res),
             θ = θ̂,
