@@ -201,7 +201,20 @@ let tag = VERSION >= v"1.13" && VERSION < v"1.14" ? "113" : VERSION >= v"1.10" &
                         @test maximum(abs.(fit.theta .- θ0)) < 1e-6
                     end
                     @test abs(fit.loglik - ll0) < 1e-8
-                    @test maximum(abs.(Matrix(fit.vcov) .- V0)) < 1e-6 * max(1.0, maximum(abs.(V0)))
+                    # Since #1383 a coordinate the Hessian guard flags as flat has NaN in its row and column of
+                    # the covariance matrix (the stored reference has the old pseudo-inverse value, about 1e-40,
+                    # there). On these boundary cells that is the flat log L22 and nothing else: require exactly
+                    # that, and compare every other entry with the reference as before.
+                    Vf = Matrix(fit.vcov)
+                    flagged = [k for k in axes(Vf, 1) if isnan(Vf[k, k])]
+                    if isempty(flagged)
+                        @test maximum(abs.(Vf .- V0)) < 1e-6 * max(1.0, maximum(abs.(V0)))
+                    else
+                        @test flagged == [last(gc)] && θ0[last(gc)] <= -15
+                        @test abs(V0[last(gc), last(gc)]) < 1e-30
+                        kept = setdiff(axes(Vf, 1), flagged)
+                        @test maximum(abs.(Vf[kept, kept] .- V0[kept, kept])) < 1e-6 * max(1.0, maximum(abs.(V0)))
+                    end
                 end
                 push!(checked, id)
             end
