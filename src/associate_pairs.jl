@@ -181,11 +181,26 @@ end
 # is one bounded coordinate, so this needs no gradient and cannot leave the box
 # (mirroring drmTMB's `nlminb` bounds).
 function _assoc_optimise_scalar(objective, start::Float64)
-    lo, hi = -_ASSOC_BOUND, _ASSOC_BOUND
     # Bracket around the start so a multistart actually explores different basins.
     width = 4.0
-    lo = max(lo, start - width)
-    hi = min(hi, start + width)
+    lo = max(-_ASSOC_BOUND, start - width)
+    hi = min(_ASSOC_BOUND, start + width)
+    a = _assoc_golden(objective, lo, hi)
+    # W7D-W01-F2: an optimum on an INTERIOR bracket edge is not a maximum of the
+    # [-8, 8] problem (drmTMB's nlminb box): the objective is still falling there,
+    # so continue the search from that edge out to the box edge on that side.
+    if hi < _ASSOC_BOUND && hi - a < 1e-8
+        b = _assoc_golden(objective, a, _ASSOC_BOUND)
+        objective(b) < objective(a) && (a = b)
+    elseif lo > -_ASSOC_BOUND && a - lo < 1e-8
+        b = _assoc_golden(objective, -_ASSOC_BOUND, a)
+        objective(b) < objective(a) && (a = b)
+    end
+    return a
+end
+
+# Golden-section minimisation of `objective` on [lo, hi].
+function _assoc_golden(objective, lo::Float64, hi::Float64)
     invphi = (sqrt(5.0) - 1) / 2
     c = hi - invphi * (hi - lo)
     d = lo + invphi * (hi - lo)
