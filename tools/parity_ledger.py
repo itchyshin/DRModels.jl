@@ -47,20 +47,10 @@ NOT_CAPABILITY = {"gr", "drm_control", "meta_known_V"}
 # the classes separately. Adding a name here is a claim -- it must be true, and
 # it must say why.
 DELIBERATELY_NOT_PORTED = {
-    # 2026-09-02 (drmTMB #1114): build provenance baked at install via configure.
-    # DRModels.jl records the comparator build with tools/drmtmb_provenance.R --toml
-    # (DRModels.jl#473) rather than a runtime accessor; a Julia twin is not owed.
-    "drm_provenance": "DRModels.jl stamps comparator provenance via tools/drmtmb_provenance.R --toml (#473)",
     # --- delivered, but spelled differently: a family plus a bivariate formula
     "biv_lognormal": "delivered as LogNormal() with a bivariate formula (A3a, parity-verified)",
     "biv_student": "delivered as Student() with a bivariate formula (A3b, parity-verified)",
     "biv_associate": "delivered as associate_pairs() -- the staged frozen-margin route (A3c)",
-    # --- delivered through the BRIDGE PAYLOAD; the R function correctly stays in R.
-    #     A2a established that these collapse to ONE contract: per-dpar
-    #     response-scale columns. They are R post-fit functions that CONSUME the
-    #     Julia payload, not engine features DRModels.jl is missing.
-    "fitted_distribution": "R post-fit function fed by the drm_bridge dpars payload (A2a)",
-    "exceedance": "R post-fit function fed by the drm_bridge dpars payload (A2a)",
     # --- delivered as a field/accessor rather than an export
     "rho_latent": "delivered as fit.rho_latent, surfaced through mf_summary()",
     # --- R-side preparation that never reaches the engine (owner-confirmed 2026-08-15)
