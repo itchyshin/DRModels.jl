@@ -12,7 +12,11 @@
   A fit stopped at its start by a loose `g_tol` now reads not converged on these routes.
   With `se = false` the Hessian is still computed for this check, unless the fit hit the
   iteration limit. Still on the absolute rule: the flag of the sparse Gaussian
-  location-scale fits, the `sigma` random-effect Laplace fits (`locscale_sigma.jl`,
-  `locscale_corr.jl`, `gaussian_rs_sigma_ranef.jl`, `gaussian_locscale_phylo.jl`), the
-  mixed-family pair fit and the three joint missing-data fitters, and the places where
-  the rule only decides whether a restart is run.
+  location-scale fits (`gaussian_sparse_lss.jl`, two places), the `sigma` random-effect
+  Laplace fits (`locscale_sigma.jl`, `locscale_corr.jl`, `gaussian_locscale_phylo.jl`), the
+  mixed-family pair fit (`mixed_family.jl`) and the three joint missing-data fitters
+  (`joint_missing_finite.jl`, `joint_missing_two_predictor.jl`,
+  `joint_missing_predictor.jl`), and the places where the rule only decides whether a
+  restart is run. `gaussian_rs_sigma_ranef.jl` accepts the absolute rule or a looser
+  gradient bound scaled by the objective, which still depends on predictor units.
+  Issue #1050 stays open for these.
