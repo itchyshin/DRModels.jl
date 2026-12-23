@@ -1582,10 +1582,10 @@ function _fit_poisson_zi(fam::Poisson, y, Xμ, Xzi, nmμ, nmzi, g_tol; offset = 
         Optim.iterations(res))
 end
 
-_refuse_empty_mean(label) = throw(ArgumentError(
+_refuse_empty_mean(label; random = true) = throw(ArgumentError(
     "$label: the mean formula has no estimable fixed-effect terms " *
-    "(for example `y ~ 0`, or `y ~ 0 + offset(o)`). Add at least one predictor, " *
-    "an intercept (`y ~ 1`), or a random effect such as `(1 | g)`."))
+    "(for example `y ~ 0`, or `y ~ 0 + offset(o)`). Add at least one predictor " *
+    "or an intercept (`y ~ 1`)" * (random ? ", or a random effect such as `(1 | g)`." : ".")))
 
 function _fit_poisson(fam::Poisson, y, Xμ, nmμ, g_tol; offset::AbstractVector{<:Real} = zeros(length(y)))
     n = length(y); pμ = size(Xμ, 2)

@@ -76,6 +76,7 @@ _models_dpar(::TruncatedNegBinomial2, p::Symbol) = p === :sigma || p === :hu
 function _has_no_fixed_effects(rhs)
     terms = _rhs_terms(rhs)
     any(t -> t isa ConstantTerm && t.n <= 0, terms) || return false
+    any(t -> t isa ConstantTerm && t.n > 0, terms) && return false   # `1 + 0` keeps its intercept
     return all(t -> t isa ConstantTerm ||
         (t isa FunctionTerm && (t.f === (|) || _is_structured_or_temporal_marker(t))), terms)
 end

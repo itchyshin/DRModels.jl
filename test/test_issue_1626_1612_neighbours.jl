@@ -48,4 +48,8 @@ using DRModels, Random, Test
     for (f, fam) in ((bf(@formula(cbind(s, f) ~ 0)), Binomial()), (bf(@formula(k ~ 0)), TruncatedPoisson()))
         @test occursin("no estimable fixed-effect", refusal(f, fam))
     end
+    # TruncatedPoisson has no random effects, so the message must not suggest one.
+    @test !occursin("(1 | g)", refusal(bf(@formula(k ~ 0)), TruncatedPoisson()))
+    # `1 + 0` keeps its intercept, so there is something to estimate.
+    @test refusal(bf(@formula(real ~ x), @formula(sigma ~ 1 + 0)), Gaussian()) == "fitted"
 end
