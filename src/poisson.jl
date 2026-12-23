@@ -142,7 +142,8 @@ drmTMB. Every univariate family applies it on the fixed-effects mean (for
 with random effects: `Poisson()` with one ordinary `(1 | g)` (`marginal = :LA`,
 `:AGHQ` or `:Laplace`); `NegBinomial2()` with `zi`/`hu` and with one ordinary
 `(1 | g)` (`:LA` or `:Laplace`); `Gamma()` and `Beta()` with one `(1 | g)` under
-`marginal = :Laplace`. Every other route raises an `ArgumentError` that names
+`marginal = :Laplace`; `Student()`, `LogNormal()`, `Tweedie()` and `ZeroOneBeta()` with one
+ordinary `(1 | g)` (`:LA` or `:Laplace`). Every other route raises an `ArgumentError` that names
 it. An offset in any formula other than the mean (`sigma`, `nu`, `zi`, ...) is
 refused, as drmTMB refuses it. Several `offset(...)` terms are added, as drmTMB
 does with `offset(a) + offset(b)`.
@@ -246,7 +247,9 @@ _refuse_offset_route(fam, route) = throw(ArgumentError(
     (fam isa NegBinomial2 ? ", with `zi`/`hu`, and with one ordinary `(1 | g)` " *
                             "(`marginal = :LA` or `:Laplace`)" :
      (fam isa Gamma || fam isa Beta) ? " and with one ordinary `(1 | g)` under " *
-                                       "`marginal = :Laplace`" : "") *
+                                       "`marginal = :Laplace`" :
+     fam isa Union{Student,LogNormal,Tweedie,ZeroOneBeta} ?
+         " and with one ordinary `(1 | g)`" : "") *
     ". Fit without the offset, or add the term as an ordinary covariate if a free " *
     "slope is intended. See issue #938."))
 
@@ -1523,6 +1526,10 @@ end
 # log-logistic helpers (stable): log π and log(1-π) for π = logistic(η).
 _log_logistic(η) = -log1p(exp(-η))
 _log1m_logistic(η) = -log1p(exp(η))
+# The same pair for a hurdle logit, which is scored unclipped, as drmTMB does (#1794). Below -30 the
+# form that cannot overflow is used; above it the value is bit for bit `_log_logistic`.
+_log_hurdle(η) = η < -30 ? η - log1p(exp(η)) : _log_logistic(η)
+_log1m_hurdle(η) = _log_hurdle(-η)
 # log(exp(a) + exp(b)), numerically stable.
 _logaddexp(a, b) = (m = max(a, b); m + log1p(exp(-abs(a - b))))
 # log(1 - exp(x)) for x ≤ 0, numerically stable (hurdle zero-truncation term).
@@ -1575,10 +1582,10 @@ function _fit_poisson_hu(fam::Poisson, y, Xμ, Xhu, nmμ, nmhu, g_tol)
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
     function nll(θ)
         βμ = θ[1:pμ]; βh = θ[pμ+1:pμ+ph]
-        ημ = clamp.(Xμ * βμ, -30.0, 30.0); ηh = clamp.(Xhu * βh, -30.0, 30.0)
+        ημ = clamp.(Xμ * βμ, -30.0, 30.0); ηh = Xhu * βh
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            lπ = _log_logistic(ηh[i]); l1mπ = _log1m_logistic(ηh[i])
+            lπ = _log_hurdle(ηh[i]); l1mπ = _log1m_hurdle(ηh[i])
             if iszero_y[i]
                 s -= w[i] * (lπ)                                        # log π
             else

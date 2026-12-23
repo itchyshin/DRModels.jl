@@ -2025,6 +2025,12 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             _kind_reml(re[1][1]) === :intercept &&
             isempty(sigma_re) && structured === nothing && metav === nothing &&
             length(_collect_structured(rhs[:mu])) == 0
+        # Missing responses: a single structured mean term with nothing else random is
+        # fitted on its observed rows (the `has_missing_response` block below), so its
+        # REML objective is the hand-dropped one; the shapes admitted by the gates (c)
+        # and (e) then also admit a masked response.
+        miss_obs = has_missing_response && structured !== nothing && structured_slope === nothing &&
+            length(all_structured) == 1 && isempty(re) && isempty(sigma_re) && metav === nothing
         # (c) #624 item (c): the Gaussian MEAN-ONLY `phylo(1 | species)` cell with an
         # intercept-only `sigma`. Its objective is the SAME Patterson–Thompson
         # restriction the sd()/Woodbury routes use — `nll_REML = nll_ML +
@@ -2043,7 +2049,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         phylo_mean_only = structured !== nothing && structured[1] === :phylo &&
             structured_slope === nothing && length(all_structured) == 1 &&
             isempty(re) && isempty(sigma_re) && metav === nothing &&
-            size(Xσ, 2) == 1 && !has_missing_response &&
+            size(Xσ, 2) == 1 && (!has_missing_response || miss_obs) &&
             algorithm in (:auto, :sparse_lbfgs)
         # (d) a single correlated Gaussian mean random slope `(1 + x | g)` with no sigma RE
         # (`_fit_correlated_ranef_gaussian(; reml = true)`, ML path unchanged).
@@ -2060,7 +2066,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         # beside another term (fits by ML only since wave 9; no restricted objective) stay refused, with their own messages.
         # No sigma predictor, sigma random effect, meta_V, or missing response (untested).
         reml_gauss_ok = isempty(sigma_re) && metav === nothing && size(Xσ, 2) == 1 &&
-            !has_missing_response
+            (!has_missing_response || miss_obs)
         re_kinds_reml = [_kind_reml(rl) for (rl, _) in re]
         reml_gauss_ok_meta = isempty(sigma_re) && size(Xσ, 2) == 1 && all(==(1.0), Xσ[:, 1]) && !has_missing_response   # a TRUE intercept-only sigma (`sigma ~ 0 + x` also has one column)
         reml_scalar_slope = reml_gauss_ok && length(re) == 1 && re_kinds_reml[1] === :slope &&
@@ -2162,26 +2168,68 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         # integrates out of its own likelihood factor entirely, so no
         # missing-response likelihood exists to derive. The subset-tolerant
         # leaf matching (#482) keeps a fully-masked species in the phylo prior
-        # with no likelihood term, exactly like the σ-phylo route above. Only
-        # this exact cell is unwrapped: the dense structured fallback
-        # (non-constant sigma design) and relmat/animal/spatial match rows to
-        # levels POSITIONALLY, which is not subset-safe (#482's trap), so they
-        # still refuse below. (`(1|g)` and `meta_V` without a structured term
+        # with no likelihood term, exactly like the σ-phylo route above. The
+        # dense structured fallback (non-constant sigma design) and
+        # relmat/animal/spatial match rows to levels POSITIONALLY (#482's trap),
+        # so they take `obs_rows_cell` below, which rebuilds the level order.
+        # Other shapes still refuse below. (`(1|g)` and `meta_V` without a structured term
         # never get here: their missing-response rows were dropped before the
         # design was built, #1089.)
         phylo_mean_cell = structured !== nothing && structured[1] === :phylo &&
             length(all_structured) == 1 && isempty(re) && isempty(sigma_re) &&
             metav === nothing && size(Xσ, 2) == 1 &&
             algorithm in (:auto, :em, :sparse, :sparse_lbfgs)
-        if phylo_mean_cell
+        # The same observed-rows fit for ONE relmat / animal / spatial term (and the
+        # dense phylo fallback, i.e. a non-constant sigma design), with nothing else
+        # random. Rows with a missing response are dropped, then the relatedness
+        # matrix (or the site coordinates) is re-indexed to the levels that remain,
+        # IN THE ORDER the observed rows first show them: the fitters match rows to
+        # levels by position (#482), so that order must be rebuilt, not assumed.
+        # A level whose rows are all missing stays out of the likelihood; taking the
+        # sub-matrix of the COVARIANCE `K`/`A` (a precision `Ainv` was inverted to
+        # `A` at entry) is the exact marginal over the observed levels. This is
+        # drmTMB's own default (`miss_control(response = "drop")`: na.omit, then the
+        # unobserved levels leave the model). A phylo term keeps matching tips by
+        # name against the full tree, so it needs no re-indexing.
+        obs_rows_cell = !phylo_mean_cell && structured !== nothing &&
+            length(all_structured) == 1 && isempty(re) && isempty(sigma_re) &&
+            metav === nothing && algorithm in (:auto, :gls, :lbfgs)
+        if phylo_mean_cell || obs_rows_cell
             keep = collect(response_observed)
             n_obs = count(keep)
             total_dof = size(Xμ, 2) + size(Xσ, 2) + 1   # + the phylo variance
             n_obs >= total_dof ||
-                error("drm (Gaussian mean-phylo): only $(n_obs) observed responses for a model " *
+                error("drm (Gaussian $(obs_rows_cell ? "structured mean" : "mean-phylo")): only $(n_obs) observed responses for a model " *
                       "with $(total_dof) parameters — too few to fit.")
             grp_ms = structured[2]
-            labels_kept = getproperty(data, grp_ms)[keep]
+            labels_all = getproperty(data, grp_ms)
+            labels_kept = labels_all[keep]
+            if obs_rows_cell
+                @warn "drm: $(length(keep) - n_obs) of $(length(keep)) rows have a missing/NaN " *
+                      "response and were dropped (observed-rows fit, like drmTMB's default " *
+                      "`miss_control(response = \"drop\")`). Use `drm_listwise` to preprocess " *
+                      "explicitly, or supply complete responses, to silence this."
+                _drop_scope_weight_rows!(keep)
+                if structured[1] !== :phylo
+                    _group_index(labels_all; col = grp_ms)   # the missing-label refusal, as before
+                    levels_all = unique(labels_all)
+                    levels_kept = unique(labels_kept)
+                    if levels_kept != levels_all
+                        pos_all = Dict(l => i for (i, l) in enumerate(levels_all))
+                        ix = [pos_all[l] for l in levels_kept]
+                        G_all = length(levels_all)
+                        if structured[1] === :relmat && K isa AbstractMatrix && size(K, 1) == G_all
+                            K = K[ix, ix]
+                        elseif structured[1] === :animal && A isa AbstractMatrix && size(A, 1) == G_all
+                            A = A[ix, ix]
+                        elseif structured[1] === :spatial && coords isa AbstractMatrix && size(coords, 1) == G_all
+                            coords = coords[ix, :]
+                        elseif structured[1] === :spatial && coords isa AbstractVector && length(coords) == G_all
+                            coords = coords[ix]
+                        end
+                    end
+                end
+            end
             y = Float64.(y[keep]); Xμ = Xμ[keep, :]; Xσ = Xσ[keep, :]
             data = NamedTuple{(grp_ms,)}((labels_kept,))
             response_observed = trues(n_obs)
@@ -2192,11 +2240,14 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 "fixed-effect univariate location-scale models, the σ-phylo location-scale " *
                 "route, and the phylo-MEAN cell (`phylo(1 | g)` on the mean with `sigma ~ 1`, " *
                 "fitted as observed rows + full tree, matching drmTMB's " *
-                "`response = \"include\"`); with a `(… | g)` random effect or `meta_V` and no " *
+                "`response = \"include\"`), and a single relmat/animal/spatial term or the dense " *
+                "phylo fallback (observed rows; a level with no observed row leaves the model); " *
+                "with a `(… | g)` random effect or `meta_V` and no " *
                 "structured term, those rows are dropped. This is a ROUTE-level restriction, not a " *
                 "family-level one — DRModels.jl's engine has no missing-response handling for a " *
-                "relmat/animal/spatial mean term, or a phylo mean with a non-constant sigma " *
-                "design or another random effect, whose positional row-to-level matching is " *
+                "structured (phylo/relmat/animal/spatial) mean term beside another random " *
+                "effect, `meta_V` or a second structured term, or with an `algorithm` other " *
+                "than the default, whose positional row-to-level matching is " *
                 "not subset-safe (#482). Dropping the missing-response rows before calling " *
                 "`drm` (matching `missing = miss_control(response = \"drop\")` at the R " *
                 "bridge, or `drm_listwise` natively) is the supported route there."))

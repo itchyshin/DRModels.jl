@@ -129,7 +129,7 @@ end
         end
     end
 
-    @testset "Gaussian spatial: missing responses are refused up front (no NaN design rows reached)" begin
+    @testset "Gaussian spatial: missing responses are dropped before the design is built (no NaN design rows reached)" begin
         Random.seed!(32)
         G = 20; m = 6
         coords = rand(G, 2) .* 10.0
@@ -139,8 +139,14 @@ end
         y = Vector{Union{Missing,Float64}}(randn(n) .+ 0.5 .* (f .== "b"))
         y[f .== "gone"] .= missing
         for fm in (@formula(y ~ f + spatial(1 | site)), @formula(y ~ spatial(1 | site)))
-            @test_throws r"missing Gaussian responses are currently supported" drm(bf(fm, @formula(sigma ~ 1 + f)), Gaussian();
-                data = (; y, f, site), coords = coords)
+            fit = redirect_stderr(devnull) do
+                drm(bf(fm, @formula(sigma ~ 1 + f)), Gaussian(); data = (; y, f, site), coords = coords)
+            end
+            kept = f .!= "gone"
+            hand = drm(bf(fm, @formula(sigma ~ 1 + f)), Gaussian();
+                data = (; y = Float64.(y[kept]), f = f[kept], site = site[kept]), coords = coords)
+            @test nobs(fit) == count(kept)
+            @test fit.loglik == hand.loglik && fit.theta == hand.theta
         end
     end
 end

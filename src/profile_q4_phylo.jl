@@ -3,8 +3,8 @@
 # The parametric bootstrap (bootstrap_sigma_a) undercovers the SCALE-axis SDs at a
 # boundary (~0.52 at nominal 0.90 — a known boundary-bootstrap effect). The profile
 # likelihood is the principled fix: it needs NO Hessian (so it sidesteps the
-# pdHess=FALSE that defeats Wald), it respects the SD ≥ 0 boundary, and it has good
-# coverage for variance components.
+# pdHess=FALSE that defeats Wald), and it respects the SD ≥ 0 boundary. Its
+# coverage is below nominal with few rows per species; see the docstring.
 #
 # Construction: the Fisher-z parameterization writes Σ_a = D·R·D with D=diag(exp.(φ[1:4])),
 # so the SD of axis a IS exp(φ[a]). To profile sd_a = s we FIX φ[a]=log(s) and
@@ -36,15 +36,22 @@ do not invent a bound). Also returns
 `level`, `chibar`, `threshold`, `nll_hat`, `axes`.
 
 Threshold: `chibar=false` (default) uses the standard profile-LR cutoff `χ²₁(level)`.
-For an **identified (interior)** SD this gives ~nominal coverage; for a **collapsed
-(boundary)** axis it is **conservative** (over-covers — the LR statistic is then
-≈0.5·χ²₀+0.5·χ²₁, so the exclusion rate is ≈0.5·(1−level), e.g. a 90% naive CI covers
-~95% on the boundary) and the lower bound is 0. This conservatism is the safe failure
-mode for an axis of unknown status, so naive is the publication default. `chibar=true`
-uses the boundary mixture cutoff `χ²₁(2·level−1)` — nominal **only** when the axis is
-known to be at the boundary AND the other variance/correlation nuisances are interior
-(a single boundary component); with several axes near their boundaries the 0.5:0.5
-mixture is itself approximate. Needs no Hessian; the fit must carry `fit.ranef.prob`.
+`chibar=true` uses the boundary mixture cutoff `χ²₁(2·level−1)`, which gives a narrower
+interval. It assumes the axis is at the boundary AND the other variance/correlation
+nuisances are interior.
+
+**Coverage with few rows per species.** In simulations with 3 or 5 rows per species
+(24 to 64 species), the default 90% intervals contained the true SD about 81% of the time.
+The ML estimates of the two `sigma` SDs were too low there, by about 18% (3 rows) and 10%
+(5 rows). More species did not remove that bias; 10 or more rows per species nearly did.
+When the true SD was 0, about half of the 90% intervals excluded 0, and more rows did not
+cure this. The three correlations of that axis are free, so the usual boundary argument
+does not apply. Do not read `lower > 0` alone as evidence of phylogenetic signal.
+
+**REML fits.** The profile uses the ML likelihood. For a fit with `method = :REML` the limits
+are ML limits, beside the REML estimate, and the function warns.
+
+Needs no Hessian; the fit must carry `fit.ranef.prob`.
 The calibrated complement to [`bootstrap_sigma_a`].
 """
 function profile_sigma_a(fit::DrmFit; level::Real = 0.95, axes = :all, chibar::Bool = false,
@@ -57,6 +64,8 @@ function profile_sigma_a(fit::DrmFit; level::Real = 0.95, axes = :all, chibar::B
             "ranef carries `prob` (re-fit on this DRModels version)"))
     _converged_nondegenerate(fit) ||   # FX3b: a boundary Sigma_a is what this profiles
         @warn "profile_sigma_a: the supplied fit did not converge; profile CIs may be unreliable"
+    fit.estim_method === :REML &&
+        @warn "profile_sigma_a: this is a REML fit, but the limits come from the ML likelihood (no REML profile is implemented); refit with `method = :ML` for limits that match the estimate"
     prob = re.prob
     Q_cond = re.Q_cond
     Σa = Matrix{Float64}(re.Sigma_a)

@@ -815,8 +815,7 @@ _logit12(η) = 1 + 1 / (1 + exp(-η))            # (1,2) link for the power p
     rhs = Dict(f.forms)
     fixed_mu, re, mv, st = _split_ranef(rhs[:mu])
     fixed_mu, offset_term = _extract_offset(fixed_mu)   # #938: offset(z), coefficient fixed at 1
-    offset_term === nothing || (isempty(re) && mv === nothing && st === nothing) ||
-        _refuse_offset_route(fam, "a random, structured or `meta_V` term on the mean")
+    offset_term === nothing || _refuse_offset_unless_ordinary_intercept!(fam, re, st, mv)   # one `(1 | g)` takes the offset (#1337 design)
     mv === nothing || error("Tweedie() does not support meta_V markers")
     for (pname, r) in f.forms          # only the mean may carry a random effect (#563)
         pname === :mu && continue
@@ -836,10 +835,11 @@ _logit12(η) = 1 + 1 / (1 + exp(-η))            # (1,2) link for the power p
               "`relmat(1 | g, K = …)` intercept; animal and spatial terms are not implemented " *
               "(drmTMB 0.8.1 refuses them for tweedie() too)")
     laplace && length(re) == 1 && _re_kind(re[1][1])[1] in (:intercept, :slope) &&
-        mv === nothing && st === nothing && offset_term === nothing &&
+        mv === nothing && st === nothing &&
         return _withformula(_fit_indep_re_laplace(fam, Val(:tweedie), y, Xμ, Xσ, Xν,
                                                   _indep_term_comps(re, data, length(y)),
-                                                  nmμ, nmσ, nmν, g_tol), f)
+                                                  nmμ, nmσ, nmν, g_tol;
+                                                  offset = _offset_for_fit(fam, offset_term, data, length(y))), f)
     laplace && length(re) <= 1 && throw(ArgumentError(
         "drm (Tweedie): `marginal = :Laplace` needs one `(1 | g)` or `(0 + x | g)` term, or several " *
         "independent terms, on the mean (no correlated block, structured or `meta_V` term, or offset)."))
@@ -880,7 +880,8 @@ _logit12(η) = 1 + 1 / (1 + exp(-η))            # (1,2) link for the power p
         gidx, G = _group_index(getproperty(data, grp); col = grp)
         if rk === :intercept
             return _withformula(
-                _fit_tweedie_ranef(fam, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ, nmν, grp, g_tol), f)
+                _fit_tweedie_ranef(fam, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ, nmν, grp, g_tol;
+                                   offset = _offset_for_fit(fam, offset_term, data, length(y))), f)
         elseif rk === :slope
             xs = Float64.(getproperty(data, var))
             return _withformula(
@@ -1304,6 +1305,21 @@ function _tweedie_structured_newton_mode(objective, grad_hess, initial;
     return nothing
 end
 
+# Mode-solve starts for groups whose fixed predictor lies outside the ±30 guard. The guard acts on
+# the complete predictor η0 + z b, so for such a group the likelihood is flat in b around b = 0 and
+# Newton would stay there. Start instead at the smallest shift that brings the group's most extreme
+# row back inside the guard. Groups inside the guard keep their start (#1794).
+function _tweedie_guard_starts!(starts::AbstractMatrix{Float64}, members, η0, Zre)
+    for (g, idx) in enumerate(members)
+        isempty(idx) && continue
+        i = idx[argmax([abs(_aghq_primal(η0[j])) for j in idx])]
+        e, z = _aghq_primal(η0[i]), Zre[i, 1]
+        (isfinite(e) && abs(e) > 30.0 && z != 0) || continue
+        starts[1, g] = (sign(e) * 29.9 - e) / z
+    end
+    return starts
+end
+
 function _fit_tweedie_relmat_sd_laplace(fam, y, Xmu, Xsigma, Xnu, Zg,
         gidx, Q, kernel_variance, nmmu, nmsigma, nmnu, nmsd, grp, g_tol; se::Bool = true,
         maxiter::Int = 250)
@@ -1320,13 +1336,18 @@ function _fit_tweedie_relmat_sd_laplace(fam, y, Xmu, Xsigma, Xnu, Zg,
     # difference gradient probe theta, so the outer optimizer would not see a
     # single well-defined Laplace objective.
     mode_start = zeros(G)
+    members = [Int[] for _ in 1:G]
+    for i in 1:n
+        push!(members[gidx[i]], i)
+    end
+    Zre = ones(n, 1)
 
     function nll_from_start(theta, initial_b)
         beta_mu = @view theta[1:pmu]
         eta_sigma = clamp(theta[pmu + 1], -15.0, 15.0)
         eta_nu = clamp(theta[pmu + 2], -12.0, 12.0)
         alpha = @view theta[(pmu + 3):end]
-        eta0 = clamp.(Xmu * beta_mu, -30.0, 30.0)
+        eta0 = Xmu * beta_mu             # guarded only as eta0 + b, below (#1794)
         phi, power = exp(2eta_sigma), _logit12(eta_nu)
         log_sd = Zg * alpha
         Qsd = _tweedie_relmat_scaled_precision(Qdense, log_sd)
@@ -1358,6 +1379,7 @@ function _fit_tweedie_relmat_sd_laplace(fam, y, Xmu, Xsigma, Xnu, Zg,
             return gradient, H
         end
         b0 = all(isfinite, initial_b) ? copy(initial_b) : zeros(G)
+        _tweedie_guard_starts!(reshape(b0, 1, G), members, eta0, Zre)
         b_hat = _tweedie_structured_newton_mode(joint, grad_hess, b0)
         b_hat === nothing &&
             (b_hat = _tweedie_structured_newton_mode(joint, grad_hess, zeros(G)))
@@ -1536,8 +1558,9 @@ function predict_parameters(fit::DrmFit{Tweedie}, newdata;
         end
 
         fixed, _, _, _ = _split_ranef(get(forms, p, ConstantTerm(1)); allow_phylo_slope = true)
+        fixed, off = _predict_offset(fit, fixed, nd, p)   # #1006 / #938: the applied offset, from newdata
         Xp, eta = _predict_design(fit, f.response, fixed, ndr, p,
-                                  f.schema_cache, nothing)
+                                  f.schema_cache, off)
         value = type === :link ? eta : _param_response(fit.family, p, eta)
         if se
             se_value = _delta_se(Xp, view(V, r, r), eta, type, fit.family, p)
@@ -1568,7 +1591,8 @@ function _fit_tweedie_sd_regression(fam::Tweedie, y, Xmu, Xsigma, Xnu, loading, 
         beta_sigma = @view theta[(pmu+1):i1]
         beta_nu = @view theta[(i1+1):i2]
         alpha = @view theta[(i2+1):(i2+psd)]
-        eta_mu = clamp.(Xmu * beta_mu, -30.0, 30.0)
+        eta_mu = Xmu * beta_mu           # guarded only as eta_mu + Zb, in `ll` (#1794)
+        _tweedie_guard_starts!(bcache, members, eta_mu, Zre)
         eta_sigma = clamp.(Xsigma * beta_sigma, -15.0, 15.0)
         eta_nu = clamp.(Xnu * beta_nu, -12.0, 12.0)
         sd_group = exp.(Wsd * alpha)
@@ -1641,8 +1665,18 @@ function _fit_tweedie(fam::Tweedie, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol; o
     θ0[pμ+1] = 0.0                     # σ = 1 (φ = 1)
     θ0[i1+1] = 0.0                     # p = 1.5
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
-    res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
+    # A wild line-search probe (huge slope, tiny φ) can leave the series window too wide, so the
+    # density is NaN and HagerZhang asserts on it. Retry that start with `_safe_objective` (the
+    # 1e18 sentinel makes the line search backtrack); a fit that never asserts runs exactly as before.
+    function run(x0, opts, method)
+        try
+            return Optim.optimize(nll, x0, method, opts; autodiff = :forward)
+        catch e
+            e isa AssertionError || rethrow()
+            return Optim.optimize(_safe_objective(nll), x0, method, opts; autodiff = :forward)
+        end
+    end
+    res = _ctl_optimize(run, θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
     θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :nu => (i1+1):i2]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν]
@@ -1678,7 +1712,7 @@ const _TWEEDIE_RANEF_AGHQ_K = 21
 # src/gamma.jl `_fit_gamma_ranef`). `sigma`/`nu` stay ordinary fixed-effect
 # sub-models (dispersion φ and power p are not group-varying); only `mu`'s
 # intercept carries the random term. #563.
-function _fit_tweedie_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ, nmν, grp, g_tol; K::Int = _TWEEDIE_RANEF_AGHQ_K)
+function _fit_tweedie_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ, nmν, grp, g_tol; K::Int = _TWEEDIE_RANEF_AGHQ_K, offset = nothing)
     n = length(y); pμ, pσ, pν = size(Xμ, 2), size(Xσ, 2), size(Xν, 2)
     i1 = pμ + pσ; i2 = i1 + pν
     members = [Int[] for _ in 1:G]
@@ -1688,7 +1722,8 @@ function _fit_tweedie_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     rule = _AGHQRule(1, K); Zre = ones(n, 1); bcache = zeros(1, G)   # #719: per-group AGHQ
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:i1]; βν = θ[i1+1:i2]; σb = exp(θ[i2+1])
-        η0 = clamp.(Xμ * βμ, -30.0, 30.0)
+        η0 = _eta_with_offset(Xμ, βμ, offset)   # guarded only as η0 + Zb, in `ll` (#1794)
+        _tweedie_guard_starts!(bcache, members, η0, Zre)
         ησ = clamp.(Xσ * βσ, -15.0, 15.0)
         ην = clamp.(Xν * βν, -12.0, 12.0)
         ll = (i, η) -> (μ = exp(clamp(η, -30.0, 30.0)); φ = exp(2 * ησ[i]); p = _logit12(ην[i]);
@@ -1699,6 +1734,7 @@ function _fit_tweedie_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     ȳ = sum(y) / n
     θ0 = zeros(i2 + 1)
     θ0[1] = log(ȳ + eps())            # log mean
+    θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     θ0[pμ+1] = 0.0                     # σ = 1 (φ = 1)
     θ0[i1+1] = 0.0                     # p = 1.5
     θ0[i2+1] = log(0.5)                # σ_b
@@ -1706,7 +1742,7 @@ function _fit_tweedie_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :nu => (i1+1):i2, :resd => (i2+1):(i2+1)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [String(grp)]]
-    means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
+    means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):i1]),
                   :nu => _logit12.(Xν * θ̂[(i1+1):i2]))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # #959
@@ -1735,7 +1771,8 @@ function _fit_tweedie_slope_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, xs, gidx, G, n
     rule = _AGHQRule(1, K); Zre = reshape(xs, n, 1); bcache = zeros(1, G)   # #719: per-group AGHQ
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:i1]; βν = θ[i1+1:i2]; σb = exp(θ[i2+1])
-        η0 = clamp.(Xμ * βμ, -30.0, 30.0)
+        η0 = Xμ * βμ                     # guarded only as η0 + Zb, in `ll` (#1794)
+        _tweedie_guard_starts!(bcache, members, η0, Zre)
         ησ = clamp.(Xσ * βσ, -15.0, 15.0)
         ην = clamp.(Xν * βν, -12.0, 12.0)
         ll = (i, η) -> (μ = exp(clamp(η, -30.0, 30.0)); φ = exp(2 * ησ[i]); p = _logit12(ην[i]);

@@ -188,7 +188,7 @@ end
 (f::_IndepReNll)(θ) = f.warm(θ)
 
 function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol;
-                               start = nothing)
+                               start = nothing, offset = nothing)
     n = length(y); yv = _indep_response(kind, y)
     has_nu = Xν !== nothing
     has_sigma = Xσ !== nothing                         # Poisson and Binomial have no dispersion
@@ -281,7 +281,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
         lsg = vcat([Zs[k] * θ[sdoffs[k]+1:sdoffs[k+1]] for k in 1:K]...)   # log SD of every effect
         any(l -> abs(_indep_primal(l)) > _INDEP_LOGSD_GUARD, lsg) && return T(1e18)
-        η0 = Xμ * βμ
+        η0 = _eta_with_offset(Xμ, βμ, offset)          # #938: offset at coefficient 1
         ησ, ην = _indep_aux_eta(kind, yv, has_sigma ? Xσ : nothing, has_nu ? Xν : nothing, θ, pμ, pσ, k0, T)
         any(l -> abs(_indep_primal(l)) > _INDEP_LOGSD_GUARD, ησ) && return T(1e18)
         invs = exp.(-2 .* lsg)
@@ -320,6 +320,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     else
         θ0[1:k0] .= _indep_fixed_start(kind, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol)[1:k0]
     end
+    offset === nothing || (θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset))   # #938
     base = kind isa Val{:student} ? θ0[pμ+1] : log(0.3)
     for k in 1:K
         sw = all(==(1.0), W[k]) ? 1.0 : max(std(W[k]), 1e-8)
@@ -365,7 +366,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     else
         push!(blocks, :resd => (k0+1):(k0+K)); push!(names, :resd => labels)
     end
-    ημ̂ = Xμ * θ̂[1:pμ]
+    ημ̂ = _eta_with_offset(Xμ, θ̂[1:pμ], offset)
     means = Dict(:mu => _indep_mean.(Ref(kind), ημ̂)); obs = Dict(:mu => _indep_obsval(kind, yv))   # population mean (b = 0)
     scales = has_sigma ? Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)])) : Dict{Symbol,Vector{Float64}}()
     has_nu && (scales[nublock] = _indep_nu_scale(kind, Xν * θ̂[(pμ+pσ+1):k0]))
@@ -376,7 +377,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         # kept as the per-row contribution Z b̂ for `fitted(fit)` (conditional default).
         ησ̂, ην̂ = _indep_aux_eta(kind, yv, has_sigma ? Xσ : nothing, has_nu ? Xν : nothing, θ̂, pμ, pσ, k0, Float64)
         lsĝ = vcat([Zs[k] * θ̂[sdoffs[k]+1:sdoffs[k+1]] for k in 1:K]...)
-        b̂m, okm = inner_mode(Xμ * θ̂[1:pμ], ησ̂, ην̂, exp.(-2 .* lsĝ), zeros(q))
+        b̂m, okm = inner_mode(ημ̂, ησ̂, ην̂, exp.(-2 .* lsĝ), zeros(q))
         if okm && all(isfinite, b̂m)
             _record_cond_fit!(scales, [sum(W[k][i] * b̂m[cols[k][i]] for k in 1:K) for i in 1:n])
         else
