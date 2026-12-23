@@ -4560,7 +4560,9 @@ function _bridge_bivariate_inference(fit, dat, method::AbstractString;
             status = "profile",
             attempted = length(rows), used = length(rows), failed = 0,
             elapsed = elapsed,
-            message = "profile_sigma_a (hessian-free profile-likelihood CIs)")
+            message = fit.estim_method === :REML ?
+                "profile_sigma_a (ML profile-likelihood CIs; the fit is REML)" :
+                "profile_sigma_a (hessian-free profile-likelihood CIs)")
     elseif method == "wald"
         throw(ArgumentError("drm_bridge_inference: `wald` CIs are not available for the " *
             "bivariate q=4 phylogenetic fit's among-axis SDs (boundary variance components — " *
