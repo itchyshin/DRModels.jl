@@ -655,11 +655,26 @@ function _fit_structured_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, K
     # A masked phylogenetic leaf can make two successive REML objectives
     # bitwise identical while |g|∞ is still above g_tol. The fit must finish
     # on the gradient.
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(),
-                         Optim.Options(g_tol = g_tol,
-                                       x_abstol = NaN, x_reltol = NaN,
-                                       f_abstol = NaN, f_reltol = NaN);
-                         autodiff = :forward)
+    opts = Optim.Options(g_tol = g_tol,
+                         x_abstol = NaN, x_reltol = NaN,
+                         f_abstol = NaN, f_reltol = NaN)
+    # A predictor in large units can send the default line search to a non-finite
+    # probe, where it throws an AssertionError. Only then: BackTracking from the
+    # start, polished by the default search (as `_optimize_corr_ranef`).
+    res = try
+        Optim.optimize(nll, θ0, Optim.LBFGS(), opts; autodiff = :forward)
+    catch e
+        e isa AssertionError || rethrow()
+        r1 = Optim.optimize(_safe_objective(nll), θ0,
+                            Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()),
+                            Optim.Options(g_tol = g_tol); autodiff = :forward)
+        r2 = try
+            Optim.optimize(nll, Optim.minimizer(r1), Optim.LBFGS(), opts; autodiff = :forward)
+        catch e2
+            e2 isa AssertionError ? nothing : rethrow()
+        end
+        r2 === nothing ? r1 : _better_restart(nll, r1, r2)
+    end
     θ̂ = Optim.minimizer(res)
     H = ForwardDiff.hessian(nll, θ̂)
     V = _vcov_from_hessian(H)

@@ -822,6 +822,11 @@ function _loconly_reml_sparse_ai_information_diagnostic(prob::LocOnlyProblem,
     end
 end
 
+# #1470: a start counts as converged for the restart pickers below when its gradient meets
+# the routes' own acceptance bar. `record.converged` is not used there: these runs also stop
+# on `f_reltol`, so Optim calls a stalled run converged.
+_loconly_start_ok(g_norm::Real, g_tol::Real) = isfinite(g_norm) && g_norm <= max(1e-3, 10 * g_tol)
+
 function _loconly_reml_optimizer_diagnostic(prob::LocOnlyProblem; starts = nothing,
                                             g_tol::Real = 1e-6,
                                             iterations::Integer = 80)
@@ -865,7 +870,9 @@ function _loconly_reml_optimizer_diagnostic(prob::LocOnlyProblem; starts = nothi
                 status = isfinite(nll) ? :finite : :nonfinite,
             )
             push!(records, record)
-            if isfinite(nll) && nll < best_nll
+            if isfinite(nll) && (best === nothing ||
+               _restart_prefer(_loconly_start_ok(record.g_norm, g_tol), nll,
+                               _loconly_start_ok(best.g_norm, g_tol), best_nll))
                 best = record
                 best_nll = nll
             end
@@ -997,7 +1004,9 @@ function _loconly_reml_dense_score_optimizer_diagnostic(prob::LocOnlyProblem; st
                 status = isfinite(nll) && all(isfinite, score) ? :finite : :nonfinite,
             )
             push!(records, record)
-            if record.status === :finite && nll < best_nll
+            if record.status === :finite && (best === nothing ||
+               _restart_prefer(_loconly_start_ok(record.score_norm, g_tol), nll,
+                               _loconly_start_ok(best.score_norm, g_tol), best_nll))
                 best = record
                 best_nll = nll
             end
@@ -1094,7 +1103,9 @@ function _loconly_reml_sparse_score_optimizer_diagnostic(prob::LocOnlyProblem; s
                 status = isfinite(nll) && sparse_score.finite ? :finite : :nonfinite,
             )
             push!(records, record)
-            if record.status === :finite && nll < best_nll
+            if record.status === :finite && (best === nothing ||
+               _restart_prefer(_loconly_start_ok(record.score_norm, g_tol), nll,
+                               _loconly_start_ok(best.score_norm, g_tol), best_nll))
                 best = record
                 best_nll = nll
             end
@@ -1312,7 +1323,8 @@ function _loconly_reml_ai_update_optimizer_diagnostic(prob::LocOnlyProblem; star
             trace = iter_records,
         )
         push!(records, record)
-        if final_score.finite && isfinite(final_nll) && final_nll < best_nll
+        if final_score.finite && isfinite(final_nll) && (best === nothing ||
+           _restart_prefer(record.converged, final_nll, best.converged, best_nll))
             best = record
             best_nll = final_nll
         end

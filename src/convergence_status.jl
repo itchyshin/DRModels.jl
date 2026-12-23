@@ -6,6 +6,8 @@
 #   2  relative gradient unavailable or above 1e-4                          :not_converged
 #   3  likelihood geometry failure                                          :degenerate
 #   4  random-effect or residual correlation at its boundary                :boundary
+#      (also, Julia only, #969: a `Student()` fit at the Gaussian limit,
+#      fitted 1/nu < 1e-3 in any row, when its geometry is ok)
 #   5  covariance/Hessian non-positive-definite, invalid SE, inflated SE     :degenerate
 #   6  otherwise                                                            :converged
 # A skipped Hessian is not evidence of positive definiteness.
@@ -461,19 +463,22 @@ function convergence_status(fit::DrmFit)
         return :boundary
     end
     active_bounds = _twin_active_logsd_bounds(fit)
+    penalized = fit.estim_method === :MAP
+    geometry_ok = penalized || (fit.geometry === :ok && _nondegenerate_fit(fit))
     at_boundary = haskey(fit.scales, :cond_logsd_wall) ||
         !isempty(active_bounds.lower) || !isempty(active_bounds.upper) ||
         _twin_re_sd_below_boundary(fit) ||
         any(r -> isfinite(r) && abs(r) > _TWIN_RHO12_BOUNDARY,
             vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit),
-                 last.(_twin_recov_correlations(fit))))
-    penalized = fit.estim_method === :MAP
+                 last.(_twin_recov_correlations(fit)))) ||
+        # #969: the likelihood is flat in the nu coefficients there, so there is no
+        # interior optimum and no valid Wald SE. A failed geometry stays `:degenerate`.
+        (geometry_ok && _student_nu_boundary(fit) !== nothing)
     constraints = at_boundary ? _boundary_constraint_indices(fit) : nothing
     gradient = at_boundary ? _map_objective_gradient(fit) : nothing
     relative_gradient = at_boundary ?
         (gradient === nothing ? NaN : _relative_projected_gradient(fit, gradient, constraints)) :
         _relative_objective_gradient(fit)
-    geometry_ok = penalized || (fit.geometry === :ok && _nondegenerate_fit(fit))
 
     V = fit.vcov
     se = V isa AbstractMatrix ? _twin_standard_errors(V) : Float64[]
