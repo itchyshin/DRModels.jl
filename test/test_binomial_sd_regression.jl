@@ -770,13 +770,13 @@ end
     # Profile-endpoint status is a workflow smoke check, not interval calibration.
 
     # Exercise derived SD-slope interval plumbing independently. Two successful
-    # refits are only a software smoke check, not interval calibration.
-    sd_boot_ci = bootstrap_ci(fit; data, B = 2, A,
+    # refits are only a software smoke check: they give a `std_error` and no limits.
+    sd_boot_ci = bootstrap_summary(fit; data, B = 2, A,
         rng = MersenneTwister(202610251), failures = :error)
     sd_boot_slope_ci = filter(row -> row.param === :sd && row.coef == "z", sd_boot_ci)
     @test length(sd_boot_slope_ci) == 1
-    @test isfinite(only(sd_boot_slope_ci).lower)
-    @test isfinite(only(sd_boot_slope_ci).upper)
+    @test isfinite(only(sd_boot_slope_ci).std_error)
+    @test isnan(only(sd_boot_slope_ci).lower) && isnan(only(sd_boot_slope_ci).upper)
 
     # Reproduce one fresh marginal draw from the stated covariance contract
     # b = D*L_A*z, followed by the row-level slope loading x_i*b[group_i].

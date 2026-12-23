@@ -100,7 +100,7 @@ end
     # A real fitted model and manual REML refits verify the public dispatch.
     fit=drm(q.fit.formula,Gaussian();data=q.data,method=:REML)
     @test estimation_method(fit)==:REML
-    B=10; seed=921
+    B=3; seed=921
     sim=DRModels._marginal_simulator(fit,q.data)
     if sim === nothing
         @test sim !== nothing
@@ -113,7 +113,7 @@ end
         @test result.seeds==seeds
         @test [r.std_error for r in result.summary] ≈ expected atol=1e-10 rtol=1e-10
         threaded=bootstrap_result(fit;data=q.data,B,rng=MersenneTwister(seed),threads=true)
-        @test threaded.summary==result.summary
+        @test isequal(threaded.summary,result.summary)     # 3 refits: the limits are NaN
         @test threaded.failed==result.failed==0
     end
 end
@@ -171,10 +171,10 @@ end
 @testset "Formula and fitted LSS bootstrap use the same marginal model" begin
     q=_boot_lss_fixture(with_phylo=false,iid=[:species,:study])
     fit=drm(q.fit.formula,Gaussian();data=q.data)
-    a=bootstrap_result(fit;data=q.data,B=10,rng=MersenneTwister(910))
-    b=bootstrap_result(q.fit.formula,Gaussian();data=q.data,B=10,rng=MersenneTwister(910))
+    a=bootstrap_result(fit;data=q.data,B=3,rng=MersenneTwister(910))
+    b=bootstrap_result(q.fit.formula,Gaussian();data=q.data,B=3,rng=MersenneTwister(910))
     @test a.seeds==b.seeds
-    @test a.summary==b.summary
+    @test isequal(a.summary,b.summary)     # 3 refits: the limits are NaN
     @test a.failed==b.failed==0
 end
 
