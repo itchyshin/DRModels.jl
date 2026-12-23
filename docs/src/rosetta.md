@@ -103,8 +103,10 @@ fit = drm(
 
 For the Gaussian model in [The fit call](#The-fit-call), read the
 residual standard-deviation coefficients with `fixef(fit, dpar = "sigma")`
-in R and `fixef(fit, :sigma)` in Julia. R returns a named coefficient
-vector. Julia returns a named tuple with `names` and `estimate`.
+in R and `fixef(fit, :sigma)` in Julia. The Julia call is not in the 0.9.0
+release; see the end of
+[Fitted means for a Gamma animal model](#Fitted-means-for-a-Gamma-animal-model).
+R returns a named coefficient vector. Julia returns a named tuple with `names` and `estimate`.
 These coefficients are on the log residual standard-deviation scale.
 
 | drmTMB (R) | DRModels.jl (Julia) |
@@ -235,12 +237,43 @@ distributional parameters:
   same rule per response (`Dict(:mu1 => …, :mu2 => …)`; drmTMB returns an `n × 2`
   matrix), and its `predict(type = :response)` is the log-scale location.
   `fit.means[:mu]` keeps the component mean.
-- Missing responses in a bivariate fit: both packages drop a row with either
-  response missing by default (drmTMB `miss_control(response = "drop")`, silent;
-  DRModels.jl warns with the count). `missing = miss_control(response = "include")`
-  keeps partly observed rows and fits the marginal likelihood of the observed
-  response in both. Before this default was aligned, DRModels.jl kept those rows
-  unasked and its logLik differed from drmTMB's by 15 to 30 units on the same data.
+- For the residual-only bivariate Gaussian example, both packages drop
+  partly observed pairs by default. Set
+  `missing = miss_control(response = "include")` to retain their measured
+  responses and use the corresponding marginal likelihood.
+- For unweighted fixed-effect bivariate Lognormal and Student-t fits,
+  use `missing = miss_control(response = "include")` with the original
+  data in both R and Julia. A complete pair contributes the joint
+  density. When one response is missing, the measured response
+  contributes its marginal density. Use complete predictors and at
+  least one complete pair to estimate the residual correlation.
+  To fit complete pairs only, select the same rows in both packages.
+
+  ```julia
+  keep = .!ismissing.(data.y1) .& .!ismissing.(data.y2)
+  complete_data = map(column -> column[keep], data)
+  ```
+
+  Use `complete_data` with the bivariate formula. The same filtering
+  in R makes the likelihood and named parameter blocks comparable for
+  the unweighted fixed-effect examples.
+- Residuals from these two families have a different shape in each route.
+  In DRModels.jl, `residuals(fit)` is a `Dict` with the keys `:mu1` and `:mu2`,
+  and a cell with no measured response is `NaN`. In drmTMB, the native R engine returns a
+  two-column matrix, and `engine = "julia"` returns a list of two numeric
+  vectors named `mu1` and `mu2` (pick them by name; their order can differ
+  between Julia versions). `residuals(fit; type = :pearson)` and
+  `residuals(fit; type = :quantile)` are not available for `LogNormal()` or
+  `Student()` with a bivariate response, and both throw an `ArgumentError`.
+  drmTMB refuses them too, in every route.
+
+With a compatible DRModels.jl backend, drmTMB's `engine = "julia"`
+can retain one-sided observations in unweighted fixed-effect
+bivariate Lognormal and Student-t models. Set
+`missing = miss_control(response = "include")` and supply the original
+data. The fitted model reports the number of rows with at least one measured
+response on this Julia-backed route. Older Julia backends may require
+complete pairs for Lognormal on this bridge route.
 
 drmTMB's exact R spelling for per-parameter prediction is not asserted here.
 The response-scale `predict` calls name the intended comparable operation; parity
@@ -339,8 +372,11 @@ mean. Use `residuals(fit_j; type = :quantile, quantile_reference = :plugin)`
 for quantile residuals at the conditional fitted means.
 
 `fitted(fit_j)` for this model and `fixef(fit, :sigma)` are not in
-the DRModels.jl 0.9.0 release. They need a later development version,
-which may still report its version as 0.9.0.
+the DRModels.jl 0.9.0 release. They come with
+[pull request 1844](https://github.com/itchyshin/DRModels.jl/pull/1844) in this repository.
+No release number has been assigned to them yet, and a development build that
+has them may still report its version as 0.9.0. Until that pull request is
+released, a Julia session with 0.9.0 will stop at those two calls.
 
 ## Deliberate difference — the log-scale numerical guard
 

@@ -119,4 +119,19 @@ using Random
                   rho12 = @formula(rho12 ~ 1))
         @test_throws ArgumentError drm(f_q2, Student(); data = dat_sp)
     end
+    @testset "residuals: response only" begin
+        # Observed minus fitted for each response. Pearson and quantile
+        # residuals are for one response at a time, so both are refused here.
+        r = residuals(fit; type = :response)
+        @test sort(collect(keys(r))) == [:mu1, :mu2]
+        @test length(r[:mu1]) == length(r[:mu2]) == length(y1)
+        pearson = try residuals(fit; type = :pearson); nothing catch e e end
+        @test pearson isa ArgumentError
+        @test pearson.msg ==
+              "residuals(type = :pearson) is univariate only; Student() with a bivariate response is not supported"
+        quantile = try residuals(fit; type = :quantile); nothing catch e e end
+        @test quantile isa ArgumentError
+        @test quantile.msg == "residuals(type=:quantile) is univariate-only"
+    end
+
 end
