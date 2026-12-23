@@ -156,11 +156,19 @@ control_info(fit5).starts_agree      # false (and a warning) if they disagree
 ```
 
 `maxit`, `start` and `multi_start` work on the fixed-effect routes of the
-univariate families. On a model with a random, structured or `meta_V` term
-(and on bivariate models) they are refused with an `ArgumentError` before
-fitting, so there is no multi-start check for a `(1 | g)` fit yet, although
-drmTMB's `drm_control(multi_start =)` accepts it there (#1219). You can request `:lbfgs` or `:bfgs` directly on those
-primary ML fits. Hold the model, data and internal-scale start fixed when
+univariate families, and on a model with one random intercept `(1 | g)` on the
+mean and no other random term for `Gaussian` (ML or REML), `Poisson` (ML) and
+`NegBinomial2`, on the default fitting route. There the first start of
+`multi_start` is the default fit itself. This holds whatever the units of the
+response. A default Gaussian ML fit of a response whose SD is outside 0.01 to
+100 runs on a rescaled copy and is mapped back, and with these fields the
+random-intercept fit does the same: `start` is given on the scale of the data,
+and so are the starts and log-likelihoods in `control_info(fit)`. REML fits are
+not rescaled, with or without these fields. On any other model with a random,
+structured or `meta_V` term (and on bivariate models) they are refused with an
+`ArgumentError` before fitting, although drmTMB's `drm_control(multi_start =)`
+accepts them there (#1219). You can request `:lbfgs` or `:bfgs` directly on the
+fixed-effect primary ML fits. Hold the model, data and internal-scale start fixed when
 comparing methods:
 
 ```julia
@@ -180,8 +188,8 @@ Gaussian ML with one mean random intercept `(1 | g)` also accepts `:lbfgs` or
 `:bfgs`; its data-driven start, conditional restart, exact-gradient check and
 boundary tie rule still apply. Its own two starts are reported separately in
 `optimizer_runs`, and `selected_optimizer_stage` names the one retained.
-`maxit`, `start`, `multi_start`, `seed` and `jitter` are not available on this random-intercept
-route. Gaussian selection requires the ordinary ML route with
+`maxit`, `start` and `multi_start` are available on this random-intercept route with
+`optimizer = :default` only, not together with an explicit method. Gaussian selection requires the ordinary ML route with
 `algorithm = :auto`, and refuses alternate integration, imputation or
 profiling options. Other random, structured, bivariate and REML routes refuse
 an explicit optimizer by name. `profile_result`, `confint(...; method = :profile)`

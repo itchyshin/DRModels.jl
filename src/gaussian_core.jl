@@ -1450,8 +1450,12 @@ them.
     plan = _y_rescale_plan(f, fam, kwargs, (:data, :g_tol))
     if plan !== nothing
         kw_s = merge((; kwargs...), (; data = plan.data))
-        fit_s = _apply_design_rank(_warn_variance_boundary(_drm_gaussian_fit(f, fam; kw_s...)))
-        fit_r = _y_rescale_restore(fit_s, plan)
+        # Under `maxit` / `start` / `multi_start` the same rescaled fit runs inside the control
+        # scope, and what the scope recorded is mapped back with the fit (#1508).
+        fit_r = _y_rescale_scoped(plan) do
+            fit_s = _apply_design_rank(_warn_variance_boundary(_drm_gaussian_fit(f, fam; kw_s...)))
+            _y_rescale_restore(fit_s, plan)
+        end
         fit_r === nothing || return _with_prior_table_input(fit_r, get(kwargs, :priors, nothing))
     end
     f_fit, kw_fit, off = _with_included_response(include_response) do   # the offset shift drops rows too
@@ -1573,6 +1577,13 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
          !profile_ci && !phylo_coupled) ||
             throw(ArgumentError("drm: `control.optimizer` requires the ordinary Gaussian ML route (`algorithm = :auto`, no alternate integration, imputation or profiling)"))
     end
+    # #1219 / #1508: `maxit` / `start` / `multi_start` with a random intercept are honoured by
+    # the ordinary `(1 | g)` fitter only; a keyword that selects another fitter is refused here.
+    # `priors` change the objective, and the fields are not tested with them, so they refuse too.
+    _ctl_require_default_route(fam, algorithm === :auto && !laplace && !aghq &&
+        impute === nothing && missing === nothing && penalty === nothing && sparse === nothing &&
+        !profile_ci && !phylo_coupled && priors === nothing,
+        "`algorithm`, `marginal`, `sparse`, `penalty`, `impute`, `missing`, `profile_ci`, `phylo_coupled` or `priors`")
     has_sd_prior = priors isa AbstractVector && any(p -> p isa SDGammaPrior, priors)
     has_residual_sd_prior = priors isa AbstractVector && any(p -> p isa ResidualSDGammaPrior, priors)
     has_correlation_prior = priors isa AbstractVector && any(p -> p isa CorrelationLKJPrior, priors)
