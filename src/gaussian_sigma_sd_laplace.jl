@@ -970,7 +970,12 @@ end
 
 # The route as it ran before the whitened coordinates (#1366): the correlated prior with its 1 / (1 - rho^2)
 # factor, in the original coordinates. Kept only as the second start of `_fit_gaussian_musigma_corr_reml`, so that a
-# fit whose solution path worked there cannot end lower here.
+# fit whose solution path worked there does not end lower here. This is measured, not guaranteed: on 521 earlier and
+# 90 further data sets (Julia 1.10.14 and 1.13.5) and on 60 more (1.13.5) no fit ends lower by more than 0.005; on
+# those 60 with Julia 1.10.14 one does (w_single_asyB_7_r-0.80: -170.9233 against -170.6999, both flagged not
+# converged). There the estimate sits next to a fold of the inner mode: the joint Hessian has an eigenvalue near 1e-8,
+# a 256-bit Newton step leaves the positive-definite region, and the restricted value moves by 0.7 between inner stops
+# with a gradient below 1e-10. No mode solve reproduces either value (see the news fragment).
 function _gmsc_joint_reml_prior(y, Xμ, Xσ, g, G::Int, c, d, ρ, w; deriv::Bool)
     n = length(y); pμ = size(Xμ, 2); pσ = size(Xσ, 2)
     T = promote_type(typeof(c), typeof(d), typeof(ρ), eltype(w))
