@@ -312,13 +312,23 @@ function confint(
 end
 
 # #1593: R's `confint(fit, parm)` takes the block as its second argument; here it is keyword
-# only, so point to `parm =` instead of raising a MethodError.
-function confint(fit::DrmFit, parm::Symbol; kwargs...)
+# only, so point to `parm =` instead of raising a MethodError. `profile_result` is the same.
+const _PositionalParm = Union{Symbol,AbstractString,Pair,AbstractVector}
+
+function _refuse_positional_parm(entrypoint::AbstractString, parm)
+    block(sel) = sel isa AbstractString ? Symbol(sel) :
+        sel isa Pair ? block(first(sel)) => last(sel) : sel
+    suggested = parm isa AbstractVector ? map(block, parm) : block(parm)
     throw(ArgumentError(
-        "confint: coefficient blocks are selected with the keyword argument `parm`, " *
-        "not as a second positional argument (use `confint(fit; parm = $(repr(parm)))` instead).",
+        "$(entrypoint): coefficient blocks are selected with the keyword argument `parm`, " *
+        "not as a second positional argument (use `$(entrypoint)(fit; parm = $(repr(suggested)))` " *
+        "instead).",
     ))
 end
+
+confint(fit::DrmFit, parm::_PositionalParm; kwargs...) = _refuse_positional_parm("confint", parm)
+profile_result(fit::DrmFit, parm::_PositionalParm; kwargs...) =
+    _refuse_positional_parm("profile_result", parm)
 
 # DRModels.jl#631: a failed endpoint arm must NEVER leave the user-facing interval
 # routine as a bound. `profile_result` is the AUDITABLE surface -- it keeps the
