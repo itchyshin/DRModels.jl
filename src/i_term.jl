@@ -29,7 +29,8 @@ const _I_OPS = Set((+, -, *, /, ^))
 The schema-applied form of R's `I(expr)` wrapper inside a `@formula`, e.g.
 `@formula(y ~ x + I(x^2))`. The expression is evaluated as restricted arithmetic
 (`+ - * / ^`) over numeric data columns and numeric literals, never as arbitrary
-Julia code. Coefficient names mirror the formula spelling (e.g. `I(x^2)`).
+Julia code. Coefficient names mirror the formula spelling without spaces (e.g. `I(x^2)`,
+`I(2*z)`). Brackets follow Julia's printing, so `I(x * z / 2)` is named `I((x*z)/2)`.
 
 `I` is `LinearAlgebra.I`, which `using DRModels` brings into scope, so the same
 name is still the identity operator outside a formula.
@@ -42,6 +43,27 @@ end
 width(::ITerm) = 1
 coefnames(t::ITerm) = [t.label]
 Base.show(io::IO, t::ITerm) = print(io, t.label)
+
+# Julia prints a number times a column without the operator (`2 * z` as `2z`). Hold the
+# number's place with a symbol while printing, so that the `*` stays in the name.
+_i_hold(x, nums) = x
+function _i_hold(ex::Expr, nums)
+    args = Any[_i_hold(a, nums) for a in ex.args]
+    if ex.head === :call && length(args) == 3 && args[1] === :* &&
+       args[2] isa Number && args[3] isa Symbol
+        push!(nums, string(args[2]))
+        args[2] = Symbol("_i_num_", length(nums), "_")
+    end
+    return Expr(ex.head, args...)
+end
+function _i_string(ex)
+    nums = String[]
+    s = string(_i_hold(ex, nums))
+    for (k, n) in enumerate(nums)
+        s = replace(s, "_i_num_$(k)_" => n)
+    end
+    return s
+end
 
 function _i_label(exorig::AbstractString)
     s = String(exorig)
@@ -103,7 +125,7 @@ termvars(t::ITerm) = unique!(_i_termvars(t.inner))
 
 function apply_schema(t::FunctionTerm{typeof(_i_asis)}, ::Schema, ::Type)
     inner = _i_check_args(t)
-    return ITerm(inner, _i_label(string(t.exorig)))
+    return ITerm(inner, _i_label(_i_string(t.exorig)))
 end
 
 function _i_collect(t::Term, d::NamedTuple)

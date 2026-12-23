@@ -13,6 +13,20 @@ using DRModels, Test, Random, StatsModels, StatsAPI, LinearAlgebra
     @test vec(X[:, 4]) ≈ d.x .+ d.z
   end
 
+  # Julia prints `2 * z` as `2z`; the coefficient name keeps the `*` that was written.
+  @testset "names keep the operator after a number" begin
+    d = (; x = collect(1.0:6.0), z = collect(2.0:7.0), y = zeros(6))
+    rhs = bf(@formula(y ~ 1 + I(2 * z) + I(0.5 * x + 3 * z) + I((2 * x)^2) + I(-2 * z) +
+                          I(2 * (x - 1))), @formula(sigma ~ 1)).forms[1][2]
+    rhs = apply_schema(rhs, schema(rhs, d), StatisticalModel)
+    @test String.(coefnames(rhs)) == ["(Intercept)", "I(2*z)", "I(0.5*x+3*z)", "I((2*x)^2)", "I(-2*z)",
+                                      "I(2*(x-1))"]
+    X = reduce(hcat, modelcols(rhs, d))
+    @test X[:, 2] ≈ 2 .* d.z
+    @test X[:, 3] ≈ 0.5 .* d.x .+ 3 .* d.z
+    @test X[:, 4] ≈ (2 .* d.x) .^ 2
+  end
+
   @testset "Gaussian fit + drmTMB bridge parity (coefficient names)" begin
     Random.seed!(20261128)
     n = 50
