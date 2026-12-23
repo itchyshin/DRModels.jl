@@ -364,7 +364,8 @@ function _resolve_priors_native(f, fam; data, priors)
     function re_kind_or_unsupported(term)
         try
             first(_re_kind(term))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
             :unsupported
         end
     end

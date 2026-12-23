@@ -955,7 +955,8 @@ function _fit_cumulative_phylo_laplace(fam::CumulativeLogit, y::Vector{Int}, Xμ
             odp = Optim.OnceDifferentiable(nll, grad!, θp)
             Optim.optimize(odp, θp, Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -1100,7 +1101,8 @@ function _fit_cumulative_crossed_laplace(fam::CumulativeLogit, y::Vector{Int}, X
             f1 = _fit_cumulative_ranef(fam, y, Xμ, K, c[2], c[3], nmμ, c[4], g_tol)
             push!(starts, f1.theta[(pμ+1):(pμ+nc)])
             βwarm[] = copy(f1.theta[1:pμ])
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             # a failed one-component fit only loses a candidate start
         end
     end

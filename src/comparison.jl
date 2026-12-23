@@ -52,10 +52,18 @@ differ, that carry a sentinel log-likelihood, use different marginal approximati
 (`:LA` vs `:Laplace` vs `:VA`), include a penalized MAP fit, or were estimated on
 different observation rows (not only a different `nobs`; #1053). A fit that did not pass
 the shared convergence checks still returns a p-value but emits a **warning** naming the
-fit (#1002); inspect [`convergence_status`](@ref) before relying on the result. Neither
-`lrtest` nor [`lrt_boundary`](@ref) checks that both fits share the same
-[`family`](@ref), and `lrt_boundary` does not verify that `q` matches the number of
-variance-component parameters that differ (#1002).
+fit (#1002); inspect [`convergence_status`](@ref) before relying on the result.
+`lrtest` and [`lrt_boundary`](@ref) also refuse two fits from different families
+(an `ArgumentError`), unless the reduced family is a special case of the full one:
+`Poisson` in `NegBinomial2`, `TruncatedPoisson` in `TruncatedNegBinomial2`, `Gaussian`
+in `Student` or `SkewNormal`, logit `Binomial` in `BetaBinomial`, `Beta` in `ZeroOneBeta`
+and `Gamma` in `Tweedie`. A `Gaussian` fit against a `LogNormal` fit, for example, is
+refused: the two are different models of the same rows, not nested ones (#1002). Apart
+from `SkewNormal`, these nests put the extra parameter at the edge of its range, so the
+plain `χ²` p-value is conservative there, as described below for `Poisson` in
+`NegBinomial2`. Two `Binomial` fits with different links are not checked.
+`lrt_boundary` does not verify that `q` matches the number of variance-component
+parameters that differ (#1002).
 
 !!! warning "Variance components and Poisson ⊂ NB2 are a boundary null"
     The `χ²(dof)` reference is only valid when the extra parameters in `full` are
@@ -168,6 +176,7 @@ function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
     _map_compare_guard(reduced, full, "lrtest")
     _nobs_compare_guard(reduced, full, "lrtest")
     _predictor_compare_guard(reduced, full, "lrtest")
+    _family_compare_guard(reduced, full, "lrtest")
     _unconverged_compare_warn(reduced, full, "lrtest")
     Δdof = dof(full) - dof(reduced)
     Δdof > 0 || throw(ArgumentError(
@@ -514,7 +523,8 @@ function _formula_resd_keys(fit::DrmFit)
             allow_relmat_slope = true, allow_relmat_intercept_slope = true,
             allow_spatial_slope = true, allow_spatial_intercept_slope = true,
             allow_temporal = true)
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return nothing
     end
     _, re, _, structured, structured_slope, _, animal_slope = split
@@ -524,7 +534,8 @@ function _formula_resd_keys(fit::DrmFit)
     for (lhs, grp) in re
         kind_var = try
             _re_kind(lhs)
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
             continue
         end
         kind, var = kind_var
@@ -575,7 +586,8 @@ function _bare_sd_intercept_group(fit::DrmFit, block::AbstractString)
     local re, structured
     try
         _, re, _, structured = _split_ranef(mu)
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return nothing
     end
     if block == "sd_phylo"
@@ -677,6 +689,47 @@ function _family_boundary_nest(reduced_fam, full_fam)
 end
 _family_boundary_nest(reduced::DrmFit, full::DrmFit) =
     _family_boundary_nest(reduced.family, full.family)
+
+# Family guard (#1002): two fits from different families are fits of different models.
+# Their likelihood-ratio statistic has a χ² (or chi-bar-square) reference only when the
+# reduced family is a special case of the full one. These are the true nests among the
+# exported families (each checked on simulated data: the full fit reaches the reduced
+# log-likelihood when the data come from the reduced family). Any other pair, for
+# example Gaussian against LogNormal, is refused. drmTMB's `anova` has no family check.
+const _NESTED_FAMILY_PAIRS = (
+    (:Poisson, :NegBinomial2),                     # sigma -> 0
+    (:TruncatedPoisson, :TruncatedNegBinomial2),   # sigma -> 0
+    (:Gaussian, :Student),                         # nu -> Inf
+    (:Gaussian, :SkewNormal),                      # skewness 0, an interior value
+    (:Binomial, :BetaBinomial),                    # sigma -> 0 (logit link)
+    (:Beta, :ZeroOneBeta),                         # zoi -> 0, on data inside (0, 1)
+    (:Gamma, :Tweedie),                            # power -> 2
+)
+
+function _family_nested(reduced_fam, full_fam)
+    kr, kf = nameof(typeof(reduced_fam)), nameof(typeof(full_fam))
+    kr === kf && return true
+    (kr, kf) in _NESTED_FAMILY_PAIRS || return false
+    # BetaBinomial has the logit link only, so a probit or cloglog Binomial is not inside it.
+    return !(reduced_fam isa Binomial) || reduced_fam.link === :logit
+end
+
+function _family_compare_guard(reduced::DrmFit, full::DrmFit, verb::AbstractString)
+    _family_nested(reduced.family, full.family) && return nothing
+    nr, nf = _family_name(reduced.family), _family_name(full.family)
+    rf = reduced.family
+    rf isa Binomial && full.family isa BetaBinomial && throw(ArgumentError(
+        "$verb: the two fits use different families and links, so they are not nested. " *
+        "BetaBinomial (the full fit) uses the logit link and the reduced Binomial fit " *
+        "uses the $(rf.link) link. Refit the Binomial with the logit link."))
+    swap = _family_nested(full.family, reduced.family) ?
+        "The nesting runs the other way: pass the $nf fit as the reduced model. " : ""
+    throw(ArgumentError(
+        "$verb: the two fits use different families ($nr for the reduced fit, $nf for " *
+        "the full fit), and $nr is not a special case of $nf. The models are not nested, " *
+        "so the likelihood-ratio statistic has no reference distribution. $(swap)" *
+        "Refit both models with the same family, or compare the two fits with `aic` or `bic`."))
+end
 
 # Boundary caveat (issue #304, family-dispersion #1115): when `full` carries a
 # variance-component block that `reduced` does not, OR when the pair is Poisson

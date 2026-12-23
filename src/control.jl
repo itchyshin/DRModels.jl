@@ -260,7 +260,8 @@ function _ctl_has_latent_terms(f)
             _, re, mv, st = _split_ranef(rhs; allow_phylo_slope = true, allow_temporal = true)
             (isempty(re) && mv === nothing && st === nothing) || return true
         end
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return false     # unparseable here: let the route decide, `_ctl_finish` still checks
     end
     return false
@@ -282,7 +283,8 @@ function _ctl_simple_gaussian_re(f, fam)
             end
         end
         return true
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return false
     end
 end
@@ -301,7 +303,8 @@ function _ctl_weights_latent_ok(f, fam)
                 (isempty(re) && mv === nothing && st === nothing) || return false
             end
             return true
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
             return false
         end
     end
@@ -322,7 +325,8 @@ function _ctl_weights_latent_ok(f, fam)
             end
         end
         return true
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return false
     end
 end
@@ -362,7 +366,8 @@ function _ctl_preflight(scope::_ControlScope, f, fam)
                             "Try `meta_V(...)` with `weights` and no random effect (ML or `method = :REML`), " *
                             "or drop `weights`.")
             end
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         end
     end
     if wants_w && !wants_optim

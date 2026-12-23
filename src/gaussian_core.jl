@@ -1636,7 +1636,12 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
     structured_sd_slope === nothing || temporal_term === nothing ||
         throw(ArgumentError("drm: a structured slope-only effect cannot be combined with `temporal(...)`."))
     fixed_sigma, sigma_re, sigma_meta, structured_sigma = _split_ranef(rhs[:sigma])  # (1|g)→GHQ; structured_sigma = phylo(1|g) on σ
-    prior_re_kind(term) = try first(_re_kind(term)) catch; :unsupported end
+    prior_re_kind(term) = try
+        first(_re_kind(term))
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        :unsupported
+    end
     prior_ri = priors !== nothing && length(re) == 1 && prior_re_kind(first(re)[1]) === :intercept
     prior_two_ri = priors !== nothing && length(re) == 2 && all(r -> prior_re_kind(r[1]) === :intercept, re) && length(unique(last.(re))) == 2
     prior_q2 = has_correlation_prior && length(re) == 1 && prior_re_kind(first(re)[1]) === :corr

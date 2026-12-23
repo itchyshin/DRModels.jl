@@ -940,7 +940,8 @@ function _fit_two_structured_gaussian_sparse_spec(fam::Gaussian, y, Xμ, Xσ,
         H = blockdiag(Q1 ./ σ1², Q2 ./ σ2²) + ZtWZ + Hzero
         ch = try
             cholesky!(chol_ref[], H; check = false); chol_ref[]
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             cholesky(Symmetric(H); check = false)
         end
         issuccess(ch) || return (1e18, Float64[], r, zeros(m), w, false)

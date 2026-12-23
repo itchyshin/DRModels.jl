@@ -2735,6 +2735,16 @@ function _mu_has_random_effect(fit::DrmFit)
     return !isempty(re) || structured !== nothing || temporal !== nothing
 end
 
+# `_re_kind`, or `(:other, nothing)` for a bar it cannot read.
+function _re_kind_or_other(lhs)
+    try
+        _re_kind(lhs)
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        (:other, nothing)
+    end
+end
+
 # The ordinary random-effect bars of a fit that has no fresh-draw simulator, or `nothing` when the fit has
 # none, has a structured or `meta_V` term (other routes own those), or keeps its fresh draw.
 # Binomial: every shape except a single `(1 | g)` and several intercept-only terms. Gamma, Beta, Student, LogNormal: two or more ordinary
@@ -2759,11 +2769,11 @@ function _no_fresh_draw_bars(fit::DrmFit)
         # several intercept-only Binomial, Poisson, NB2 or Gaussian terms have a fresh draw (the simulator
         # for several random intercepts)
         fit.family isa Union{Binomial,Poisson,NegBinomial2,Gaussian} &&
-            all(r -> first(try _re_kind(r[1]) catch; (:other, nothing) end) === :intercept, re) && return nothing
+            all(r -> first(_re_kind_or_other(r[1])) === :intercept, re) && return nothing
         return re
     end
     if fit.family isa Binomial
-        k, _ = try _re_kind(re[1][1]) catch; (:other, nothing) end
+        k, _ = _re_kind_or_other(re[1][1])
         return k === :intercept ? nothing : re
     end
     # Gaussian `(0 + x | g)` has a fresh draw; Poisson and NB2 have none for it.
@@ -2777,7 +2787,7 @@ _is_no_fresh_draw_slope_fit(fit::DrmFit) = _no_fresh_draw_bars(fit) !== nothing
 # shapes are reported as "several random-effect terms"; the other families name the shape.
 function _no_fresh_draw_message(fit::DrmFit)
     re = _no_fresh_draw_bars(fit)
-    rk = [try _re_kind(lhs) catch; (:other, nothing) end for (lhs, _) in re]
+    rk = [_re_kind_or_other(lhs) for (lhs, _) in re]
     kinds = first.(rk)
     bar(k, v, lhs, grp) = k === :intercept ? "(1 | $grp)" : k === :slope ? "(0 + $v | $grp)" :
                           k === :corr ? "(1 + $v | $grp)" : "($lhs | $grp)"
@@ -4499,7 +4509,8 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     mu_fixed = try
         v = Vector{Float64}(predict(fit, data))
         length(v) == length(fit.means[:mu]) ? v : nothing
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         nothing
     end
     mu_fixed === nothing && return nothing
@@ -4535,7 +4546,8 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     # duplicating it here.
     eta_fixed = try
         Vector{Float64}(predict(fit, data; type = :link))
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         nothing
     end
     eta_fixed === nothing && return nothing
@@ -4627,6 +4639,7 @@ function _bootstrap_result(
                 ok[b] = true
             end
         catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the bootstrap (#1705)
             messages[b] = sprint(showerror, err)
             refit_error[b] = 0x01
         end
@@ -5150,19 +5163,39 @@ _map_nll_includes_phylo_penalty(fit::DrmFit) =
     fit.penalty isa PhyloPenalty && any(p -> first(p) in (:resd_mu, :resd_sigma, :recov), fit.blocks)
 
 function _prior_data_hessian(data_nll, θ::AbstractVector{<:Real})
-    H = try ForwardDiff.hessian(data_nll, θ) catch; nothing end
+    H = try
+        ForwardDiff.hessian(data_nll, θ)
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        nothing
+    end
     H isa AbstractMatrix && all(isfinite, H) && return Matrix{Float64}(H)
     x = Float64.(θ)
     n = length(x)
     Hfd = fill(NaN, n, n)
     h = eps(Float64)^(1 / 4) .* max.(1.0, abs.(x))
-    f0 = try Float64(data_nll(x)) catch; NaN end
+    f0 = try
+        Float64(data_nll(x))
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        NaN
+    end
     isfinite(f0) || return nothing
     for i in 1:n
         xp = copy(x); xm = copy(x)
         xp[i] += h[i]; xm[i] -= h[i]
-        fp = try Float64(data_nll(xp)) catch; NaN end
-        fm = try Float64(data_nll(xm)) catch; NaN end
+        fp = try
+            Float64(data_nll(xp))
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+            NaN
+        end
+        fm = try
+            Float64(data_nll(xm))
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+            NaN
+        end
         Hfd[i, i] = (fp - 2f0 + fm) / h[i]^2
         for j in (i + 1):n
             xpp = copy(x); xpm = copy(x); xmp = copy(x); xmm = copy(x)
@@ -5170,7 +5203,12 @@ function _prior_data_hessian(data_nll, θ::AbstractVector{<:Real})
             xpm[i] += h[i]; xpm[j] -= h[j]
             xmp[i] -= h[i]; xmp[j] += h[j]
             xmm[i] -= h[i]; xmm[j] -= h[j]
-            vals = try Float64[data_nll(xpp), data_nll(xpm), data_nll(xmp), data_nll(xmm)] catch; fill(NaN, 4) end
+            vals = try
+                Float64[data_nll(xpp), data_nll(xpm), data_nll(xmp), data_nll(xmm)]
+            catch err
+                err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+                fill(NaN, 4)
+            end
             Hfd[i, j] = Hfd[j, i] = (vals[1] - vals[2] - vals[3] + vals[4]) / (4h[i] * h[j])
         end
     end
@@ -5180,7 +5218,12 @@ end
 
 function _map_objective_nll(fit::DrmFit, θ=fit.theta)
     fit.nll === nothing && return NaN
-    value = try _public_order_objective(fit.nll)(θ) catch; NaN end
+    value = try
+        _public_order_objective(fit.nll)(θ)
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        NaN
+    end
     fit.estim_method === :MAP && fit.penalty isa PhyloPenalty || return value
     _map_nll_includes_phylo_penalty(fit) && return value
     penalty = _legacy_phylo_penalty_value(fit, θ)
@@ -5192,7 +5235,12 @@ function _map_objective_gradient(fit::DrmFit)
     g === nothing && return nothing
     if fit.estim_method === :MAP && fit.penalty isa PhyloPenalty &&
        !_map_nll_includes_phylo_penalty(fit)
-        pg = try ForwardDiff.gradient(θ -> _legacy_phylo_penalty_value(fit, θ), fit.theta) catch; nothing end
+        pg = try
+            ForwardDiff.gradient(θ -> _legacy_phylo_penalty_value(fit, θ), fit.theta)
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+            nothing
+        end
         pg isa AbstractVector && all(isfinite, pg) || return nothing
         g .+= pg
     end

@@ -102,7 +102,8 @@ function _record_predictor_digest!(f, data)
         digest(seen) = Dict{Symbol,UInt}(c => _column_digest(cols[c], findall(seen .& present)) for c in preds)
         f.schema_cache[][_PREDICTOR_DIGEST_KEY] =
             (; complete = digest(reduce(.&, observed)), partial = digest(reduce(.|, observed)))
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
     end
     return nothing
 end

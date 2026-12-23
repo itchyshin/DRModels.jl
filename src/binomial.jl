@@ -289,7 +289,8 @@ function _binomial_bare_corr_block(f::DrmFormula, fam::Binomial)
         mv === nothing && st === nothing && length(re) == 1 || return false
         vars = _re_multi_corr_vars(re[1][1])
         return vars !== nothing && length(vars) >= 2
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return false
     end
 end

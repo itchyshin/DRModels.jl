@@ -384,7 +384,8 @@ function _loconly_profile_beta(prob::LocOnlyProblem, lσ::Real, lσ_phy::Real)
         β = XtVX \ (prob.X' * Vy)
         nll = _loconly_marginal_nll(prob, β, lσ, lσ_phy)
         return β, nll, chM
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
         return nothing, _LOCONLY_PENALTY, nothing
     end
 end
@@ -3292,7 +3293,8 @@ function _loconly_marginal_grad!(g, prob::LocOnlyProblem, θ::AbstractVector, p�
         rss = dot(e2, e2)
         g[pμ + 1] = prob.n - (rss + tr_SMS) / σ²
         g[pμ + 2] = prob.n_keep - (qquad + tr_QM) / σ²_phy
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
         fill!(g, 0.0)
     end
     return g
@@ -3681,7 +3683,8 @@ function _fit_structured_gaussian_sparse_lbfgs(
     V = zeros(length(θ̂), length(θ̂))
     V[1:pμ, 1:pμ] .= try
         inv(Symmetric((prob.X' * VX + VX' * prob.X) ./ 2))
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
         fill(NaN, pμ, pμ)
     end
     # #556: the variance-parameter block used to be NaN BY CONSTRUCTION, so
