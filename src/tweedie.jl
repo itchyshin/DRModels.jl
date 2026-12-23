@@ -781,6 +781,7 @@ re_sd(fit_crossed)                          # Dict(:g => ..., :h => ...)
 struct Tweedie end
 
 _logit12(η) = 1 + 1 / (1 + exp(-η))            # (1,2) link for the power p
+_reported_tweedie_power(ην) = _logit12.(clamp.(ην, -12.0, 12.0))   # the power the likelihood scored (#1795)
 
 @drm_entry function drm(f::DrmFormula, fam::Tweedie; data, g_tol::Real = 1e-8,
                          tree = nothing, K = nothing, A = nothing,
@@ -1451,8 +1452,8 @@ function _fit_tweedie_relmat_sd_laplace(fam, y, Xmu, Xsigma, Xnu, Zg,
     marginal_sd_group = sd_group .* sqrt.(kernel_variance)
     means = Dict(:mu => exp.(Xmu * theta_hat[1:pmu]))
     observed = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:sigma => fill(exp(theta_hat[pmu + 1]), n),
-        :nu => fill(_logit12(theta_hat[pmu + 2]), n),
+    scales = Dict(:sigma => fill(exp(clamp(theta_hat[pmu + 1], -15.0, 15.0)), n),   # scored values (#1795)
+        :nu => fill(_logit12(clamp(theta_hat[pmu + 2], -12.0, 12.0)), n),
         :sd_group => sd_group, :sd => sd_group[gidx],
         :marginal_sd_group => marginal_sd_group,
         :marginal_sd => marginal_sd_group[gidx],
@@ -1631,8 +1632,8 @@ function _fit_tweedie_sd_regression(fam::Tweedie, y, Xmu, Xsigma, Xnu, loading, 
     sd_group = exp.(Wsd * theta_hat[(i2+1):(i2+psd)])
     means = Dict(:mu => exp.(Xmu * theta_hat[1:pmu]))
     observed = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:sigma => exp.(Xsigma * theta_hat[(pmu+1):i1]),
-                  :nu => _logit12.(Xnu * theta_hat[(i1+1):i2]),
+    scales = Dict(:sigma => _reported_sigma(Xsigma * theta_hat[(pmu+1):i1], -15.0, 15.0),   # scored values (#1795)
+                  :nu => _reported_tweedie_power(Xnu * theta_hat[(i1+1):i2]),
                   :sd_group => sd_group, :sd => sd_group[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
     _warn_at_clamp("Tweedie", ["log sigma" => (Xsigma * theta_hat[(pmu+1):i1], -15.0, 15.0),
@@ -1669,8 +1670,8 @@ function _fit_tweedie(fam::Tweedie, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol; o
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :nu => (i1+1):i2]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))   # response-scale μ̂
-    scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):i1]),
-                  :nu => _logit12.(Xν * θ̂[(i1+1):i2]))
+    scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # scored values (#1795)
+                  :nu => _reported_tweedie_power(Xν * θ̂[(i1+1):i2]))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # #959
                                "power (logit scale)" => (Xν * θ̂[(i1+1):i2], -12.0, 12.0)])
     return _withiterations(
@@ -1730,8 +1731,8 @@ function _fit_tweedie_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :nu => (i1+1):i2, :resd => (i2+1):(i2+1)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [String(grp)]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):i1]),
-                  :nu => _logit12.(Xν * θ̂[(i1+1):i2]))
+    scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # scored values (#1795)
+                  :nu => _reported_tweedie_power(Xν * θ̂[(i1+1):i2]))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # #959
                                "power (logit scale)" => (Xν * θ̂[(i1+1):i2], -12.0, 12.0)])
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
@@ -1778,8 +1779,8 @@ function _fit_tweedie_slope_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, xs, gidx, G, n
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :nu => (i1+1):i2, :resd => (i2+1):(i2+1)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [String(grp)]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):i1]),
-                  :nu => _logit12.(Xν * θ̂[(i1+1):i2]))
+    scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # scored values (#1795)
+                  :nu => _reported_tweedie_power(Xν * θ̂[(i1+1):i2]))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # #959
                                "power (logit scale)" => (Xν * θ̂[(i1+1):i2], -12.0, 12.0)])
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
@@ -1976,7 +1977,9 @@ function _fit_tweedie_crossed_laplace(fam::Tweedie, y, Xμ, comps, nmμ, nmσ, n
             break
         end
     end
-    scales = merge(fit.scales, Dict(:nu => fill(p̂, n)))
+    # sigma: the kernel clamps log sigma to ±8, so store that scored value (#1795)
+    scales = merge(fit.scales, Dict(:nu => fill(p̂, n),
+                                    :sigma => fill(exp(clamp(theta[pμ + 1], -8.0, 8.0)), n)))
     out = DrmFit(fam, blocks, names, theta, V, fit.loglik, fit.nobs, fit.converged,
                  fit.means, fit.obs, scales)
     return _tweedie_power_at_bound(p̂) ? _flag_tweedie_power_bound(out, p̂) : out
