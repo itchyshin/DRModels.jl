@@ -124,3 +124,18 @@ end
     nll = F + 0.5 * logdet(Symmetric(H)) - 0.5 * p * log(2π)
     @test isapprox(nll, -reml_loglik(fit); atol = 1e-6)                     # and it has the reported value
 end
+
+# A fit that worked on the base source must not end lower here. On this set (35 groups of 1 + rgeom(0.25) observations,
+# sd(mu) = 2, sd(sigma) = 1.5, true rho = -0.5; generator seed 20261222) the restricted objective has two joint modes
+# at the base source's estimate. The base source reported -282.0432341 (converged = true); the whitened route alone ended in
+# the worse basin at -303.3821 (converged = false). The fit now also follows the base source's own solution path and
+# reports the lower value, so it must not be below -282.0432341. drmTMB reaches -270.9911; that gap is already on the
+# base source and is not asserted here. `converged` is not asserted either: the not-unique rule flags this set.
+@testset "REML Gaussian (1|p|g) mu+sigma: not lower than the base source on a two-mode set" begin
+    d = _rn_load(joinpath(@__DIR__, "fixtures", "gaussian_musigma_corr_reml_near1", "geom_strong.csv"))
+    fit = with_logger(NullLogger()) do
+        drm(_RN_F, Gaussian(); data = d, method = :REML)
+    end
+    @test fit.loglik > -1e17
+    @test reml_loglik(fit) >= -282.0432341 - 1e-4
+end
