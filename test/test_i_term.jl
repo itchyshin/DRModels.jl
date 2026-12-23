@@ -8,7 +8,7 @@ using DRModels, Test, Random, StatsModels, StatsAPI, LinearAlgebra
     sch = schema(mu_rhs, d)
     rhs = apply_schema(mu_rhs, sch, StatisticalModel)
     X = reduce(hcat, modelcols(rhs, d))
-    @test String.(coefnames(rhs)) == ["(Intercept)", "x", "I(x^2)", "I(x+z)"]
+    @test String.(coefnames(rhs)) == ["(Intercept)", "x", "I(x^2)", "I(x + z)"]
     @test vec(X[:, 3]) ≈ d.x .^ 2
     @test vec(X[:, 4]) ≈ d.x .+ d.z
   end
@@ -19,8 +19,8 @@ using DRModels, Test, Random, StatsModels, StatsAPI, LinearAlgebra
     rhs = bf(@formula(y ~ 1 + I(2 * z) + I(0.5 * x + 3 * z) + I((2 * x)^2) + I(-2 * z) +
                           I(2 * (x - 1))), @formula(sigma ~ 1)).forms[1][2]
     rhs = apply_schema(rhs, schema(rhs, d), StatisticalModel)
-    @test String.(coefnames(rhs)) == ["(Intercept)", "I(2*z)", "I(0.5*x+3*z)", "I((2*x)^2)", "I(-2*z)",
-                                      "I(2*(x-1))"]
+    @test String.(coefnames(rhs)) == ["(Intercept)", "I(2 * z)", "I(0.5 * x + 3 * z)", "I((2 * x)^2)", "I(-2 * z)",
+                                      "I(2 * (x - 1))"]
     X = reduce(hcat, modelcols(rhs, d))
     @test X[:, 2] ≈ 2 .* d.z
     @test X[:, 3] ≈ 0.5 .* d.x .+ 3 .* d.z
@@ -42,6 +42,21 @@ using DRModels, Test, Random, StatsModels, StatsAPI, LinearAlgebra
     bridge = drm_bridge(formula = "y ~ x + I(x^2); sigma ~ 1", family = "gaussian",
                         data = Dict("y" => collect(y), "x" => collect(x)))
     @test any(n -> occursin("I(x^2)", String(n)), bridge["coef_names"])
+  end
+
+  @testset "native and bridge names agree" begin
+    Random.seed!(1625)
+    x = randn(40); z = randn(40)
+    y = 0.5 .+ 0.3 .* x .+ 0.2 .* randn(40)
+    f = bf(@formula(y ~ x + I(x + z) + I(2 * z) + I(x * z / 2) + I(x - z - 1)), @formula(sigma ~ 1))
+    rhs = apply_schema(f.forms[1][2], schema(f.forms[1][2], (; y, x, z)), StatisticalModel)
+    native = String.(coefnames(rhs))
+    @test native == ["x", "I(x + z)", "I(2 * z)", "I(x * z/2)", "I(x - z - 1)"]
+    for term in native[2:end]
+      bridge = drm_bridge(formula = "y ~ x + $term; sigma ~ 1", family = "gaussian",
+                          data = Dict("y" => y, "x" => x, "z" => z))
+      @test any(n -> occursin(term, String(n)), bridge["coef_names"])
+    end
   end
 
   @testset "refusals (safe grammar)" begin

@@ -29,8 +29,8 @@ const _I_OPS = Set((+, -, *, /, ^))
 The schema-applied form of R's `I(expr)` wrapper inside a `@formula`, e.g.
 `@formula(y ~ x + I(x^2))`. The expression is evaluated as restricted arithmetic
 (`+ - * / ^`) over numeric data columns and numeric literals, never as arbitrary
-Julia code. Coefficient names mirror the formula spelling without spaces (e.g. `I(x^2)`,
-`I(2*z)`). Brackets follow Julia's printing, so `I(x * z / 2)` is named `I((x*z)/2)`.
+Julia code. Coefficient names are the ones R and the R bridge use: `I(x^2)`, `I(2 * z)`,
+and `I(x * z/2)` for `I(x * z / 2)`.
 
 `I` is `LinearAlgebra.I`, which `using DRModels` brings into scope, so the same
 name is still the identity operator outside a formula.
@@ -44,36 +44,9 @@ width(::ITerm) = 1
 coefnames(t::ITerm) = [t.label]
 Base.show(io::IO, t::ITerm) = print(io, t.label)
 
-# Julia prints a number times a column without the operator (`2 * z` as `2z`). Hold the
-# number's place with a symbol while printing, so that the `*` stays in the name.
-_i_hold(x, nums) = x
-function _i_hold(ex::Expr, nums)
-    args = Any[_i_hold(a, nums) for a in ex.args]
-    if ex.head === :call && length(args) == 3 && args[1] === :* &&
-       args[2] isa Number && args[3] isa Symbol
-        push!(nums, string(args[2]))
-        args[2] = Symbol("_i_num_", length(nums), "_")
-    end
-    return Expr(ex.head, args...)
-end
-function _i_string(ex)
-    nums = String[]
-    s = string(_i_hold(ex, nums))
-    for (k, n) in enumerate(nums)
-        s = replace(s, "_i_num_$(k)_" => n)
-    end
-    return s
-end
-
-function _i_label(exorig::AbstractString)
-    s = String(exorig)
-    startswith(s, "I(") && endswith(s, ")") || return s
-    inner = s[3:(end - 1)]
-  # Julia's `@formula` pretty-printing spaces operators; drmTMB names do not.
-    inner = replace(inner, r"\s*\^\s*" => "^")
-    inner = replace(inner, r"\s*([+\-*/])\s*" => s"\1")
-    return "I(" * inner * ")"
-end
+# The bridge's R-style printer, so the name equals the one from `drm_bridge` and from R's
+# `model.matrix`: `I(x + z)`, `I(2 * z)`, `I(x * z/2)`.
+_i_label(ex::Expr) = "I(" * _bridge_r_label(ex.args[2]) * ")"
 
 # Package-owned stand-in for `I` inside a formula; never meant to be called.
 _i_asis(args...) = throw(ArgumentError(
@@ -125,7 +98,7 @@ termvars(t::ITerm) = unique!(_i_termvars(t.inner))
 
 function apply_schema(t::FunctionTerm{typeof(_i_asis)}, ::Schema, ::Type)
     inner = _i_check_args(t)
-    return ITerm(inner, _i_label(_i_string(t.exorig)))
+    return ITerm(inner, _i_label(t.exorig))
 end
 
 function _i_collect(t::Term, d::NamedTuple)
