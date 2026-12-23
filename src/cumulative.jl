@@ -564,7 +564,8 @@ function _fit_cumulative(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, nmμ, g_t
     θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
     # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
     H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
-    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    # #1221: a non-finite Hessian (complete separation) gives a NaN covariance with a warning, not an error.
+    V = _ctl_se(() -> _vcov_or_nan(H), θ̂)
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
     opt_converged = !capped &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))

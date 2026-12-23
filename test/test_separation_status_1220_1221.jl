@@ -6,7 +6,7 @@ using Test, DRModels
     n = 40; x = collect(range(-2, 2, length = n))
     s = Float64.(x .> 0) .* 10; fl = 10 .- s
     form = bf(@formula(cbind(s, fl) ~ x), @formula(sigma ~ 1))
-    # se = true still throws the informative error (test_1220_betabinomial_separation_error.jl)
+    # se = true returns the same status with a NaN covariance (test_1220_1221_nonfinite_hessian_fit.jl)
     f = @test_logs (:warn, r"BetaBinomial fixed-effect fit shows") match_mode = :any drm(
         form, BetaBinomial(); data = (; s, fl, x), se = false)
     @test f.geometry === :betabinomial_separation
