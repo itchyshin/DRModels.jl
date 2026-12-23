@@ -71,11 +71,10 @@ the result are `NaN`. If no single coordinate is flagged (the singular direction
 a combination of several), the Hessian scaled to a unit diagonal decides: when that is
 well conditioned, only the units of a predictor made `H` look singular, and
 the ordinary inverse is returned without a warning. Otherwise the guard uses the
-Moore-Penrose pseudo-inverse and warns. A bare matrix does not say which coordinate is
-an intercept, so while a `drm` fit is being built that warning waits until the
-coordinates are named: the `drm` entry sweeps the margins of each coefficient out of it
-(the intercept out of `year`; the intercept, `year` and `x` out of `year & x`), which
-centres every predictor, and warns only if the Hessian is still singular (#1649; `year` in
+Moore-Penrose pseudo-inverse and warns. A bare matrix does not say where the origin of a
+predictor is, so while a `drm` fit is being built that warning waits for the `drm` entry,
+which judges the Hessian of the same model with every numeric predictor centred (see
+`_centring_map`) and warns only if that one is singular too (#1649; `year` in
 {2023, 2024} is not, `year` beside a copy of itself is). The
 decision is made from the eigenvalues rather than from whether `inv` happens to throw,
 so the result does not depend on the LAPACK build or CPU.
@@ -174,8 +173,8 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "",
             V0 = V_units
         elseif isempty(flat)
             # #1649: unit diagonal removes the units of a predictor but not its origin, and
-            # only the named coordinates say which one is the intercept. Inside a `drm`
-            # call the verdict is therefore left to `_reconcile_guard_flags`; elsewhere
+            # only the designs say what the centred model is. Inside a `drm` call the
+            # verdict is therefore left to `_reconcile_guard_flags`; elsewhere
             # `_note_guard_flag!` warns at once.
             V0 = pinv(Hs)
             defer_here = warn_singular
@@ -204,110 +203,157 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "",
     return V
 end
 
-# Smallest share of a coefficient's curvature that may be left after its margins are swept
-# out (see `_inverse_if_unit_diagonal_regular`): below it fewer than four digits survive.
-const _SWEEP_MIN_SHARE = 1e-12
-
 # Inverse of `Hs` computed on its unit-diagonal form `D Hs D`, `D = diag(Hs)^(-1/2)`, or
 # `nothing` when that form is not clearly positive definite (or a curvature is not positive).
-#
-# `origin` (#1649) lists `coefficient => margins` in the coordinates of `Hs`, margins before
-# the coefficients that are swept against them (see `_origin_plan`). Unit diagonal removes
-# the units of a predictor but not its origin: `year` in {2023, 2024}, or `Dates.value` over
-# one year, is nearly proportional to the intercept column (sd / mean below about 3.5e-4
-# puts the smallest eigenvalue of the unit-diagonal form under `_VCOV_RTOL`), in a fit whose
-# standard errors are those of the centred fit. So when the plain form is not regular, each
-# coefficient is replaced by what is left of it after its margins: `T' Hs T`, where column
-# `j` of `T` is `e_j` minus the regression of `j` on its margins in the metric of `Hs`. For
-# a slope whose only margin is the intercept that is the Hessian of the same model with the
-# predictor centred at its weighted mean. For `t & x` the margins are the intercept, `t`
-# and `x`: centring `t` alone leaves `t & x` almost equal to `mean(t) * x`. Coefficients
-# that are not margins of one another are never swept against one another, so two
-# predictors that cannot be told apart stay so: singular there is singular for any units
-# and any origin.
-#
-# The sweep subtracts nearly equal numbers. `r`, the smallest share of a coefficient's
-# curvature left after it, says how many digits survived: at most `_SWEEP_MIN_SHARE` means
-# none worth judging (a slope that is itself proportional to the intercept), and the
-# rounding error that is left, about `eps / r` on the unit-diagonal form, raises the
-# tolerance so that noise is not read as a regular matrix.
-function _inverse_if_unit_diagonal_regular(Hs::AbstractMatrix,
-        origin::AbstractVector{<:Pair{Int,<:AbstractVector{Int}}} = Pair{Int,Vector{Int}}[])
+function _inverse_if_unit_diagonal_regular(Hs::AbstractMatrix)
     d = diag(Hs)
     all(>(0), d) || return nothing
     s = 1 ./ sqrt.(d)
     C = Symmetric(Hs .* s .* s')
     ev = eigvals(C)
-    minimum(ev) > _VCOV_RTOL * maximum(ev) && return Matrix(Symmetric(inv(C) .* s .* s'))
-    isempty(origin) && return nothing
-    n = size(Hs, 1)
-    T = Matrix{Float64}(I, n, n)
-    for (j, ms) in origin
-        Tm = T[:, ms]
-        A = Tm' * Hs * Tm
-        A = Matrix(Symmetric(_sym_mid.(A, A')))
-        da = diag(A)
-        all(>(0), da) || return nothing
-        sa = 1 ./ sqrt.(da)
-        Ca = Symmetric(A .* sa .* sa')
-        eva = eigvals(Ca)
-        # Margins that cannot be told apart from one another: singular for any origin.
-        minimum(eva) > _VCOV_RTOL * maximum(eva) || return nothing
-        T[:, j] .-= Tm * (sa .* (Ca \ (sa .* (Tm' * Hs[:, j]))))
-    end
-    Ht = T' * Hs * T
-    Ht = Matrix(Symmetric(_sym_mid.(Ht, Ht')))
-    dt = diag(Ht)
-    r = minimum(dt ./ d)
-    r > _SWEEP_MIN_SHARE || return nothing
-    st = 1 ./ sqrt.(dt)
-    Ct = Symmetric(Ht .* st .* st')
-    evt = eigvals(Ct)
-    minimum(evt) > max(_VCOV_RTOL, 1e3 * eps() / r) * maximum(evt) || return nothing
-    V = T * (inv(Ct) .* st .* st') * T'
-    return Matrix(Symmetric(_sym_mid.(V, V')))
+    minimum(ev) > _VCOV_RTOL * maximum(ev) || return nothing
+    return Matrix(Symmetric(inv(C) .* s .* s'))
 end
 
-# The variables behind a coefficient name: `t & f: b` is made of `t` and `f`. The intercept
-# has none.
-_coef_variables(nm::AbstractString) = nm == "(Intercept)" ? Set{String}() :
-    Set{String}(String(first(split(c, ": "))) for c in split(nm, " & "))
+# ---------------------------------------------------------------------------
+# The origin of a predictor (#1649)
+# ---------------------------------------------------------------------------
+#
+# Unit diagonal removes the units of a predictor but not its origin: `year` in {2023, 2024},
+# or `Dates.value` over one year, is nearly proportional to the intercept column (sd / mean
+# below about 3.5e-4 puts the smallest eigenvalue of the unit-diagonal form under
+# `_VCOV_RTOL`), in a fit whose standard errors are those of the centred fit. The rule is:
+# the verdict for a model is the verdict for the same model with every numeric predictor
+# centred. It is applied to the designs, not to the names of the coefficients.
+#
+# `_design` records each design `X` of the call with a way to build `Xc`, the design of the
+# same terms from data in which every numeric predictor is replaced by itself minus its mean
+# (`_centred_design`). When `Xc = X * B` (`_centring_block`), a coefficient vector `b` of
+# the centred model is `B * b` in the fitted one, so with `A` made of these blocks
+# (`_centring_map`) the Hessian of the centred model is `A' H A`. That one is judged at unit
+# diagonal, and when it is regular the covariance is `A * inv(A' H A) * A'`
+# (`_inverse_if_centred_regular`). This holds for interactions, for `I(t^2)`, for a factor
+# with any level names and for cell means or a factor without an intercept, and it leaves a
+# column that is nearly a combination of the others as singular as it is in the centred
+# model. When there is no such `B` (`y ~ 0 + t`, `log(t)`), the block is judged as it is.
 
-# `coefficient => margins` for every block of coefficients of `fit`, in the coordinates of
-# a guard record whose coordinates are `idx` in `fit.theta`, margins first. The margins of a
-# coefficient are the coefficients of its block made of fewer of the same variables: the
-# intercept for `t`; the intercept, `t` and `x` for `t & x`; the intercept, `t` and every
-# level of `f` for `t & f: b`. In a block without an intercept, the columns of a factor
-# coded with all its levels add up to the constant column (`recs.constant` holds the sets
-# the designs of this call had), so those coefficients stand in for the intercept.
-function _origin_plan(fit, idx::AbstractVector{<:Integer}, recs)
-    plan = Pair{Int,Vector{Int}}[]
-    constant = lock(() -> copy(recs.constant), recs.lock)
+# Largest residual of `Xc = X * B`, relative to the size of the terms that are added, at
+# which `B` is accepted: rounding only.
+const _CENTRING_RTOL = 1e-10
+
+# Smallest share of a curvature that may be left in `A' H A` (see
+# `_inverse_if_centred_regular`): below it fewer than four digits survive.
+const _CENTRING_MIN_SHARE = 1e-12
+
+# The design of the terms `ft.rhs` from `data` with every numeric predictor replaced by
+# itself minus its mean, or `nothing` when there is no numeric predictor or the terms cannot
+# be evaluated there (`log(t)`). `skip` are columns that are left as they are: the response,
+# and the argument of `poly`, whose stored basis does not depend on the origin.
+function _centred_design(ft, sch, data, skip)
+    try
+        vars = _rhs_columns(ft.rhs)
+        vars === nothing && return nothing
+        cols = Tables.columntable(data)
+        shifted = Dict{Symbol,Vector{Float64}}()
+        for v in vars
+            (v in skip || !haskey(cols, v)) && continue
+            col = getproperty(cols, v)
+            (col isa AbstractVector{<:Real} && !(col isa AbstractVector{Bool})) || continue
+            (sch isa Schema && get(sch.schema, Term(v), nothing) isa CategoricalTerm) && continue
+            x = Float64.(col)
+            ok = filter(isfinite, x)
+            isempty(ok) && continue
+            shifted[v] = x .- sum(ok) / length(ok)
+        end
+        isempty(shifted) && return nothing
+        nms = keys(cols)
+        X = modelcols(ft.rhs, NamedTuple{nms}(Tuple(get(shifted, k, getproperty(cols, k)) for k in nms)))
+        return X isa AbstractMatrix ? Matrix{Float64}(X) : reshape(Float64.(collect(X)), :, 1)
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
+    end
+end
+
+# `B` with `Xc = X * B`, by least squares on the columns of `X` scaled to unit length, or
+# `nothing` when `Xc` is not such a combination. With `constant = true` a constant column
+# is added to `X` as its last column (the cutpoints of an ordinal model supply it), and the
+# last row of `B` belongs to it.
+function _centring_block(X::AbstractMatrix, Xc::AbstractMatrix, constant::Bool)
+    size(X) == size(Xc) || return nothing
+    rows = [i for i in axes(X, 1) if all(isfinite, view(X, i, :)) && all(isfinite, view(Xc, i, :))]
+    (isempty(rows) || size(X, 2) == 0) && return nothing
+    M = constant ? hcat(X[rows, :], ones(length(rows))) : X[rows, :]
+    C = Xc[rows, :]
+    s = [norm(view(M, :, k)) for k in axes(M, 2)]
+    s[s .== 0] .= 1
+    B = (qr(M ./ s', ColumnNorm()) \ C) ./ s
+    R = M * B .- C
+    for j in axes(C, 2)
+        terms = sum(abs(B[k, j]) * s[k] for k in axes(M, 2)) + norm(view(C, :, j))
+        norm(view(R, :, j)) <= _CENTRING_RTOL * terms || return nothing
+    end
+    return B
+end
+
+# `A` with (coordinates of the fit) = `A` * (coordinates of the same model with every numeric
+# predictor centred), in the coordinates of a guard record whose coordinates are `idx` in
+# `fit.theta`; `nothing` when no block of coefficients has a centred form. A block is paired
+# with the design of the call that has its coefficient names. `CumulativeLogit` drops the
+# intercept column of the `mu` design and its first cutpoint takes that place, with the
+# opposite sign (`cutpoint - eta`), so the two blocks are solved together.
+function _centring_map(fit, idx::AbstractVector{<:Integer}, recs)
+    A = Matrix{Float64}(I, length(idx), length(idx))
+    found = false
+    designs = lock(() -> copy(recs.designs), recs.lock)
     for ((p, rng), (_, nms)) in zip(fit.blocks, fit.coefnames)
         (p in _COEF_BLOCKS || _is_sd_regression_block(p)) || continue
-        names = String[]
-        coords = Int[]
-        for (k, i) in enumerate(rng)
-            k <= length(nms) || break
-            c = findfirst(==(i), idx)
-            c === nothing && continue
-            push!(names, String(nms[k]))
-            push!(coords, c)
+        coords = [findfirst(==(i), idx) for i in rng]
+        (isempty(coords) || any(isnothing, coords) || length(nms) != length(rng)) && continue
+        names = [String(nm) for nm in nms]
+        cut = nothing
+        if fit.family isa CumulativeLogit && p === :mu
+            b = findfirst(blk -> first(blk) === :cutpoints, fit.blocks)
+            b === nothing || (cut = findfirst(==(first(last(fit.blocks[b]))), idx))
         end
-        vars = _coef_variables.(names)
-        stand_in = Int[]
-        if !("(Intercept)" in names)
-            g = findfirst(set -> all(in(names), set), constant)
-            g === nothing || (stand_in = findall(in(constant[g]), names))
-        end
-        for k in sortperm(length.(vars))
-            k in stand_in && continue
-            ms = [m for m in eachindex(names)
-                  if m != k && (m in stand_in || (length(vars[m]) < length(vars[k]) && issubset(vars[m], vars[k])))]
-            isempty(ms) || push!(plan, coords[k] => coords[ms])
+        for D in Iterators.reverse(designs)
+            keep = cut === nothing ? collect(eachindex(D.names)) : findall(!=("(Intercept)"), D.names)
+            D.names[keep] == names || continue
+            Xc = D.centred()
+            (Xc === nothing || size(Xc) != size(D.X)) && break
+            B = _centring_block(D.X[:, keep], Xc[:, keep], cut !== nothing)
+            B === nothing && break
+            A[coords, coords] = B[1:length(coords), :]
+            cut === nothing || (A[cut, coords] = -B[end, :])
+            found = true
+            break
         end
     end
-    return plan
+    return found ? A : nothing
+end
+
+# Inverse of `Hs` computed on `A' Hs A` at unit diagonal, the Hessian of the model with
+# every numeric predictor centred (`A` from `_centring_map`), or `nothing` when that one is
+# not clearly positive definite: singular there is singular for any units and any origin.
+#
+# `A' Hs A` subtracts nearly equal numbers. `r`, the smallest share of the terms of a
+# curvature that is left, says how many digits survived: at most `_CENTRING_MIN_SHARE`
+# means none worth judging, and the rounding error that is left, about `eps / r` on the
+# unit-diagonal form, raises the tolerance so that noise is not read as a regular matrix.
+function _inverse_if_centred_regular(Hs::AbstractMatrix, A::AbstractMatrix)
+    Hc = A' * Hs * A
+    Hc = Matrix(Symmetric(_sym_mid.(Hc, Hc')))
+    dc = diag(Hc)
+    all(>(0), dc) || return nothing
+    Aa = abs.(A)
+    r = minimum(dc ./ diag(Aa' * abs.(Hs) * Aa))
+    r > _CENTRING_MIN_SHARE || return nothing
+    sc = 1 ./ sqrt.(dc)
+    Cc = Symmetric(Hc .* sc .* sc')
+    ev = eigvals(Cc)
+    minimum(ev) > max(_VCOV_RTOL, 1e3 * eps() / r) * maximum(ev) || return nothing
+    V = A * (inv(Cc) .* sc .* sc') * A'
+    return Matrix(Symmetric(_sym_mid.(V, V')))
 end
 
 # Covariance of the unflagged block of `Hs`; flagged rows and columns are NaN.
@@ -387,6 +433,9 @@ const _GuardItem = NamedTuple{(:H, :V, :flat, :context, :rcond, :warn),
 const _GuardLink = NamedTuple{(:from, :to, :idx, :build),
     Tuple{Matrix{Float64},Matrix{Float64},Vector{Int},Function}}
 
+const _GuardDesign = NamedTuple{(:names, :X, :centred),
+    Tuple{Vector{String},Matrix{Float64},Function}}
+
 mutable struct _GuardRecords
     lock::ReentrantLock
     items::Vector{_GuardItem}
@@ -394,12 +443,12 @@ mutable struct _GuardRecords
     # Squared norm of each design column built during the call, by coefficient name
     # (the smallest when a name occurs more than once); see `_note_design_norms!`.
     norms::Dict{String,Float64}
-    # Names of the columns of a factor coded with all its levels, one set per such factor
-    # of a design built during the call: they add up to the constant column (`_origin_plan`).
-    constant::Vector{Vector{String}}
+    # The designs built during the call: coefficient names, the matrix, and `centred()`, the
+    # design of the same terms with every numeric predictor centred (`_centring_map`).
+    designs::Vector{_GuardDesign}
 end
 _GuardRecords() = _GuardRecords(ReentrantLock(), _GuardItem[], _GuardLink[], Dict{String,Float64}(),
-                                Vector{String}[])
+                                _GuardDesign[])
 
 # `build(V)`, noted so that a flag the guard recorded for `V` is found again on the
 # covariance the route finally stores. Outside a `drm` call, or when nothing was flagged,
@@ -434,8 +483,10 @@ end
 
 # Called by `_design` for every design matrix it builds. Inside a `drm` call the squared
 # norm of each column is kept, so that the coefficient on a covariate can be judged
-# per unit of that covariate (`_flat_units_free`). Elsewhere it does nothing.
-function _note_design_norms!(names, X::AbstractMatrix)
+# per unit of that covariate (`_flat_units_free`), and so is the design itself with
+# `centred`, which builds its centred form when that is asked for (`_centring_map`).
+# Elsewhere it does nothing.
+function _note_design_norms!(names, X::AbstractMatrix, centred::Function = () -> nothing)
     r = get(task_local_storage(), _GUARD_RECORDS_KEY, nothing)
     r isa _GuardRecords || return nothing
     lock(r.lock) do
@@ -445,30 +496,10 @@ function _note_design_norms!(names, X::AbstractMatrix)
             key = String(nm)
             r.norms[key] = haskey(r.norms, key) ? min(r.norms[key], v) : v
         end
-        for set in _constant_column_sets(names, X)
-            set in r.constant || push!(r.constant, set)
-        end
+        length(names) == size(X, 2) && X isa Matrix{Float64} &&
+            push!(r.designs, (names = [String(nm) for nm in names], X = X, centred = centred))
     end
     return nothing
-end
-
-# The factors of a design without an intercept whose columns are 0 or 1 and add up to one
-# in every row (a factor coded with all its levels, as in `y ~ 0 + f + t`): the names of
-# their columns, one vector per factor.
-function _constant_column_sets(names, X::AbstractMatrix)
-    out = Vector{String}[]
-    nms = [String(nm) for nm in names]
-    (length(nms) == size(X, 2) && !("(Intercept)" in nms)) || return out
-    groups = Dict{String,Vector{Int}}()
-    for (j, nm) in enumerate(nms)
-        (occursin(" & ", nm) || !occursin(": ", nm)) && continue
-        push!(get!(groups, String(first(split(nm, ": "))), Int[]), j)
-    end
-    for js in values(groups)
-        all(x -> x == 0 || x == 1, view(X, :, js)) || continue
-        all(==(1), sum(view(X, :, js); dims = 2)) && push!(out, nms[js])
-    end
-    return out
 end
 
 function _warn_singular_hessian(context, flat, rcond)
@@ -518,7 +549,7 @@ function _keep_guard_records!(recs::_GuardRecords)
         append!(r.items, recs.items)
         append!(r.links, recs.links)
         mergewith!(min, r.norms, recs.norms)
-        union!(r.constant, recs.constant)
+        append!(r.designs, recs.designs)
     end
     return nothing
 end
@@ -703,12 +734,17 @@ function _reconcile_guard_flags(fit, recs::_GuardRecords)
     # the predictors still warns: two nearly equal predictors in large units, for example.
     # One that only looked singular (#1649: `year` in {2023, 2024}, not centred) does not,
     # and its covariance is the ordinary inverse.
-    Vreg = isempty(flat) ? _inverse_if_unit_diagonal_regular(rec.H, _origin_plan(fit, idx, recs)) : nothing
+    # The centred model is built only when the Hessian is not regular as it is.
+    Vplain = isempty(flat) ? _inverse_if_unit_diagonal_regular(rec.H) : nothing
+    Vreg = Vplain
+    if isempty(flat) && Vplain === nothing
+        A = _centring_map(fit, idx, recs)
+        A === nothing || (Vreg = _inverse_if_centred_regular(rec.H, A))
+    end
     rec.warn && Vreg === nothing && _warn_singular_hessian(rec.context, idx[flat], rec.rcond)
     # The stored covariance is replaced when a flag was removed, and when the guard used a
     # pseudo-inverse for a Hessian that is regular once the origin is removed.
-    rebuilt = flat != rec.flat ||
-        (Vreg !== nothing && _inverse_if_unit_diagonal_regular(rec.H) === nothing)
+    rebuilt = flat != rec.flat || (Vreg !== nothing && Vplain === nothing)
     V = if rebuilt
         Vn = foldl((v, build) -> build(v), builds;
                    init = Vreg !== nothing ? Vreg : _vcov_units_free(rec.H, flat))
