@@ -266,7 +266,7 @@ _srl_design(d, sigx) = (hcat(ones(length(d.y)), d.x),
                                  data = dm, method = "profile",
                                  options = Dict{String,Any}("marginal" => "Laplace"))
         row = _SRL._bridge_pick_sd_row(
-            profile_result(fitP; parm = [:resd_sigma, :resd, :resd_mu]).ci)
+            profile_result(fitP; parm = DRModels._present_blocks(fitP, [:resd_sigma, :resd, :resd_mu])).ci)
         @test r["status"] == "profile"
         @test (r["estimate"], r["lower"], r["upper"]) == (row.estimate, row.lower, row.upper)
         rD = drm_bridge_inference(formula = "y ~ x; sigma ~ 1 + (1 | g)", family = "gaussian",

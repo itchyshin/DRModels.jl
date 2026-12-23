@@ -12,9 +12,10 @@ using DRModels, Test, LinearAlgebra, StatsModels
                  Dict(:mu => ones(10)),
                  Dict(:mu => ones(10)),
                  Dict(:sigma => ones(10)))
-    # A superset of block names is the documented skip, not an error.
-    @test DRModels._ci_validate_parm(fit, [:mu, :sigma, :resd]) === nothing
-    @test DRModels._ci_validate_parm(fit, :resd => "anything") === nothing
+    # A block the fit does not have is an error too, also beside known ones.
+    @test DRModels._ci_validate_parm(fit, [:mu, :sigma]) === nothing
+    @test_throws "no parameter `:resd`" DRModels._ci_validate_parm(fit, [:mu, :sigma, :resd])
+    @test_throws "no parameter `:resd`" DRModels._ci_validate_parm(fit, :resd => "anything")
     @test DRModels._ci_validate_parm(fit, :sigma => "(Intercept)") === nothing
     err = try
         DRModels._ci_validate_parm(fit, :mu => "not_a_column")

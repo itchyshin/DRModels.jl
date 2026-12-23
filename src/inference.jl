@@ -268,7 +268,8 @@ Confidence intervals for every coefficient, as a vector of
   refused before profiling, because nuisance refits cannot yet forward it.
 - `parm = :resd` or `parm = [:mu, :resd]` — restrict intervals to one or more
   parameter blocks. This is especially useful for profiling random-effect SDs
-  without also profiling fixed-effect coefficients.
+  without also profiling fixed-effect coefficients. `parm = :mu => "x"` selects one
+  coefficient. A name the fit does not have is an error that lists the available ones.
   A random-effect SD (`:resd`) whose lower arm reaches the numerical floor
   without an LR crossing is reported on the SD scale as `[0, u]` (drmTMB
   `profile.boundary`), not as a thrown error and not as `(-Inf, Inf)`.
@@ -538,10 +539,7 @@ function _ci_param_selected(param::Symbol, parm)
     if parm isa AbstractVector
         return any(sel -> param === _ci_block_of(sel), parm)
     end
-    throw(ArgumentError(
-        "confint: parm must be nothing, a Symbol, a `:block => \"coef\"` Pair, " *
-        "or a Vector of those",
-    ))
+    throw(ArgumentError(_CI_PARM_TYPES))
 end
 
 # A `parm` that names a coefficient which does not exist must THROW, not quietly
@@ -559,19 +557,17 @@ function _ci_validate_parm(fit::DrmFit, parm)
             push!(known, (p, String(nm)))
         end
     end
-    # A bare block Symbol naming a block this fit does not have is NOT an error:
-    # callers legitimately pass a SUPERSET of block names covering several model
-    # shapes (e.g. [:mu, :sigma, :resd, :resd_sigma]) and expect absent blocks to
-    # be skipped. Rejecting that would break existing callers for no benefit.
-    #
-    # A Pair is different -- it names one specific coefficient -- but only when
-    # its block is actually present. Absent block => same superset logic, skip it.
-    # So the check fires exactly where a typo is the only plausible explanation:
-    # the block exists, and the coefficient in it does not.
+    # Every selector must name something this fit has, as in drmTMB (`confint(fit, parm =)`
+    # refuses an unknown target even beside known ones). A caller that covers several model
+    # shapes picks the blocks the fit has first (`_present_blocks`).
     for sel in sels
+        blk = _ci_block_of(sel)
+        blk isa Symbol || throw(ArgumentError(_CI_PARM_TYPES))
+        blk in blocks || throw(ArgumentError(
+            "confint: this fit has no parameter `:$(blk)`. Available parameters: " *
+            "$(join(repr.(first.(fit.blocks)), ", ")). To select one coefficient write, for " *
+            "example, `parm = $(_ci_parm_example(fit))`."))
         sel isa Pair || continue
-        blk = first(sel)
-        blk in blocks || continue
         if !((blk, String(last(sel))) in known)
             avail = sort([c for (b, c) in known if b === blk])
             throw(ArgumentError(
@@ -582,6 +578,17 @@ function _ci_validate_parm(fit::DrmFit, parm)
     end
     return nothing
 end
+
+const _CI_PARM_TYPES = "confint: parm must be nothing, a Symbol, a `:block => \"coef\"` Pair, " *
+    "or a Vector of those"
+
+function _ci_parm_example(fit::DrmFit)
+    p, nms = first(fit.coefnames)
+    return repr(p => String(last(nms)))
+end
+
+# The blocks of `candidates` this fit has, for a caller that covers several model shapes.
+_present_blocks(fit::DrmFit, candidates) = Symbol[b for b in candidates if any(p -> first(p) === b, fit.blocks)]
 
 # Full selection: block AND coefficient name. A bare block selector admits every
 # coefficient in it, so this reduces to `_ci_param_selected` unless a Pair names
@@ -597,10 +604,7 @@ function _ci_coef_selected(param::Symbol, coef::AbstractString, parm)
                 param === sel
         end
     end
-    throw(ArgumentError(
-        "confint: parm must be nothing, a Symbol, a `:block => \"coef\"` Pair, " *
-        "or a Vector of those",
-    ))
+    throw(ArgumentError(_CI_PARM_TYPES))
 end
 
 function _wald_ci(fit::DrmFit, level::Real, parm)

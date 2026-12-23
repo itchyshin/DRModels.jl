@@ -470,7 +470,7 @@ function drm_bridge_inference(; formula, family::AbstractString, data,
     if bridge_method == "profile"
         # Preserve the implicit SD target set, but an explicit fixed-effect
         # request must profile only that coefficient, not its entire block.
-        profile_parm = target === nothing ? [:resd_sigma, :resd, :resd_mu] :
+        profile_parm = target === nothing ? _present_blocks(fit, [:resd_sigma, :resd, :resd_mu]) :
             target.kind === :fixef ? rawtarget.param => rawtarget.coef : target.param
         result = profile_result(fit; level = level, threads = threads, parm = profile_parm)
         row = target === nothing ? _bridge_pick_sd_row(result.ci) :

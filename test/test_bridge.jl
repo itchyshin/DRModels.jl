@@ -486,7 +486,7 @@ using Test, Random, LinearAlgebra
                              A = nothing, coords = nothing, options = opts_sd)
 
     result_sd = DRModels.profile_result(fit_sd; level = 0.80, threads = false,
-                                   parm = [:resd_sigma, :resd, :resd_mu])
+                                   parm = DRModels._present_blocks(fit_sd, [:resd_sigma, :resd, :resd_mu]))
     row_sd = only(filter(r -> r.param in (:resd_sigma, :resd, :resd_mu), result_sd.ci))
     internal_sd_profile = DRModels._bridge_inference_flatten(
         row_sd; method = "profile", status = "profile",
