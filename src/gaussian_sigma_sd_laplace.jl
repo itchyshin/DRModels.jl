@@ -975,7 +975,7 @@ end
 # those 60 with Julia 1.10.14 one does (w_single_asyB_7_r-0.80: -170.9233 against -170.6999, both flagged not
 # converged). There the estimate sits next to a fold of the inner mode: the joint Hessian has an eigenvalue near 1e-8,
 # a 256-bit Newton step leaves the positive-definite region, and the restricted value moves by 0.7 between inner stops
-# with a gradient below 1e-10. No mode solve reproduces either value (see the news fragment).
+# with a gradient below 1e-10. No mode solve reproduces either value (#1366).
 function _gmsc_joint_reml_prior(y, Xμ, Xσ, g, G::Int, c, d, ρ, w; deriv::Bool)
     n = length(y); pμ = size(Xμ, 2); pσ = size(Xσ, 2)
     T = promote_type(typeof(c), typeof(d), typeof(ρ), eltype(w))
