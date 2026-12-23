@@ -489,38 +489,46 @@ function _ordinary_laplace_nb2_setup(y, Xμ)
     return aux_from, θβ0, θσ0
 end
 
+# #1770: the log mean is used as supplied, with no ±30 clip (as drmTMB's
+# `drm_count_kernels.h` scores it), so the value and its derivatives describe the same
+# function at every η. The terms are formed on the log scale so they stay finite there:
+# with x = η − log r, p = μ/(r + μ) = logistic(x), q = r/(r + μ) = logistic(−x) and
+# L = log1p(μ/r) = log(1 + eˣ).
+@inline function _nb2_raw_pql(η, r)
+    x = η - log(r)
+    e = exp(-abs(x))
+    hi = 1 / (1 + e); lo = e / (1 + e)
+    return x >= 0 ? (hi, lo, x + log1p(e)) : (lo, hi, log1p(e))
+end
+
 function _laplace_value(::Val{:nb2_raw}, aux, i, η)
-    ηc = clamp(η, -30.0, 30.0)
     y = aux.y[i]; r = aux.size
-    return -(aux.lconst[i] + y * ηc - (y + r) * log1p(exp(ηc) / r))
+    _, _, L = _nb2_raw_pql(η, r)
+    return -(aux.lconst[i] + y * η - (y + r) * L)
 end
 
 function _laplace_d12(::Val{:nb2_raw}, aux, i, η)
-    μ = exp(clamp(η, -30.0, 30.0))
     y = aux.y[i]; r = aux.size
-    den = r + μ
-    return r * (μ - y) / den, (y + r) * (r / den) * (μ / den)
+    p, q, _ = _nb2_raw_pql(η, r)
+    return r * p - y * q, (y + r) * p * q
 end
 
 function _laplace_v123_nuisance(::Val{:nb2_raw}, aux, i, η)
-    ηc = clamp(η, -30.0, 30.0)
-    μ = exp(ηc)
     y = aux.y[i]; r = aux.size
-    den = r + μ
-    ρ = r / den                                      # r/(r + μ) ∈ (0, 1]
-    v = -(aux.lconst[i] + y * ηc - (y + r) * log1p(μ / r))
-    d1 = ρ * (μ - y)
-    d2 = (y + r) * ρ * (μ / den)
-    d3 = d2 * (r - μ) / den
+    p, q, L = _nb2_raw_pql(η, r)
+    v = -(aux.lconst[i] + y * η - (y + r) * L)
+    d1 = r * p - y * q                               # r(μ − y)/(r + μ)
+    d2 = (y + r) * p * q
+    d3 = d2 * (q - p)
     # ∂ log p/∂r = A′ − log1p(μ/r) + (y + r)μ/(r(r + μ)); ψ = log σ, ∂r/∂ψ = −2r.
-    dlogp_dr = _nb2_raw_digamma_ratio(y, r) - log1p(μ / r) + (y / r + 1) * (μ / den)
+    dlogp_dr = _nb2_raw_digamma_ratio(y, r) - L + (y / r + 1) * p
     nv = 2 * r * dlogp_dr
-    nd1 = -2 * ρ * μ * (μ - y) / den
-    nd2 = -2 * ρ * μ * (μ * (y + 2r) - r * y) / den^2
+    nd1 = -2 * p * d1
+    nd2 = -2 * p * q * (p * (y + 2r) - q * y)
     return v, d1, d2, d3, nv, nd1, nd2
 end
 
-_laplace_mean(::Val{:nb2_raw}, η) = exp(clamp(η, -30.0, 30.0))
+_laplace_mean(::Val{:nb2_raw}, η) = exp(η)
 _laplace_obs(::Val{:nb2_raw}, aux, i) = aux.y[i]
 
 function _ordinary_laplace_check_response(::NegBinomial2, y)

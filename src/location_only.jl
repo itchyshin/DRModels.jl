@@ -3527,6 +3527,16 @@ function _fit_structured_gaussian_em(
     r = em_fit(
         prob; β0=βμ0, σ²_phy0=(s0 / 2)^2, σ²0=s0^2, max_iter=500, reltol=max(1e-12, g_tol^2)
     )
+    # #1224: EM that reaches its step limit without stopping is finished with the
+    # default optimiser (the sparse L-BFGS route, same marginal and same θ scale) from
+    # the EM point. EM crawls when the phylo SD is really zero, so such a fit used to
+    # be `:not_converged` although the default algorithm reports it as a boundary fit.
+    # An EM fit that stops on its own rule is returned as before.
+    if !r.converged && isfinite(r.loglik)
+        return _fit_structured_gaussian_sparse_lbfgs(
+            fam, y, Xμ, Xσ, gidx, G, phy, nmμ, nmσ, grp, g_tol;
+            starts = [[log(sqrt(r.σ²)), log(sqrt(r.σ²_phy))]])
+    end
 
     # θ matches the structured shape: [βμ; log σ (constant); log σ_phy].
     # σ here is the residual SD √σ²; σ_phy is √σ²_phy (the EM's phylo SD).
@@ -3574,7 +3584,7 @@ end
 
 function _fit_structured_gaussian_sparse_lbfgs(
     fam::Gaussian, y, Xμ, Xσ, gidx, G, phy::AugmentedPhy, nmμ, nmσ, grp, g_tol;
-    penalty = nothing, reml::Bool = false
+    penalty = nothing, reml::Bool = false, starts = nothing
 )
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     # #624 item (c). `reml = true` swaps the PROFILE-ML objective over
@@ -3602,11 +3612,12 @@ function _fit_structured_gaussian_sparse_lbfgs(
     βμ0 = Xμ \ y
     res0 = y - Xμ * βμ0
     s0 = std(res0) + eps()
-    starts = [
+    # `starts` is given only by the EM route, to finish from its own stopping point.
+    starts === nothing && (starts = [
         [log(s0 + eps()), log(s0 / 2 + eps())],
         [log(s0 / sqrt(2) + eps()), log(s0 / sqrt(2) + eps())],
         [log(s0 / 2 + eps()), log(s0 + eps())],
-    ]
+    ])
 
     # v = [log sd_residual, log sd_phylo]; the penalty is on the PHYLO SD, v[2].
     # It is added AFTER beta is profiled out, which is exact: the penalty does not

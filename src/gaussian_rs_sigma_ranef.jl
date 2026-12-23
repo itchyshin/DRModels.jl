@@ -114,25 +114,25 @@ function _fit_rs_sigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, xs, n
     end
     l2π = log(2π)
     ia = pμ + pσ + 1                       # first covariance parameter
-    modes = [zeros(3) for _ in 1:G]        # warm starts for the per-group modes
 
-    function nll_x(θ, xv; store::Bool = false)
+    function nll_x(θ, xv)
         T = eltype(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
         a, b, c, lτ = θ[ia], θ[ia+1], θ[ia+2], θ[ia+3]
-        (max(abs(_rssig_primal(a)), abs(_rssig_primal(b)), abs(_rssig_primal(lτ))) > 30) && return T(1e18)
+        # No fixed box on a, b or log τ (#1771): the whitened form is finite as an SD goes to
+        # zero, and a value that is really not finite is rejected by the checks below.
         l11 = exp(a); l22 = exp(b); τ = exp(lτ)
         r_all = yv .- Xμ * βμ; η_all = Xσ * βσ
         s = zero(T)
-        for (k, idx) in enumerate(members)
+        for idx in members
             m = length(idx)
             m == 0 && continue
             r = r_all[idx]; η = η_all[idx]; x = xv[idx]
+            # Always start at v = 0: a mode kept from another θ is far off once τ changes (δ = τ v3).
             v0 = _rssig_mode_primal(_rssig_primal.(r), x, _rssig_primal.(η),
                                     _rssig_primal(l11), _rssig_primal(c), _rssig_primal(l22),
-                                    _rssig_primal(τ), modes[k])
+                                    _rssig_primal(τ), zeros(3))
             all(isfinite, v0) || return T(1e18)
-            store && (modes[k] .= v0)
             v1 = T(v0[1]); v2 = T(v0[2]); v3 = T(v0[3])
             for _ in 1:2                   # lift the mode to dual arithmetic (IFT)
                 _, g, H = _rssig_terms(r, x, η, v1, v2, v3, l11, c, l22, τ)
@@ -176,7 +176,7 @@ function _fit_rs_sigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, xs, n
         res = res2
     end
     θ̂ = Optim.minimizer(res)
-    nllhat = nll_x(θ̂, xs; store = true)
+    nllhat = nll(θ̂)
     gfinal = ForwardDiff.gradient(nll, θ̂)
     converged = nllhat < 1e17 && all(isfinite, gfinal) &&
                 (drm_optim_converged(res) || norm(gfinal, Inf) <= max(g_tol, 1e-5) * (1 + abs(nllhat)))
