@@ -102,3 +102,23 @@ end
     _, _, co = DRModels._relatedness_for_observed_rows(fs, masked, dropped, nothing, nothing, _CN_COORDS, nothing)
     @test co == _CN_COORDS[_CN_IX, :]
 end
+
+@testset "a group label that is missing on a dropped row is not a level" begin
+    masked, dropped = _cn_pair()
+    gm = Vector{Union{Missing,String}}(_CN_G); gm[1] = missing   # row 1 also has no response
+    form = bf(@formula(y ~ x + relmat(1 | g)))
+    # Without the label on row 1, the groups first appear as g2 ... g6, g1.
+    Kfull = _CN_K[_CN_IX, _CN_IX]
+    fit = _cn_quiet(() -> drm(form, Poisson(); data = (; masked..., g = gm), K = Kfull))
+    _cn_same(fit, _cn_quiet(() -> drm(form, Poisson(); data = dropped, K = Kfull)))
+    # Row 2 has no label and no response either: g2 now appears after g1.
+    ym = Vector{Union{Missing,Float64}}(_CN_Y); ym[[2, 3]] .= missing
+    gm2 = Vector{Union{Missing,String}}(_CN_G); gm2[2] = missing
+    keep = setdiff(1:30, [2, 3])
+    lev = unique(skipmissing(gm2)); kept = unique(_CN_G[keep])
+    @test lev != kept
+    ix = [findfirst(==(l), lev) for l in kept]
+    d2 = (; y = _CN_Y[keep], x = _CN_X[keep], g = _CN_G[keep])
+    fit2 = _cn_quiet(() -> drm(form, Poisson(); data = (; y = ym, x = _CN_X, g = gm2), K = _CN_K))
+    _cn_same(fit2, _cn_quiet(() -> drm(form, Poisson(); data = d2, K = _CN_K[ix, ix])))
+end

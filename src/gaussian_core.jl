@@ -2721,8 +2721,8 @@ function _relatedness_for_observed_rows(f::DrmFormula, data, data_observed, K, A
     K0, A0, coords0 = K, A, coords   # index the originals: a term may appear on two parameters
     for (_, rhs) in f.forms, (kind, grp) in _collect_structured(rhs)
         kind === :phylo && continue
-        levels_all = unique(_table_column(data, grp))
-        levels_kept = unique(_table_column(data_observed, grp))
+        levels_all = unique(skipmissing(_table_column(data, grp)))   # a missing label is not a level
+        levels_kept = unique(skipmissing(_table_column(data_observed, grp)))
         isequal(levels_kept, levels_all) && continue
         pos = Dict(l => i for (i, l) in enumerate(levels_all))
         ix = [pos[l] for l in levels_kept]
