@@ -347,7 +347,12 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
                 nothing
             end
             if res2 !== nothing && Optim.converged(res2)
-                val2 = try _objective_at_minimizer(obj, res2) catch; NaN end
+                val2 = try
+                    _objective_at_minimizer(obj, res2)
+                catch err
+                    err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+                    NaN
+                end
                 !_profile_eval_failed(val2) && val2 < val - 1e-10 && (val = val2)
             end
         end

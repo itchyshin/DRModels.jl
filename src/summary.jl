@@ -242,7 +242,12 @@ end
 # `grad_source`). Nothing is printed when no gradient could be produced, and a failure here never
 # stops the fit from printing. Costs one gradient evaluation, only for fits whose optimiser did not converge.
 function _final_gradient_note(io::IO, fit::DrmFit)
-    g = try _check_max_abs_grad(fit) catch; return nothing end
+    g = try
+        _check_max_abs_grad(fit)
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        return nothing
+    end
     (g.source in (:none, :unavailable) || !isfinite(g.magnitude)) && return nothing
     println(io, "  final gradient: max|grad| = ", @sprintf("%.3e", g.magnitude),
             g.source === :finite ? " (central finite difference)" : "")
