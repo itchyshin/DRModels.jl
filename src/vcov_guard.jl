@@ -288,7 +288,8 @@ function _centred_design(ft, data, vars, used)
 end
 
 # `B` with `Xc = X * B`, by least squares on the columns of `X` scaled to unit length, or
-# `nothing` when `Xc` is not such a combination. With `constant = true` a constant column
+# `nothing` when `Xc` is not such a combination or has dependent columns, so that `B` could
+# not be inverted. With `constant = true` a constant column
 # is added to `X` as its last column (the cutpoints of an ordinal model supply it), and the
 # last row of `B` belongs to it.
 function _centring_block(X::AbstractMatrix, Xc::AbstractMatrix, constant::Bool)
@@ -306,7 +307,17 @@ function _centring_block(X::AbstractMatrix, Xc::AbstractMatrix, constant::Bool)
         terms = sum(abs(B[k, j]) * s[k] for k in axes(M, 2)) + norm(view(C, :, j))
         norm(view(R, :, j)) <= _CENTRING_RTOL * terms || return nothing
     end
+    _full_column_rank(constant ? hcat(C, ones(length(rows))) : C) || return nothing
     return B
+end
+
+# Whether the columns of `C`, at unit length, are linearly independent up to rounding.
+# Centring can lose a column: with `temp` centred, `temp > 20` may be false in every row.
+function _full_column_rank(C::AbstractMatrix)
+    size(C, 1) >= size(C, 2) || return false
+    s = [norm(view(C, :, k)) for k in axes(C, 2)]
+    all(>(0), s) || return false
+    return minimum(abs, diag(qr(C ./ s', ColumnNorm()).R)) > _CENTRING_RTOL
 end
 
 # `A` with (coordinates of the fit) = `A` * (coordinates of the same model with every numeric
@@ -346,8 +357,8 @@ end
 # `B` with `Xc = X * B` for the columns `keep` of the recorded design `D`, where `Xc` has
 # every numeric predictor centred that can be. The predictors are decided one by one, each
 # against `X` alone, so the order does not matter: one whose centred form cannot be
-# evaluated (`log(mass)`), is not finite, or leaves the columns of `X` (`x^2` without `x`)
-# stays as it is. Those that pass are centred together, and `B` is solved once more for
+# evaluated (`log(mass)`), is not finite, leaves the columns of `X` (`x^2` without `x`) or
+# loses one of them (`temp > 20`) stays as it is. Those that pass are centred together, and `B` is solved once more for
 # that design; `nothing` when none passes or the joint design leaves the columns of `X`.
 function _centring_of_design(D, keep::AbstractVector{Int}, constant::Bool)
     X = D.X[:, keep]

@@ -152,6 +152,7 @@ import Distributions
             ord(v) = [w < -0.2 ? 1 : w < 0.7 ? 2 : 3 for w in v]
             mass = exp.(1 .+ 0.8 .* randn(rng, m))
             base = (; x, g, f, fa, k, y, yg = y .+ u, pos = exp.(y),
+                    temp = 20 .+ 4 .* x,
                     mass, lmcopy = log.(mass) .+ 1e-6 .* randn(rng, m),
                     count = [rand(rng, Distributions.Poisson(exp(v))) for v in eta],
                     countg = [rand(rng, Distributions.Poisson(exp(v))) for v in eta .+ u],
@@ -201,6 +202,13 @@ import Distributions
                 ("sigma ~ log(mass) + t", G, bf(@formula(y ~ x), @formula(sigma ~ log(mass) + t)),
                  bf(@formula(y ~ x), @formula(sigma ~ log(mass) + t + copy))),
                 ("log(mass) + t", O, bf(@formula(o ~ log(mass) + t)), bf(@formula(o ~ log(mass) + t + copy))),
+                # With `temp` centred these terms are zero in every row, so `temp` stays as it is.
+                ("(temp > 20) + t", G, bf(@formula(y ~ (temp > 20) + t)),
+                 bf(@formula(y ~ (temp > 20) + t + copy))),
+                ("(temp > 20) + t", O, bf(@formula(o ~ (temp > 20) + t)),
+                 bf(@formula(o ~ (temp > 20) + t + copy))),
+                ("temp + max(temp - 20, 0) + t", G, bf(@formula(y ~ temp + max(temp - 20, 0) + t)),
+                 bf(@formula(y ~ temp + max(temp - 20, 0) + t + copy))),
                 # A near copy of `log(mass)` in place of a near copy of `t`.
                 ("log(mass) + t, copy of log(mass)", G, bf(@formula(y ~ log(mass) + t)),
                  bf(@formula(y ~ log(mass) + t + lmcopy))))
