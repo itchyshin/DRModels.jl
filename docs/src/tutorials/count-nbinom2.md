@@ -103,12 +103,12 @@ a `hu ~ …` formula (works on `NegBinomial2()`; `Poisson()` refuses it, as drmT
 ```@example count
 Random.seed!(20260620)
 πh = 0.40                                         # 40% structural (hurdle) zeros
-λh = exp.(0.6 .+ 0.4 .* x)
-rtpois(λ) = (while true; k = rand(Distributions.Poisson(λ)); k > 0 && return k; end)
-yh = Float64.([rand() < πh ? 0 : rtpois(λi) for λi in λh])
+μh = exp.(0.6 .+ 0.4 .* x); θh = 2.5
+rtnbh(μ) = (while true; k = rand(Distributions.NegativeBinomial(θh, θh / (θh + μ))); k > 0 && return k; end)
+yh = Float64.([rand() < πh ? 0 : rtnbh(μi) for μi in μh])
 dath = (; y = yh, x)
 
-fith = drm(bf(@formula(y ~ x), @formula(hu ~ 1)), NegBinomial2(); data = dath)
+fith = drm(bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(hu ~ 1)), NegBinomial2(); data = dath)
 1 / (1 + exp(-coef(fith, :hu)[1]))      # recovered hurdle (zero) probability (≈ 0.40)
 ```
 

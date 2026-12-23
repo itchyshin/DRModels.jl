@@ -1808,8 +1808,8 @@ end
 """Actionable refusal text for a zero-inflated / hurdle family SPELLING.
 
 Zero-inflation (`zi`) and hurdle (`hu`) are FORMULA parts here, not families:
-the count family stays `poisson` / `nbinom2` and a keyed `zi ~ …` or `hu ~ …`
-entry adds the mixture (see `_bridge_formula` above, `test_zi.jl`,
+the count family stays `poisson` / `nbinom2` and a keyed `zi ~ …` or (`nbinom2` only)
+`hu ~ …` entry adds the mixture (see `_bridge_formula` above, `test_zi.jl`,
 `test_hurdle.jl`). drmTMB spells them the same way -- its `drm_family_type()`
 returns `"poisson"` for a zero-inflated Poisson, and `"zi_poisson"` is only its
 post-fit `model_type` -- so the R bridge never sends these tags. A caller

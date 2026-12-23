@@ -250,8 +250,6 @@ _refuse_offset_route(fam, route) = throw(ArgumentError(
     ". Fit without the offset, or add the term as an ordinary covariate if a free " *
     "slope is intended. See issue #938."))
 
-# FX3b: `se = false` is recorded on the fit (`DrmFit.uncertainty`), so
-# `convergence_status` does not read the skipped (NaN) covariance as a failure.
 # #726: drmTMB has no hurdle Poisson; `hu` is refused with drmTMB's wording, before any fitting.
 function _refuse_poisson_hu(f::DrmFormula)
     any(p -> first(p) === :hu, f.forms) && throw(ArgumentError(
@@ -259,6 +257,8 @@ function _refuse_poisson_hu(f::DrmFormula)
     return nothing
 end
 
+# FX3b: `se = false` is recorded on the fit (`DrmFit.uncertainty`), so
+# `convergence_status` does not read the skipped (NaN) covariance as a failure.
 @drm_entry function drm(f::DrmFormula, fam::Poisson; se::Bool = true, kwargs...)
     _refuse_poisson_hu(f)
     return _withuncertainty(_drm_poisson_fit(f, fam; se = se, kwargs...), se)
