@@ -548,7 +548,7 @@ function drm_bridge_inference(; formula, family::AbstractString, data,
             worker_threads = result.worker_threads,
             julia_threads = result.julia_threads,
             blas_threads = result.blas_threads,
-            message = "$(result.used)/$(result.attempted) successful refits",
+            message = _bootstrap_refit_message(result.used, result.attempted),
         )
     end
     throw(ArgumentError("drm_bridge_inference: unsupported method `$method`; " *
@@ -4550,7 +4550,7 @@ function _bridge_bivariate_inference(fit, dat, method::AbstractString;
             status = _bridge_bootstrap_status(result),
             attempted = result.attempted, used = result.used, failed = result.failed,
             elapsed = result.elapsed,
-            message = "$(result.used)/$(result.attempted) successful refits")
+            message = _bootstrap_refit_message(result.used, result.attempted))
     elseif method == "profile"
         # PROFILE-likelihood CIs for the among-axis SDs — hessian-free, so valid exactly
         # where the boundary Hessian is singular (a collapsed axis returns lower = 0).

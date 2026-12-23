@@ -187,9 +187,9 @@ import Distributions
         yln = Float64[exp(0.1 + 0.3 * x[i] + 0.25 * randn()) for i in 1:n]
         form = bf(@formula(yln ~ x), @formula(sigma ~ 1))
         dat = (; yln, x)
-        res = bootstrap_result(form, LogNormal(); data = dat, B = 8,
+        res = bootstrap_result(form, LogNormal(); data = dat, B = 10,
                                 rng = StableRNG(1))
-        @test res.attempted == res.used == 8
+        @test res.attempted == res.used == 10
         xr = first(r for r in res.summary if r.param === :mu && r.coef == "x")
         @test xr.lower < xr.estimate < xr.upper
     end

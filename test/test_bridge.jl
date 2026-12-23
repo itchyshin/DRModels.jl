@@ -374,14 +374,14 @@ using Test, Random, LinearAlgebra
         tree = phy,
         method = "bootstrap",
         level = 0.80,
-        B = 3,
+        B = 10,
         seed = 20260609,
     )
     @test pbootstrap["method"] == "bootstrap"
     @test pbootstrap["param"] == "resd"
-    @test pbootstrap["attempted"] == 3
-    @test pbootstrap["used"] >= 2
-    @test pbootstrap["failed"] <= 1
+    @test pbootstrap["attempted"] == 10
+    @test pbootstrap["used"] == 10
+    @test pbootstrap["failed"] == 0
     @test isfinite(pbootstrap["lower"])
     @test isfinite(pbootstrap["upper"])
 
@@ -500,7 +500,7 @@ using Test, Random, LinearAlgebra
     @test pprofile["param"] == internal_sd_profile["param"]
 
     rng_sd = Random.MersenneTwister(20260609)
-    result_sdb = DRModels.bootstrap_result(fit_sd; data = dat_sd, B = 3, level = 0.80,
+    result_sdb = DRModels.bootstrap_result(fit_sd; data = dat_sd, B = 10, level = 0.80,
                                       rng = rng_sd, tree = tree_sd, threads = false,
                                       failures = :skip, check_converged = true,
                                       algorithm = :auto, g_tol = 1e-8)

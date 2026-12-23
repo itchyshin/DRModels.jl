@@ -358,22 +358,17 @@ function _mf_boot_ci(fits, B, level)
         push!(ρs, fb.rho_latent)
     end
     filter!(isfinite, ρs)
-    if length(ρs) >= max(10, B ÷ 2)
+    if length(ρs) >= _bootstrap_floor(B)
         α = (1 - level) / 2
         return (_bootstrap_percentile(ρs, α), _bootstrap_percentile(ρs, 1 - α)), length(ρs)
     end
     return (NaN, NaN), length(ρs)
 end
 
-# Completion status for the cross-family bootstrap (#1051), on the same rules as
-# `_finish_bootstrap_status` (src/ci_args.jl): any dropped refit is
-# `bootstrap_incomplete` (and warns). The retained-draw floor is the one
-# `_mf_boot_ci` already applies (it returns a NaN interval below it); no new
-# minimum-success threshold is introduced here.
-function _mf_boot_status(attempted::Integer, kept::Integer)
-    kept >= max(10, attempted ÷ 2) || return "bootstrap_unavailable"
-    return _finish_bootstrap_status(kept, attempted - kept, ())
-end
+# Completion status for the cross-family bootstrap (#1051), on the same rules and the
+# same retained-refit floor as every other bootstrap route (src/ci_args.jl).
+_mf_boot_status(attempted::Integer, kept::Integer) =
+    _finish_bootstrap_status(kept, attempted - kept, ())
 
 """
     fit_mixed_family(; y1, X1, fam1, y2, X2, fam2,
@@ -623,6 +618,7 @@ function fit_mixed_family(; y1, X1, fam1, y2, X2, fam2,
     n_boot_kept = 0
     boot_status = "none"
     if B > 0
+        _inform_small_bootstrap(B)
         η1f = X1 * β1; η2f = X2 * β2
         # Per-observation natural dispersion at θ̂ (constant = σ1/σ2 under the default
         # ones-column Xσ, so the sampler reduces to the old scalar bootstrap).

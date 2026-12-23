@@ -189,7 +189,7 @@ using Distributions: MvNormal, Normal, logpdf
         @test c2 / v_model ≈ tp.sd^2 * tp.phi^2 / v_model atol = 0.03
         # the parametric bootstrap uses the same marginal draws
         bc = with_logger(NullLogger()) do
-            bootstrap_ci(fit; data = d, B = 8, rng = StableRNG(63))
+            bootstrap_ci(fit; data = d, B = 10, rng = StableRNG(63))
         end
         @test length(bc) == 5 && all(r -> isfinite(r.lower) && isfinite(r.upper), bc)
         @test all(r -> r.lower <= r.estimate <= r.upper, filter(r -> r.param === :mu, bc))
