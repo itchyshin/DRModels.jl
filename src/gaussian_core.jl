@@ -1573,6 +1573,13 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
          !profile_ci && !phylo_coupled) ||
             throw(ArgumentError("drm: `control.optimizer` requires the ordinary Gaussian ML route (`algorithm = :auto`, no alternate integration, imputation or profiling)"))
     end
+    # #1219 / #1508: `maxit` / `start` / `multi_start` with a random intercept are honoured by
+    # the ordinary `(1 | g)` fitter only; a keyword that selects another fitter is refused here.
+    # `priors` change the objective, and the fields are not tested with them, so they refuse too.
+    _ctl_require_default_route(fam, algorithm === :auto && !laplace && !aghq &&
+        impute === nothing && missing === nothing && penalty === nothing && sparse === nothing &&
+        !profile_ci && !phylo_coupled && priors === nothing,
+        "`algorithm`, `marginal`, `sparse`, `penalty`, `impute`, `missing`, `profile_ci`, `phylo_coupled` or `priors`")
     has_sd_prior = priors isa AbstractVector && any(p -> p isa SDGammaPrior, priors)
     has_residual_sd_prior = priors isa AbstractVector && any(p -> p isa ResidualSDGammaPrior, priors)
     has_correlation_prior = priors isa AbstractVector && any(p -> p isa CorrelationLKJPrior, priors)
