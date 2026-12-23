@@ -219,7 +219,7 @@ function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, 
     # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
     # rescaled predictor trips on the same stationary fit.
-    converged = !Optim.iteration_limit_reached(res) &&
+    converged = !_optim_capped(res) &&
         _unitfree_converged(H, ForwardDiff.gradient(nll_opt, θ̂))
     # `V` is assigned after the gradient call: the objective closure assigns an
     # outer `V`, which a Dual-valued call would otherwise leave in the fit.
@@ -358,7 +358,7 @@ function _fit_two_structured_gaussian(fam::Gaussian, y, Xμ, gidx1, G1, C1, gidx
     # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
     # rescaled predictor trips on the same stationary fit.
-    converged = !Optim.iteration_limit_reached(res) &&
+    converged = !_optim_capped(res) &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     # `V` is assigned after the gradient call: the objective closure assigns an
     # outer `V`, which a Dual-valued call would otherwise leave in the fit.
@@ -457,7 +457,7 @@ function _fit_phylo_slope_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, C, xs, n
     # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
     # rescaled predictor trips on the same stationary fit.
-    converged = !Optim.iteration_limit_reached(res) &&
+    converged = !_optim_capped(res) &&
         _unitfree_converged(H, ForwardDiff.gradient(nll_opt, θ̂))
     # `V` is assigned after the gradient call: the objective closure assigns an
     # outer `V`, which a Dual-valued call would otherwise leave in the fit.
@@ -563,7 +563,7 @@ function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ,
     # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
     # rescaled predictor trips on the same stationary fit.
-    converged = !Optim.iteration_limit_reached(res) &&
+    converged = !_optim_capped(res) &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     # `V` is assigned after the gradient call: the objective closure assigns an
     # outer `V`, which a Dual-valued call would otherwise leave in the fit.
@@ -737,7 +737,7 @@ function _fit_spatial_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, coords, nmμ
     # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
     # rescaled predictor trips on the same stationary fit.
-    converged = !Optim.iteration_limit_reached(res) &&
+    converged = !_optim_capped(res) &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     # `V` is assigned after the gradient call: the objective closure assigns an
     # outer `V`, which a Dual-valued call would otherwise leave in the fit.
@@ -1063,7 +1063,7 @@ function _fit_two_structured_gaussian_sparse_spec(fam::Gaussian, y, Xμ, Xσ,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8). The
     # analytic gradient and the FD Hessian above are the ones this route already
     # uses; an unusable Hessian is not converged.
-    converged = hess_ok && !Optim.iteration_limit_reached(res) &&
+    converged = hess_ok && !_optim_capped(res) &&
         _unitfree_converged(Hmat, grad_at(θ̂))
 
     grp1 = comp1.grp; grp2 = comp2.grp

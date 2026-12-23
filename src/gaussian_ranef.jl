@@ -1278,7 +1278,7 @@ function _fit_correlated_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, xs,
     # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
     # rescaled predictor trips on the same stationary fit.
-    converged = !Optim.iteration_limit_reached(res) &&
+    converged = !_optim_capped(res) &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     # `V` is assigned after the gradient call: the objective closure assigns an
     # outer `V`, which a Dual-valued call would otherwise leave in the fit.
@@ -1655,7 +1655,7 @@ function _fit_multi_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ
     # the AD gradient of the REML objective. A penalty leak or unusable Hessian
     # is not converged (V is NaN there).
     score_opt = reml ? ForwardDiff.gradient(nll_opt, θ̂) : (g_opt = zeros(length(θ̂)); grad!(g_opt, θ̂); g_opt)
-    converged = !Optim.iteration_limit_reached(res) && nll_opt(θ̂) < pen &&
+    converged = !_optim_capped(res) && nll_opt(θ̂) < pen &&
         _unitfree_converged(Hθ, score_opt)
     if penalized && !isempty(sd_priors)
         score = zeros(length(θ̂)); grad!(score, θ̂)
@@ -1752,7 +1752,7 @@ function _fit_sigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, nmμ, nm
     # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
     # rescaled predictor trips on the same stationary fit.
-    converged = !Optim.iteration_limit_reached(res) &&
+    converged = !_optim_capped(res) &&
         _unitfree_converged(H, ForwardDiff.gradient(obj, θ̂))
     # `V` is assigned after the gradient call: the objective closure assigns an
     # outer `V`, which a Dual-valued call would otherwise leave in the fit.
@@ -2048,7 +2048,7 @@ function _fit_musigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, nmμ, 
     # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
     # rescaled predictor trips on the same stationary fit.
-    converged = !Optim.iteration_limit_reached(res) &&
+    converged = !_optim_capped(res) &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     # `V` is assigned after the gradient call: the objective closure assigns an
     # outer `V`, which a Dual-valued call would otherwise leave in the fit.
