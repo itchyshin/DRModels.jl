@@ -65,6 +65,32 @@ function _require_family_dpars(f::DrmFormula, fam)
     return nothing
 end
 
+# ── #1626: a non-mean formula with no fixed effects (`sigma ~ 0`, `zi ~ 0`) ──
+#
+# The families below either indexed past the coefficient vector (`BoundsError`) or
+# fitted with the parameter silently fixed at its link's zero (sigma = 1, zi = 0.5).
+# drmTMB refuses `zi ~ 0` by name; Gaussian `sigma ~ 0` is refused here too.
+_models_dpar(fam, p::Symbol) = (a = _family_dpars(fam); a !== nothing && p in a)
+_models_dpar(::TruncatedNegBinomial2, p::Symbol) = p === :sigma || p === :hu
+
+function _has_no_fixed_effects(rhs)
+    terms = _rhs_terms(rhs)
+    any(t -> t isa ConstantTerm && t.n <= 0, terms) || return false
+    return all(t -> t isa ConstantTerm ||
+        (t isa FunctionTerm && (t.f === (|) || _is_structured_or_temporal_marker(t))), terms)
+end
+
+function _require_dpar_fixed_effects(f::DrmFormula, fam)
+    for (p, rhs) in f.forms
+        (_models_dpar(fam, p) && _has_no_fixed_effects(rhs)) || continue
+        value = p in (:sigma, :nu) ? "" : " (a probability of 0.5)"
+        throw(ArgumentError("drm: the `$p` formula has no fixed effects (`$p ~ 0`), which would " *
+            "fix `$p` at a value the data did not choose$value. Use `$p ~ 1` for a constant, " *
+            "or add predictors (e.g. `$p ~ 0 + x`)."))
+    end
+    return nothing
+end
+
 # ── #938: `offset(...)` outside the mean formula ─────────────────────────────
 #
 # `offset(x)` is an identity marker. Every univariate family extracts it from the
@@ -290,13 +316,15 @@ end
 
 The input checks every univariate `drm(::DrmFormula, family)` method runs
 first: family parameters (#1027), `offset(...)` placement (#938), formula
-column lengths (#1022) and unused structured keywords (#1010).
+column lengths (#1022), unused structured keywords (#1010) and non-mean formulas
+with no fixed effects (#1626).
 """
 function _drm_entry_guard(f::DrmFormula, fam, data; tree = nothing, K = nothing,
                           A = nothing, Ainv = nothing, coords = nothing)
     _require_no_r_minus_one(f)
     _require_simple_bar_groups(f)
     _require_family_dpars(f, fam)
+    _require_dpar_fixed_effects(f, fam)
     _require_supported_random_terms(f, data)
     _require_offset_supported(f, fam)
     _require_formula_column_lengths(f, data)
