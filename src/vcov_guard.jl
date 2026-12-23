@@ -69,9 +69,14 @@ when a diagonal entry is non-positive or vanished), is a variance boundary and w
 dropped from the Hessian before the rest is inverted, and their rows and columns of
 the result are `NaN`. If no single coordinate is flagged (the singular direction is
 a combination of several), the Hessian scaled to a unit diagonal decides: when that is
-well conditioned, only the units or the origin of a predictor made `H` look singular, and
-the ordinary inverse is returned without a warning. Otherwise the guard warns and uses the
-Moore-Penrose pseudo-inverse. The
+well conditioned, only the units of a predictor made `H` look singular, and
+the ordinary inverse is returned without a warning. Otherwise the guard uses the
+Moore-Penrose pseudo-inverse and warns. A bare matrix does not say which coordinate is
+an intercept, so while a `drm` fit is being built that warning waits until the
+coordinates are named: the `drm` entry sweeps the intercept of each block out of the
+other coefficients of that block, which centres every predictor, and warns only if the
+Hessian is still singular (#1649; `year` in {2023, 2024} is not, `year` beside a copy of
+itself is). The
 decision is made from the eigenvalues rather than from whether `inv` happens to throw,
 so the result does not depend on the LAPACK build or CPU.
 
@@ -85,7 +90,7 @@ treats every coordinate as dimensionless. Called while a `drm` fit is being buil
 records the flag, and the `drm` entry re-judges it once the coordinates are named: a
 coefficient on a covariate (or an identity-link location coefficient) is not flagged
 for being small next to another coordinate, because its curvature depends on the units
-of the data (see `_flat_units_free`). That step can only remove flags. With
+of the data (see `_flat_units_free`). That step can only remove flags and warnings. With
 `flag_flat = false` no coordinate is dropped and the pseudo-inverse is used.
 """
 function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "",
@@ -151,6 +156,7 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "",
 
     flagged_here = Int[]
     warn_here = false
+    defer_here = false
     rcond_here = 0.0
     if scale == 0 || minimum(abs, ev) <= _VCOV_RTOL * scale
         d = abs.(diag(Hs))
@@ -166,7 +172,15 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "",
         V_units = isempty(flat) ? _inverse_if_unit_diagonal_regular(Hs) : nothing
         if V_units !== nothing
             V0 = V_units
-        elseif isempty(flat) || !flag_flat
+        elseif isempty(flat)
+            # #1649: unit diagonal removes the units of a predictor but not its origin, and
+            # only the named coordinates say which one is the intercept. Inside a `drm`
+            # call the verdict is therefore left to `_reconcile_guard_flags`; elsewhere
+            # `_note_guard_flag!` warns at once.
+            V0 = pinv(Hs)
+            defer_here = warn_singular
+            rcond_here = rcond
+        elseif !flag_flat
             V0 = pinv(Hs)
             warn_singular && _warn_singular_hessian(context, flat, rcond)
         else
@@ -186,19 +200,77 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "",
 
     V = Matrix(Symmetric(_sym_mid.(V0, V0')))
     isempty(flagged_here) || _note_guard_flag!(Hs, V, flagged_here, context, rcond_here, warn_here)
+    defer_here && _note_guard_flag!(Hs, V, Int[], context, rcond_here, true)
     return V
 end
 
+# Smallest share of a slope's curvature that may be left after its intercept is swept out
+# (see `_inverse_if_unit_diagonal_regular`): below it fewer than four digits survive.
+const _SWEEP_MIN_SHARE = 1e-12
+
 # Inverse of `Hs` computed on its unit-diagonal form `D Hs D`, `D = diag(Hs)^(-1/2)`, or
 # `nothing` when that form is not clearly positive definite (or a curvature is not positive).
-function _inverse_if_unit_diagonal_regular(Hs::AbstractMatrix)
+#
+# `origin` (#1649) lists `intercept => slopes` in the coordinates of `Hs`, one entry per
+# block of coefficients with an intercept. Unit diagonal removes the units of a predictor
+# but not its origin: `year` in {2023, 2024}, or `Dates.value` over one year, is nearly
+# proportional to the intercept column (sd / mean below about 3.5e-4 puts the smallest
+# eigenvalue of the unit-diagonal form under `_VCOV_RTOL`), in a fit whose standard errors
+# are those of the centred fit. So when the plain form is not regular, each intercept is
+# swept out of the slopes of its block first: `T' Hs T` with `T[i, j] = -Hs[i, j] / Hs[i, i]`,
+# which is the Hessian of the same model with every predictor of the block centred at its
+# weighted mean. Singular there is singular for any units and any origin (two predictors
+# that cannot be told apart stay so after centring).
+#
+# The sweep subtracts nearly equal numbers. `r`, the smallest share of a slope's curvature
+# left after it, says how many digits survived: at most `_SWEEP_MIN_SHARE` means none worth
+# judging (a slope that is itself proportional to the intercept), and the rounding error
+# that is left, about `eps / r` on the unit-diagonal form, raises the tolerance so that
+# noise is not read as a regular matrix.
+function _inverse_if_unit_diagonal_regular(Hs::AbstractMatrix,
+        origin::AbstractVector{<:Pair{Int,<:AbstractVector{Int}}} = Pair{Int,Vector{Int}}[])
     d = diag(Hs)
     all(>(0), d) || return nothing
     s = 1 ./ sqrt.(d)
     C = Symmetric(Hs .* s .* s')
     ev = eigvals(C)
-    minimum(ev) > _VCOV_RTOL * maximum(ev) || return nothing
-    return Matrix(Symmetric(inv(C) .* s .* s'))
+    minimum(ev) > _VCOV_RTOL * maximum(ev) && return Matrix(Symmetric(inv(C) .* s .* s'))
+    isempty(origin) && return nothing
+    n = size(Hs, 1)
+    T = Matrix{Float64}(I, n, n)
+    for (i, js) in origin, j in js
+        T[i, j] = -Hs[i, j] / Hs[i, i]
+    end
+    Ht = T' * Hs * T
+    Ht = Matrix(Symmetric(_sym_mid.(Ht, Ht')))
+    dt = diag(Ht)
+    r = minimum(dt ./ d)
+    r > _SWEEP_MIN_SHARE || return nothing
+    st = 1 ./ sqrt.(dt)
+    Ct = Symmetric(Ht .* st .* st')
+    evt = eigvals(Ct)
+    minimum(evt) > max(_VCOV_RTOL, 1e3 * eps() / r) * maximum(evt) || return nothing
+    V = T * (inv(Ct) .* st .* st') * T'
+    return Matrix(Symmetric(_sym_mid.(V, V')))
+end
+
+# `intercept => slopes` for every block of coefficients of `fit` that has an intercept, in
+# the coordinates of a guard record whose coordinates are `idx` in `fit.theta`.
+function _origin_groups(fit, idx::AbstractVector{<:Integer})
+    groups = Pair{Int,Vector{Int}}[]
+    for ((p, rng), (_, nms)) in zip(fit.blocks, fit.coefnames)
+        (p in _COEF_BLOCKS || _is_sd_regression_block(p)) || continue
+        k0 = findfirst(k -> k <= length(nms) && String(nms[k]) == "(Intercept)", eachindex(rng))
+        k0 === nothing && continue
+        i0 = findfirst(==(rng[k0]), idx)
+        i0 === nothing && continue
+        js = Int[]
+        for (k, i) in enumerate(rng)
+            k == k0 || append!(js, findall(==(i), idx))
+        end
+        isempty(js) || push!(groups, i0 => js)
+    end
+    return groups
 end
 
 # Covariance of the unflagged block of `Hs`; flagged rows and columns are NaN.
@@ -563,25 +635,32 @@ function _reconcile_guard_flags(fit, recs::_GuardRecords)
     relog = _re_logsd_coords(fit)
     re_floor = [i for i in rec.flat if idx[i] in relog && fit.theta[idx[i]] <= _RE_LOGSD_FLOOR]
     flat = sort!(union(flat, re_floor))
-    # With every flag removed, a Hessian that is singular in any units still warns: two
-    # nearly equal predictors in large units, for example.
-    rec.warn && (!isempty(flat) || _inverse_if_unit_diagonal_regular(rec.H) === nothing) &&
-        _warn_singular_hessian(rec.context, idx[flat], rec.rcond)
-    V = if flat == rec.flat
-        fit.vcov
-    else
-        Vn = foldl((v, build) -> build(v), builds; init = _vcov_units_free(rec.H, flat))
+    # With every flag removed, a Hessian that is singular in any units and for any origin of
+    # the predictors still warns: two nearly equal predictors in large units, for example.
+    # One that only looked singular (#1649: `year` in {2023, 2024}, not centred) does not,
+    # and its covariance is the ordinary inverse.
+    Vreg = isempty(flat) ? _inverse_if_unit_diagonal_regular(rec.H, _origin_groups(fit, idx)) : nothing
+    rec.warn && Vreg === nothing && _warn_singular_hessian(rec.context, idx[flat], rec.rcond)
+    # The stored covariance is replaced when a flag was removed, and when the guard used a
+    # pseudo-inverse for a Hessian that is regular once the origin is removed.
+    rebuilt = flat != rec.flat ||
+        (Vreg !== nothing && _inverse_if_unit_diagonal_regular(rec.H) === nothing)
+    V = if rebuilt
+        Vn = foldl((v, build) -> build(v), builds;
+                   init = Vreg !== nothing ? Vreg : _vcov_units_free(rec.H, flat))
         for c in alias
             Vn[c, :] .= NaN
             Vn[:, c] .= NaN
         end
         Vn
+    else
+        fit.vcov
     end
     # One stored flag, for the case the covariance cannot show: every coordinate flagged
     # gives an all-NaN matrix, which is otherwise the same as a failed covariance.
     uncertainty = (length(flat) == length(fit.theta) && fit.uncertainty === :ok) ?
         :boundary_all : fit.uncertainty
-    (flat == rec.flat && uncertainty === fit.uncertainty) && return fit
+    (!rebuilt && uncertainty === fit.uncertainty) && return fit
     return _withvcov(fit, V, uncertainty)
 end
 

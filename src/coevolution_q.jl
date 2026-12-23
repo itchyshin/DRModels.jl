@@ -514,6 +514,10 @@ The field `status` applies the rules of `convergence_status(fit)` for a
 `fit.status === :converged` where you would use [`is_converged`](@ref) on a
 `drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
 returns `:not_assessed`.
+`status === :converged` goes with `is_converged(fit)` of the `drm` fit of the same model
+at the same tolerances. A fit that is not converged can be named differently by the two,
+`:boundary` by one and `:degenerate` by the other, for example when a random-effect SD is
+near zero.
 """
 function fit_coevolution(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
                          β0 = nothing, Λ0 = nothing, σ0 = nothing,
@@ -630,6 +634,10 @@ The field `status` applies the rules of `convergence_status(fit)` for a
 `fit.status === :converged` where you would use [`is_converged`](@ref) on a
 `drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
 returns `:not_assessed`.
+`status === :converged` goes with `is_converged(fit)` of the `drm` fit of the same model
+at the same tolerances. A fit that is not converged can be named differently by the two,
+`:boundary` by one and `:degenerate` by the other, for example when a random-effect SD is
+near zero.
 """
 function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
                                      β0 = nothing, Λ0 = nothing,

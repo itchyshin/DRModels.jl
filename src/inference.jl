@@ -451,6 +451,10 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
     threads && _binomial_sd_threaded_profile_unsupported(fit) &&
         throw(ArgumentError("profile_result: threaded profiling is not supported for structured Binomial random-effect SD fits; " *
                             "use `threads = false`."))
+    # Before any branch (and after the refusals that do not depend on `parm`): the stored-row
+    # branch below filters by `parm` itself, and returned an empty result for a name the fit
+    # does not have.
+    _ci_validate_parm(fit, parm)
     _wald_withheld(fit) && (parm = _homtoep_profile_parm(fit, parm))
     fit.nll isa LocScaleObjective && return _ls_profile_result(
         fit; level=level, threads=threads, parm=parm
@@ -466,6 +470,18 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
     let stored = _glsp_stored_profile_rows(fit; level, parm)
         if !isempty(stored)
             sel = filter(r -> _ci_coef_selected(r.param, r.coef, parm), stored)
+            # A selector the fit has but that has no stored row (`:mu` here) is refused by
+            # name: this fit has no objective to profile it with.
+            if parm !== nothing
+                missed = [s for s in (parm isa AbstractVector ? parm : [parm])
+                          if !any(r -> _ci_coef_selected(r.param, r.coef, s), stored)]
+                isempty(missed) || throw(ArgumentError(
+                    "profile_result: this fit has profile intervals only for " *
+                    "$(join(unique([repr(r.param) for r in stored]), ", ")) (stored when it was " *
+                    "fitted with `profile_ci = true`); none is available for " *
+                    "$(join(repr.(missed), ", ")). Use `confint(fit; parm = ...)` for Wald " *
+                    "intervals of the other parameters."))
+            end
             return (ci=sel, stats=_ProfileStatsRow[], attempted=length(sel), used=length(sel),
                     failed=0, threaded=false, worker_threads=1, julia_threads=Threads.nthreads(),
                     blas_threads=BLAS.get_num_threads(), blas_oversubscribed=false,

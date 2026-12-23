@@ -80,6 +80,25 @@ function _sd_target_block(target::NamedTuple; disambiguate::Bool = false)
     Symbol("sdtarget_", bytes2hex(codeunits(identity)))
 end
 
+# The `sd(...)` formula the user wrote for a block named by `_sd_target_block` (as
+# `_sd_formula_label` writes it), for messages; any other block name is returned as it is.
+function _sd_block_label(p::Symbol)
+    s = String(p)
+    startswith(s, "sdtarget_") || return s
+    fields = try
+        split(String(hex2bytes(chopprefix(s, "sdtarget_"))), '|')
+    catch
+        return s
+    end
+    length(fields) == 5 || return s
+    group, level, dpar, member, _ = fields
+    parts = [String(group)]
+    level == "iid" || push!(parts, String(level))
+    member == "none" || push!(parts, "coef($member)")
+    dpar == "mu" || push!(parts, String(dpar))
+    return "sd($(join(parts, ", ")))"
+end
+
 _sd_target_blocks(targets) = [
     _sd_target_block(item.target; disambiguate = length(targets) > 1)
     for item in targets
