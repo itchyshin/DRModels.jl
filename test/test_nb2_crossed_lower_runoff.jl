@@ -64,7 +64,10 @@ end
         "h10", "h02", "h05", "h10", "h04", "h06", "h05", "h03", "h02", "h05"]
     fit = @test_logs min_level = Logging.Error drm(
         bf(@formula(y ~ f + (1 | g) + (1 | h)), @formula(sigma ~ 1)), NegBinomial2(); data = (; y, f, g, h), se = false)
-    @test !fit.converged
+    # Which failure is reported depends on the processor: the first pass either stops short
+    # (:not_converged) or meets the gradient test with both SDs at zero (:boundary).
+    @test DRModels.convergence_status(fit) in (:not_converged, :boundary)
+    @test !DRModels.is_converged(fit)
     @test isapprox(loglikelihood(fit), -7.66296; atol = 1e-3)
     @test maximum(abs, coef(fit, :mu)) < 1e3
 end
