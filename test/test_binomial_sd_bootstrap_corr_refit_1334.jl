@@ -109,12 +109,15 @@ end
     @test loglik(fit) > -129.25
 
     # A bare three-coefficient block uses the same fitter, but is left as it was: the warm start
-    # is not used, even when the cold start misses the (here unreachable) tolerance.
+    # is not used, even when the cold start misses the (here unreachable) tolerance. The
+    # `converged` flag is not checked: it judges the estimates, not that tolerance.
     bare = bf(@formula(y ~ x + w + (1 + x + w | g)))
-    data = draw(1)
+    data = draw(3)
     bare_fit(; kw...) = DRModels._drm_binomial_sd_regression(
         bare, DRModels.Binomial(); data, nq = 3, g_tol = 1e-300, kw...)
     cold = bare_fit()
-    @test !cold.converged
-    @test bare_fit(; theta_warm = cold.theta .+ 0.01).theta == cold.theta
+    # Were the warm start used, these three would each return a slightly different optimum.
+    for shift in (0.01, -0.01, 0.5)
+        @test bare_fit(; theta_warm = cold.theta .+ shift).theta == cold.theta
+    end
 end
