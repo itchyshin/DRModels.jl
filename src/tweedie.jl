@@ -1483,7 +1483,13 @@ delta-method standard errors. Without `K`, only the SD multiplier is returned.
 """
 function predict_parameters(fit::DrmFit{Tweedie}, newdata;
                             type::Symbol = :response, se::Bool = false,
-                            K = nothing)
+                            K = nothing, format::Symbol = :dict,
+                            dpar = nothing, include_newdata::Bool = true)
+    if _predict_parameters_use_table(format, se, dpar)
+        predictions = predict_parameters(fit, newdata; type, se = false, K, format = :dict)
+        return _predict_parameters_table(fit, newdata, predictions, type, dpar,
+                                         include_newdata)
+    end
     f = fit.formula
     f === nothing && throw(ArgumentError(
         "predict_parameters: this fit did not retain its formula"))
