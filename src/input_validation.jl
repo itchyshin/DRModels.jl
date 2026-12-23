@@ -81,8 +81,27 @@ function _has_no_fixed_effects(rhs)
         (t isa FunctionTerm && (t.f === (|) || _is_structured_or_temporal_marker(t))), terms)
 end
 
+# `sd(g) ~ …` as the user wrote it, for a stored key of `f.forms`; `nothing` for any other.
+function _sd_formula_label(f::DrmFormula, key::Symbol)
+    startswith(String(key), "sdphy_") && return "sd($(chopprefix(String(key), "sdphy_")), phylogenetic)"
+    haskey(f.sd_targets, key) || return nothing
+    t = f.sd_targets[key]
+    parts = [string(t.group)]
+    t.level === :iid || push!(parts, string(t.level))
+    t.member === nothing || push!(parts, "coef($(t.member))")
+    t.dpar === :mu || push!(parts, string(t.dpar))
+    return "sd($(join(parts, ", ")))"
+end
+
 function _require_dpar_fixed_effects(f::DrmFormula, fam)
     for (p, rhs) in f.forms
+        # An `sd(g) ~ 0` formula leaves the random-effect SD with nothing to estimate; every
+        # family's `sd()` route indexed its empty design (`BoundsError`), Gaussian included.
+        label = _sd_formula_label(f, p)
+        label !== nothing && _has_no_fixed_effects(rhs) && throw(ArgumentError(
+            "drm: the `$label` formula has no fixed effects (`$label ~ 0`), which would fix the " *
+            "random-effect SD at 1. Use `$label ~ 1` for a constant SD, or add predictors " *
+            "(e.g. `$label ~ 0 + x`)."))
         (_models_dpar(fam, p) && _has_no_fixed_effects(rhs)) || continue
         value = p in (:sigma, :nu) ? "" : " (a probability of 0.5)"
         throw(ArgumentError("drm: the `$p` formula has no fixed effects (`$p ~ 0`), which would " *
