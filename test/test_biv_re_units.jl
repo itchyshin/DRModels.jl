@@ -9,6 +9,7 @@
 #   2. Shift. The responses were centred only when one sat more than 100 seed-residual SDs from zero,
 #      and that SD holds the group variance: repeatable data with a mean of 20 to 90 lost digits and
 #      read `:not_converged`. The responses are now always centred.
+#   3. A bivariate LogNormal model with `(1 | p | g)` is refused by name, through `drm` and the R bridge.
 using DRModels
 using Test, LinearAlgebra, Logging, Random
 
@@ -98,4 +99,29 @@ end
             @test sqrt.(diag(fs.vcov)) ≈ sqrt.(diag(fit.vcov)) rtol = 1e-4
         end
     end
+end
+
+@testset "bivariate LogNormal with (1 | p | g) is refused by name" begin
+    r = MersenneTwister(1); g = repeat(1:20, inner = 4)
+    d = (g = string.(g), x = randn(r, 80), y1 = exp.(randn(r, 80)), y2 = exp.(randn(r, 80)))
+    F = bf(mu1 = @formula(y1 ~ x + (1 | p | g)), mu2 = @formula(y2 ~ x + (1 | p | g)),
+           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
+    for method in (:ML, :REML)
+        err = try drm(F, LogNormal(); data = d, method = method); nothing catch e; e end
+        @test err isa ArgumentError
+        @test occursin("(1 | p | g)", err.msg) && occursin("LogNormal", err.msg)
+    end
+    form = Dict("mu1" => "y1 ~ x + (1 | p | g)", "mu2" => "y2 ~ x + (1 | p | g)",
+                "sigma1" => "sigma1 ~ 1", "sigma2" => "sigma2 ~ 1", "rho12" => "rho12 ~ 1")
+    dd = Dict{String,Any}(String(k) => v for (k, v) in pairs(d))
+    for call in (DRModels.drm_bridge, DRModels.drm_bridge_inference)
+        err = try call(; formula = form, family = "biv_lognormal", data = dd); nothing catch e; e end
+        @test err isa ArgumentError
+        @test occursin("(1 | p | g)", err.msg) && occursin("LogNormal", err.msg)
+    end
+    # the same model without the random effect still fits, and so does the Gaussian pair on the logs
+    F0 = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x), sigma1 = @formula(sigma1 ~ 1),
+            sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
+    @test _bru_quiet(() -> drm(F0, LogNormal(); data = d)) isa DRModels.DrmFit
+    @test _bru_quiet(() -> drm(F, Gaussian(); data = merge(d, (y1 = log.(d.y1), y2 = log.(d.y2))))) isa DRModels.DrmFit
 end
