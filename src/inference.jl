@@ -316,7 +316,8 @@ end
 const _PositionalParm = Union{Symbol,AbstractString,Pair,AbstractVector}
 
 function _refuse_positional_parm(entrypoint::AbstractString, parm)
-    block(sel) = sel isa AbstractString ? Symbol(sel) : sel
+    block(sel) = sel isa AbstractString ? Symbol(sel) :
+        sel isa Pair ? block(first(sel)) => last(sel) : sel
     suggested = parm isa AbstractVector ? map(block, parm) : block(parm)
     throw(ArgumentError(
         "$(entrypoint): coefficient blocks are selected with the keyword argument `parm`, " *
