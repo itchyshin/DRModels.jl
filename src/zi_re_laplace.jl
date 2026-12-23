@@ -214,7 +214,29 @@ function _drm_zi_re_laplace(f::DrmFormula, fam; data, g_tol::Real = 1e-8, start 
     fit = run(start)
     start === nothing && kind isa Union{Val{:zip},Val{:zinb},Val{:tnb},Val{:hnb}} &&
         (fit = _zi_re_restarts(fit, run, run_sharp, kind, fitfam, y, Xμ, Xσ, Xν, nmμ, nmν, g_tol))
+    start === nothing && kind isa Val{:skew} && (fit = _skew_re_slant_restarts(fit, run, size(Xμ, 2) + size(Xσ, 2) + 1, pν))
     return _withformula(fit, f)
+end
+
+# Slant restarts of the skew-normal `(1 | g)` route, as on the fixed-effects route
+# (`_skewnormal_slant_restarts`). The score in the slant is zero at slant 0, so a fit whose path
+# lands there stops at the Gaussian fit; whether it does depended on the units of y. The fit is
+# rerun from its own estimates with the slant intercept at +2 and -2 (other slant terms 0). A
+# rerun is kept only if its log-likelihood is higher and `convergence_status` accepts it, so a
+# slant running to infinity is never preferred.
+function _skew_re_slant_restarts(fit::DrmFit, run, iν, pν)
+    all(isfinite, fit.theta) || return fit
+    best = fit
+    for slant in (2.0, -2.0)
+        st = copy(fit.theta)
+        st[iν:iν+pν-1] .= 0.0
+        st[iν] = slant
+        cand = try run(st) catch err; err isa InterruptException && rethrow(); nothing end
+        cand === nothing && continue
+        isfinite(best.loglik) && !(cand.loglik > best.loglik + _SKEWNORMAL_RESTART_GAIN) && continue
+        isfinite(cand.loglik) && convergence_status(cand) in (:converged, :boundary) && (best = cand)
+    end
+    return best
 end
 
 # Interior restarts. The start of these kinds is the family's fixed-effects fit (random effect

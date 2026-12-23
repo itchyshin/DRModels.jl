@@ -22,6 +22,14 @@ using DRModels, Test, Random
         end
     end
 
+    # The skew-normal `(1 | g)` fit used to stop at slant 0 (the Gaussian fit) in some units
+    # and reach the optimum, 1.05 log-likelihood units higher, in others.
+    sn = [drm(ri, SkewNormal(); data = (; y = s .* y0, x, g)) for s in units]
+    for (s, fit) in zip(units, sn)
+        @test loglik(fit) + n * log(s) ≈ -314.4436 atol = 1e-3
+        @test coef(fit, :nu)[1] ≈ -1.441 atol = 5e-3
+    end
+
     y2 = -0.2 .+ 0.4 .* x .+ 0.5 .* y0 .+ randn(rng, n)
     biv = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x), sigma1 = @formula(sigma1 ~ 1),
              sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
