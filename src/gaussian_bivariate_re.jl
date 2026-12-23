@@ -243,19 +243,21 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
         return logdetS, yVy, c, Symmetric(H), L
     end
     ml_from(logdetS, yVy, c, H, β) = const_2pi + 0.5 * (logdetS + yVy - 2 * dot(β, c) + dot(β, H * β))
-    function nll_full(θ)
-        pf = pieces(θ[(pβ+1):end])
-        bc = θ[1:pβ] .- β0                                  # beta - beta0, the coefficients of the centred Y
-        isfinite(pf[1]) || return convert(eltype(θ), 1e18)   # rejected trial: the one rejection value
+    # ML objective on the coefficients of the centred Y, `z = [beta - beta0; phi]`.
+    function nll_centred(z)
+        pf = pieces(z[(pβ+1):end])
+        bc = z[1:pβ]
+        isfinite(pf[1]) || return convert(eltype(z), 1e18)   # rejected trial: the one rejection value
         # The weighted residual sum of squares can not be negative. At a trial with a huge, nearly
         # singular row precision the cancellation in `yVy - 2 b'c + b'H b` loses every digit and can
         # return a large negative number, which would look like a far better fit. Reject it (flat 1e18).
-        pf[2] - 2 * dot(bc, pf[3]) + dot(bc, pf[4] * bc) < 0 && return convert(eltype(θ), 1e18)
+        pf[2] - 2 * dot(bc, pf[3]) + dot(bc, pf[4] * bc) < 0 && return convert(eltype(z), 1e18)
         v = ml_from(pf[1], pf[2], pf[3], pf[4], bc)
         # Every rejected trial returns the same finite 1e18. Mixing 1e18 with `Inf` made the Hager-Zhang
         # line search throw `AssertionError: isfinite(phi_c) ...` (seed 7080, ML: trial 2 was 1e18, trial 3 `Inf`).
         return isfinite(v) ? v : oftype(v, 1e18)     # non-finite trial: reject, do not throw
     end
+    nll_full(θ) = nll_centred(vcat(θ[1:pβ] .- β0, θ[(pβ+1):end]))      # the same on the reported coefficients
 
     β1 = X1 \ Vector{Float64}(y1); β2 = X2 \ Vector{Float64}(y2)
     # Centre the responses on the seed fit: Y becomes Y - X beta0 and the objective below works with
@@ -307,13 +309,16 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
         V = _derived_vcov(v -> _joint_vcov(Vβ, Gm, v), Vφ, (pβ+1):npar)
         ll = -nll_reml(φ̂); ml_ll = -nll_full(θ̂)
     else
-        res = _biv_re_best_start(nll_full, θ0) do x
-            Optim.optimize(nll_full, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+        # Optimise beta - beta0: an intercept near 1e8 is stored to about 1e-8 only, too coarse for the
+        # gradient to reach `g_tol`. With beta0 = 0 (ordinary data) nothing changes.
+        res = _biv_re_best_start(nll_centred, vcat(θ0[1:pβ] .- β0, φ0)) do x
+            Optim.optimize(nll_centred, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
         end
-        θ̂ = Optim.minimizer(res)
-        V = _vcov_from_hessian(ForwardDiff.hessian(nll_full, θ̂);
+        ẑ = Optim.minimizer(res)
+        θ̂ = vcat(ẑ[1:pβ] .+ β0, ẑ[(pβ+1):end])
+        V = _vcov_from_hessian(ForwardDiff.hessian(nll_centred, ẑ);
                                context = "bivariate Gaussian ordinary random-effect")
-        ll = -nll_full(θ̂); ml_ll = ll
+        ll = -nll_centred(ẑ); ml_ll = ll
     end
 
     θb = θ̂[1:pβ]; φ̂ = θ̂[(pβ+1):end]
