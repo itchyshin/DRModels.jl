@@ -44,8 +44,12 @@ end
 function _conditional_dist(fam::Student, i; μ, scales, obs, kwargs...)
     return μ[i] + scales[:sigma][i] * Distributions.TDist(scales[:nu][i])
 end
+# The stored LogNormal location is the response-scale median exp(η). Recover η as log(median),
+# flooring only at floatmin so a median that underflowed to 0 stays finite. An eps() floor
+# (about 2.2e-16) recentred every valid median below that, i.e. η < -36, at log(eps()).
+_lognormal_meanlog(μ) = log(max(μ, floatmin(Float64)))
 function _conditional_dist(fam::LogNormal, i; μ, scales, obs, kwargs...)
-    return Distributions.LogNormal(log(max(μ[i], eps())), scales[:sigma][i])
+    return Distributions.LogNormal(_lognormal_meanlog(μ[i]), scales[:sigma][i])
 end
 # Gamma sigma-slot convention differs by fit route (see `_gamma_sigma_is_shape`):
 # the plain / ranef fits store scales[:sigma] = σ (shape α = σ⁻²); the coupled
@@ -665,8 +669,7 @@ function _pearson_residuals(fit::DrmFit)
         if fam isa LogNormal
             # drmTMB standardises on the log scale: (log y − μ̂) / σ̂ with μ̂ the fitted
             # log-median (η_μ); not (y − E[Y]) / √Var[Y]) on the response scale.
-            m = max(μ[i], eps())
-            return (log(y[i]) - log(m)) / fit.scales[:sigma][i]
+            return (log(y[i]) - _lognormal_meanlog(μ[i])) / fit.scales[:sigma][i]
         elseif fam isa Binomial
             # drmTMB standardises on the proportion scale (successes / trials), not counts.
             ntri = fit.scales[:trials][i]
