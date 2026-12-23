@@ -15,6 +15,10 @@ number uses the same convention as `-loglik(fit)`, so at the fitted point
 `objective_at(fit, at) == -loglik(fit)`. It is `Inf` where the likelihood
 cannot be evaluated.
 
+For a `marginal = :VA` fit, `loglik(fit)` is the evidence lower bound (ELBO), so
+`objective_at` returns the negative ELBO, not a negative log-likelihood. Do not
+compare it with the value from a fit with another `marginal`.
+
 A fit whose stored objective does not reproduce `-loglik(fit)` at its own
 estimates is refused with an `ArgumentError`. This happens, for example, for a
 Gaussian `method = :REML` fit with two crossed random effects, which stores its

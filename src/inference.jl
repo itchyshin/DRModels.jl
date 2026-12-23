@@ -2126,7 +2126,9 @@ error: with `check_converged = true` (the default) it is dropped, `status` is
 also sit on a bound), and a warning names that status. A refit at a variance
 boundary is kept: [`convergence_status`](@ref) calls it `:boundary`, but it is a
 real draw. Set `check_converged = false` only to reproduce the old behaviour that counted
-unconverged refits in the interval. Passing an existing `DrmFit`
+unconverged refits in the interval. Whether a refit converged is read from its
+`converged` flag. Many fits now set this flag with a unit-free check, so more refits
+can be kept than in earlier versions, and the intervals can differ, often wider. Passing an existing `DrmFit`
 reuses that point estimate as the bootstrap seed fit and starts directly with
 the `B` simulated refits. `g_tol` controls the optimizer tolerance for the seed
 fit and refits when a formula is supplied, and for refits when an existing fit
