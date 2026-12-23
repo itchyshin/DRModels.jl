@@ -17,7 +17,9 @@ Base.size(v::ExceedanceVector) = size(v.values)
 Base.getindex(v::ExceedanceVector, i::Int) = v.values[i]
 
 """
-    exceedance(fit, threshold, newdata=nothing, lower_tail=false, response=nothing)
+    exceedance(fit; threshold, newdata=nothing, lower_tail=false, response=nothing)
+    exceedance(fit, threshold; newdata=nothing, lower_tail=false, response=nothing)
+    exceedance(fit, threshold, newdata, lower_tail=false, response=nothing)
 
 `Pr(Y > threshold)` for a univariate `Gaussian()` fit, the same call as
 drmTMB's `exceedance(object, threshold, newdata, lower.tail, response)`.
@@ -38,7 +40,7 @@ fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian(); data)
 exceedance(fit, 1.0)
 ```
 """
-function exceedance(fit::DrmFit, threshold::Real, newdata=nothing,
+function exceedance(fit::DrmFit, threshold::Real, newdata,
                     lower_tail::Bool=false, response=nothing)
     mu, sigma = _exceedance_gaussian_parameters(fit, newdata, response)
     values = Vector{Float64}(undef, length(mu))
@@ -46,6 +48,16 @@ function exceedance(fit::DrmFit, threshold::Real, newdata=nothing,
         values[i] = _exceedance_probability(threshold, mu[i], sigma[i], lower_tail)
     end
     return ExceedanceVector(values, false)
+end
+
+function exceedance(fit::DrmFit, threshold::Real; newdata=nothing,
+                    lower_tail::Bool=false, response=nothing)
+    return exceedance(fit, threshold, newdata, lower_tail, response)
+end
+
+function exceedance(fit::DrmFit; threshold::Real, newdata=nothing,
+                    lower_tail::Bool=false, response=nothing)
+    return exceedance(fit, threshold, newdata, lower_tail, response)
 end
 
 # (t - μ) / σ is formed in the threshold's precision, then the normal tail is
