@@ -41,7 +41,7 @@ drmTMB's `drm_control()`.
 |:--|:--|
 | `maxit` | Iteration cap of the outer optimiser (`nothing` = the route's default cap). |
 | `start` | Starting values: a vector on the internal parameter scale, in `coef(fit)` order of a default fit. `fit.coefnames` groups its labels by parameter block. `nothing` = the route's own start. |
-| `multi_start` | Number of starts. `1` = a single start. With `k > 1`, the first start is `start` (or the route's own start), and starts `2:k` add reproducible perturbations to it. The fit with the lowest objective is kept. |
+| `multi_start` | Number of starts. `1` = a single start. With `k > 1`, the first start is `start` (or the route's own start), and starts `2:k` add reproducible perturbations to it. The converged fit with the lowest objective is kept, or, if no start converged, the fit with the lowest objective. |
 | `se` | `false` skips the standard errors. `vcov(fit)` is then all `NaN`. |
 | `seed` | Seed of the perturbations for `multi_start` (a DRModels.jl extension). |
 | `jitter` | Perturbation size for `multi_start`. Start `j > 1` is `x0 .+ jitter .* max.(abs.(x0), 1) .* z`, where `z` is standard normal (a DRModels.jl extension). |
@@ -642,10 +642,12 @@ Run the outer optimiser of a fixed-effect route. `run(x0, options, method)` must
 `multi_start` or explicit selector, this uses the route's original LBFGS
 method and `Optim.Options(g_tol = g_tol)`.
 
-`objective`, when given, is the function `run` minimises. The multi-start picker then
-scores each start by `objective(Optim.minimizer(res))` instead of the cached
-`Optim.minimum(res)`, which holds a rejected trial's value after a failed line
-search (see `optim_minimum_guard.jl`). For a converged run the two are identical.
+The multi-start picker keeps the lowest objective among the converged starts, or among
+all starts when none converged (#1470). `objective`, when given, is the function `run`
+minimises. The picker then checks convergence on it, and scores each start by
+`objective(Optim.minimizer(res))` instead of the cached `Optim.minimum(res)`, which
+holds a rejected trial's value after a failed line search (see `optim_minimum_guard.jl`).
+For a converged run the two are identical.
 """
 function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objective = nothing)
     s = _active_control_scope()
@@ -673,7 +675,7 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objectiv
                                  Optim.Options(g_tol = g_tol, iterations = c.maxit)
     rng = Xoshiro(c.seed)
     nll = fill(NaN, c.multi_start)
-    best = nothing; kept = 0; best_v = nothing
+    best = nothing; kept = 0; best_v = nothing; best_ok = false
     for k in 1:c.multi_start
         xk = k == 1 ? x0 : x0 .+ c.jitter .* max.(abs.(x0), 1.0) .* randn(rng, length(x0))
         res = try
@@ -693,9 +695,9 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objectiv
         push!(s.optimizer_runs, _ctl_run_record(method, :start, k, xk, res, g_tol, c.maxit; objective = v))
         isfinite(v) || continue
         nll[k] = v
-        if best === nothing ||
-           _restart_prefer(drm_optim_converged(res), v, drm_optim_converged(best), best_v)
-            best = res; kept = k; best_v = v
+        ok = c.multi_start > 1 && _ctl_start_converged(objective, res)
+        if best === nothing || _restart_prefer(ok, v, best_ok, best_v)
+            best = res; kept = k; best_v = v; best_ok = ok
         end
     end
     best === nothing &&
@@ -716,6 +718,22 @@ function _ctl_start_score(objective, res)
     catch e
         e isa InterruptException && rethrow()
         NaN
+    end
+end
+
+# Convergence of one start for the multi-start picker (#1470): the unit-free check the
+# fixed-effect routes report (`_unitfree_converged`), so a stationary start is not passed
+# over because a predictor is in large units, and a stalled line search (which Optim calls
+# converged, #944) does not count. Without an evaluable objective: Optim's gradient rule.
+function _ctl_start_converged(objective, res)
+    _optim_capped(res) && return false
+    objective === nothing && return drm_optim_converged(res)
+    θ = Optim.minimizer(res)
+    return try
+        _unitfree_converged(ForwardDiff.hessian(objective, θ), ForwardDiff.gradient(objective, θ))
+    catch e
+        e isa InterruptException && rethrow()
+        drm_optim_converged(res)
     end
 end
 
