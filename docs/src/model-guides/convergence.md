@@ -112,6 +112,7 @@ independent term, as in `(0 + x | g)` alone. A profile interval,
 This advice applies to variance components estimated at zero. A Student-t
 shape parameter near its infinite-`nu` Gaussian limit is a different
 identification problem: the data may weakly distinguish large values of `nu`.
+A `Student()` fit with a fitted `nu` above 1000 is reported as `:boundary`.
 If its standard error is zero or non-finite, do not interpret the Wald
 interval; the optimizer flag alone does not make that uncertainty reliable.
 Compare with a Gaussian fit when it answers the same question, and use a

@@ -91,7 +91,8 @@ end
 # the Hessian is singular there, and the pseudo-inverse can hand back a variance of
 # ~0, which prints as SE(ν) = 0 and a zero-width Wald interval. Such a fit is
 # `convergence_status` `:boundary` (so `is_converged` is false); `vcov` and `stderror` are
-# NOT changed (how the ν SE should be reported is an owner decision; see #969). `1/ν < 1e-3` is the cut the issue's harness uses.
+# NOT changed (how the ν SE should be reported is an owner decision; see #969).
+# `1/ν < 1e-3` is the cut the issue's harness uses.
 const _STUDENT_NU_BOUNDARY_INV = 1e-3
 
 # Largest fitted ν over the rows, or `nothing` if the fit has no finite ν.
