@@ -184,6 +184,7 @@ include("joint_missing_bridge.jl") # #563: primitive prepared-array transport
 include("joint_missing_finite_bridge.jl") # #563: ordinal/categorical state transport
 include("objective_at.jl")        # objective_at(fit, at): unpenalized NLL (#1698)
 include("i_term.jl")           # `I(expr)` in @formula: dispatches on `LinearAlgebra.I`, re-exported below
+include("provenance.jl")          # drm_provenance(): drmTMB build-identity fields (#1697)
 
 # Public API — the verified single-fit + scaling engine.
 export AugProblem, make_problem,
@@ -227,7 +228,8 @@ export @formula, poly, I, bf, drm_formula, drm, Gaussian, Student, SkewNormal, N
        drm_phylo_penalty, drm_phylo_penalty_sweep, PhyloPenalty, PhyloCorPenaltyNeedsTwoSD,
        profile_targets, structured_effects, bridge_diagnostics, temporal_parameters,
        meta_vcov_bivariate, MetaVcovBivariate,
-       objective_at
+       objective_at,
+       drm_provenance
 
 # Public API — post-fit accessors for the cross-family bivariate fit
 # (`fit_mixed_family`, currently reached as `DRModels.fit_mixed_family`).
