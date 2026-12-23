@@ -185,6 +185,7 @@ include("joint_missing_finite_bridge.jl") # #563: ordinal/categorical state tran
 include("objective_at.jl")        # objective_at(fit, at): unpenalized NLL (#1698)
 include("i_term.jl")           # `I(expr)` in @formula: dispatches on `LinearAlgebra.I`, re-exported below
 include("provenance.jl")          # drm_provenance(): drmTMB build-identity fields (#1697)
+include("fitted_distribution.jl") # fitted_distribution(): univariate Gaussian d/p/q (#1699)
 
 # Public API — the verified single-fit + scaling engine.
 export AugProblem, make_problem,
@@ -229,7 +230,8 @@ export @formula, poly, I, bf, drm_formula, drm, Gaussian, Student, SkewNormal, N
        profile_targets, structured_effects, bridge_diagnostics, temporal_parameters,
        meta_vcov_bivariate, MetaVcovBivariate,
        objective_at,
-       drm_provenance
+       drm_provenance,
+       fitted_distribution, FittedDistribution
 
 # Public API — post-fit accessors for the cross-family bivariate fit
 # (`fit_mixed_family`, currently reached as `DRModels.fit_mixed_family`).
