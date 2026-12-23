@@ -162,16 +162,27 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     gidx, G = _group_index(getproperty(data, grp); col = grp)
     G >= 2 || throw(ArgumentError("drm: grouping factor `$grp` needs at least 2 levels"))
     rows_of = [findall(==(k), gidx) for k in 1:G]
-    # One row per group and the same residual covariance on every row: each pair is then
-    # N(X b, Sigma_g + S), so only the sum Sigma_g + S is identified. Any split of it has the same
-    # likelihood (ML and REML) but gives different group effects and conditional fitted values.
+    # One row per group: row i is N(X_i b, Sigma_g + S_i), so only the sums Sigma_g + S_i are seen.
+    # With the same S on every row only one sum is identified: any split of it has the same likelihood
+    # (ML and REML) but gives different group effects and conditional fitted values. One of `sigma1`,
+    # `sigma2`, `rho12` changing over rows does not remove that: a line of equally good splits is left
+    # (only `sigma1` changes: sigma2 can move while rho12 * sigma2 and Sigma_g[2,2] + sigma2^2 stay the
+    # same; only `rho12` changes: sigma1 can move while sigma1 * sigma2 and both diagonal sums stay the
+    # same). So at least two of the three must change over rows. And k distinct rows of the three
+    # designs give k sums, 3k numbers, which can not fix more than 3k variance parameters (the 3 of
+    # Sigma_g and the coefficients of the three). Both are needed, not always enough (the fit of a
+    # `rho12` covariate whose true coefficient is 0 stays on a ridge); such a fit is not refused here
+    # and `convergence_status` reports it.
     _const_rows(X) = all(i -> view(X, i, :) == view(X, 1, :), axes(X, 1))
-    if all(r -> length(r) == 1, rows_of) && _const_rows(Xs1) && _const_rows(Xs2) && _const_rows(Xr)
+    if all(r -> length(r) == 1, rows_of) && (count(!_const_rows, (Xs1, Xs2, Xr)) <= 1 ||
+            3 * length(unique(eachrow(hcat(Xs1, Xs2, Xr)))) < pφ0 + 3)
         throw(ArgumentError(
-            "drm: every level of `$grp` has one row, and `sigma1`, `sigma2` and `rho12` are the same on " *
-            "every row, so the group covariance of `(1 | $tag | $grp)` cannot be told apart from the " *
-            "residual covariance (only their sum is identified). Fit the model without the random " *
-            "effect, or use data with more than one row in at least one level of `$grp`."))
+            "drm: every level of `$grp` has one row, and fewer than two of `sigma1`, `sigma2` and `rho12` " *
+            "change over rows (or their covariates take too few distinct values for the number of " *
+            "variance parameters), so the group covariance of `(1 | $tag | $grp)` cannot be told apart " *
+            "from the residual covariance (only their sum is identified; a covariate on one of the " *
+            "three is not enough). Fit the model without the random effect, or use data with more " *
+            "than one row in at least one level of `$grp`."))
     end
     # Internal units. The fit is done on Y = (y - X beta0) ./ s: each response centred on its seed
     # regression `beta0` (ordinary least squares, no group effect) and divided by its own unit `s`, the
