@@ -372,18 +372,22 @@ _mix_rt2σb(mix, i) = mix.rt2σb isa Real ? mix.rt2σb : mix.rt2σb[i]
 # CDF at `yval` for observation `i`: the plain per-family conditional
 # distribution (`mix === nothing`), or the mixture over the random intercept's
 # 32 Gauss–Hermite nodes, on the mean (#760) or on log σ (#923).
-function _cdf_value(fam, i, yval; μ, scales, obs, gsis, mix)
+function _cdf_value(fam, i, yval; μ, scales, obs, gsis, mix, upper::Bool = false)
+    # upper = true returns the upper-tail probability P(Y > yval) from the
+    # distribution's own ccdf, not 1 - cdf, so tail-aware PIT inversion keeps its
+    # precision when the CDF rounds to 1 (W16D-02-F4).
+    tail = upper ? Distributions.ccdf : Distributions.cdf
     if mix === nothing
         d = _conditional_dist(fam, i; μ = μ, scales = scales, obs = obs, gamma_sigma_is_shape = gsis)
-        return Distributions.cdf(d, yval)
+        return tail(d, yval)
     end
     if mix.axis === :mu_gaussian   # closed-form Gaussian marginal (#995 / #996)
-        return Distributions.cdf(Distributions.Normal(mix.eta0[i],
+        return tail(Distributions.Normal(mix.eta0[i],
                                      sqrt(scales[:sigma][i]^2 + mix.vb[i])), yval)
     end
     if mix.axis === :mu_lognormal  # closed-form LogNormal marginal (#1102)
-        return yval > 0 ? Distributions.cdf(Distributions.Normal(mix.eta0[i],
-                                     sqrt(scales[:sigma][i]^2 + mix.vb[i])), log(yval)) : 0.0
+        return yval > 0 ? tail(Distributions.Normal(mix.eta0[i],
+                                     sqrt(scales[:sigma][i]^2 + mix.vb[i])), log(yval)) : (upper ? 1.0 : 0.0)
     end
     acc = 0.0
     scales_i = _at_index(scales, i); obs_i = _at_index(obs, i)
@@ -392,14 +396,14 @@ function _cdf_value(fam, i, yval; μ, scales, obs, gsis, mix)
         @inbounds for k in eachindex(mix.z)
             scales_i[:sigma][1] = σ0 * exp(mix.rt2σb * mix.z[k])
             d = _conditional_dist(fam, 1; μ = [μ[i]], scales = scales_i, obs = obs_i, gamma_sigma_is_shape = gsis)
-            acc += mix.wk[k] * Distributions.cdf(d, yval)
+            acc += mix.wk[k] * tail(d, yval)
         end
         return acc
     end
     @inbounds for k in eachindex(mix.z)
         μk = mix.invlink(mix.eta0[i] + _mix_rt2σb(mix, i) * mix.z[k])
         d = _conditional_dist(fam, 1; μ = [μk], scales = scales_i, obs = obs_i, gamma_sigma_is_shape = gsis)
-        acc += mix.wk[k] * Distributions.cdf(d, yval)
+        acc += mix.wk[k] * tail(d, yval)
     end
     return acc
 end
@@ -515,6 +519,25 @@ function _conditional_mean_at_modes(fit::DrmFit, fam, μ, mix)
     return [lk[2](lk[1](μ[i]) + ηre[i]) for i in eachindex(μ)]
 end
 
+# Smallest probability the continuous PIT may use before it counts as underflow.
+# Below it the tail probability is 0 or subnormal in Float64, so the normal
+# quantile has nothing to invert and the residual is clipped at
+# quantile(Normal(), floatmin(Float64)), about -37.5.
+const _PIT_UNDERFLOW = floatmin(Float64)
+
+# Tail-aware normal quantile of a continuous PIT value, from BOTH tail
+# probabilities F = P(Y <= y) and S = P(Y > y) (W16D-02-F4). The smaller tail is
+# inverted directly, so a representable tail probability such as 7.6e-24 or
+# 1 - 1e-20 is not rounded into the (eps, 1 - eps) band and capped at about
+# +-8.13. The residual is clipped only when that tail probability underflows.
+function _pit_normal_quantile(F::Real, S::Real)
+    (isnan(F) || isnan(S)) && return NaN
+    N = Distributions.Normal()
+    return F <= S ?
+        Distributions.quantile(N, max(F, _PIT_UNDERFLOW)) :
+        -Distributions.quantile(N, max(S, _PIT_UNDERFLOW))
+end
+
 # Randomized quantile residuals r_i = Φ⁻¹(u_i) (Dunn & Smyth; DHARMa / glmmTMB).
 # Continuous families use u = F(y); discrete families randomize within the jump
 # interval [F(y⁻), F(y)]; ZeroOneBeta / CumulativeLogit use the atomic / ordinal
@@ -526,7 +549,10 @@ end
 # fixed-effect-only (b = 0) distribution — see `_ranef_marginal_mix`.
 # Gaussian and LogNormal closed-form marginals (#1103 / #1102) return the
 # exact z-score and skip Φ⁻¹(Φ(z)), which otherwise loses upper-tail
-# precision and caps |r| at about 8.13.
+# precision and caps |r| at about 8.13. A fixed-effect or
+# plug-in Gaussian fit returns the exact z-score too, and every other continuous
+# family inverts its smaller tail probability (_pit_normal_quantile), clipping
+# only when that probability underflows (W16D-02-F4).
 function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
     plugin = reference === :plugin
     _refuse_multi_re_laplace(fit, "residuals(type = :quantile)")
@@ -600,11 +626,23 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
         return u
     end
     if _is_continuous_family(fam)
+        # W16D-02-F4: no (eps, 1 - eps) clip. A Gaussian row without a mixture
+        # reference has the closed-form standardised residual; other continuous
+        # families (and the Gaussian log-sigma mixture) invert the smaller tail.
+        r = Vector{Float64}(undef, n)
+        exact_gaussian = fam isa Gaussian && mix === nothing
         @inbounds for i in 1:n
-            F = _cdf_value(fam, i, y[i]; μ = μ, scales = fit.scales, obs = fit.obs,
-                           gsis = gsis, mix = mix)
-            u[i] = clamp(F, lo, hi)
+            if exact_gaussian
+                r[i] = (y[i] - μ[i]) / fit.scales[:sigma][i]
+            else
+                F = _cdf_value(fam, i, y[i]; μ = μ, scales = fit.scales, obs = fit.obs,
+                               gsis = gsis, mix = mix)
+                S = _cdf_value(fam, i, y[i]; μ = μ, scales = fit.scales, obs = fit.obs,
+                               gsis = gsis, mix = mix, upper = true)
+                r[i] = _pit_normal_quantile(F, S)
+            end
         end
+        return r
     elseif fam isa TruncatedPoisson
         @inbounds for i in 1:n
             a, b = _ztpois_pit_interval(max(μ[i], eps()), round(Int, y[i]))
