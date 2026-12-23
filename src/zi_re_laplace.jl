@@ -223,7 +223,9 @@ end
 # lands there stops at the Gaussian fit; whether it does depended on the units of y. The fit is
 # rerun from its own estimates with the slant intercept at +2 and -2 (other slant terms 0). A
 # rerun is kept only if its log-likelihood is higher and `convergence_status` accepts it, so a
-# slant running to infinity is never preferred.
+# slant running to infinity is never preferred. What the Hessian guard flags in a rerun
+# that is not kept is dropped, as for a starting fit (`_starting_fit`, #936): nobody sees
+# that covariance.
 function _skew_re_slant_restarts(fit::DrmFit, run, iν, pν)
     all(isfinite, fit.theta) || return fit
     best = fit
@@ -231,10 +233,16 @@ function _skew_re_slant_restarts(fit::DrmFit, run, iν, pν)
         st = copy(fit.theta)
         st[iν:iν+pν-1] .= 0.0
         st[iν] = slant
-        cand = try run(st) catch err; err isa InterruptException && rethrow(); nothing end
+        recs = _GuardRecords()
+        cand = _with_own_guard_records(recs) do
+            c = try run(st) catch err; err isa InterruptException && rethrow(); nothing end
+            c === nothing && return nothing
+            isfinite(best.loglik) && !(c.loglik > best.loglik + _SKEWNORMAL_RESTART_GAIN) && return nothing
+            isfinite(c.loglik) && convergence_status(c) in (:converged, :boundary) ? c : nothing
+        end
         cand === nothing && continue
-        isfinite(best.loglik) && !(cand.loglik > best.loglik + _SKEWNORMAL_RESTART_GAIN) && continue
-        isfinite(cand.loglik) && convergence_status(cand) in (:converged, :boundary) && (best = cand)
+        best = cand
+        _keep_guard_records!(recs)
     end
     return best
 end

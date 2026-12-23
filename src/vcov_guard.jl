@@ -368,6 +368,25 @@ end
 # a predictor (`year`, not centred) could flag a coordinate of the start alone (#936).
 _starting_fit(body::Function) = task_local_storage(body, _GUARD_RECORDS_KEY, _GuardRecords())
 
+# Run `body` with its own guard records inside a `drm` call; outside one, the guard warns
+# at once as before.
+_with_own_guard_records(body::Function, recs::_GuardRecords) =
+    get(task_local_storage(), _GUARD_RECORDS_KEY, nothing) isa _GuardRecords ?
+        task_local_storage(body, _GUARD_RECORDS_KEY, recs) : body()
+
+# Add the records of a fit that ran under its own `_GuardRecords` and was then kept to
+# the records of the enclosing `drm` call.
+function _keep_guard_records!(recs::_GuardRecords)
+    r = get(task_local_storage(), _GUARD_RECORDS_KEY, nothing)
+    r isa _GuardRecords || return nothing
+    lock(r.lock) do
+        append!(r.items, recs.items)
+        append!(r.links, recs.links)
+        mergewith!(min, r.norms, recs.norms)
+    end
+    return nothing
+end
+
 _identity_location_family(fam) = fam isa Gaussian || fam isa Student || fam isa SkewNormal
 
 # Blocks whose non-intercept columns are design columns of a covariate.
