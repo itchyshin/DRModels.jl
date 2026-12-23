@@ -245,6 +245,7 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
     nll = fit.nll
     nll === nothing && error("profile ratio CI needs the stored NLL closure " *
         "(fit.nll); this fit does not carry one")
+    nll = _public_order_objective(nll)   # #1660
     θ̂ = copy(coef(fit))
     others = [idx for idx in denom if idx != focal]
     g = _ratio_closure(focal, denom; resid = resid, omega = omega)

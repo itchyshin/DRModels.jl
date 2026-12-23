@@ -78,6 +78,12 @@ function _public_order_objective(nll)
     return θ -> nll(θ[perm])
 end
 
+# In-place gradient of the same objective, in public order (#1660).
+function _ls_public_score(o::LocScaleObjective)
+    perm = _ls_recov_perm(o)
+    return (g, θ) -> (g[perm] = _ls_objective_gradient(o, θ[perm]); g)
+end
+
 function _ls_objective_gradient(o::LocScaleObjective, θ)
     o.whitened || return _ls_marginal_grad(o.kind, o.y, o.Xμ, o.Xψ, o.gidx, o.G, o.Q, θ)
     return _ls_whitened_eval(o.kind, o.y, o.Xμ, o.Xψ, o.gidx, o.G, o.Q, θ,

@@ -5058,7 +5058,7 @@ end
 
 function _map_objective_nll(fit::DrmFit, θ=fit.theta)
     fit.nll === nothing && return NaN
-    value = try fit.nll(θ) catch; NaN end
+    value = try _public_order_objective(fit.nll)(θ) catch; NaN end
     fit.estim_method === :MAP && fit.penalty isa PhyloPenalty || return value
     _map_nll_includes_phylo_penalty(fit) && return value
     penalty = _legacy_phylo_penalty_value(fit, θ)

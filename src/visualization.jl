@@ -47,7 +47,7 @@ function profile_curve(
     _homtoep_refuse_nonmean_index(fit, "profile_curve", k)
     npoints >= 3 || throw(ArgumentError("npoints must be at least 3"))
     θ̂ = copy(fit.theta)
-    nll = fit.nll
+    nll = _public_order_objective(fit.nll)   # accepts `fit.theta` on every route (#1660)
     nllgrad = fit.nllgrad
     nllhat = nll(θ̂)
     isfinite(nllhat) || throw(ArgumentError("profile_curve: fitted objective is non-finite"))

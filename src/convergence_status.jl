@@ -403,15 +403,17 @@ end
 function _twin_objective_curvature(fit::DrmFit)
     fit.nll === nothing && return nothing
     try
-        objective = fit.estim_method === :MAP ? t -> _map_objective_nll(fit, t) : _diagnostic_objective(fit.nll)
+        objective = fit.estim_method === :MAP ? t -> _map_objective_nll(fit, t) :
+            _public_order_objective(_diagnostic_objective(fit.nll))
         H = try
             ForwardDiff.hessian(objective, fit.theta)
         catch err
             err isa InterruptException && rethrow()
             # Nested Laplace objectives may not support dual numbers. In that
             # case, differentiate their analytic score numerically instead.
-            (fit.estim_method === :MAP || fit.nllgrad === nothing) && return nothing
-            _finite_hessian_from_gradient(fit.nllgrad, fit.theta; require_pd=false)
+            score! = fit.nll isa LocScaleObjective ? _ls_public_score(fit.nll) : fit.nllgrad
+            (fit.estim_method === :MAP || score! === nothing) && return nothing
+            _finite_hessian_from_gradient(score!, fit.theta; require_pd=false)
         end
         all(isfinite, H) || return nothing
         F = cholesky(Symmetric(Matrix{Float64}(H)); check=false)
