@@ -91,3 +91,36 @@ end
         end
     end
 end
+
+# The reported coefficients and the reported logLik must come from the SAME joint mode. The restricted objective
+# can have more than one joint mode in (random effects, beta) at one alpha. The final mode solve used to start cold
+# and, on this set (20 groups of 10, simulated true rho = 0.9), landed in a mode whose Laplace value was 30.5 above
+# the one the optimiser had used: logLik was right (-262.1311, equal to drmTMB), beta_mu was not (-0.175 instead of
+# -0.384). The check does not rely on a reference fit: it restarts the mode solve at the REPORTED random effects and
+# coefficients and asks that the solve stays there and that the restricted value there is the reported logLik.
+# (`converged` is not asserted: from a zero random-effect start this set has a second, worse joint mode, and the
+# existing not-unique rule flags that.)
+@testset "REML Gaussian (1|p|g) mu+sigma: coefficients and logLik come from one joint mode" begin
+    d = _rn_load(joinpath(@__DIR__, "fixtures", "gaussian_musigma_corr_reml_near1", "mode_g20.csv"))
+    fit = with_logger(NullLogger()) do
+        drm(_RN_F, Gaussian(); data = d, method = :REML)
+    end
+    @test abs(reml_loglik(fit) - (-262.131101)) <= 1e-4                     # drmTMB and the base source agree
+    @test isapprox(fit.theta[1:3], [-0.383856048, 0.760964119, 0.50206666]; atol = 1e-3)   # beta_mu from the base source
+    gidx, G = DRModels._group_index(d.g)
+    n = length(d.y)
+    Xμ = hcat(ones(n), d.x1, d.x2); Xσ = hcat(ones(n), d.x1)
+    pμ, pσ = 3, 2; p = pμ + pσ; q = 2G + p
+    α = fit.theta[(p+1):(p+3)]
+    re = ranef(fit)
+    va = re[:g] ./ exp(α[1])                                                # whitened (za, zb) from the reported effects
+    zb = (re[:g_logsigma] ./ exp(α[2]) .- tanh(α[3]) .* va) ./ sech(α[3])
+    joint = (w, deriv) -> DRModels._gmsc_joint_reml(d.y, Xμ, Xσ, gidx, G, exp(α[1]), exp(α[2]), α[3], w;
+                                                   deriv = deriv)
+    w, ok = DRModels._gsl_mode(joint, vcat(va, zb, fit.theta[1:p]))
+    @test ok
+    @test isapprox(w[(2G+1):q], fit.theta[1:p]; atol = 1e-6)                # the reported beta is itself a mode
+    F, _, H = joint(w, true)
+    nll = F + 0.5 * logdet(Symmetric(H)) - 0.5 * p * log(2π)
+    @test isapprox(nll, -reml_loglik(fit); atol = 1e-6)                     # and it has the reported value
+end

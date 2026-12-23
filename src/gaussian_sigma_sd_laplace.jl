@@ -999,6 +999,10 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
         return F + 0.5 * logdet(C) - 0.5 * p * log(2π)
     end
 
+    # The joint (random effects, beta) mode behind each evaluated alpha. The restricted objective can have more
+    # than one joint mode at one alpha, and the optimiser's warm start decides which one a value comes from, so
+    # the final solve must start from the mode that produced the value at the reported alpha, not only from a cold start.
+    mode_at = Dict{Vector{Float64},Vector{Float64}}()
     fg = function (α, b0, grad)
         αf = Vector{Float64}(α)
         joint = joint_at(αf)
@@ -1010,6 +1014,7 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
         issuccess(cholesky(Symmetric(H); check = false)) ||
             return grad ? (1e18, fill(NaN, 3), w, false) : (1e18, w, false)
         val = laplace(αf, w)
+        mode_at[copy(αf)] = copy(w)
         grad || return (val, w, true)
         gα = ForwardDiff.gradient(t -> laplace(t, w), αf)
         return (val, gα, w, all(isfinite, gα))
@@ -1020,17 +1025,42 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
     α̂, nllhat, conv, _, nll, grad! = _ordinary_laplace_optimize(
         fg, α0, n, q, g_tol; se = false, context = what)
     joint̂ = joint_at(α̂)
+    # Final mode at alpha-hat: solve from the cold start and from the mode that gave the optimiser's value at
+    # exactly alpha-hat (the last one evaluated there, the one `nllhat` was computed from), and keep the lower
+    # restricted value, so the reported coefficients, random effects and logLik come from one mode.
     ŵ, okw = _gsl_mode(joint̂, w0)
+    wopt = get(mode_at, Vector{Float64}(α̂), nothing)
+    if wopt !== nothing
+        wc, okc = _gsl_mode(joint̂, wopt)
+        if okc && issuccess(cholesky(Symmetric(joint̂(wc, true)[3]); check = false))
+            keep_cold = okw && issuccess(cholesky(Symmetric(joint̂(ŵ, true)[3]); check = false)) &&
+                        laplace(α̂, ŵ) < laplace(α̂, wc)
+            keep_cold || ((ŵ, okw) = (wc, true))
+        end
+    end
     okw || (conv = false)
     _, _, Ĥ = joint̂(ŵ, true)
     Cĥ = cholesky(Symmetric(Ĥ); check = false)
     issuccess(Cĥ) || (conv = false)
+    if okw && issuccess(Cĥ) && nllhat < 1e17               # the value of the mode that is reported
+        nllm = laplace(α̂, ŵ)
+        isfinite(nllm) && abs(nllm - nllhat) > 1e-8 * max(1.0, abs(nllhat)) && (nllhat = nllm)
+    end
+    # A third start, random effects at 0 with the beta of the mode above. A different positive-definite mode
+    # there means the Laplace value is path dependent at this estimate: warn and mark not converged (as before).
+    # If that other mode has the LOWER restricted value, report it instead, with its own value, so that the
+    # reported coefficients and logLik always come from the best mode found, never from a worse one.
     let (w2, ok2) = _gsl_mode(joint̂, vcat(zeros(2G), ŵ[(2G+1):q]))
         if ok2 && issuccess(cholesky(Symmetric(joint̂(w2, true)[3]); check = false))
             nll2 = laplace(α̂, w2)
             if isfinite(nllhat) && abs(nll2 - nllhat) > 1e-6 * max(1.0, abs(nllhat))
                 @warn "drm: $what: the joint mode is not unique at the estimate; the fit is marked not converged."
                 conv = false
+                if nll2 < nllhat && nllhat < 1e17
+                    ŵ = w2; nllhat = nll2
+                    _, _, Ĥ = joint̂(ŵ, true)
+                    Cĥ = cholesky(Symmetric(Ĥ); check = false)
+                end
             end
         end
     end
