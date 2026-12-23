@@ -1092,25 +1092,29 @@ end
 # an interior value gives a lower objective (a solve at a shifted coefficient can prefer
 # one, also when the fit itself is interior). The profiled deviance is then overstated and
 # the limit falls short. When a solve ends with one of them at or below
-# `_PROFILE_SD_ZERO_LOG`, solve once more from that point with those moved to
-# `_PROFILE_SD_RESTART_LOG`, and keep the lower objective. A solve that does not end at
-# the floor is returned untouched.
-const _PROFILE_SD_RESTART_LOG = -2.0
+# `_PROFILE_SD_ZERO_LOG`, solve again from that point with those moved to each value of
+# `_PROFILE_SD_RESTART_LOGS` in turn, and keep the first lower objective: from -2 alone the
+# solve can slide back to the floor. A solve that does not end at the floor is returned
+# untouched.
+const _PROFILE_SD_RESTART_LOGS = (-2.0, 0.0)
 
 function _profile_sd_restart(
     result, obj, sd_u, autodiff, grad_u!, primary_iterations, fallback_iterations
 )
     (result.accepted && !isempty(sd_u) &&
      any(t -> result.minimizer[t] <= _PROFILE_SD_ZERO_LOG, sd_u)) || return result
-    start = copy(result.minimizer)
-    for t in sd_u
-        start[t] <= _PROFILE_SD_ZERO_LOG && (start[t] = _PROFILE_SD_RESTART_LOG)
+    for s in _PROFILE_SD_RESTART_LOGS
+        start = copy(result.minimizer)
+        for t in sd_u
+            start[t] <= _PROFILE_SD_ZERO_LOG && (start[t] = s)
+        end
+        alt = _profile_optimize_result(
+            obj, start, autodiff; (grad!)=grad_u!, primary_iterations, fallback_iterations,
+        )
+        margin = max(1e-10, 8 * max(eps(abs(result.value)), eps(abs(alt.value))))
+        alt.accepted && alt.value < result.value - margin && return alt
     end
-    alt = _profile_optimize_result(
-        obj, start, autodiff; (grad!)=grad_u!, primary_iterations, fallback_iterations,
-    )
-    margin = max(1e-10, 8 * max(eps(abs(result.value)), eps(abs(alt.value))))
-    return (alt.accepted && alt.value < result.value - margin) ? alt : result
+    return result
 end
 
 function _profile_attempt(obj, u0, method::Symbol, autodiff::Symbol;
