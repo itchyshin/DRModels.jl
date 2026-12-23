@@ -201,7 +201,7 @@ end
     # old symmetric solve gave W = 63.99 for diag(0.01, -1) and suppressed the warning
     r = rule([0.8, 0.8], [0.8, 0.1], [0.01 0.0; 0.0 -1.0])
     @test !r.wald_rejects && isnan(r.wald_stat) && r.near_zero
-    @test occursin("could not be formed",
+    @test occursin("could not be run",
         DRModels._skew_normal_nu_wald_message(r))
     # joint test distinguishes from separate tests: each |z| = 1.9 < 1.96 but χ²(2) = 7.22
     r = rule([1.0, 1.0], [0.19, 0.19], [0.01 0.0; 0.0 0.01])
