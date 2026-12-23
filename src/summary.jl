@@ -110,6 +110,10 @@ end
 Return the response family object the model was fitted with, e.g. `Gaussian()`,
 `Poisson()`, `Student()`. This is the post-fit accessor for the `family` slot
 passed to [`drm`](@ref); `family(fit) === fit.family`.
+
+For `Poisson`, `Gamma`, `Beta` and `LogNormal` the result prints with default parameters, for
+example `Poisson(1.0)`. These numbers are placeholders, not estimates; use `coef(fit)` for the
+estimates.
 """
 family(fit::DrmFit) = fit.family
 

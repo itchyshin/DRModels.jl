@@ -160,9 +160,10 @@ native TMB parity and interval-coverage calibration have not been established.
 !!! note "Using `Distributions` alongside `DRModels`"
     Both packages export a `Binomial`, so after `using DRModels, Distributions` the
     unqualified name is ambiguous and Julia asks for a qualified one. Write
-    `DRModels.Binomial()` (or `DRModels.Binomial(link = :probit)`). `drm` also accepts
-    `Distributions.Binomial()` for the logit link; one with its own `n` or `p` is refused,
-    because the trials come from the data and the probability is estimated.
+    `DRModels.Binomial()` (or `DRModels.Binomial(link = :probit)`). For a model with one
+    response, `drm` also accepts `Distributions.Binomial()` for the logit link; a two-response
+    model needs `DRModels.Binomial()`. A `Distributions.Binomial` with its own `n`
+    or `p` is refused, because the trials come from the data and the probability is estimated.
 
 ```julia
 fit = drm(bf(@formula(cbind(successes, failures) ~ x)), Binomial(); data = dat)   # logistic regression
