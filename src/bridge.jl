@@ -2864,8 +2864,8 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
         "fit_failed" => fit.failed,
         "fit_failed_message" => fit.failed ?
             _BRIDGE_FIT_FAILED_MESSAGE : "",
-        "aic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : aic(fit),
-        "bic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : bic(fit),
+        "aic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : _aic_value(fit),
+        "bic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : _bic_value(fit),
         "df" => dof(fit),
         "nobs" => nobs(fit),
         # The optimiser-degeneracy-and-geometry gate, NOT `is_converged` (FX3b):

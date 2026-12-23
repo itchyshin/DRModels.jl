@@ -1184,7 +1184,7 @@ end
 # > 0.9999 at every observed lag) or decay × shortest positive gap > 30
 # (correlation < 1e-13 at every observed lag); |φ̂| > 0.999. drmTMB then reports
 # `convergence_status() == "boundary"` (`is_converged` false since FX3b); DRModels.jl
-# warns at fit time and reports the findings in `check_drm(fit).temporal_boundary`.
+# does the same (`_twin_temporal_boundary`), warns at fit time and reports the findings in `check_drm(fit).temporal_boundary`.
 # drmTMB's `drm_inference_at_boundary` also counts its random-effect SD rule
 # (`check_random_effect_sd_boundary`, sd_boundary = 1e-4: the smallest fitted
 # SD — here the process SD, the phylogenetic stable SD or the `(1 | id)` SD —

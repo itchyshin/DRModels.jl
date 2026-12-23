@@ -211,7 +211,7 @@ function lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1)
         "did you pass the arguments as (fit_reduced, fit_full)?)"))
     q > 0 && q <= Δdof || throw(ArgumentError(
         "lrt_boundary: `q` must satisfy 1 <= q <= dof(full) - dof(reduced) = $Δdof (got q = $q)"))
-    statistic = 2 * (loglik(fit_full) - loglik(fit_reduced))
+    statistic = 2 * (fit_full.loglik - fit_reduced.loglik)   # failed fits were refused above
     # r regular restrictions plus q boundary restrictions (Self & Liang).
     pvalue = _chibar_shifted_pvalue(statistic, q, Δdof - q)
     pvalue_naive = ccdf(Chisq(Δdof), max(statistic, 0.0))

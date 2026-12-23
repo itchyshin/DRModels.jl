@@ -173,6 +173,18 @@ function _twin_boundary_params(fit::DrmFit)
             if isfinite(r) && abs(r) > _TWIN_RHO12_BOUNDARY]
 end
 
+# drmTMB `temporal_boundary`: OU decay, AR1 phi, residual SD ratio or temporal SD at an
+# interpretability limit (`_temporal_boundary`, the rules `check_drm` reports).
+function _twin_temporal_boundary(fit::DrmFit)
+    found = try
+        _temporal_boundary(fit)
+    catch err
+        err isa InterruptException && rethrow()
+        return false
+    end
+    return found !== nothing && !isempty(found)
+end
+
 function _twin_re_correlation_values(fit::DrmFit)
     covariances = try
         vc(fit)
@@ -208,7 +220,8 @@ the penalized objective for MAP fits and the data objective otherwise.
    a fixed-effect-only CumulativeLogit fit with (quasi-)complete separation (#1221),
    a Gaussian residual-scale collapse, or an aliased fixed-effect column.
 4. `:boundary` only when a random-effect SD is below `1e-4`, a residual or
-   random-effect correlation has absolute value above `0.98`, or a random-
+   random-effect correlation has absolute value above `0.98`, a `temporal()`
+   parameter is at an interpretability limit (drmTMB `temporal_boundary`), or a random-
    effect log SD reaches the sparse-Laplace floor near `-8`, and the fitted
    objective is stationary. At a true active optimizer bound, stationarity uses
    the projected score and lower/upper KKT sign condition. A wrong bound sign
@@ -461,7 +474,7 @@ function convergence_status(fit::DrmFit)
     active_bounds = _twin_active_logsd_bounds(fit)
     at_boundary = haskey(fit.scales, :cond_logsd_wall) ||
         !isempty(active_bounds.lower) || !isempty(active_bounds.upper) ||
-        _twin_re_sd_below_boundary(fit) ||
+        _twin_re_sd_below_boundary(fit) || _twin_temporal_boundary(fit) ||
         any(r -> isfinite(r) && abs(r) > _TWIN_RHO12_BOUNDARY,
             vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit),
                  last.(_twin_recov_correlations(fit))))

@@ -605,17 +605,18 @@ function _wald_ci(fit::DrmFit, level::Real, parm)
     return rows
 end
 
-# #1543: an infinite Wald endpoint is not a confidence limit; warn instead of staying silent.
+# #1543: an infinite Wald endpoint is not a confidence limit. Quiet when standard errors
+# were turned off (no interval was asked for) and for `NaN` (a flagged boundary, #1383).
 function _warn_wald_infinite_confint(fit::DrmFit, rows)
-    bad = [(r.param, r.coef) for r in rows
-           if !isfinite(r.lower) || !isfinite(r.upper)]
+    bad = [string(r.param, ":", r.coef) for r in rows if isinf(r.lower) || isinf(r.upper)]
     isempty(bad) && return nothing
+    report = fit.control_info
+    (fit.uncertainty === :skipped ||
+     (report isa DRMControlReport && report.se in (:discarded, :skipped))) && return nothing
     get(task_local_storage(), :drm_quiet_boundary, false) === true && return nothing
-    nms = join([string(p) * ":" * c for (p, c) in bad], ", ")
-    status = convergence_status(fit)
-    @warn "confint (method = :wald): unbounded interval endpoint(s) for ($nms) " *
-          "(convergence_status = $status). An infinite limit is not a confidence bound; " *
-          "use `method = :profile`, `bootstrap_ci`, or refit before reporting the interval."
+    @warn "confint (method = :wald): infinite limit(s) for $(join(bad, ", ")) " *
+          "(convergence_status = $(convergence_status(fit))). An infinite limit is not a " *
+          "confidence bound; try `method = :profile`, `bootstrap_ci`, or a simpler model."
     return nothing
 end
 
@@ -5222,8 +5223,8 @@ Returns a `NamedTuple` and logs a short report:
 - `temporal_boundary` — `nothing` unless the fit has a `temporal()` term; then
   `(at_boundary, findings)`, drmTMB's `temporal_boundary` rules: residual σ̂ below
   1e-3 · sd(y), OU decay × longest series span below 1e-4 or × shortest gap above 30,
-  AR1 |φ̂| above 0.999. drmTMB reports such a fit as `convergence_status() == "boundary"`
-  (so its `is_converged` is false since FX3b). Does not affect `ok`.
+  AR1 |φ̂| above 0.999. When the fit is stationary its [`convergence_status`](@ref) is
+  `:boundary`, as in drmTMB, so `is_converged` and `ok` are `false`.
 - `skew_normal_nu_wald` — `nothing` unless the fit is [`SkewNormal`](@ref); then
   `(near_zero, min_abs_nu, cut)`. `near_zero` is `true` when any fitted slant
   |ν̂| < 0.5 (`cut`): the information matrix is singular at `ν = 0`, so the Wald SE

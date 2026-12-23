@@ -186,14 +186,14 @@ end
     deviance(fit::DrmFit) -> Float64
 
 Deviance of the fitted model, `-2 · loglik(fit)` — drmTMB's `deviance()`.
-`NaN` (with a warning) on a fit stranded on the failed-objective sentinel.
+`NaN` (with a warning) on a fit stranded on the failed-objective sentinel. The value
+stays finite, with a warning, on a fit that did not converge or is degenerate.
 Extends `StatsAPI.deviance`.
 """
 function deviance(fit::DrmFit)
     # A fit stranded on the failed-objective sentinel has no deviance (#1093).
     _sentinel_infocrit_nan(fit, "deviance") && return NaN
-    _unconverged_status_infocrit_warn(fit, "deviance")
-    _loglik_is_failed(fit.loglik, fit.converged) && return NaN
+    _unconverged_infocrit_warn(fit, "deviance")
     return -2 * fit.loglik
 end
 
