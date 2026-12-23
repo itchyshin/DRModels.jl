@@ -298,13 +298,14 @@ import Distributions
         @test DRModels._centring_block(hcat(t, x), hcat(tc, x), true) ≈ [1 0; 0 1; -sum(t)/m 0] rtol = 1e-8
         # A transform that is not a combination of the columns once centred.
         @test DRModels._centring_block(hcat(ones(m), x), hcat(ones(m), x .^ 2), false) === nothing
-        # Still singular once centred: a copy of the predictor, and a constant column.
+        # Still singular once centred: a copy of the predictor. A constant column is not centred.
         copy = t .+ 1e-6 .* randn(rng, m)
         X3 = hcat(ones(m), t, copy)
         B3 = DRModels._centring_block(X3, hcat(ones(m), tc, copy .- sum(copy) / m), false)
         @test DRModels._inverse_if_centred_regular(X3' * X3, B3) === nothing
         X1 = hcat(ones(m), fill(2023.0, m))
-        B1 = DRModels._centring_block(X1, hcat(ones(m), zeros(m)), false)
-        @test DRModels._inverse_if_centred_regular(X1' * X1, B1) === nothing
+        # Centring may not lose a column: a constant predictor becomes zero.
+        @test DRModels._centring_block(X1, hcat(ones(m), zeros(m)), false) === nothing
+        @test DRModels._inverse_if_unit_diagonal_regular(X1' * X1) === nothing
     end
 end
