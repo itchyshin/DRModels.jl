@@ -104,6 +104,7 @@ function bf(; mu1::FormulaTerm, mu2::FormulaTerm, sigma1 = nothing, sigma2 = not
     nu === nothing || push!(forms, :nu => _rhs_or_intercept(nu))
     push!(forms, :rho12 => _rhs_or_intercept(rho12))
     _temporal_check_forms(forms, ())
+    _i_mark_forms!(forms)                         # `I(expr)` terms (i_term.jl)
     return BivariateDrmFormula(_bivariate_response_sym(mu1, :mu1),
                                _bivariate_response_sym(mu2, :mu2), forms)
 end

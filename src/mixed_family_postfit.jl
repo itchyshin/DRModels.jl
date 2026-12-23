@@ -191,7 +191,7 @@ function mf_summary(fit::DrmFit; nobs = nothing, io::IO = stdout)
     show(io, MIME"text/plain"(), summary(fit))
     println(io)
     println(io, "  logLik = ", _mf_fmt(fit.loglik),
-            "   AIC = ", _mf_fmt(aic(fit)),
-            "   BIC = ", _mf_fmt(bic(fit)))
+            "   AIC = ", _mf_fmt(_aic_value(fit)),   # the summary above prints the status
+            "   BIC = ", _mf_fmt(_bic_value(fit)))
     return fit
 end

@@ -280,6 +280,7 @@ converged
 deviance
 dof_residual
 r2_constant_sigma
+objective_at
 ```
 
 ## Fit summaries and route inventories

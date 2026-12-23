@@ -235,6 +235,7 @@ function bf(mu::FormulaTerm, dpars::FormulaTerm...)
     end
     any(p -> first(p) === :sigma, forms) || push!(forms, :sigma => ConstantTerm(1))
     _temporal_check_forms(forms, (:mu,))
+    _i_mark_forms!(forms)                         # `I(expr)` terms (i_term.jl)
     return DrmFormula(response, forms, response2, sd_targets)
 end
 const drm_formula = bf
@@ -5050,10 +5051,19 @@ runaway value: when `fit.failed` is `true` (the stored log-likelihood is the sen
 non-finite, or `≥ 1e15` in magnitude on a fit with `converged = false`), `loglik` returns
 `NaN` and warns. The raw stored number stays available as `fit.loglik`. A converged fit
 is returned unchanged, however large its log-likelihood.
+
+A fit whose [`convergence_status`](@ref) is `:not_converged` or `:degenerate` keeps its
+finite stored value, and each call warns that the value is for inspection only. A
+`:boundary` fit (a variance at zero, say) does not warn. [`aic`](@ref), [`bic`](@ref) and
+[`deviance`](@ref) follow the same rule. For a fit made with `se = false` the check
+evaluates the Hessian on every call; read `fit.loglik` inside a loop.
 """
 function loglik(fit::DrmFit)
     ll = fit.loglik
-    fit.failed || return ll
+    if !fit.failed
+        _unconverged_infocrit_warn(fit, "loglik")
+        return ll
+    end
     get(task_local_storage(), :drm_quiet_boundary, false) === true && return NaN
     @warn "drm: loglik(fit) is NaN because the fit failed (the stored value is $(ll), " *
           "the optimiser's failed-objective sentinel or a runaway value, and converged = " *
@@ -5179,6 +5189,13 @@ a one-time warning is emitted. Use ML for cross-mean-structure selection.
 unpenalized data log-likelihood evaluated at a penalized estimate.
 """
 function aic(fit::DrmFit)
+    value = _aic_value(fit)
+    _unconverged_infocrit_warn(fit, "aic")
+    return value
+end
+
+# `aic` without the convergence warning, for callers that report the status themselves.
+function _aic_value(fit::DrmFit)
     fit.estim_method === :MAP && fit.penalty !== nothing && throw(ArgumentError(
         "aic is unavailable for penalized MAP fits; refit without the penalty"))
     _va_infocrit_guard(fit, "aic")
@@ -5213,6 +5230,12 @@ On a **REML** fit this carries the same variance-only-comparison caveat as
 unpenalized data log-likelihood evaluated at a penalized estimate.
 """
 function bic(fit::DrmFit)
+    value = _bic_value(fit)
+    _unconverged_infocrit_warn(fit, "bic")
+    return value
+end
+
+function _bic_value(fit::DrmFit)
     fit.estim_method === :MAP && fit.penalty !== nothing && throw(ArgumentError(
         "bic is unavailable for penalized MAP fits; refit without the penalty"))
     _va_infocrit_guard(fit, "bic")

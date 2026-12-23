@@ -174,7 +174,7 @@ function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
         "lrtest: `full` must have more parameters than `reduced` " *
         "(dof(full) = $(dof(full)), dof(reduced) = $(dof(reduced)); " *
         "did you pass the arguments as (reduced, full)?)"))
-    statistic = 2 * (loglik(full) - loglik(reduced))
+    statistic = 2 * (full.loglik - reduced.loglik)   # failed fits were refused above
     if mixture
         # `:variance` is the one-SD count gate; `:family` is Poisson ⊂ NegBinomial2.
         # The negative-statistic refusal stays ahead of the label check so a
@@ -182,7 +182,7 @@ function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
         gate = _single_variance_boundary_guard(reduced, full, Δdof)
         # A clearly negative statistic means `reduced` fits better: the pair is not
         # nested or a fit did not converge. The mixture would report p = 0.5 for it.
-        scale = max(1.0, abs(loglik(full)), abs(loglik(reduced)))
+        scale = max(1.0, abs(full.loglik), abs(reduced.loglik))
         statistic < -1e-6 * scale && throw(ArgumentError(
             "lrtest: `mixture = true` got a negative statistic ($statistic): `reduced` " *
             "fits clearly better than `full`, so the pair is not nested or a fit did " *
@@ -630,6 +630,23 @@ function _sentinel_infocrit_nan(fit::DrmFit, which::AbstractString)
     @warn "$which: fit is degenerate (loglik = $(fit.loglik), the failed-objective " *
           "sentinel or non-finite); returning NaN. Refit before using information criteria."
     return true
+end
+
+# #1542 / #1543: a fit that did not converge, or is degenerate, can still store a finite
+# log-likelihood. The accessors keep that number and warn. A `:boundary` fit (a variance
+# at zero, say) is a normal result, so it is quiet, as in `_unconverged_compare_warn`.
+# Each public accessor calls this once; internal callers read `fit.loglik` or
+# `_aic_value` / `_bic_value`, because the status can cost a Hessian evaluation
+# (`se = false`).
+function _unconverged_infocrit_warn(fit::DrmFit, which::AbstractString)
+    fit.failed && return nothing
+    get(task_local_storage(), :drm_quiet_boundary, false) === true && return nothing
+    status = convergence_status(fit)
+    status in (:converged, :boundary) && return nothing
+    @warn "$which: the fit is not usable for model comparison (convergence_status = $status). " *
+          "The value is returned for inspection only. Check `convergence_status(fit)` before " *
+          "ranking models."
+    return nothing
 end
 
 # Block symbols that carry a VARIANCE COMPONENT (random-effect SDs, Cholesky
