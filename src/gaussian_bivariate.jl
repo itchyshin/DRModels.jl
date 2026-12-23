@@ -111,7 +111,7 @@ end
 """
     drm(formula::BivariateDrmFormula, Gaussian(); data, tree = nothing,
         K = nothing, A = nothing, coords = nothing, g_tol = 1e-8,
-        q4_g_tol = 1e-3, q4_f_reltol = 1e-7, q4_iterations = 300,
+        q4_g_tol = 1e-4, q4_f_reltol = 1e-7, q4_iterations = 300,
         q4_n_newton = 40, q4_vcov = true, method = :ML) -> DrmFit
 
 Fit a bivariate Gaussian distributional regression model.
@@ -120,10 +120,12 @@ With no structured-effect marker, this is the residual-correlation model:
 `mu1`, `mu2`, `sigma1`, `sigma2`, and residual `rho12` each have their own fixed
 effect formula.
 
-`q4_f_reltol` (default `1e-7`) is the relative objective change at which the q=4 ML
-optimiser stops (it ignores `q4_g_tol` near a flat ridge). The default can stop up to
-about `1e-3` in log-likelihood short of the optimum on flat q=4 ridges; use
-`q4_f_reltol = 1e-12` to converge tightly, at a higher run time. REML q=4 ignores it.
+`q4_g_tol` (default `1e-4`) is the gradient tolerance of the q=4 ML and REML
+optimisers. `q4_f_reltol` (default `1e-7`) is the relative objective change at which the
+q=4 ML optimiser stops (it ignores `q4_g_tol` near a flat ridge). With both defaults a fit
+usually stops within `0.005` in log-likelihood of the optimum, and occasionally further
+away on a flat q=4 ridge; use `q4_g_tol = 1e-5, q4_f_reltol = 1e-12` to converge
+tightly, at about twice the run time. REML q=4 ignores `q4_f_reltol`.
 
 With matching structured markers on `mu1` and `mu2` only, this routes to the
 q=2 exact-Gaussian point-fit cell, `method = :ML` (default) or `method =
@@ -167,7 +169,7 @@ fit = drm(
 @drm_entry function drm(f::BivariateDrmFormula, fam::Gaussian; data, tree = nothing,
              K = nothing, A = nothing, coords = nothing,
              spatial_range = nothing,
-             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-3,
+             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-4,
              q4_f_reltol::Real = 1e-7, q4_iterations::Int = 300, q4_n_newton::Int = 40,
              q4_vcov::Bool = true, method::Symbol = :ML, V = nothing,
              marginal::Union{Nothing,Symbol} = nothing, missing = nothing, priors = nothing)
@@ -699,8 +701,19 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
 
     # Restricted NEGATIVE log-likelihood over phi alone.
     function nll_reml(φ)
-        β, a, b, c, logdetS, H = _profile(φ)
-        return _ml_nll(β, a, b, c, logdetS) + 0.5 * logdet(H) - 0.5 * pβ * log(2π)
+        a, b, c, logdetS = _weights(φ)
+        H, rhsv = _hessian_rhs(a, b, c)
+        # A line-search trial with an extreme log-sigma overflows or underflows the S^-1
+        # weights: H is then non-finite (the solve threw `matrix contains Infs or NaNs`)
+        # or numerically not positive definite (an LU `logdet` threw a DomainError).
+        # Report an infinite objective there; the optimiser sees it through
+        # `_safe_objective` below. H is SPD wherever the objective is defined, so one
+        # Cholesky factor serves the GLS solve and the log-determinant.
+        (all(isfinite, H) && all(isfinite, rhsv)) || return oftype(logdetS, Inf)
+        F = cholesky(Symmetric(H); check = false)
+        issuccess(F) || return oftype(logdetS, Inf)
+        β = F \ rhsv
+        return _ml_nll(β, a, b, c, logdetS) + 0.5 * logdet(F) - 0.5 * pβ * log(2π)
     end
 
     # Keep the full ML closure for profile inference, and report stationarity
@@ -724,7 +737,10 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
     φ0[1] = _seed_ls(y1_obs - X1_obs * β1_ols, y1_obs)
     φ0[ps1+1] = _seed_ls(y2_obs - X2_obs * β2_ols, y2_obs)
 
-    res = Optim.optimize(nll_reml, φ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    # `_safe_objective` maps a non-finite value OR ForwardDiff partial (an overflowing
+    # trial can keep the value finite while its partials overflow) to the finite
+    # sentinel, since HagerZhang asserts finiteness inside its bracketing steps.
+    res = Optim.optimize(_safe_objective(nll_reml), φ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     φ̂ = Optim.minimizer(res)
     β̂, â, b̂, ĉ, logdetŜ, Ĥ = _profile(φ̂)
     θ̂ = vcat(β̂, φ̂)

@@ -35,8 +35,10 @@ function _knownK_fixture(; G = 12, seed = 7)
     return make_coevo_problem_from_covariance(K, Y, X; group = group)
 end
 
-# 256-bit dense marginal, including the engine's prior ridge
-# ½[logdet(P + εI) − logdet P] so the comparison isolates rounding error.
+# 256-bit dense marginal: the exact Gaussian log-density, with no ridge. The q-trait
+# marginal uses logdet P = q logdet Q exactly (it used to carry a 1e-10 ridge whose
+# bias, ½ε tr(Q⁻¹) tr(Λ), the old oracle added back), so the comparison isolates
+# rounding error.
 function _q2_bigref(prob, Q, β, lc, D)
     setprecision(BigFloat, 256) do
         T = BigFloat
@@ -55,15 +57,13 @@ function _q2_bigref(prob, Q, β, lc, D)
         r = vec((T.(prob.Y) .- T.(prob.X) * T.(β))')
         C = cholesky(Symmetric(V))
         ℓ = -(n * q * log(2 * T(pi)) + logdet(C) + dot(r, C \ r)) / 2
-        P = kron(Qb, inv(Λ))
-        ridge = (logdet(cholesky(Symmetric(P + T(_EPS_RIDGE) * I))) -
-                 logdet(cholesky(Symmetric(P)))) / 2
-        Float64(ℓ + ridge)
+        Float64(ℓ)
     end
 end
 
-# The pre-fix (origin/main 6fb5172a0) formula, kept verbatim in spirit as the
-# normal-regime identity oracle: P = Q ⊗ Λ⁻¹ and logdet(P + 1e-10 I).
+# The pre-fix (origin/main 6fb5172a0) formula, kept as the normal-regime identity
+# oracle: P = Q ⊗ Λ⁻¹ and logdet P, now WITHOUT the former 1e-10 ridge (the engine no
+# longer carries it, so this is the exact value).
 function _old_marginal(prob, Q, β, Λ, D)
     q = prob.q
     n = length(prob.leaf_node)
@@ -80,7 +80,7 @@ function _old_marginal(prob, Q, β, Λ, D)
         qd += 0.5 * dot(r, Dinv * r)
     end
     jn = 0.5 * dot(û, P * û) + qd + 0.5 * n * (q * log(2π) + logdet(Symmetric(D)))
-    return -jn - 0.5 * logdet(chH) + 0.5 * logdet(cholesky(Symmetric(P) + 1e-10I))
+    return -jn - 0.5 * logdet(chH) + 0.5 * logdet(cholesky(Symmetric(P)))
 end
 
 @testset "coevo prior whitening: q2 near-singular Λ matches 256-bit reference" begin

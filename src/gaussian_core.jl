@@ -2794,18 +2794,27 @@ function _fit_fixed_gaussian_reml(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol)
         w = exp.(-2 .* ησ)                 # σ_i^{-2}
         XtW = Xμ' * (w .* Xμ)              # pμ × pμ, Xμ' W Xμ
         XtWy = Xμ' * (w .* y)
-        βμ = XtW \ XtWy
+        # A trial with a very negative ησ overflows w = exp(-2 ησ) to Inf, and the solve
+        # below would throw on the non-finite Xμ' W Xμ. Report an infinite objective so
+        # the line search backs off, as for the indefinite case below (data seed 20261221).
+        all(isfinite, XtW) && all(isfinite, XtWy) ||
+            return zeros(eltype(XtW), pμ), y .- zero(eltype(XtW)), ησ, oftype(XtW[1], Inf)
+        # A line-search trial with a huge β_σ makes Xμ' W Xμ numerically singular or
+        # indefinite, and an LU solve / `logdet` then throws (SingularException,
+        # DomainError). Xμ' W Xμ is SPD wherever the objective is defined, so one
+        # Cholesky factor gates the trial and serves both the solve and the logdet.
+        F = cholesky(Symmetric(XtW); check = false)
+        issuccess(F) ||
+            return zeros(eltype(XtW), pμ), y .- zero(eltype(XtW)), ησ, oftype(XtW[1], Inf)
+        βμ = F \ XtWy
         r = y .- Xμ * βμ
-        # A line-search trial with a huge β_σ makes Xμ' W Xμ numerically indefinite and
-        # `logdet` throws a DomainError. Report an infinite objective instead, so the
-        # line search backs off (gap map v2: `y ~ f * x1`, `sigma ~ x1 + f`).
-        ld, sgn = logabsdet(XtW)
-        return βμ, r, ησ, sgn > 0 ? ld : oftype(ld, Inf)
+        return βμ, r, ησ, logdet(F)
     end
 
     # Restricted NEGATIVE log-likelihood over β_σ alone (β_μ profiled out).
     function nll_reml(βσ)
         _, r, ησ, ld = profile_bmu(βσ)
+        isinf(ld) && return oftype(ld, Inf)
         s = zero(eltype(βσ))
         @inbounds for i in 1:n
             s += ησ[i] + 0.5 * r[i] * r[i] * exp(-2 * ησ[i])
@@ -2828,7 +2837,15 @@ function _fit_fixed_gaussian_reml(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol)
     βσ0 = zeros(pσ)
     βμ_ols = Xμ \ y
     βσ0[1] = log(std(y - Xμ * βμ_ols) + eps())
-    res = Optim.optimize(nll_reml, βσ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    # At the starting scale Xμ' W Xμ is a constant multiple of Xμ' Xμ, so a failed factor
+    # here means the mean design is rank deficient (a duplicated or constant-aliased column),
+    # not a line-search overflow. Say so, as the previous LU solve did by throwing, instead
+    # of returning NaN estimates from the guarded objective below.
+    isfinite(profile_bmu(βσ0)[4]) ||
+        throw(ArgumentError("REML needs a full-rank mean design: Xμ' W Xμ is singular at the starting values (duplicated or aliased columns in the mu formula?)"))
+    # HagerZhang asserts a finite value and slope inside its bracketing steps; map an
+    # infinite objective or overflowing ForwardDiff partial to the finite sentinel.
+    res = Optim.optimize(_safe_objective(nll_reml), βσ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     βσ̂ = Optim.minimizer(res)
     βμ̂, r̂, ησ̂, _ = profile_bmu(βσ̂)
     θ̂ = vcat(βμ̂, βσ̂)

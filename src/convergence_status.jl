@@ -405,7 +405,10 @@ Classify a fitted model as `:converged`, `:not_converged`, `:boundary`, or
 boundaries, fit geometry, and Hessian-based uncertainty checks. When a prior is
 active, the status checks the penalized fit objective. Use [`is_converged`](@ref)
 for the corresponding Boolean predicate. The raw optimizer flag is available
-as `fit.converged`. If standard errors were skipped, this check evaluates the
+as `fit.converged`. A [`Student`](@ref) fit (univariate or bivariate) whose fitted
+degrees of freedom exceed `1000` in every row (`1/nu < 1e-3`, the Gaussian limit) is
+`:boundary` instead of `:converged`; a fit already `:not_converged` or `:degenerate`
+keeps that status. If standard errors were skipped, this check evaluates the
 objective Hessian when available; it does not add standard errors to the fit.
 This curvature check can be expensive for models with many parameters.
 """
@@ -451,7 +454,7 @@ function convergence_status(fit::DrmFit)
             inflated_se = false
         end
     end
-    return _fit_convergence_status(
+    status = _fit_convergence_status(
         optimizer_ok=fit.converged,
         objective_ok=objective_ok,
         relative_gradient=relative_gradient,
@@ -464,6 +467,12 @@ function convergence_status(fit::DrmFit)
         standard_errors_ok=standard_errors_ok,
         inflated_se=inflated_se,
     )
+    # DRModels-only (#969, #937; drmTMB has no counterpart): a `Student` fit whose fitted
+    # degrees of freedom are at the Gaussian limit (1/nu < 1e-3 in every row) is
+    # not an interior optimum. The likelihood is flat in the nu coordinate, the Hessian is
+    # singular there, and the pseudo-inverse can report a variance of ~0, which passes every
+    # Wald check above. This rule only ever turns `:converged` into `:boundary`.
+    return (status === :converged && _student_all_gaussian_limit(fit)) ? :boundary : status
 end
 
 """

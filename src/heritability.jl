@@ -255,6 +255,10 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
     # except the focal log σ, which is pinned by the ratio constraint.
     free = setdiff(1:length(θ̂), focal)
 
+    # Random-effect log-SDs (the `:resd` block) that the fit put at or near zero.
+    sd_floor = [i for (p, r) in fit.blocks if p === :resd for i in r
+                if i != focal && θ̂[i] <= log(1e-4)]
+
     # Map a free-parameter vector `z` (in `free` order) + trial ratio `v` to the
     # full θ, deriving θ[focal] from the ratio and the CURRENT (re-optimised) others.
     function build_θ(z, v)
@@ -295,6 +299,27 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
             return NaN
         end
         (Optim.converged(res) && !_profile_eval_failed(val)) || return NaN
+        # A random-effect SD solved down to the floor leaves a flat log-SD direction
+        # (the objective moves with exp(2 log sd), so Nelder--Mead sees nothing), even
+        # where an interior SD gives a lower objective at this ratio: the profiled
+        # deviance is then overstated and the arm falls short. Solve once more from
+        # the minimiser with those log-SDs moved to -2 and keep the lower objective.
+        zmin = Optim.minimizer(res)
+        zsd = [t for (t, idx) in enumerate(free) if idx in sd_floor && zmin[t] <= log(1e-4)]
+        if !isempty(zsd)
+            zr = copy(zmin)
+            zr[zsd] .= -2.0
+            res2 = try
+                Optim.optimize(obj, zr, Optim.NelderMead(),
+                               Optim.Options(iterations = 2000, g_tol = 1e-8))
+            catch
+                nothing
+            end
+            if res2 !== nothing && Optim.converged(res2)
+                val2 = try _objective_at_minimizer(obj, res2) catch; NaN end
+                !_profile_eval_failed(val2) && val2 < val - 1e-10 && (val = val2)
+            end
+        end
         return val
     end
 
