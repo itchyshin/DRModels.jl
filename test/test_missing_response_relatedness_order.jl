@@ -89,3 +89,16 @@ end
         _cn_same(fit, _cn_quiet(() -> drm(form, Poisson(); data = d3, A = _CN_K)))
     end
 end
+
+@testset "a matrix used by two parameters is re-indexed once" begin
+    masked, dropped = _cn_pair()
+    f = bf(@formula(y ~ x + relmat(1 | g)), @formula(sigma ~ 1 + relmat(1 | g)))
+    K, _, _ = DRModels._relatedness_for_observed_rows(f, masked, dropped, _CN_K, nothing, nothing, nothing)
+    @test K == _CN_K[_CN_IX, _CN_IX]
+    fa = bf(@formula(y ~ x + animal(1 | g)), @formula(sigma ~ 1 + animal(1 | g)))
+    _, A, _ = DRModels._relatedness_for_observed_rows(fa, masked, dropped, nothing, _CN_K, nothing, nothing)
+    @test A == _CN_K[_CN_IX, _CN_IX]
+    fs = bf(@formula(y ~ x + spatial(1 | g)), @formula(sigma ~ 1 + spatial(1 | g)))
+    _, _, co = DRModels._relatedness_for_observed_rows(fs, masked, dropped, nothing, nothing, _CN_COORDS, nothing)
+    @test co == _CN_COORDS[_CN_IX, :]
+end
