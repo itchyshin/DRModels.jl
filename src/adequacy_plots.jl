@@ -142,7 +142,8 @@ function centile_data(fit::DrmFit, data; covariate,
     n >= 1 || throw(ArgumentError("centile_data: `n` must be a positive integer"))
     cols = Tables.columntable(data)
     f = fit.formula
-    predictors = setdiff(_formula_column_symbols(f), filter(!isnothing, [f.response, f.response2]))
+    # the columns of the right-hand sides only: in `cbind(y, trials - y)`, `trials` is no predictor
+    predictors = setdiff(_formula_data_symbols!(Symbol[], map(last, f.forms)), [f.response, f.response2])
     covariate in predictors || throw(ArgumentError(
         "centile_data: `covariate` :$covariate is not a predictor of this fit " *
         "(predictors: $(join(predictors, ", ")))"))

@@ -634,7 +634,7 @@ end
 function _ls_profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm=nothing)
     obj = fit.nll::LocScaleObjective
     base = size(obj.Xμ, 2) + size(obj.Xψ, 2)
-    perm = vcat(collect(1:base), [base + 1, base + 3, base + 2])  # involution
+    perm = _ls_recov_perm(obj)  # involution
     θengine = fit.theta[perm]
     se = _stderror(fit)                                   # DrmFit (recov) order
     jobs = _profile_jobs(fit, parm)
@@ -4566,6 +4566,12 @@ function _bootstrap_result(
     refit_error = zeros(UInt8, B)
     refit_estimator = fill((:unknown, :unknown), B)
     seeds = rand(rng, UInt, B)
+    if check_converged && _bootstrap_binomial_separation_fit(fit0)
+        @warn "bootstrap: seed fit has (quasi-)complete binomial separation " *
+              "(`geometry` is :binomial_separation; `is_converged` is false). " *
+              "Percentile intervals are not reliable; separated refits are dropped " *
+              "when `check_converged = true`."
+    end
 
     function run_one!(b)
         rr = Random.MersenneTwister(seeds[b])
@@ -4583,7 +4589,8 @@ function _bootstrap_result(
             # own flag happily calls converged (#461). Not `is_converged` either
             # (FX3b): a refit whose variance component lands on its boundary is a
             # real draw, and dropping it would bias the interval away from zero.
-            if check_converged && !_converged_nondegenerate(fitb)
+            # #1570: also drop quasi-complete binomial separation (`geometry`).
+            if check_converged && !_bootstrap_refit_ok(fitb)
                 messages[b] = _BOOTSTRAP_UNCONVERGED
             else
                 draws[b, :] = coef(fitb)
@@ -4774,11 +4781,23 @@ function _bootstrap_data(formula::DrmFormula, data, ysim)
     # absent, so coerce both columns through the same NaN convention and let
     # NaN arithmetic carry the mask into the failure column.
     y1, _ = _coerce_response_column(raw1)
-    y2, _ = _coerce_response_column(getproperty(data, formula.response2))
+    y2, _ = _coerce_response_column(_response_column(data, formula.response2))
     ntr = y1 .+ y2
     succ = _restore_response_mask!(collect(Float64, ysim), ntr)
     fail = ntr .- succ
-    return merge(data, NamedTuple{(formula.response, formula.response2)}((succ, fail)))
+    if formula.response2 isa Symbol
+        return merge(data, NamedTuple{(formula.response, formula.response2)}((succ, fail)))
+    end
+    # `cbind(y, trials - y)`: the refit computes the failures from the new successes,
+    # which must give back the original trials.
+    datab = merge(data, NamedTuple{(formula.response,)}((succ,)))
+    refail, _ = _coerce_response_column(_response_column(datab, formula.response2))
+    all(i -> refail[i] == fail[i] || (isnan(refail[i]) && isnan(fail[i])), eachindex(fail)) ||
+        throw(ArgumentError("bootstrap: with the response `cbind($(formula.response), " *
+            "$(formula.response2))` the number of trials changes when `$(formula.response)` is " *
+            "simulated. Write the failures as the trials minus `$(formula.response)`, or compute " *
+            "them as a column of `data` first and use its name."))
+    return datab
 end
 
 function _bootstrap_ci_rows(rows)
@@ -5002,8 +5021,7 @@ function _check_max_abs_grad(fit::DrmFit)
         return _check_grad_fallback(isolated, fit.theta)
     end
     if nll isa LocScaleObjective
-        base = size(nll.Xμ, 2) + size(nll.Xψ, 2)
-        perm = vcat(collect(1:base), [base + 1, base + 3, base + 2])  # recov->engine
+        perm = _ls_recov_perm(nll)  # recov->engine
         theta = fit.theta[perm]
         m = _check_grad_attempt(() -> maximum(abs, _ls_objective_gradient(nll, theta)))
         isnan(m) || return (magnitude = m, source = :locscale)
@@ -5133,7 +5151,7 @@ end
 
 function _map_objective_nll(fit::DrmFit, θ=fit.theta)
     fit.nll === nothing && return NaN
-    value = try fit.nll(θ) catch; NaN end
+    value = try _public_order_objective(fit.nll)(θ) catch; NaN end
     fit.estim_method === :MAP && fit.penalty isa PhyloPenalty || return value
     _map_nll_includes_phylo_penalty(fit) && return value
     penalty = _legacy_phylo_penalty_value(fit, θ)

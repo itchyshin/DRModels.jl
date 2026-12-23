@@ -120,7 +120,7 @@ end
 
 function _formula_column_symbols(f::DrmFormula)
     cols = Symbol[f.response]
-    f.response2 === nothing || push!(cols, f.response2)
+    append!(cols, _response_symbols(f.response2))
     for (_, rhs) in f.forms
         _formula_data_symbols!(cols, rhs)
     end

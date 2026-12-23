@@ -206,6 +206,7 @@ the penalized objective for MAP fits and the data objective otherwise.
    fixed-effect MLE that does not exist (#1109), a fixed-effect-only Binomial
    fit with (quasi-)complete separation (#1186; drmTMB `binomial_separation`),
    a fixed-effect-only CumulativeLogit fit with (quasi-)complete separation (#1221),
+   a fixed-effect-only BetaBinomial fit with (quasi-)complete separation (#1220),
    a Gaussian residual-scale collapse, or an aliased fixed-effect column.
 4. `:boundary` only when a random-effect SD is below `1e-4`, a residual or
    random-effect correlation has absolute value above `0.98`, or a random-
@@ -254,8 +255,7 @@ function _fit_objective_gradient(fit::DrmFit)
     end
 
     if nll isa LocScaleObjective
-        base = size(nll.Xμ, 2) + size(nll.Xψ, 2)
-        perm = vcat(collect(1:base), [base + 1, base + 3, base + 2])
+        perm = _ls_recov_perm(nll)
         g = zeros(length(θ))
         g[perm] = _ls_objective_gradient(nll, θ[perm])
         return all(isfinite, g) ? g : nothing
@@ -305,7 +305,7 @@ function _relative_objective_gradient(fit::DrmFit)
     # Some REML fitters keep the full ML objective in `fit.nll` for profile
     # inference, while the optimizer targeted the profiled restricted objective.
     # Their callback carries the actual fitting objective as well as its score.
-    objective_fn = nll isa _FitObjectiveGradient ? nll.objective : _diagnostic_objective(nll)
+    objective_fn = nll isa _FitObjectiveGradient ? nll.objective : _public_order_objective(_diagnostic_objective(nll))
     objective = try
         fit.estim_method === :MAP ? _map_objective_nll(fit, θ) : Float64(objective_fn(θ))
     catch err
@@ -388,7 +388,7 @@ function _relative_projected_gradient(fit::DrmFit, g, constraints)
     pg = _projected_kkt_gradient(g, constraints.lower, constraints.upper)
     pg === nothing && return NaN
     pg === false && return Inf
-    objective_fn = fit.nll isa _FitObjectiveGradient ? fit.nll.objective : _diagnostic_objective(fit.nll)
+    objective_fn = fit.nll isa _FitObjectiveGradient ? fit.nll.objective : _public_order_objective(_diagnostic_objective(fit.nll))
     objective = try
         fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(objective_fn(fit.theta))
     catch
@@ -403,15 +403,17 @@ end
 function _twin_objective_curvature(fit::DrmFit)
     fit.nll === nothing && return nothing
     try
-        objective = fit.estim_method === :MAP ? t -> _map_objective_nll(fit, t) : _diagnostic_objective(fit.nll)
+        objective = fit.estim_method === :MAP ? t -> _map_objective_nll(fit, t) :
+            _public_order_objective(_diagnostic_objective(fit.nll))
         H = try
             ForwardDiff.hessian(objective, fit.theta)
         catch err
             err isa InterruptException && rethrow()
             # Nested Laplace objectives may not support dual numbers. In that
             # case, differentiate their analytic score numerically instead.
-            (fit.estim_method === :MAP || fit.nllgrad === nothing) && return nothing
-            _finite_hessian_from_gradient(fit.nllgrad, fit.theta; require_pd=false)
+            score! = fit.nll isa LocScaleObjective ? _ls_public_score(fit.nll) : fit.nllgrad
+            (fit.estim_method === :MAP || score! === nothing) && return nothing
+            _finite_hessian_from_gradient(score!, fit.theta; require_pd=false)
         end
         all(isfinite, H) || return nothing
         F = cholesky(Symmetric(Matrix{Float64}(H)); check=false)
@@ -445,7 +447,7 @@ function convergence_status(fit::DrmFit)
     objective = NaN
     if fit.nll !== nothing
         objective = try
-            fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(_diagnostic_objective(fit.nll)(fit.theta))
+            fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(_public_order_objective(_diagnostic_objective(fit.nll))(fit.theta))
         catch err
             err isa InterruptException && rethrow()
             NaN
@@ -541,3 +543,13 @@ converged(fit) = is_converged(fit)   # untyped: the joint missing-data wrappers 
 # the callers where a `:boundary` optimum is still a usable fit (bootstrap and
 # profile refits, frozen margins, heritability, the bridge's `converged` key).
 _converged_nondegenerate(fit::DrmFit) = fit.converged && _nondegenerate_fit(fit)
+
+# The bootstrap's refit gate (#1570): also drops a separated binomial refit, whose
+# estimates ran off to infinity while the optimiser reported success. Boundary
+# refits are kept (FX3b). The untyped methods serve the joint missing-data fits.
+_bootstrap_refit_ok(fit) = _converged_nondegenerate(fit)
+_bootstrap_refit_ok(fit::DrmFit) =
+    !_bootstrap_binomial_separation_fit(fit) && _converged_nondegenerate(fit)
+
+_bootstrap_binomial_separation_fit(fit) = false
+_bootstrap_binomial_separation_fit(fit::DrmFit) = fit.geometry === :binomial_separation

@@ -142,10 +142,10 @@ function _drm_betabinomial_fit(f::DrmFormula, fam::BetaBinomial; data, tree = no
     end
     _require_finite_inputs(; response=(_table_column(data, f.response), string(f.response)),
                            response_allow_missing=false)
-    _require_finite_inputs(; response=(_table_column(data, f.response2), string(f.response2)),
+    _require_finite_inputs(; response=(_response_column(data, f.response2), string(f.response2)),
                            response_allow_missing=false)
     s = Float64.(getproperty(data, f.response))          # successes
-    fl = Float64.(getproperty(data, f.response2))        # failures
+    fl = Float64.(_response_column(data, f.response2))        # failures
     (all(si -> si ≥ 0 && isinteger(si), s) && all(fi -> fi ≥ 0 && isinteger(fi), fl)) ||
         error("BetaBinomial() requires non-negative integer successes and failures")
     ntr = s .+ fl                                        # trials
@@ -239,7 +239,7 @@ function _drm_betabinomial_sigma_sd_regression(f::DrmFormula, fam::BetaBinomial;
     all(_formula_response_observed_mask(f, data)) || throw(ArgumentError(
         "BetaBinomial sigma SD regression requires observed responses; remove incomplete rows before fitting."))
     successes = Float64.(getproperty(data, f.response))
-    failures = Float64.(getproperty(data, f.response2))
+    failures = Float64.(_response_column(data, f.response2))
     (all(isfinite, successes) && all(isfinite, failures) &&
      all(x -> x >= 0 && isinteger(x), successes) &&
      all(x -> x >= 0 && isinteger(x), failures)) || throw(ArgumentError(
@@ -396,7 +396,7 @@ function _drm_betabinomial_sd_regression(f::DrmFormula, fam::BetaBinomial; data,
         "BetaBinomial random-effect SD regression requires observed responses; remove incomplete rows before fitting."))
 
     successes = Float64.(getproperty(data, f.response))
-    failures = Float64.(getproperty(data, f.response2))
+    failures = Float64.(_response_column(data, f.response2))
     (all(isfinite, successes) && all(isfinite, failures) &&
      all(x -> x >= 0 && isinteger(x), successes) &&
      all(x -> x >= 0 && isinteger(x), failures)) || throw(ArgumentError(
@@ -583,12 +583,24 @@ function _fit_betabinomial(fam::BetaBinomial, s, ntr, Xμ, Xσ, nmμ, nmσ, g_to
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
                        θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
     θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+    # (quasi-)complete separation of the mean block (#1220): the MLE does not exist, so
+    # the fit is flagged and the converged rule reports `:degenerate`.
+    pos = findall(>(0), w)   # positive-weight rows only: zero-weight rows add nothing to the likelihood
+    sep = try
+        _detect_separation(Xμ[pos, :], s[pos], ntr[pos])
+    catch err
+        _boundary_diagnostic_failed("BetaBinomial separation", err)
+    end
+    separated = sep !== nothing && sep.separated
+    separated && !(get(task_local_storage(), :drm_quiet_boundary, false) === true) &&
+        @warn "BetaBinomial fixed-effect fit shows (quasi-)complete separation: the maximum-likelihood estimate does not exist, the affected coefficients are an arbitrary stopping point, and standard errors are not meaningful. A separated fit is classified `:degenerate` unless the optimiser did not finish or the gradient check fails first." separation = :complete_or_quasi
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     names = [:mu => nmμ, :sigma => nmσ]
     means = Dict(:mu => _logistic.(_eta_with_offset(Xμ, θ̂[1:pμ], offset)))           # fitted mean success probability
     obs = Dict(:mu => s ./ ntr)                             # observed proportion (for residuals)
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]), :trials => Float64.(nint))
-    return _withiterations(
+    fit = _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
         Optim.iterations(res))
+    return separated ? _withgeometry(fit, :betabinomial_separation) : fit
 end
