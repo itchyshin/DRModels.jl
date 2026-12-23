@@ -95,7 +95,7 @@ class DocumentationSemantics(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 assert_recent_capability_corrections(text.replace(old, new))
     def test_family_map_lists_all_public_constructors(self):
-        exports = self.text("src/DRModels.jl")
+        exports = self.text("src/DRModels.jl") + "\n" + self.text("src/distribution_families.jl")
         names = {"Gaussian", "Student", "LogNormal", "Gamma", "Tweedie", "Poisson", "NegBinomial2", "TruncatedNegBinomial2", "TruncatedPoisson", "Beta", "BetaBinomial", "Binomial", "ZeroOneBeta", "CumulativeLogit", "SkewNormal"}
         table = self.text("docs/src/model-guides/model-map.md").split("## Structured and random effects")[0]
         for name in names:
