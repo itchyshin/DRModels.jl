@@ -248,7 +248,8 @@ fit = drm(
                 "used by the bivariate ordinary `(1 | p | g)` random-effect route; remove it " *
                 "(it would be silently ignored here)."))
         end
-        for (kw, val, dflt) in ((:q4_g_tol, q4_g_tol, 1e-3), (:q4_f_reltol, q4_f_reltol, 1e-7),
+        # the defaults of the signature above (`q4_g_tol` is 1e-4 since the q=4 tolerance change)
+        for (kw, val, dflt) in ((:q4_g_tol, q4_g_tol, 1e-4), (:q4_f_reltol, q4_f_reltol, 1e-7),
                                 (:q4_iterations, q4_iterations, 300), (:q4_n_newton, q4_n_newton, 40),
                                 (:q4_vcov, q4_vcov, true))
             val == dflt || throw(ArgumentError(
