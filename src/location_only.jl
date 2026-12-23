@@ -3695,8 +3695,9 @@ function _fit_structured_gaussian_sparse_lbfgs(
     # Gaussian mean/covariance orthogonality zeroes the cross block (left 0).
     let vhat = [θ̂[pμ + 1], θ̂[pμ + 2]]
         # Under REML the variance-component curvature must come from the RESTRICTED
-        # objective (that is the whole point of REML SEs); the mean block above is
-        # (Xμ′V̂⁻¹Xμ)⁻¹ either way, which is what TMB reports for `beta_mu` too.
+        # objective (that is the whole point of REML SEs). The block above,
+        # (Xμ′V̂⁻¹Xμ)⁻¹, is only the covariance of β̂ with the variance parameters held
+        # at their estimates; the β–variance coupling is added below (#1091).
         fv = function (v)
             reml && return reml_obj(v)
             val, _, βv, _ = _loconly_profile_fg(prob, v[1], v[2])
@@ -3738,10 +3739,20 @@ function _fit_structured_gaussian_sparse_lbfgs(
         # mean coefficients is (X'V⁻¹X)⁻¹ + G Vvv Gᵀ with G = dβ̂/dv (the profiled
         # GLS solution's sensitivity to the variance parameters), and the cross
         # block is G Vvv (the Schur-complement form drmTMB's joint sdreport gives).
-        # ML only: the REML mean block is (X'V⁻¹X)⁻¹ by construction. Skipped when
-        # the variance block or the Jacobian is not finite, keeping the conditional
-        # block rather than turning finite mean SEs into NaN.
-        if !reml && any(isfinite, Vvv) && all(isfinite, V[1:pμ, 1:pμ])
+        # REML too (#1091, D-336): the restricted objective as a function of the full
+        # θ is  R(β, v) = nll_ML(β, v) + ½ logdet(X'V(v)⁻¹X) − ½ pμ log 2π  (`fit.nll`
+        # below). Its Hessian has R_ββ = X'V⁻¹X and R_βv = ∂²nll_ML/∂β∂v, the log-
+        # determinant term being free of β, and profiling β out of R gives the
+        # restricted objective of v alone, whose Hessian is the Schur complement
+        # R_vv − R_vβ R_ββ⁻¹ R_βv = Vvv⁻¹. Block inversion of the Hessian of R is then
+        # the same three blocks with the RESTRICTED Vvv and the same G = −R_ββ⁻¹R_βv.
+        # drmTMB's REML `sdreport` gives exactly this for `beta_mu` (a TMB random
+        # effect there): inner-Hessian block (X'V⁻¹X)⁻¹ plus G Vvv Gᵀ. The mean block
+        # used to stay (X'V⁻¹X)⁻¹ under REML, which treats the variance parameters as
+        # known and is too small. Skipped when the variance block or the Jacobian is
+        # not finite, keeping the conditional block rather than turning finite mean
+        # SEs into NaN.
+        if any(isfinite, Vvv) && all(isfinite, V[1:pμ, 1:pμ])
             Gj = _loconly_beta_jacobian(prob, vhat)
             Gj === nothing || (Gβ = Gj)
         end
