@@ -325,7 +325,7 @@ function _zi_re_restarts(fit::DrmFit, run, run_sharp, kind::Val, fam, y, Xμ, X�
     needs = !valid(fit) || (pν >= 2 && kind isa Val{:zip} && _zi_re_zip2_plateau_suspect(fit, run, pμ, pσ, pν, βμ))
     needs || return fit
     yv = _indep_response(kind, y)
-    θ_fe = _indep_fixed_start(kind, fam, yv, Xμ, Xσ, Xν, nmμ, String[], nmν, g_tol)
+    θ_fe = _starting_fit(() -> _indep_fixed_start(kind, fam, yv, Xμ, Xσ, Xν, nmμ, String[], nmν, g_tol))
     μ_bases = (βμ, θ_fe[1:pμ])
     starts = Vector{Vector{Float64}}(); seen = Set{NTuple{length(fit.theta), Float64}}()
     for μ0 in μ_bases, (σ0, z0) in _ZI_RE_RESTART_STARTS
