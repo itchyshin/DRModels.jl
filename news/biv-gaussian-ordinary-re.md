@@ -22,3 +22,47 @@
   group-covariance coefficients are named `Sigma_g:L11/L21/L22`.
   `fitted(fit)` and `residuals(fit)` include the fitted group effects by default.
   Use `re = :zero` for population-level fitted values and residuals.
+
+  After a second independent check (23 December 2026):
+  - **The fit no longer depends on the units of the responses.** The starting
+    group SDs were fixed numbers (0.5 and 0.2) whatever the units. With `y1 * 100`
+    and `y2 * 0.01`, 27 of 30 ML fits and 28 of 30 REML fits stopped at a wrong
+    optimum with group correlation +1 or -1, up to 21.5 log-likelihood units
+    below the right one, with `fit.converged = true`. The fit now works in
+    internal units: each response is centred on its ordinary least-squares fit
+    and divided by the root mean square of those residuals. The coefficients,
+    the log-likelihood (ML and REML) and the covariance matrix are transformed
+    back exactly. A `sigma1` or `sigma2` formula without an intercept cannot
+    absorb a change of units, so that response is centred but not rescaled.
+    Fits of data in ordinary units reach the same optimum as before, but the
+    numbers are not bit-identical to the previous ones.
+  - **A mean far from zero no longer costs digits.** The responses were centred
+    only when one sat more than 100 residual SDs from zero, and that SD included
+    the group variance. Repeatable data with a mean of 20 to 90 lost digits and
+    read `:not_converged`: 26 of 36 fits with a group SD of 1, a residual SD of
+    0.05 or 0.1 and a mean of 20 or 50. The responses are now always centred,
+    and all 36 read `:converged`. Still open: when the residual SD is a
+    thousandth of the group SD, 8 of 12 fits read `:not_converged` whatever the
+    mean, as before this change. The rounding error of the likelihood is then
+    above the optimiser's gradient tolerance; the log-likelihood itself agreed
+    to 1e-6 across shifts of the mean.
+  - **Bivariate `LogNormal()` with `(1 | p | g)` is now refused by name**, in
+    `drm` and through the R bridge. It used to fit, and `simulate`, the
+    bootstrap and the fitted median were wrong for it.
+  - **`re_sd(fit)` returns the two group SDs** as `:g_mu1` and `:g_mu2` for a
+    grouping factor `g` (it returned an empty dictionary). They are the square
+    roots of the diagonal of `vc(fit)[:g]`, each in the units of its response.
+    `convergence_status` now reads these SDs and the standard error of the
+    group covariance relative to the SD of each response, so the status does
+    not change with the units either; a group SD below 1e-4 of the response SD
+    now reads `:boundary`.
+  - **One row in every group:** the fit is now refused unless at least two of
+    `sigma1`, `sigma2` and `rho12` change over rows. A covariate on only one of
+    them leaves a line of equally good splits between the group covariance and
+    the residual covariance; that case used to fit. It is also refused when the
+    covariates take too few distinct values (`k` distinct rows cannot fix more
+    than `3k` variance parameters, so two-level covariates on `sigma1` and
+    `sigma2` are not enough). Both conditions are needed but may still not be
+    enough: with `sigma1 ~ x1` and `rho12 ~ x1` on data whose true `rho12` is
+    constant, 8 of 8 fits read `:boundary` or `:not_converged`. Such a fit runs
+    and `convergence_status` reports it.

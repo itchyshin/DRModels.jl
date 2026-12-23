@@ -454,6 +454,9 @@ function drm_bridge_inference(; formula, family::AbstractString, data,
     (!is_biv && (target === nothing || target.kind === :sd) && bridge_method == "profile" &&
      _bridge_has_sigma_phylo(bundle, fam)) &&
         (opts[:profile_ci] = true)
+    # Bivariate LogNormal with an ordinary `(1 | p | g)` is not fitted at all: say so, rather than
+    # the Gaussian route's "no single SD target" below.
+    is_biv && fam isa LogNormal && _refuse_biv_lognormal_ordinary_re(bundle)
     # Bivariate ordinary `(1 | p | g)`: the group covariance is a 2x2 matrix, with no single SD row
     # for the default target, and it has no SD block that `parm` could name. Refuse before the fit.
     if is_biv && (target === nothing || target.kind !== :fixef) &&

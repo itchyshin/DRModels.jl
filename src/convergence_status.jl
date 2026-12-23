@@ -77,6 +77,10 @@ function _twin_recov_spans_sigma(fit)
 end
 
 function _twin_re_sd_scale(fit, name::AbstractString)
+    # Bivariate Gaussian ordinary `(1 | p | g)`: `re_sd` keys `<g>_mu1` and `<g>_mu2`, each in the units
+    # of its own response.
+    _is_biv_ordinary_re_fit(fit) &&
+        return _twin_response_scale(fit, endswith(name, "_mu2") ? :mu2 : :mu1)
     endswith(name, "_logsigma") && return 1.0
     endswith(name, "_slope") && _twin_recov_spans_sigma(fit) && return 1.0
     return _twin_response_scale(fit, :mu)
@@ -90,6 +94,9 @@ function _twin_se_scales(fit)
     for (p, r) in fit.blocks
         if p in (:mu, :mu1, :mu2)
             scales[r] .= _twin_response_scale(fit, p)
+        elseif p === _BIV_RE_GROUP_BLOCK
+            # Bivariate ordinary `(1 | p | g)`: [log L11, L21, log L22]; L21 is in the units of mu2.
+            scales[r[2]] = _twin_response_scale(fit, :mu2)
         elseif p in (:recov, :phylocov)
             i = findfirst(cn -> first(cn) === p, fit.coefnames)
             i === nothing && continue
@@ -105,6 +112,17 @@ function _twin_se_scales(fit)
         end
     end
     return scales
+end
+
+# Positive definiteness does not change when each coordinate is divided by a positive scale, but the
+# eigenvalue test loses it to rounding when the coordinates differ by many orders of magnitude (two
+# responses in units 1e9 apart gave variances from 1e-10 to 1e10, and 27 of 60 good fits read
+# `:degenerate`). The bivariate ordinary `(1 | p | g)` route is tested on the covariance in the
+# units of `_twin_se_scales`; every other fit is tested on its covariance as it is.
+function _twin_vcov_for_pd_test(fit, V::AbstractMatrix)
+    (_is_biv_ordinary_re_fit(fit) && size(V, 1) == size(V, 2) == length(fit.theta)) || return V
+    sc = _twin_se_scales(fit)
+    return V ./ (sc * sc')
 end
 
 # drmTMB `drm_twin_inflated_se_is_true`. The reference is the median of the
@@ -565,7 +583,7 @@ function convergence_status(fit::DrmFit)
 
     V = fit.vcov
     se = V isa AbstractMatrix ? _twin_standard_errors(V) : Float64[]
-    hessian_pd = V isa AbstractMatrix && _twin_vcov_positive_definite(V)
+    hessian_pd = V isa AbstractMatrix && _twin_vcov_positive_definite(_twin_vcov_for_pd_test(fit, V))
     standard_errors_ok = !isempty(se) && all(isfinite, se)
     inflated_se = length(se) == length(fit.theta) ?
         _twin_inflated_se(se ./ _twin_se_scales(fit)) : _twin_inflated_se(se)
