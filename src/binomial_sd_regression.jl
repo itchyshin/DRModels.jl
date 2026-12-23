@@ -1361,7 +1361,8 @@ function _binomial_animal_q2_sd_marginal_simulator(fit::DrmFit{Binomial}, data,
             store_schema = false)
         names == _block_coefnames(fit, block) || throw(ArgumentError(
             "bootstrap: animal q2 SD design columns do not match fitted block `$block`"))
-        group_sd[member] = exp.(Zg * coef(fit, block))
+        # Same smooth log-SD guard as the fitted likelihood (W7D-W05-F2).
+        group_sd[member] = _binomial_sd_scale(Zg * coef(fit, block))
     end
     raw_loading = getproperty(data, slope)
     raw_loading isa AbstractVector{<:Real} &&
