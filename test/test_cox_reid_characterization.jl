@@ -27,7 +27,9 @@ using DRModels
 using Test, Random, LinearAlgebra
 import Distributions
 
-const D = DRModels
+if !isdefined(Main, :D)
+    const D = DRModels
+end
 
 @testset "Cox–Reid characterization (#441) — hook + uncertified routes" begin
     @testset "ML is still the Poisson default; (1|g) REML is opt-in (#443)" begin

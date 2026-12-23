@@ -6,7 +6,9 @@ using DRModels
 using Test, LinearAlgebra, SparseArrays
 using DelimitedFiles: readdlm
 
-const D = DRModels
+if !isdefined(Main, :D)
+    const D = DRModels
+end
 const FIX = joinpath(@__DIR__, "..", "bench", "fixtures")
 
 # ---------------------------------------------------------------------------
