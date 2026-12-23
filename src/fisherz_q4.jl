@@ -233,6 +233,8 @@ Fit the q=4 PLSM in the separation (`D·R·D`) OUTER parameterization, with
 `Σ_a = D R D`, `D = diag(exp.(d))` and `R = C Cᵀ` a correlation matrix. The inner
 engine is the UNTOUCHED `marginal_and_exact_grad`. Returns `Σ_a` and the 6
 among-axis correlations directly, alongside the usual fit diagnostics.
+`converged` is the optimiser's own flag; `status` is `:converged` only when that
+flag is set and the scale-free gradient at `ψ` passes, else `:not_converged`.
 
 !!! warning "The name says Fisher-z; the map is not Fisher-z"
     `fisherz` here, and the `fz_` prefix throughout, is historical. `R` is built
@@ -305,6 +307,9 @@ function fit_q4_sparse_fisherz(prob::AugProblem, Q_cond::SparseMatrixCSC;
     Σa_hat = fz_DRD(Vector{Float64}(φa_hat))
     cors = fz_correlations(Vector{Float64}(φa_hat))
     nll_mean = _objective_at_minimizer_fg(fg!, res)   # NOT Optim.minimum(res): see optim_minimum_guard.jl
+    G = fill(NaN, length(ψ_hat))
+    fg!(true, G, ψ_hat)
+    status = _engine_fit_status(Optim.converged(res), false, nobs .* G, ψ_hat, nll_mean * nobs)
     return (
         ψ = ψ_hat,
         φa = Vector{Float64}(φa_hat),
@@ -316,6 +321,7 @@ function fit_q4_sparse_fisherz(prob::AugProblem, Q_cond::SparseMatrixCSC;
         nll = nll_mean * nobs,
         loglik = -nll_mean * nobs,
         converged = Optim.converged(res),
+        status = status,
         iterations = Optim.iterations(res),
         g_residual = Optim.g_residual(res),
         f_calls = Optim.f_calls(res),

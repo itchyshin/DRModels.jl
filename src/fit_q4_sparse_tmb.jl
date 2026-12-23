@@ -504,6 +504,8 @@ to zero for a constrained among-axis covariance. Returns `θ`, `β`, `Λ`, `nll`
 `g_tol` is the tolerance on the gradient of the mean (per-observation) objective; `drm` passes its
 own default, `1e-4`. `f_reltol` is the relative objective change that stops L-BFGS (default `1e-7`).
 Either rule can stop the fit, so tight convergence needs both, e.g. `g_tol = 1e-5, f_reltol = 1e-12`.
+`converged` is the optimiser's own flag; `status` is `:converged` only when that flag is set and
+the scale-free gradient at `θ` passes, else `:not_converged`.
 Public fitting goes through `drm`; this is the engine entry point.
 """
 function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;
@@ -602,6 +604,10 @@ function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;
     θ_hat = Optim.minimizer(res)
     β_hat, lc_hat = unpack_theta(prob, θ_hat)
     nll_mean = _objective_at_minimizer_fg(fg!, res)   # NOT Optim.minimum(res): see optim_minimum_guard.jl
+    nobs = length(prob.leaf_node)
+    G = fill(NaN, length(θ_hat))
+    fg!(true, G, θ_hat)
+    status = _engine_fit_status(Optim.converged(res), false, nobs .* G, θ_hat, nll_mean * nobs)
     return (
         θ = θ_hat,
         β = β_hat,
@@ -609,6 +615,7 @@ function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;
         nll = nll_mean * length(prob.leaf_node),   # un-normalise (mean obj)
         loglik = -nll_mean * length(prob.leaf_node),
         converged = Optim.converged(res),
+        status = status,
         iterations = Optim.iterations(res),
         g_residual = Optim.g_residual(res),
         f_calls = Optim.f_calls(res),

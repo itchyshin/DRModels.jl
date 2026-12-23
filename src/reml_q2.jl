@@ -395,7 +395,8 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     # The line search mutates `β_cache`. Probe the reported point, then put the
     # cache back so the profile below still starts from the minimiser.
     β_saved = copy(β_cache[])
-    final_zero = _fd_central_zero_filled!(similar(phî, Float64), negreml, phî, fd_h)
+    final_grad = similar(phî, Float64)
+    final_zero = _fd_central_zero_filled!(final_grad, negreml, phî, fd_h)
     β_cache[] = β_saved
     Λ̂, D̂, chΛ̂ = _q2_reml_unpack_phi(phî)
     reml_ll, β̂, û = _q2_reml_ll(prob, Q_cond, Λ̂, D̂, chΛ̂, β_cache[])
@@ -432,7 +433,9 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
             # A restarted fit ends at or near the admissibility limit, where a better
             # interior optimum can exist, so it is never reported as converged.
             converged = converged,
-            status = _reml_fd_status(converged, final_zero),
+            # Same gradient rule as the ML engines (refs #946).
+            status = _reml_fd_status(converged &&
+                _scale_relative_stationary(n .* final_grad, phî, -reml_ll), final_zero),
             restarted = restarted,
             iterations = first_pass_iterations + Optim.iterations(res),
             u_hat = û)

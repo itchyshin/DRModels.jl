@@ -37,6 +37,18 @@ function _scale_relative_stationary(g::AbstractVector, θ::AbstractVector, objec
     return isfinite(relative) && relative <= _TWIN_RELATIVE_GRADIENT_TOLERANCE
 end
 
+# `status` of the engines that return a NamedTuple rather than a `DrmFit` (refs
+# #946). `g` and `objective` are the total (not per-observation) score and negative
+# log-likelihood at the reported θ. `zero_filled`: a finite-difference probe was
+# non-finite and its 0 is not a score. The Hessian is not checked here.
+function _engine_fit_status(optim_converged::Bool, zero_filled::Bool,
+                            g::AbstractVector, θ::AbstractVector, objective::Real)
+    isfinite(objective) || return :not_converged
+    zero_filled && return :boundary
+    return optim_converged && _scale_relative_stationary(g, θ, objective) ?
+           :converged : :not_converged
+end
+
 # drmTMB `drm_standard_errors_from_vcov`: sqrt of each finite, non-negative
 # variance; NaN for any other diagonal entry.
 function _twin_standard_errors(V::AbstractMatrix)
