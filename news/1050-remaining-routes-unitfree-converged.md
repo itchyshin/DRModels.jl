@@ -1,0 +1,18 @@
+- **Eleven more routes set `converged` by the unit-free rule, not the absolute `1e-8` gradient (#1050).**
+  `fit.converged` was `Optim.converged && Optim.g_converged` on these routes, and
+  `Optim.g_converged` is the absolute test `|g| <= 1e-8`. A predictor in large units
+  moves the gradient with it, so the same stationary fit read `converged = false`
+  (`x * 1e5` to `x * 1e7` in the new test, with the log-likelihood of the unscaled fit).
+  The flag is now the one the other routes use: the optimiser was not stopped by its
+  iteration limit, and the Newton step is at most `1e-3` standard errors in every
+  coordinate. Routes: `SkewNormal()` fixed effects and `sd(g) ~ z`; `TruncatedPoisson()`
+  fixed effects and `sd(g) ~ z`; `ZeroOneBeta()` fixed effects, `(1 | g)` and `sd(g) ~ z`;
+  Gaussian `meta_V()` fixed effects and with `(1 | g)`; the bivariate `Student()` fit;
+  and `fit_phylo_interaction`. Estimates, log-likelihoods and covariances do not change.
+  A fit stopped at its start by a loose `g_tol` now reads not converged on these routes.
+  With `se = false` the Hessian is still computed for this check, unless the fit hit the
+  iteration limit. Still on the absolute rule: the flag of the sparse Gaussian
+  location-scale fits, the `sigma` random-effect Laplace fits (`locscale_sigma.jl`,
+  `locscale_corr.jl`, `gaussian_rs_sigma_ranef.jl`, `gaussian_locscale_phylo.jl`), the
+  mixed-family pair fit and the three joint missing-data fitters, and the places where
+  the rule only decides whether a restart is run.

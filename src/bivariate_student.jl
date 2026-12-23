@@ -250,7 +250,10 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol);
                          autodiff = :forward)
     θ̂ = Optim.minimizer(res)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂); context = "bivariate Student-t")
+    H = ForwardDiff.hessian(nll, θ̂)
+    V = _vcov_from_hessian(H; context = "bivariate Student-t")
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
 
     blocks = [:mu1 => rng(1), :mu2 => rng(2), :sigma1 => rng(3), :sigma2 => rng(4),
               :nu => rng(5), :rho12 => rng(6)]
@@ -266,7 +269,7 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     return _withiterations(
         _withformula(
             _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n_like,
-                            drm_optim_converged(res), means, obs, scales), nll), f),
+                            opt_converged, means, obs, scales), nll), f),
         Optim.iterations(res))
 end
 

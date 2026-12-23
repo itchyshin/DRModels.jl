@@ -263,7 +263,11 @@ function _fit_skewnormal_sd_regression(fam::SkewNormal, y, Xmu, Xsigma, Xnu,
     res = Optim.optimize(nll, theta0, Optim.LBFGS(),
         Optim.Options(g_tol = g_tol); autodiff = :forward)
     theta_hat = Optim.minimizer(res)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, theta_hat))
+    H = ForwardDiff.hessian(nll, theta_hat)
+    V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, theta_hat))
     i_sigma = pmu + psigma
     i_nu = i_sigma + pnu
     i_sd = i_nu + psd
@@ -278,7 +282,7 @@ function _fit_skewnormal_sd_regression(fam::SkewNormal, y, Xmu, Xsigma, Xnu,
                   :sd_group => sd_group, :sd_group_index => Float64.(gidx),
                   :aghq_nodes => Float64[nAGQ])
     fit = DrmFit(fam, blocks, names, theta_hat, V, -nll(theta_hat), n,
-        drm_optim_converged(res), means, obs, scales)
+        opt_converged, means, obs, scales)
     return _withiterations(_withranef(_withnll(fit, nll), Dict(grp => bcache[1][1, :])),
                            Optim.iterations(res))
 end
@@ -419,7 +423,12 @@ function _fit_skewnormal(fam::SkewNormal, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_
                                                                 se_scale)
         restart_info = (winner = winner, gain = gain, flipped = flipped)
     end
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):(pμ+pσ+pν)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν]
     means = Dict(:mu => _eta_with_offset(Xμ, θ̂[1:pμ], offset)); obs = Dict(:mu => Vector{Float64}(y))   # μ = response-scale mean
@@ -430,7 +439,7 @@ function _fit_skewnormal(fam::SkewNormal, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_
     restart_info === nothing || (scales[:q2_restarts] =
         [1.0, Float64(restart_info.winner), Float64(restart_info.gain), restart_info.flipped ? 1.0 : 0.0])
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 

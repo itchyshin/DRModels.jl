@@ -108,13 +108,21 @@ function fit_phylo_interaction(y::AbstractVector, X::AbstractMatrix,
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol);
                          autodiff = :forward)
     θ̂ = Optim.minimizer(res)
-    V = try
-        _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂);
-                           context = "phylo interaction")
+    H = try
+        ForwardDiff.hessian(nll, θ̂)
     catch _e
         _e isa InterruptException && rethrow()
         fill(NaN, pμ + 2, pμ + 2)
     end
+    V = try
+        _vcov_from_hessian(H; context = "phylo interaction")
+    catch _e
+        _e isa InterruptException && rethrow()
+        fill(NaN, pμ + 2, pμ + 2)
+    end
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = all(isfinite, H) && !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
 
     # Blocks: μ; residual log σ_e under :sigma; interaction log σ under :resd so
     # `re_sd` reports it as a named variance component for `group`.
@@ -124,5 +132,5 @@ function fit_phylo_interaction(y::AbstractVector, X::AbstractMatrix,
     obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => fill(exp(θ̂[pμ+1]), n))
     return _withnll(DrmFit(Gaussian(), blocks, names, θ̂, V, -nll(θ̂), n,
-                           drm_optim_converged(res), means, obs, scales), nll)
+                           opt_converged, means, obs, scales), nll)
 end
