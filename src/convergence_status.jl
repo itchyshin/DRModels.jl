@@ -473,7 +473,7 @@ function convergence_status(fit::DrmFit)
                  last.(_twin_recov_correlations(fit)))) ||
         # #969: the likelihood is flat in the nu coefficients there, so there is no
         # interior optimum and no valid Wald SE. A failed geometry stays `:degenerate`.
-        (geometry_ok && _student_nu_boundary(fit) !== nothing)
+        (geometry_ok && _student_all_gaussian_limit(fit))
     constraints = at_boundary ? _boundary_constraint_indices(fit) : nothing
     gradient = at_boundary ? _map_objective_gradient(fit) : nothing
     relative_gradient = at_boundary ?
