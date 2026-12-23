@@ -36,3 +36,12 @@ using DRModels, StatsModels, Test, Random, Statistics
                                     scales = Dict(:sigma => [1.0]), obs = Dict(:mu => [1.0]))
     @test isfinite(d0.μ)
 end
+
+# The random-intercept mixture, the recorded-mode shift and the conditional fitted
+# values go through `_ranef_link`, which must keep a tiny median too.
+@testset "LogNormal random-effect link keeps a tiny median" begin
+    link, inv = DRModels._ranef_link(LogNormal())
+    @test link(exp(-45.0)) ≈ -45.0
+    @test inv(link(exp(-45.0))) ≈ exp(-45.0)
+    @test isfinite(link(0.0))
+end

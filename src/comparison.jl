@@ -759,7 +759,14 @@ function _boundary_vc_warn(reduced::DrmFit, full::DrmFit, verb::AbstractString)
     added_sd = typeof(reduced.family) == typeof(full.family) ?
         _sd_and_correlation_counts(full)[1] - _sd_and_correlation_counts(reduced)[1] : 0
     if added_sd > 0
-        remedy = added_sd == 1 ?
+        # Offer `mixture = true` only for a pair that it accepts.
+        mixture_ok = try
+            _single_variance_boundary_guard(reduced, full, dof(full) - dof(reduced)) === :variance
+        catch err
+            err isa ArgumentError || rethrow()
+            false
+        end
+        remedy = mixture_ok ?
             "Use `lrtest(reduced, full; mixture = true)` (one added SD), " :
             "Use "
         @warn(

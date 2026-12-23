@@ -174,3 +174,16 @@ import Distributions
         @test big[2] ≈ 1 / (ℯ - 1) atol = 1e-5
     end
 end
+
+# Probit and cloglog links are exact below 1e-6 (the starting-value helper clips there).
+@testset "W16D-02-F1: Binomial link is exact for a fitted probability below 1e-6" begin
+    for lk in (:probit, :cloglog), p in (1e-9, 1 - 1e-9)
+        fam = DRModels.Binomial(; link = lk)
+        for (link, inv) in (DRModels._ranef_link(fam), DRModels._fitted_link(fam))
+            exact = lk === :probit ? Distributions.quantile(Distributions.Normal(), p) :
+                    log(-log1p(-p))
+            @test link(p) ≈ exact
+            @test inv(link(p)) ≈ p rtol = 1e-8
+        end
+    end
+end

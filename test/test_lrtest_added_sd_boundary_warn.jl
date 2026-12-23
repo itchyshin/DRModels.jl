@@ -38,3 +38,23 @@ using Test, Random, DRModels
     red_x = drm(bf(@formula(y ~ 1 + (1 | g)), @formula(sigma ~ 1)), Gaussian(); data = d)
     @test_logs lrtest(red_x, red_re)
 end
+
+# The `mixture = true` hint appears only for a pair that the option accepts.
+@testset "lrtest boundary warning does not offer a refused `mixture = true`" begin
+    Random.seed!(41)
+    G = 20; m = 8; nn = G * m
+    g = repeat(1:G, inner = m)
+    x = randn(nn); z = randn(nn)
+    y = 0.2 .+ 0.4 .* x .+ randn(G)[g] .+ 0.6 .* randn(G)[g] .* x .+ 0.5 .* randn(nn)
+    d = (; y, x, z, g)
+    red = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), Gaussian(); data = d)
+    full = drm(bf(@formula(y ~ x + z + (1 + x | g)), @formula(sigma ~ 1)), Gaussian(); data = d)
+    logs, _ = Test.collect_test_logs() do
+        lrtest(red, full)
+    end
+    msgs = [String(l.message) for l in logs if occursin("BOUNDARY", String(l.message))]
+    @test length(msgs) == 1
+    @test !occursin("mixture = true", only(msgs))
+    @test occursin("lrt_boundary", only(msgs))
+    @test_throws ArgumentError lrtest(red, full; mixture = true)
+end

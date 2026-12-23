@@ -132,6 +132,14 @@ _pit_obs(::Binomial, i; obs, scales)     = round(Int, obs[:mu][i] * scales[:tria
 _pit_obs(::BetaBinomial, i; obs, scales) = round(Int, obs[:mu][i] * scales[:trials][i])
 _pit_obs(::Any, i; obs, scales)          = obs[:mu][i]
 
+# Probit / cloglog link of a fitted probability, with the same eps() clip as the logit
+# branch. `_binomial_start` clips at 1e-6, which is only good enough for a starting value.
+function _binomial_exact_link(fam::Binomial, p)
+    m = clamp(p, eps(), 1 - eps())
+    fam.link === :probit && return Distributions.quantile(Distributions.Normal(), m)
+    return log(-log1p(-m))
+end
+
 # ---- marginalising an ordinary random intercept `(1 | g)` on the mean (#760) ----
 #
 # `residuals(fit; type = :quantile)` on a mixed fit used to judge each row
@@ -184,10 +192,10 @@ _ranef_link(::Poisson) = (μ -> log(max(μ, eps())), exp)
 _ranef_link(::NegBinomial2) = (μ -> log(max(μ, eps())), exp)
 _ranef_link(::TruncatedNegBinomial2) = (μ -> log(max(μ, eps())), exp)
 _ranef_link(::Gamma) = (μ -> log(max(μ, eps())), exp)
-_ranef_link(::LogNormal) = (μ -> log(max(μ, eps())), exp)
+_ranef_link(::LogNormal) = (_lognormal_meanlog, exp)
 _ranef_link(fam::Binomial) = fam.link === :logit ?
     (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic) :
-    (p -> _binomial_start(fam, p), η -> _binomial_mean(fam, η))
+    (p -> _binomial_exact_link(fam, p), η -> _binomial_mean(fam, η))
 _ranef_link(::Beta) = (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic)
 _ranef_link(::BetaBinomial) = (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic)
 _ranef_link(::ZeroOneBeta) = (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic)
@@ -200,7 +208,6 @@ _ranef_link(fam) = nothing
 # Binomial uses its own link (logit, probit or cloglog); ZeroOneBeta stores the mixture mean,
 # so it is not a link pair of `means[:mu]`.
 _fitted_link(fam) = _ranef_link(fam)
-_fitted_link(fam::Binomial) = (p -> _binomial_start(fam, p), η -> _binomial_mean(fam, η))
 _fitted_link(::ZeroOneBeta) = nothing
 _fitted_link(::Tweedie) = (μ -> log(max(μ, floatmin())), exp)   # no floor at eps(): the mode can offset a low Xβ (#1794)
 
@@ -497,7 +504,7 @@ function _zi_hurdle_pit_interval(fit::DrmFit, fam, i, yi; μ, gsis, mix)
     yi <= 0 && return 0.0, p0
     # Floor μ at eps() for BOTH count families, so a count mean that underflowed
     # to 0 gives the same zero-truncated limit (all mass at y = 1) for NB2 as for
-    # Poisson, instead of the NB2 helper's saturated (1, 1).
+    # Poisson.
     μi = max(μ[i], eps())
     at, bt = fam isa NegBinomial2 ?
         _ztnb2_pit_interval(1 / (fit.scales[:sigma][i]^2), μi, yi) :

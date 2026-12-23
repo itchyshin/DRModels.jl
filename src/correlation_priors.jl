@@ -1,4 +1,3 @@
-using QuadGK: quadgk
 using SpecialFunctions: beta_inc, logbeta
 
 # Correlation support is route-specific: residual rho12 and ordinary q=2
