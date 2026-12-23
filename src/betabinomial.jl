@@ -598,6 +598,9 @@ function _fit_betabinomial(fam::BetaBinomial, s, ntr, Xμ, Xσ, nmμ, nmσ, g_to
         _boundary_diagnostic_failed("BetaBinomial separation", err)
     end
     separated = sep !== nothing && sep.separated
+    # No minimum exists along a separating direction, so the Newton step in SE units cannot shrink:
+    # keep the optimiser's own flag there, and let the geometry label make the fit `:degenerate`.
+    separated && (converged = drm_optim_converged(res))
     separated && !(get(task_local_storage(), :drm_quiet_boundary, false) === true) &&
         @warn "BetaBinomial fixed-effect fit shows (quasi-)complete separation: the maximum-likelihood estimate does not exist, the affected coefficients are an arbitrary stopping point, and standard errors are not meaningful. A separated fit is classified `:degenerate` unless the optimiser did not finish or the gradient check fails first." separation = :complete_or_quasi
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
