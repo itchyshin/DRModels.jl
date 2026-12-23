@@ -85,7 +85,9 @@ function _bootstrap_param_at_boundary(param::Symbol, values)
 end
 
 function _bootstrap_status(used::Integer, failed::Integer, at_boundary::Bool)
-    used >= 2 || return "bootstrap_unavailable"
+    # #1011: a few surviving refits of many are not an interval. Same floor as
+    # `_mf_boot_status`: max(10, half of the attempted refits).
+    used >= max(10, (used + failed) ÷ 2) || return "bootstrap_unavailable"
     at_boundary && return "bootstrap_at_boundary"
     failed > 0 && return "bootstrap_incomplete"
     return "bootstrap"
@@ -110,9 +112,7 @@ end
 
 function _warn_bootstrap_incomplete(; status::AbstractString, failed::Integer,
                                     used::Integer, attempted::Integer)
-    report = failed > 0 &&
-        (status == "bootstrap_incomplete" || status == "bootstrap_at_boundary")
-    report || return nothing
+    failed > 0 || return nothing
     @warn "Bootstrap intervals were computed after dropping $failed of $attempted refits ($used retained). Failed refits are often the hard draws, so the percentile interval can be too narrow or shifted. The status is `$status`, not a clean `bootstrap` interval."
     return nothing
 end

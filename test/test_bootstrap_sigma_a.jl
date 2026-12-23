@@ -44,7 +44,8 @@ import Statistics
     brw = @test_logs (:warn, r"after dropping \d+ of 16 refits") match_mode = :any bootstrap_sigma_a(
         fit; data = dat, B = 16, rng = MersenneTwister(1), q4_iterations = 40)
     @test brw.failed > 0 && brw.used > 0 && length(brw.failures) == brw.failed
-    @test brw.status == "bootstrap_incomplete"
+    # #1011: below max(10, 16 ÷ 2) retained refits the status says so.
+    @test brw.status == (brw.used >= 10 ? "bootstrap_incomplete" : "bootstrap_unavailable")
 
     sd_fit = sqrt.(max.(diag(vc(fit)[:species]), 0.0))
     br = bootstrap_sigma_a(fit; data = dat, B = 16, rng = MersenneTwister(1))
