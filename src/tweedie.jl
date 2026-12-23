@@ -1304,6 +1304,21 @@ function _tweedie_structured_newton_mode(objective, grad_hess, initial;
     return nothing
 end
 
+# Mode-solve starts for groups whose fixed predictor lies outside the ±30 guard. The guard acts on
+# the complete predictor η0 + z b, so for such a group the likelihood is flat in b around b = 0 and
+# Newton would stay there. Start instead at the smallest shift that brings the group's most extreme
+# row back inside the guard. Groups inside the guard keep their start (#1794).
+function _tweedie_guard_starts!(starts::AbstractMatrix{Float64}, members, η0, Zre)
+    for (g, idx) in enumerate(members)
+        isempty(idx) && continue
+        i = idx[argmax([abs(_aghq_primal(η0[j])) for j in idx])]
+        e, z = _aghq_primal(η0[i]), Zre[i, 1]
+        (isfinite(e) && abs(e) > 30.0 && z != 0) || continue
+        starts[1, g] = (sign(e) * 29.9 - e) / z
+    end
+    return starts
+end
+
 function _fit_tweedie_relmat_sd_laplace(fam, y, Xmu, Xsigma, Xnu, Zg,
         gidx, Q, kernel_variance, nmmu, nmsigma, nmnu, nmsd, grp, g_tol; se::Bool = true,
         maxiter::Int = 250)
@@ -1320,13 +1335,18 @@ function _fit_tweedie_relmat_sd_laplace(fam, y, Xmu, Xsigma, Xnu, Zg,
     # difference gradient probe theta, so the outer optimizer would not see a
     # single well-defined Laplace objective.
     mode_start = zeros(G)
+    members = [Int[] for _ in 1:G]
+    for i in 1:n
+        push!(members[gidx[i]], i)
+    end
+    Zre = ones(n, 1)
 
     function nll_from_start(theta, initial_b)
         beta_mu = @view theta[1:pmu]
         eta_sigma = clamp(theta[pmu + 1], -15.0, 15.0)
         eta_nu = clamp(theta[pmu + 2], -12.0, 12.0)
         alpha = @view theta[(pmu + 3):end]
-        eta0 = clamp.(Xmu * beta_mu, -30.0, 30.0)
+        eta0 = Xmu * beta_mu             # guarded only as eta0 + b, below (#1794)
         phi, power = exp(2eta_sigma), _logit12(eta_nu)
         log_sd = Zg * alpha
         Qsd = _tweedie_relmat_scaled_precision(Qdense, log_sd)
@@ -1358,6 +1378,7 @@ function _fit_tweedie_relmat_sd_laplace(fam, y, Xmu, Xsigma, Xnu, Zg,
             return gradient, H
         end
         b0 = all(isfinite, initial_b) ? copy(initial_b) : zeros(G)
+        _tweedie_guard_starts!(reshape(b0, 1, G), members, eta0, Zre)
         b_hat = _tweedie_structured_newton_mode(joint, grad_hess, b0)
         b_hat === nothing &&
             (b_hat = _tweedie_structured_newton_mode(joint, grad_hess, zeros(G)))
@@ -1568,7 +1589,8 @@ function _fit_tweedie_sd_regression(fam::Tweedie, y, Xmu, Xsigma, Xnu, loading, 
         beta_sigma = @view theta[(pmu+1):i1]
         beta_nu = @view theta[(i1+1):i2]
         alpha = @view theta[(i2+1):(i2+psd)]
-        eta_mu = clamp.(Xmu * beta_mu, -30.0, 30.0)
+        eta_mu = Xmu * beta_mu           # guarded only as eta_mu + Zb, in `ll` (#1794)
+        _tweedie_guard_starts!(bcache, members, eta_mu, Zre)
         eta_sigma = clamp.(Xsigma * beta_sigma, -15.0, 15.0)
         eta_nu = clamp.(Xnu * beta_nu, -12.0, 12.0)
         sd_group = exp.(Wsd * alpha)
@@ -1688,7 +1710,8 @@ function _fit_tweedie_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     rule = _AGHQRule(1, K); Zre = ones(n, 1); bcache = zeros(1, G)   # #719: per-group AGHQ
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:i1]; βν = θ[i1+1:i2]; σb = exp(θ[i2+1])
-        η0 = clamp.(Xμ * βμ, -30.0, 30.0)
+        η0 = Xμ * βμ                     # guarded only as η0 + Zb, in `ll` (#1794)
+        _tweedie_guard_starts!(bcache, members, η0, Zre)
         ησ = clamp.(Xσ * βσ, -15.0, 15.0)
         ην = clamp.(Xν * βν, -12.0, 12.0)
         ll = (i, η) -> (μ = exp(clamp(η, -30.0, 30.0)); φ = exp(2 * ησ[i]); p = _logit12(ην[i]);
@@ -1735,7 +1758,8 @@ function _fit_tweedie_slope_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, xs, gidx, G, n
     rule = _AGHQRule(1, K); Zre = reshape(xs, n, 1); bcache = zeros(1, G)   # #719: per-group AGHQ
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:i1]; βν = θ[i1+1:i2]; σb = exp(θ[i2+1])
-        η0 = clamp.(Xμ * βμ, -30.0, 30.0)
+        η0 = Xμ * βμ                     # guarded only as η0 + Zb, in `ll` (#1794)
+        _tweedie_guard_starts!(bcache, members, η0, Zre)
         ησ = clamp.(Xσ * βσ, -15.0, 15.0)
         ην = clamp.(Xν * βν, -12.0, 12.0)
         ll = (i, η) -> (μ = exp(clamp(η, -30.0, 30.0)); φ = exp(2 * ησ[i]); p = _logit12(ην[i]);
