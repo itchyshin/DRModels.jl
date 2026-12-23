@@ -3634,6 +3634,9 @@ univariate only. `type = :median` is `exp(Xβ̂)` for `LogNormal`
 (the response-scale median that `type = :response` returned before), one vector
 per response for a bivariate fit. A bivariate `LogNormal` fit follows the same
 rule: `type = :response` is the log-scale `μ`, as in drmTMB.
+A `newdata` of single values, `(; x = 0.5)`, is one row. When other columns are vectors,
+a predictor given as a single value is an `ArgumentError`, and any other single value is
+ignored. An empty `newdata`, or formula columns of different lengths, is an `ArgumentError`.
 Grouping columns in `newdata` (the `(1 | g)` labels) are **ignored** for
 population-level prediction: every row gets the fixed-effect linear predictor
 with random effects at zero, so an unseen site ID or integer group code is
@@ -3679,26 +3682,44 @@ response scale multiplies by the inverse-link derivative `|dμ/dη|` at `η̂`
 (identity → 1, exp → `exp(η)`, logistic → `μ(1−μ)`). It carries the uncertainty
 in `β̂` only; the random-effect variance is not added.
 """
-# Row count from the first vector column (scalar metadata fields are ignored, as at
-# fit time in `_require_formula_column_lengths`).
-function _predict_table_nrows(nd::NamedTuple)
-    isempty(nd) && return 0
-    for v in values(nd)
-        v isa AbstractVector && return length(v)
-    end
-    return 0
-end
+# Row count of a table prepared by `_predict_prepare_newdata`: its columns have one length.
+_predict_table_nrows(nd::NamedTuple) = isempty(nd) ? 0 : length(first(nd))
 
-# Drop non-vector columns from a prediction table so StatsModels / Tables row
-# iteration sees only per-row fields (#1548; same ergonomics as extra `data`
-# metadata at `drm()` fit time).
-function _predict_prepare_newdata(data)
+# Per-row columns of a prediction table. A table of scalars only, `(; x = 0.5)`, is one
+# row (#1577, #1591). Beside vector columns a scalar is metadata and is dropped, as extra
+# `data` fields are at `drm()` fit time (#1548), unless it is a fixed-effect predictor of
+# the formula: that is refused rather than recycled. Zero rows, and formula columns of
+# different lengths, are refused here, before a design is built (#1559, #1560, #1592). A
+# vector the formula does not name (a group-level column on the fit table, such as
+# `zgroup`) is not a prediction row, so it is dropped when its length differs; it gives the
+# row count only when `newdata` holds no formula column (an intercept-only fit).
+function _predict_prepare_newdata(f, data; context::AbstractString = "predict")
     nd = data isa NamedTuple ? data : NamedTuple(pairs(data))
+    one_row = !any(v -> v isa AbstractVector, values(nd))
+    predictors = _formula_predictor_symbols(f)
     keep = Pair{Symbol,Any}[]
     for (k, v) in pairs(nd)
-        v isa AbstractVector && push!(keep, k => v)
+        if v isa AbstractVector
+            push!(keep, k => v)
+        elseif !(v isa Union{AbstractArray,Tuple})
+            one_row && push!(keep, k => [v])
+            one_row || !(k in predictors) || throw(ArgumentError(
+                "$context: `newdata` column `$k` is a single value but other columns are " *
+                "vectors; give `$k` one value per row."))
+        end
     end
-    return NamedTuple(keep)
+    used = _formula_column_symbols(f)
+    rows = [k => length(v) for (k, v) in keep if k in used]
+    isempty(rows) && !isempty(keep) && (rows = [first(keep[1]) => length(last(keep[1]))])
+    i = findfirst(>(0) ∘ last, rows)
+    i === nothing && throw(ArgumentError(
+        "$context: `newdata` has no rows; give each predictor one value per row."))
+    nrows = last(rows[i])
+    bad = ["`$k` has $n" for (k, n) in rows if n != nrows]
+    isempty(bad) || throw(ArgumentError(
+        "$context: `newdata` has $nrows row(s) but column(s) " * join(bad, ", ") *
+        "; every column the formula uses must have one value per row."))
+    return NamedTuple(filter(kv -> length(last(kv)) == nrows, keep))
 end
 
 # Keep a response column that is already in `newdata`, so a missing response
@@ -3824,7 +3845,7 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
     # drmTMB's `predict(type = "response")` for lognormal is the log-scale `mu`
     # (the "response scale" of the location parameter), i.e. the link scale.
     fit.family isa LogNormal && type === :response && (type = :link)
-    nd = _predict_prepare_newdata(newdata)
+    nd = _predict_prepare_newdata(f, newdata)
     nrows = _predict_table_nrows(nd)
     V = se ? vcov(fit) : nothing
     if f isa DrmFormula
@@ -4168,7 +4189,7 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
             p in (:zoi, :coi) && !haskey(forms, p) && (forms[p] = ConstantTerm(1))
         end
     end
-    nd = _predict_prepare_newdata(newdata)
+    nd = _predict_prepare_newdata(f, newdata; context = "predict_parameters")
     # Same label-response handling as `predict` (CumulativeLogit univariate fits only).
     fit.family isa CumulativeLogit && f isa DrmFormula &&
         (nd = _predict_ignore_label_response(nd, f.response))
@@ -4731,7 +4752,7 @@ end
 function _simulate_newdata_trials(fit::DrmFit, newdata, n::Int)
     nd = NamedTuple(pairs(newdata))
     if haskey(nd, :trials)
-        t = Float64.(nd.trials)
+        t = Float64.(vcat(nd.trials))   # a scalar is one row, as in `predict`
         length(t) == n || throw(ArgumentError(
             "simulate: newdata.trials length $(length(t)) != $n"))
         return t

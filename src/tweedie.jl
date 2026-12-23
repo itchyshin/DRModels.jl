@@ -1495,8 +1495,8 @@ function predict_parameters(fit::DrmFit{Tweedie}, newdata;
             throw(ArgumentError(
                 "predict_parameters: `K` is used only for one Tweedie related-matrix SD target"))
     end
-    nd = NamedTuple(pairs(newdata))
-    nrows = length(first(values(nd)))
+    nd = _predict_prepare_newdata(f, newdata; context = "predict_parameters")
+    nrows = _predict_table_nrows(nd)
     ytrain = get(fit.obs, :mu, Float64[])
     response_placeholder = isempty(ytrain) ? 0.0 : first(ytrain)
     ndr = merge(nd, NamedTuple{(f.response,)}((fill(response_placeholder, nrows),)))

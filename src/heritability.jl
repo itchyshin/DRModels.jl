@@ -596,8 +596,8 @@ function _conditional_ratio(fit::DrmFit, newdata; kind::Symbol, level::Real, wha
     any(p -> first(p) in (:sd, :sd_phylo) && first(p) !== numblk, fit.blocks) &&
         error("$what(fit, newdata): multi-component location–scale–scale fits have no single " *
               "two-component ratio")
-    nd = NamedTuple(pairs(newdata))
-    nrows = length(first(values(nd)))
+    nd = _predict_prepare_newdata(f, newdata; context = what)
+    nrows = _predict_table_nrows(nd)
     ndr = _predict_data(nd, f.response)
     _, Xsd, _ = _design(f.response, last(parts[1]), ndr)
     fixed_sigma, _, _, _ = _split_ranef(Dict(f.forms)[:sigma])
