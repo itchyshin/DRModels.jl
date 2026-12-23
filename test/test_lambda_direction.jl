@@ -9,9 +9,7 @@
 using DRModels
 using Test, LinearAlgebra, Random, Statistics
 
-if !isdefined(Main, :DRM)
-    const DRM = DRModels
-end
+const D = DRModels
 
 @testset "sparse-EM Λ M-step ascends the true Laplace marginal (p=8)" begin
     Random.seed!(7); p = 8; n = p
@@ -28,7 +26,7 @@ end
     for i in 1:n
         m1 = (X1[i, :]'βt.mu1) + U[1, i]; m2 = (X2[i, :]'βt.mu2) + U[2, i]
         s1 = exp((Xs1[i, :]'βt.s1) + U[3, i]); s2 = exp((Xs2[i, :]'βt.s2) + U[4, i])
-        ρ = DRM.RHO_GUARD * tanh(Xr[i, :]'βt.rho)
+        ρ = D.RHO_GUARD * tanh(Xr[i, :]'βt.rho)
         e = cholesky([s1^2 ρ*s1*s2; ρ*s1*s2 s2^2]).L * randn(2)
         y1[i] = m1 + e[1]; y2[i] = m2 + e[2]
     end
@@ -41,7 +39,7 @@ end
     function L_of_Λ(Λ)
         P = prior_precision(Q_cond, inv(Λ))
         u, ch, _ = estep_mode(prob, P, β)
-        return DRM.laplace_ll(prob, P, β, u, ch)
+        return D.laplace_ll(prob, P, β, u, ch)
     end
     function lc_to_Λ(v)
         C = zeros(eltype(v), 4, 4); k = 0
@@ -62,7 +60,7 @@ end
 
     # (1) EM closed-form M-step direction must ascend the TRUE marginal
     P0 = prior_precision(Q_cond, inv(Λ0)); u0, ch0, _ = estep_mode(prob, P0, β)
-    Λ_em = DRM.mstep_Lambda(prob, Q_cond, u0, ch0)
+    Λ_em = D.mstep_Lambda(prob, Q_cond, u0, ch0)
     @test L_of_Λ(Λ_em) > L0
     for α in (1.0, 0.5, 0.25, 0.1, 0.01)
         Λα = Matrix(Symmetric(Λ0 .+ α .* (Λ_em .- Λ0)))

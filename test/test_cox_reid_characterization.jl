@@ -27,9 +27,7 @@ using DRModels
 using Test, Random, LinearAlgebra
 import Distributions
 
-if !isdefined(Main, :DRM)
-    const DRM = DRModels
-end
+const D = DRModels
 
 @testset "Cox–Reid characterization (#441) — hook + uncertified routes" begin
     @testset "ML is still the Poisson default; (1|g) REML is opt-in (#443)" begin
@@ -40,13 +38,13 @@ end
         x = randn(rng, n)
         y = Float64.([rand(rng, Distributions.Poisson(exp(0.3 + 0.2 * xi))) for xi in x])
         data = (; y, x, g)
-        form = DRM.bf(DRM.@formula(y ~ x + (1 | g)))
-        fit = DRM.drm(form, DRM.Poisson(); data = data)
-        @test DRM.estimation_method(fit) === :ML
+        form = D.bf(D.@formula(y ~ x + (1 | g)))
+        fit = D.drm(form, D.Poisson(); data = data)
+        @test D.estimation_method(fit) === :ML
         # #443 admitted `:REML` HERE and only here. Asking for it must not silently
         # return an ML fit — the tag has to follow the request.
-        fit_reml = DRM.drm(form, DRM.Poisson(); data = data, method = :REML)
-        @test DRM.estimation_method(fit_reml) === :REML
+        fit_reml = D.drm(form, D.Poisson(); data = data, method = :REML)
+        @test D.estimation_method(fit_reml) === :REML
     end
 
     @testset "the uncertified Poisson routes still refuse :REML" begin
@@ -60,7 +58,7 @@ end
         # Crossed intercepts: the hook exists, the bias is uncharacterised.
         h = repeat(1:4, outer = div(n, 4))
         err = try
-            DRM.drm(DRM.bf(DRM.@formula(y ~ x + (1 | g) + (1 | h))), DRM.Poisson();
+            D.drm(D.bf(D.@formula(y ~ x + (1 | g) + (1 | h))), D.Poisson();
                   data = (; y, x, g, h), method = :REML)
             nothing
         catch e
@@ -73,21 +71,21 @@ end
     @testset "sparse-Laplace hook: nllgrad + generic penalty" begin
         rng = MersenneTwister(4411)
         ntip, per = 12, 4
-        tree = DRM.random_balanced_tree(ntip; branch_length = 0.25)
+        tree = D.random_balanced_tree(ntip; branch_length = 0.25)
         species = repeat(1:ntip, inner = per)
         n = length(species)
         x = randn(rng, n)
         y = Float64.([rand(rng, Distributions.Poisson(exp(0.25 + 0.2 * x[i]))) for i in 1:n])
-        fit = DRM.drm(DRM.bf(DRM.@formula(y ~ x + phylo(1 | species))), DRM.Poisson();
+        fit = D.drm(D.bf(D.@formula(y ~ x + phylo(1 | species))), D.Poisson();
                     data = (; y, x, species), tree = tree, se = false)
-        @test DRM.estimation_method(fit) === :ML
+        @test D.estimation_method(fit) === :ML
         @test fit.nllgrad !== nothing
-        pμ = length(DRM.coef(fit, :mu))
-        θ̂ = DRM.coef(fit)
+        pμ = length(D.coef(fit, :mu))
+        θ̂ = D.coef(fit)
         @test pμ == 2
         @test length(θ̂) == 3
         grad_fn = θ -> (g = zeros(length(θ)); fit.nllgrad(g, θ); copy(g))
-        pen = DRM._glsp_reml_penalty(grad_fn, θ̂, pμ)
+        pen = D._glsp_reml_penalty(grad_fn, θ̂, pμ)
         @test isfinite(pen) && pen < 1e16
         @test pen > 0
     end
@@ -100,19 +98,19 @@ end
         x = randn(rng, n)
         y = 1.0 .+ 0.5 .* x .+ 0.8 .* randn(rng, G)[g] .+ 0.7 .* randn(rng, n)
         data = (; y, x, g)
-        form = DRM.bf(DRM.@formula(y ~ x + (1 | g)))
-        fit_ml = DRM.drm(form, DRM.Gaussian(); data = data)
-        fit_reml = DRM.drm(form, DRM.Gaussian(); data = data, method = :REML)
-        @test DRM.estimation_method(fit_ml) === :ML
-        @test DRM.estimation_method(fit_reml) === :REML
-        θ̂ml = DRM.coef(fit_ml)
-        pμ = length(DRM.coef(fit_ml, :mu))
+        form = D.bf(D.@formula(y ~ x + (1 | g)))
+        fit_ml = D.drm(form, D.Gaussian(); data = data)
+        fit_reml = D.drm(form, D.Gaussian(); data = data, method = :REML)
+        @test D.estimation_method(fit_ml) === :ML
+        @test D.estimation_method(fit_reml) === :REML
+        θ̂ml = D.coef(fit_ml)
+        pμ = length(D.coef(fit_ml, :mu))
         # #440 oracle exists and ML ≠ REML on the VC. Full |θ_CR − θ_REML|
         # = 2.871e-06 lives in bench/out (Cell B), not this tripwire.
-        @test maximum(abs.(θ̂ml .- DRM.coef(fit_reml))) > 1e-4
+        @test maximum(abs.(θ̂ml .- D.coef(fit_reml))) > 1e-4
         if fit_ml.nllgrad !== nothing
             grad_fn = θ -> (g = zeros(length(θ)); fit_ml.nllgrad(g, θ); copy(g))
-            pen = DRM._glsp_reml_penalty(grad_fn, θ̂ml, pμ)
+            pen = D._glsp_reml_penalty(grad_fn, θ̂ml, pμ)
             @test isfinite(pen) && 0 < pen < 1e16
         end
     end
