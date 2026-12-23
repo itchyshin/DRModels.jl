@@ -283,9 +283,11 @@ the penalized objective for MAP fits and the data objective otherwise.
 4. `:boundary` only when a random-effect SD is below `1e-4` (as a ratio to
    `sd(y)` for the location of `Gaussian`, `Student` and `SkewNormal` fits), a residual or
    random-effect correlation has absolute value above `0.98`, a `temporal()`
-   parameter is at an interpretability limit (drmTMB `temporal_boundary`), or a random-
-   effect log SD reaches the sparse-Laplace floor near `-8`, and the fitted
-   objective is stationary. At a true active optimizer bound, stationarity uses
+   parameter is at an interpretability limit (drmTMB `temporal_boundary`), a random-
+   effect log SD reaches the sparse-Laplace floor near `-8`, or the zero-mass linear
+   predictor of a zero-inflated or hurdle count fit with `(1 | g)` reaches 15 in absolute
+   value in some row while the fit is otherwise valid (#1470; DRModels.jl only), and the
+   fitted objective is stationary. At a true active optimizer bound, stationarity uses
    the projected score and lower/upper KKT sign condition. A wrong bound sign
    is `:not_converged`; an unresolvable active coordinate is `:degenerate`.
 5. `:degenerate` unless the covariance/Hessian is positive definite, standard
@@ -549,6 +551,7 @@ function convergence_status(fit::DrmFit)
     penalized = fit.estim_method === :MAP
     geometry_ok = penalized || (fit.geometry === :ok && _nondegenerate_fit(fit))
     at_boundary = haskey(fit.scales, :cond_logsd_wall) ||
+        haskey(fit.scales, :zi_eta_boundary) ||   # #1470, `_zi_re_restarts`
         !isempty(active_bounds.lower) || !isempty(active_bounds.upper) ||
         _twin_re_sd_below_boundary(fit) || _twin_temporal_boundary(fit) ||
         any(r -> isfinite(r) && abs(r) > _TWIN_RHO12_BOUNDARY,

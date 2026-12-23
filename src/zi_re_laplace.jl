@@ -398,7 +398,13 @@ function _zi_re_restarts(fit::DrmFit, run, run_sharp, kind::Val, fam, y, Xμ, X�
         best = _zi_re_pick_best(best, cand, valid)
     end
     kind isa Val{:zip} && (best = _zi_re_refine_zip!(best, run_work, pμ, pσ, pν, valid))
-    if best.converged && !valid(best)
+    # #1470: a fit whose only fault is the zero-mass predictor at 15 or beyond (optimiser
+    # finished, covariance finite and positive definite, log-likelihood reproduced) keeps
+    # the optimiser flag and is marked, so `convergence_status` reads `:boundary`.
+    if best.converged && !valid(best) && at_boundary(best) &&
+            _zi_re_restart_valid(best, ft -> ft.converged && isfinite(ft.loglik) && ft.loglik > -1e17)
+        best.scales[:zi_eta_boundary] = [maximum(abs, Xν * best.theta[νr])]
+    elseif best.converged && !valid(best)
         best = DrmFit(best.family, best.blocks, best.coefnames, best.theta,
             best.vcov, best.loglik, best.nobs, false, best.means, best.obs, best.scales, best.formula,
             best.nll, best.nllgrad, best.ranef, best.estim_method, best.reml_loglik, best.ml_loglik,
