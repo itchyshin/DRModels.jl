@@ -68,6 +68,8 @@ const API_EXPERIMENTAL = [
     # and that decision has not been made. Promising the boundaries under SemVer
     # before deciding them would be the wrong claim.
     "r2_constant_sigma",
+    # objective_at(fit, at): the negative log-likelihood at chosen coefficients (#1698)
+    "objective_at",
     # R bridge (ledger r_bridge_status: experimental)
     "drm_bridge", "drm_bridge_inference", "drm_bridge_objective_at", "drm_listwise",
     "bridge_diagnostics",
