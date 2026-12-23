@@ -73,8 +73,8 @@ accepted with `zi` on `Poisson()`, with `zi` or `hu` on `NegBinomial2()`, and wi
 or without `hu` on `TruncatedNegBinomial2()`; these fit by the Laplace approximation
 (tagged `marginal = :Laplace`) and agree with drmTMB 0.8.1 on the committed data
 sets. A random effect on `zi` or `hu` itself, random slopes, several random terms,
-structured markers, REML, `offset(...)` and a hurdle Poisson with a random effect
-are refused by name. On a few data sets with a boundary zero-inflation or
+structured markers, REML, `offset(...)` and a hurdle Poisson (`hu` on `Poisson()` is
+refused outright, #726) are refused by name. On a few data sets with a boundary zero-inflation or
 dispersion estimate the fit reports `converged = false`; it then stands below or
 beside drmTMB's value and should not be read as a match. The reverse also happens:
 `converged = true` is not a guarantee that the fit sits at the best mode on

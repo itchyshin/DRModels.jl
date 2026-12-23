@@ -177,19 +177,14 @@ The `sigma` coefficient is on the log-`σ` scale, and the NB2 dispersion is
 `TruncatedNegBinomial2()` is the same family conditioned on `y ≥ 1`, for counts
 that are positive by construction (litter sizes, group sizes given presence).
 `TruncatedPoisson()` is the Poisson conditioned on `y ≥ 1`; adding an `hu ~ ...`
-part to either truncated family (or to `Poisson()` / `NegBinomial2()`) fits the
-hurdle model.
+part to `TruncatedNegBinomial2()` or `NegBinomial2()` fits the hurdle model.
+There is no hurdle Poisson: `hu` on `Poisson()` or `TruncatedPoisson()` is refused.
 
-!!! note "Differs from drmTMB: `hu` on `Poisson()`"
-    DRModels.jl accepts `hu` on a plain `Poisson()` and fits the hurdle Poisson.
-    drmTMB currently refuses it: `poisson()` supports only `mu` and an optional
-    `zi`, and `hu` raises "Poisson models only support `mu` and optional `zi`. Unsupported parameter" (drmTMB message, checked against its source, not run for `hu`).
-    There is therefore no drmTMB spelling for this model, and no R-parity
-    comparison is available for it (twin track, #726). For a hurdle count model
-    that exists on both sides, use `NegBinomial2()` + `hu`, which agrees
-    numerically across the two packages. Whether the two should align by drmTMB
-    adding `hu` to `poisson()` or DRModels.jl refusing it is an open design
-    decision; this note changes no behaviour.
+!!! note "`hu` on `Poisson()` is refused, as in drmTMB"
+    Neither package has a hurdle Poisson. `hu` on `Poisson()` or
+    `TruncatedPoisson()` raises `Poisson models only support mu and optional zi.
+    Unsupported parameter: "hu".` (the drmTMB message, #726). For a hurdle count
+    model use `NegBinomial2()` + `hu` or `TruncatedNegBinomial2()` + `hu`.
 
 ## Proportions and binary data
 
