@@ -514,7 +514,8 @@ function _formula_resd_keys(fit::DrmFit)
             allow_relmat_slope = true, allow_relmat_intercept_slope = true,
             allow_spatial_slope = true, allow_spatial_intercept_slope = true,
             allow_temporal = true)
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return nothing
     end
     _, re, _, structured, structured_slope, _, animal_slope = split
@@ -524,7 +525,8 @@ function _formula_resd_keys(fit::DrmFit)
     for (lhs, grp) in re
         kind_var = try
             _re_kind(lhs)
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
             continue
         end
         kind, var = kind_var
@@ -575,7 +577,8 @@ function _bare_sd_intercept_group(fit::DrmFit, block::AbstractString)
     local re, structured
     try
         _, re, _, structured = _split_ranef(mu)
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return nothing
     end
     if block == "sd_phylo"

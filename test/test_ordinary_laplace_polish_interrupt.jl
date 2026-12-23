@@ -1,6 +1,9 @@
 # refs #1705: the polish stage of the ordinary Laplace outer loop must not swallow a
 # Ctrl-C. A synthetic two-parameter kernel throws one InterruptException at call
 # `trip`; for every call the outer loop makes, the interrupt has to reach the caller.
+using DRModels
+using Test
+
 @testset "ordinary Laplace polish rethrows InterruptException (#1705)" begin
     target = [1.0, 0.5]
     function make_fg(trip::Int)

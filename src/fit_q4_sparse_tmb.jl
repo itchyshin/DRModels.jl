@@ -97,6 +97,7 @@ function _q4_diag_record!(rows, first_bad::Base.RefValue, stage::Symbol;
 end
 
 function _q4_diag_exception!(rows, first_bad::Base.RefValue, stage::Symbol, err)
+    err isa InterruptException && throw(err)   # a Ctrl-C must stop the diagnostic (#1705)
     row = (stage = stage, ok = false, finite = false, value = nothing,
            index = nothing, message = sprint(showerror, err))
     push!(rows, row)

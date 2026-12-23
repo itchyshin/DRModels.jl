@@ -152,6 +152,7 @@ function bootstrap_sigma_a(fit::DrmFit; data, B::Real = 300, level::Real = 0.95,
             cor_draws[b, :] = _q4_cor_offdiag(Σb, cor_pairs)
             ok[b] = true
         catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the bootstrap (#1705)
             messages[b] = sprint(showerror, err)
             refit_error[b] = true
         end

@@ -406,7 +406,8 @@ function _relative_projected_gradient(fit::DrmFit, g, constraints)
     objective_fn = fit.nll isa _FitObjectiveGradient ? fit.nll.objective : _public_order_objective(_diagnostic_objective(fit.nll))
     objective = try
         fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(objective_fn(fit.theta))
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         NaN
     end
     isfinite(objective) || return NaN

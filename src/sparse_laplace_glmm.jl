@@ -437,7 +437,8 @@ function _laplace_boundary_polish(nll, grad!, θ̂, nllhat; iterations::Int = 10
         θnew = vcat(Optim.minimizer(resv), floor_sd)
         nnew = nll(θnew)
         (isfinite(nnew) && nnew < nllhat) ? (θnew, nnew) : (θ̂, nllhat)
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
         (θ̂, nllhat)
     end
 end
@@ -1315,7 +1316,8 @@ function _fit_general_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, Q,
             odp = Optim.OnceDifferentiable(nll, grad!, θp)
             Optim.optimize(odp, θp, Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -1528,7 +1530,8 @@ function _fit_phylo_mean_laplace_hetero(fam, kind, aux_from, n::Int, Xμ, Xσ,
             odp = Optim.OnceDifferentiable(nll, grad!, θp)
             Optim.optimize(odp, θp, Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -1699,7 +1702,8 @@ function _fit_phylo_mean_laplace(fam, kind, aux, n::Int, Xμ, labels, tree, nmμ
             odp = Optim.OnceDifferentiable(nll, grad!, θp)
             Optim.optimize(odp, θp, Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -2765,7 +2769,8 @@ function _fit_poisson_crossed_intercepts_laplace(fam::Poisson, y, Xμ, gidx, G, 
         try
             Optim.optimize(nll, Optim.minimizer(res_fast), Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -2963,7 +2968,8 @@ function _fit_poisson_crossed_laplace(fam::Poisson, y, Xμ, comps, nmμ, g_tol; 
             odp = Optim.OnceDifferentiable(nll, grad!, θp)
             Optim.optimize(odp, θp, Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -4006,7 +4012,8 @@ function _fit_crossed_mean_laplace(fam, kind, aux, n::Int, Xμ, gidx, G, hidx, H
         try
             Optim.optimize(nll, Optim.minimizer(res_fast), Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -4211,7 +4218,8 @@ function _fit_crossed_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, gi
             odp = Optim.OnceDifferentiable(nll, grad!, θp)
             Optim.optimize(odp, θp, Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else

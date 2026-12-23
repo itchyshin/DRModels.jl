@@ -4489,7 +4489,8 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     mu_fixed = try
         v = Vector{Float64}(predict(fit, data))
         length(v) == length(fit.means[:mu]) ? v : nothing
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         nothing
     end
     mu_fixed === nothing && return nothing
@@ -4525,7 +4526,8 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     # duplicating it here.
     eta_fixed = try
         Vector{Float64}(predict(fit, data; type = :link))
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         nothing
     end
     eta_fixed === nothing && return nothing
@@ -4617,6 +4619,7 @@ function _bootstrap_result(
                 ok[b] = true
             end
         catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the bootstrap (#1705)
             messages[b] = sprint(showerror, err)
             refit_error[b] = 0x01
         end

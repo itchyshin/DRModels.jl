@@ -316,14 +316,16 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
         res = try
             Optim.optimize(obj, copy(z0), Optim.NelderMead(),
                            Optim.Options(iterations = 2000, g_tol = 1e-8))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
             return NaN                             # failed inner solve (NOT Inf)
         end
         # Evaluate at the minimizer, not the possibly stale Optim.minimum, and flag
         # a sentinel / non-finite value or a non-converged solve as FAILED (NaN).
         val = try
             _objective_at_minimizer(obj, res)
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
             return NaN
         end
         (Optim.converged(res) && !_profile_eval_failed(val)) || return NaN
@@ -340,7 +342,8 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
             res2 = try
                 Optim.optimize(obj, zr, Optim.NelderMead(),
                                Optim.Options(iterations = 2000, g_tol = 1e-8))
-            catch
+            catch err
+                err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
                 nothing
             end
             if res2 !== nothing && Optim.converged(res2)
