@@ -436,6 +436,10 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
     half = quantile(Chisq(1), level) / 2
     se = _stderror(fit)
     jobs = _profile_jobs(fit, parm)
+    # Random-effect log-SDs fitted at or near zero: the only ones whose constrained
+    # solves can stall on the flat floor (see `_profile_sd_restart`).
+    sd_idx = Int[i for ((pp, r), _) in zip(fit.blocks, fit.coefnames)
+                 if _is_log_sd_profile_param(pp) for i in r if θ̂[i] <= _PROFILE_SD_ZERO_LOG]
     rows = Vector{_CIRow}(undef, length(jobs))
     stats = Vector{_ProfileStatsRow}(undef, length(jobs))
     threaded = threads && Threads.nthreads() > 1
@@ -446,7 +450,7 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
             _with_pinned_blas(true) do
                 Threads.@threads for i in eachindex(jobs)
                     rows[i], stats[i] = _profile_row_result(
-                        jobs[i], nll, nllgrad, θ̂, nllhat, half, se, autodiff
+                        jobs[i], nll, nllgrad, θ̂, nllhat, half, se, autodiff; sd_idx
                     )
                 end
             end
@@ -463,6 +467,7 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
                         se,
                         autodiff;
                         endpoint_threads=endpoint_threaded,
+                        sd_idx,
                     )
                 end
             end
@@ -1062,6 +1067,7 @@ function _profile_nuisance_result(
     primary_iterations::Union{Nothing,Int}=nothing,
     fallback_iterations::Union{Nothing,Int}=nothing,
     primary_attempt=nothing,
+    sd_idx::AbstractVector{Int}=Int[],
 )
     p = length(θ̂)
     idx = [i for i in 1:p if i != k]
@@ -1101,11 +1107,41 @@ function _profile_nuisance_result(
     else
         nothing
     end
-    return _profile_optimize_result(
+    result = _profile_optimize_result(
         obj, u0, autodiff;
         (grad!)=grad_u!, primary_iterations, fallback_iterations,
         primary_attempt,
     )
+    sd_u = [t for (t, i) in enumerate(idx) if i in sd_idx]
+    return _profile_sd_restart(
+        result, obj, sd_u, autodiff, grad_u!, primary_iterations, fallback_iterations,
+    )
+end
+
+# A random-effect log-SD solved down to the floor leaves a flat direction: the
+# objective depends on it only through exp(2 log sd), so its gradient is about
+# zero and the optimiser never leaves, even where an interior SD gives a lower
+# objective (a solve at a shifted coefficient can prefer one). The profiled
+# deviance is then overstated and the limit falls short. When a solve ends with a
+# log-SD at or below `_PROFILE_SD_ZERO_LOG`, solve once more from that point with
+# those log-SDs moved to `_PROFILE_SD_RESTART_LOG`, and keep the lower objective.
+# A solve that does not end at the floor is returned untouched.
+const _PROFILE_SD_RESTART_LOG = -2.0
+
+function _profile_sd_restart(
+    result, obj, sd_u, autodiff, grad_u!, primary_iterations, fallback_iterations
+)
+    (result.accepted && !isempty(sd_u) &&
+     any(t -> result.minimizer[t] <= _PROFILE_SD_ZERO_LOG, sd_u)) || return result
+    start = copy(result.minimizer)
+    for t in sd_u
+        start[t] <= _PROFILE_SD_ZERO_LOG && (start[t] = _PROFILE_SD_RESTART_LOG)
+    end
+    alt = _profile_optimize_result(
+        obj, start, autodiff; (grad!)=grad_u!, primary_iterations, fallback_iterations,
+    )
+    margin = max(1e-10, 8 * max(eps(abs(result.value)), eps(abs(alt.value))))
+    return (alt.accepted && alt.value < result.value - margin) ? alt : result
 end
 
 function _profile_attempt(obj, u0, method::Symbol, autodiff::Symbol;
@@ -1292,7 +1328,8 @@ function _profile_endpoint(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u0, auto
 end
 
 function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u0, autodiff;
-                                 allow_lower_boundary::Bool=false)
+                                 allow_lower_boundary::Bool=false,
+                                 sd_idx::AbstractVector{Int}=Int[])
     target = nllhat + half
     p = length(θ̂)
     nidx = p - 1
@@ -1304,7 +1341,7 @@ function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u
     # nuisance state.
     function heval(t)
         nuisance = _profile_nuisance_result(
-            nll, θ̂, k, θ̂[k] + dir * t, û; autodiff, nllgrad,
+            nll, θ̂, k, θ̂[k] + dir * t, û; autodiff, nllgrad, sd_idx,
         )
         evaluations += 1
         nuisance.accepted || return (ok=false, h=NaN, hp=NaN, nuisance=nuisance)
@@ -1553,6 +1590,7 @@ end
 function _profile_row_result(
     job, nll, nllgrad, θ̂, nllhat, half, se, autodiff;
     endpoint_threads::Bool=false,
+    sd_idx::AbstractVector{Int}=Int[],
 )
     k = job.k
     est = θ̂[k]
@@ -1568,20 +1606,20 @@ function _profile_row_result(
     if endpoint_threads && Threads.nthreads() > 1
         left = Threads.@spawn _profile_endpoint_result(
             nll, nllgrad, θ̂, k, nllhat, half, s, -1, u0, autodiff;
-            allow_lower_boundary=allow_lower,
+            allow_lower_boundary=allow_lower, sd_idx,
         )
         right = Threads.@spawn _profile_endpoint_result(
-            nll, nllgrad, θ̂, k, nllhat, half, s, +1, u0, autodiff
+            nll, nllgrad, θ̂, k, nllhat, half, s, +1, u0, autodiff; sd_idx
         )
         lo, lstats = fetch(left)
         hi, rstats = fetch(right)
     else
         lo, lstats = _profile_endpoint_result(
             nll, nllgrad, θ̂, k, nllhat, half, s, -1, u0, autodiff;
-            allow_lower_boundary=allow_lower,
+            allow_lower_boundary=allow_lower, sd_idx,
         )
         hi, rstats = _profile_endpoint_result(
-            nll, nllgrad, θ̂, k, nllhat, half, s, +1, u0, autodiff
+            nll, nllgrad, θ̂, k, nllhat, half, s, +1, u0, autodiff; sd_idx
         )
     end
     rewritten = _rewrite_log_sd_boundary_ci(job, est, lo, hi, lstats, rstats)

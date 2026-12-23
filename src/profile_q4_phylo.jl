@@ -15,12 +15,12 @@
 # lower endpoint is 0 (the deviance floor stays below thr down to s≈0) — the honest "no
 # detectable scale-phylo signal" interval.
 #
-# Numerical care (panel review): the inner Laplace mode is warm-started but the OUTER
-# ψ-optimum is re-checked for convergence (with a cold restart on failure) so warm-start
-# continuation cannot mode-lock and bias endpoints inward; the root-finder refuses to
-# bisect a non-straddling bracket (returns an unbounded endpoint instead of fabricating
-# one); and nll_hat is computed on the SAME code path as the profile (a full
-# unconstrained re-optimisation), so D(sd̂)≈0 by construction.
+# Numerical care (panel review): the inner Laplace mode is warm-started only within a solve;
+# each profile point is the smallest of several starts (the solved neighbours on both sides and
+# the global-MLE block), so warm-start continuation cannot mode-lock on a worse local branch
+# and bias endpoints inward; the root-finder refuses to bisect a non-straddling bracket (the
+# limit is then NaN = not found, never an end point); and nll_hat is computed on the SAME code
+# path as the profile (a full unconstrained re-optimisation), so D(sd̂)≈0 by construction.
 
 """
     profile_sigma_a(fit; level=0.95, axes=:all, chibar=false, n_newton=nothing,
@@ -30,8 +30,9 @@ Profile-likelihood CIs for the among-axis SDs `sqrt.(diag(Σ_a))` of a bivariate
 phylogenetic location–scale fit. Returns a `NamedTuple` with `summary` rows
 `(param, coef, estimate, lower, upper, deviance_floor, bounded)` for
 `param ∈ (:sd_mu1, :sd_mu2, :sd_sigma1, :sd_sigma2)`. `lower=0` ⇒ the axis is at /
-near the boundary; `upper=Inf` with `bounded=false` ⇒ no upper crossing was found
-(the profile is too flat — report it honestly, do not invent a bound). Also returns
+near the boundary; `upper=Inf` or `lower=NaN` (with `bounded=false`) ⇒ that limit was not
+found (no crossing within the search budget, or no verified bracket — report it honestly,
+do not invent a bound). Also returns
 `level`, `chibar`, `threshold`, `nll_hat`, `axes`.
 
 Threshold: `chibar=false` (default) uses the standard profile-LR cutoff `χ²₁(level)`.
@@ -83,7 +84,8 @@ function profile_sigma_a(fit::DrmFit; level::Real = 0.95, axes = :all, chibar::B
     for a in want
         lo, hi, dfloor, bnd = _q4_profile_axis(prob, Q_cond, ψ̂, nβ, a, nll_hat, thr,
                                                sd_hat[a], nn, g_tol, max_bisect)
-        lo = min(lo, sd_hat[a]); hi = max(hi, sd_hat[a])     # containment guard
+        lo = min(lo, sd_hat[a]); hi = max(hi, sd_hat[a])     # containment guard (NaN stays NaN)
+        bnd || @warn "profile_sigma_a: a limit of $(axisnames[a]) was not found (lower=$lo, upper=$hi)"
         push!(rows, (param = axisnames[a], coef = String(axisnames[a]), estimate = sd_hat[a],
                      lower = lo, upper = hi, deviance_floor = dfloor, bounded = bnd))
     end
@@ -126,85 +128,149 @@ function _q4_nll_grad(prob, Q_cond, ψ::AbstractVector, nn::Int,
 end
 
 # Profile one axis. Returns (lower, upper, deviance_floor, bounded). `bounded=false`
-# ⇒ no upper crossing within the search budget (upper=Inf), reported honestly.
+# ⇒ a limit was not found, reported honestly: upper=Inf (no crossing within the search
+# budget) and/or lower=NaN (no bracketed root).
 function _q4_profile_axis(prob, Q_cond, ψ̂::Vector{Float64}, nβ::Int, a::Int,
                           nll_hat::Float64, thr::Float64, sd_a::Float64,
                           nn::Int, g_tol::Float64, max_bisect::Int)
     fix = nβ + a
     free = setdiff(1:length(ψ̂), [fix])
     ψ_free0 = ψ̂[free]                            # the global-MLE free block (cold reference)
-    u_cache = Ref{Union{Nothing,Vector{Float64}}}(nothing)
-    ψ_warm = Ref(copy(ψ_free0))
+    s_c = exp(ψ̂[fix])                            # centre of the profile: the refit optimum (≈ sd̂)
+    pts = Tuple{Float64,Vector{Float64}}[(log(s_c), copy(ψ_free0))]   # solved (log sd, free block)
 
-    # constrained profile NLL at sd=s, with a convergence gate + cold restart so warm-start
-    # continuation cannot mode-lock to a sub-optimal (NLL-too-high) branch and bias the
-    # interval inward.
-    function dev(s)
-        ψw = copy(ψ̂); ψw[fix] = log(max(s, 1e-8))
-        best = Inf; bestψ = ψ_warm[]
-        for (start, warmu) in ((ψ_warm[], true), (ψ_free0, false))
-            uc = Ref{Union{Nothing,Vector{Float64}}}(warmu ? u_cache[] : nothing)
+    # constrained profile NLL at sd=s: the smallest of three solves started from the solved
+    # profile point just below s, the one just above s, and the global-MLE block ψ_free0. A
+    # solve that stops on g_tol is not thereby on the global branch: a warm chain from the
+    # extreme floor point mode-locked on a worse local branch (dev ≈ 3-9 at s ≈ sd̂, where the
+    # true deviance is 0) and Optim reported it converged; the neighbour on the MLE side keeps
+    # the continuation on the global branch. The inner Laplace mode is warm-started only WITHIN
+    # a solve, and a trial point whose objective jumps far above the best seen in the solve is
+    # re-evaluated from a cold inner start (keeping the smaller): a stale mode from a wild
+    # line-search trial otherwise returns a garbage NLL (1e9..1e19) that is then read as a
+    # deviance and as the minimum. No wall-clock limit: the iteration cap bounds the work and
+    # results must not depend on machine load.
+    function solve_at(ls)
+        ψw = copy(ψ̂); ψw[fix] = ls
+        below = nothing; above = nothing
+        for pt in pts
+            if pt[1] <= ls
+                (below === nothing || pt[1] > below[1]) && (below = pt)
+            else
+                (above === nothing || pt[1] < above[1]) && (above = pt)
+            end
+        end
+        starts = Vector{Float64}[ψ_free0]
+        for pt in (below, above)
+            pt === nothing || any(==(pt[2]), starts) || push!(starts, pt[2])
+        end
+        best = Inf; bestψ = ψ_free0
+        for start in starts
+            uc = Ref{Union{Nothing,Vector{Float64}}}(nothing)
+            seen = Ref(Inf)
             fg! = function (F, G, ψf)
                 ψw[free] .= ψf
                 nll, g = _q4_nll_grad(prob, Q_cond, ψw, nn, uc)
+                if !(nll <= seen[] + 25.0)
+                    uc2 = Ref{Union{Nothing,Vector{Float64}}}(nothing)
+                    nll2, g2 = _q4_nll_grad(prob, Q_cond, ψw, nn, uc2)
+                    if nll2 < nll
+                        nll, g = nll2, g2; uc[] = uc2[]
+                    end
+                end
+                seen[] = min(seen[], nll)
                 G !== nothing && copyto!(G, @view g[free])   # slice full grad → free block
                 return nll
             end
             res = Optim.optimize(Optim.only_fg!(fg!), copy(start),
                 Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()),
-                Optim.Options(g_tol = g_tol, iterations = 150, time_limit = 15.0))
+                Optim.Options(g_tol = g_tol, iterations = 150))
             m = _objective_at_minimizer_fg(fg!, res)
             if isfinite(m) && m < best
-                best = m; bestψ = Optim.minimizer(res); u_cache[] = uc[]
+                best = m; bestψ = Optim.minimizer(res)
             end
-            # only pay for the cold restart when the warm solve didn't converge cleanly
-            (warmu && Optim.converged(res) && isfinite(m)) && break
         end
-        ψ_warm[] = bestψ
+        isfinite(best) && push!(pts, (ls, bestψ))
+        return best
+    end
+    function dev(s)
+        ls = log(max(s, 1e-8))
+        best = solve_at(ls)
+        if !isfinite(best)
+            # No start is feasible at s (the MLE block with sd fixed far from sd̂ can have a
+            # non-finite gradient): march from the nearest solved sd toward s in geometric
+            # steps, halving the step on failure; give up (Inf = not solved) below a tiny step.
+            l = argmin(pt -> abs(pt[1] - ls), pts)[1]
+            step = ls - l
+            for _ in 1:60
+                abs(ls - l) > 1e-9 || break
+                lc = abs(ls - l) <= abs(step) ? ls : l + step
+                bc = solve_at(lc)
+                if isfinite(bc)
+                    l = lc; best = bc; step = ls - l
+                else
+                    step /= 2
+                    abs(step) < 0.02 && break
+                end
+            end
+            (isfinite(best) && abs(ls - l) <= 1e-9) || return Inf
+        end
         return 2 * (best - nll_hat)
     end
+
+    # D at the centre s_c = exp(ψ̂[fix]) (the refit optimum; ≈ sd̂): solved FIRST, from the
+    # global-MLE block itself, so it is ≈ 0 and cannot inherit a stalled warm start from the
+    # extreme floor point (where it came out > thr and the bisection returned sd̂ as the lower
+    # limit). Centre the brackets on s_c, not on sd̂: ψ̂ with fix = log(sd̂) can be infeasible.
+    d_hat = dev(s_c)
 
     # lower endpoint: deviance floor near s≈0. If it stays below thr, the bound IS 0.
     sfloor = max(sd_a * 1e-3, 1e-4)
     dfloor = dev(sfloor)
     lower = (isfinite(dfloor) && dfloor < thr) ? 0.0 :
-            _bisect_dev(dev, sfloor, dfloor, sd_a, thr, max_bisect)
+            _bisect_dev(dev, sfloor, dfloor, s_c, d_hat, thr, max_bisect)
 
     # upper endpoint: expand until the deviance exceeds thr, then bisect a STRADDLING
     # bracket. If the budget runs out without a crossing, report upper=Inf (unbounded) —
     # never bisect a non-straddling bracket.
-    ψ_warm[] = copy(ψ_free0)                     # reset warm start before the upper scan
-    u_cache[] = nothing
-    s_hi = sd_a * 1.6 + 0.05
+    s_hi = s_c * 1.6 + 0.05
     d_hi = dev(s_hi); its = 0
     while isfinite(d_hi) && d_hi < thr && its < max_bisect
         s_hi *= 1.6; d_hi = dev(s_hi); its += 1
     end
     if isfinite(d_hi) && d_hi >= thr
-        upper = _bisect_dev(dev, sd_a, 0.0, s_hi, thr, max_bisect)   # dev(sd_a)≈0 < thr
-        bounded = true
+        upper = _bisect_dev(dev, s_c, d_hat, s_hi, d_hi, thr, max_bisect)   # NaN if no straddle
+        isnan(upper) && (upper = Inf)
     else
-        upper = Inf; bounded = false
+        upper = Inf
     end
+    bounded = isfinite(upper) && !isnan(lower)
     return lower, upper, dfloor, bounded
 end
 
-# Bisection for dev(s)=thr on [a,b] whose endpoint deviances (da,db) STRADDLE thr. Refuses
-# to proceed (returns the inner endpoint) if they do not straddle — no fabricated root.
-function _bisect_dev(dev, a::Float64, da::Float64, b::Float64, thr::Float64, iters::Int)
-    db = dev(b)
+# Bisection for dev(s)=thr on [a,b] whose endpoint deviances (da,db) must STRADDLE thr.
+# If they do not (or a deviance is non-finite) there is no bracketed root: return NaN
+# (not found) — never an end point. Otherwise the bracket stays straddling, and the end
+# point with the smaller |dev − thr| (an EVALUATED point) is returned. A midpoint whose
+# solve fails (non-finite) is retried at two nearby points, then the limit is NaN.
+function _bisect_dev(dev, a::Float64, da::Float64, b::Float64, db::Float64, thr::Float64, iters::Int)
+    (isfinite(da) && isfinite(db)) || return NaN
     fa = da - thr; fb = db - thr
-    sign(fa) == sign(fb) && return (abs(fa) <= abs(fb) ? a : b)   # no straddle → inner end
+    sign(fa) == sign(fb) && return NaN
     for _ in 1:iters
         (b - a) < 1e-3 && break
-        m = 0.5 * (a + b)
-        fm = dev(m) - thr
+        m = 0.5 * (a + b); fm = NaN
+        for frac in (0.5, 0.4, 0.6)             # a failed solve at one point: try a nearby one
+            m = a + frac * (b - a); fm = dev(m) - thr
+            isfinite(fm) && break
+        end
+        isfinite(fm) || return NaN
         abs(fm) < 1e-2 && return m
         if sign(fm) == sign(fa)
             a = m; fa = fm
         else
-            b = m
+            b = m; fb = fm
         end
     end
-    return 0.5 * (a + b)
+    return abs(fa) <= abs(fb) ? a : b
 end

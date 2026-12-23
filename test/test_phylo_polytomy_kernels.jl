@@ -22,9 +22,9 @@ using DRModels, Test, LinearAlgebra, SparseArrays, ForwardDiff
         V=kron(C[species,species],Lambda)+kron(Matrix{Float64}(I,n,n),D)
         residual=vec(Y')
         dense_ll=-0.5*(length(residual)*log(2pi)+logdet(Symmetric(V))+dot(residual,V\residual))
-        # Existing engine normalization retains this prior-only ridge.
-        ridge=0.5*(logdet(Symmetric(Matrix(P))+1e-10I)-logdet(Symmetric(Matrix(P))))
-        @test ll ≈ dense_ll+ridge atol=1e-10 rtol=0
+        # The marginal uses logdet P = q logdet Q exactly (no prior ridge), so it equals
+        # the dense Gaussian log-density to rounding.
+        @test ll ≈ dense_ll atol=1e-10 rtol=0
 
         prob4,Q4=DRModels.make_problem(phy,Y[:,1],Y[:,2],X,X,X,X,X;species)
         @test prob4.n_total==phy.n_total-1

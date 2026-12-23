@@ -53,7 +53,15 @@ struct LocOnlyProblem
     k::Int                                # number of fixed effects
     S::SparseMatrixCSC{Float64,Int}       # observation-node selection (n × n_keep)
     STS_diag::Vector{Float64}             # diagonal of S'S (n_keep,), sparse = at leaf_pos
+    # logdet(Q_cond), filled on first use: Q_cond is fixed by the tree, so this is one
+    # factorisation per problem instead of one per objective call. NaN = not computed yet,
+    # Inf = Q_cond is not positive definite (the per-call ridged path is used instead).
+    ldQ_cache::Base.RefValue{Float64}
 end
+
+LocOnlyProblem(phy, n_keep, p, n, Q_cond, leaf_pos, species, y, X, k, S, STS_diag) =
+    LocOnlyProblem(phy, n_keep, p, n, Q_cond, leaf_pos, species, y, X, k, S, STS_diag,
+                   Ref(NaN))
 
 # Callable full-vector objective for the sparse Gaussian phylogenetic
 # location-only route. It carries the problem object so inference code can use
@@ -227,10 +235,10 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-Build M = P + (1/σ²) S'S.  Return (P, M, chM, chP).
-chP = chol(P + ridge) for logdet P; chM = chol(M) for the Woodbury solves.
+Build M = P + (1/σ²) S'S and its Cholesky factor.  Return (P, M, chM).
+No factorisation of P is done: logdet P comes from the closed form `_logdet_P`.
 """
-function build_M(prob::LocOnlyProblem, σ²_phy::Float64, σ²::Float64)
+function _build_M_noP(prob::LocOnlyProblem, σ²_phy::Float64, σ²::Float64)
     n_keep = prob.n_keep
     P = (1 / σ²_phy) * prob.Q_cond
     M = copy(P)
@@ -241,9 +249,42 @@ function build_M(prob::LocOnlyProblem, σ²_phy::Float64, σ²::Float64)
     end
     chM = cholesky(Symmetric(M); check=false)
     issuccess(chM) || (M += 1e-8 * I; chM = cholesky(Symmetric(M)))
+    return P, M, chM
+end
+
+"""
+Build M = P + (1/σ²) S'S.  Return (P, M, chM, chP).
+chP = chol(P + ridge). Kept for callers that need a factor of P itself (solves
+against P); the likelihood no longer uses it, see `_build_M_noP` and `_logdet_P`.
+"""
+function build_M(prob::LocOnlyProblem, σ²_phy::Float64, σ²::Float64)
+    P, M, chM = _build_M_noP(prob, σ²_phy, σ²)
     chP = cholesky(Symmetric(P + 1e-10 * I); check=false)
     issuccess(chP) || (chP = cholesky(Symmetric(P + 1e-6 * I)))
     return P, M, chM, chP
+end
+
+"logdet(Q_cond), computed once per problem (NaN-initialised cache; Inf if not PD)."
+function _logdet_Qcond(prob::LocOnlyProblem)
+    c = prob.ldQ_cache[]
+    isnan(c) || return c
+    ch = cholesky(Symmetric(prob.Q_cond); check=false)
+    prob.ldQ_cache[] = issuccess(ch) ? logdet(ch) : Inf
+    return prob.ldQ_cache[]
+end
+
+"""
+logdet P with P = Q_cond / σ²_phy:  -n_keep log σ²_phy + logdet Q_cond  (exact).
+If Q_cond is not positive definite, fall back to the earlier per-call ridged
+factorisation of P (1e-10, then 1e-6), so a broken precision behaves as before.
+"""
+function _logdet_P(prob::LocOnlyProblem, σ²_phy::Float64)
+    ldQ = _logdet_Qcond(prob)
+    isfinite(ldQ) && return -prob.n_keep * log(σ²_phy) + ldQ
+    P = (1 / σ²_phy) * prob.Q_cond
+    chP = cholesky(Symmetric(P + 1e-10 * I); check=false)
+    issuccess(chP) || (chP = cholesky(Symmetric(P + 1e-6 * I)))
+    return logdet(chP)
 end
 
 " V^{-1} z via Woodbury: (z - S (M^{-1} (1/σ²) S' z)) / σ² "
@@ -253,8 +294,8 @@ end
 end
 
 " logdet V = n log σ² + logdet M − logdet P "
-@inline function logdetV_val(prob::LocOnlyProblem, σ²::Float64, chM, chP)
-    return prob.n * log(σ²) + logdet(chM) - logdet(chP)
+@inline function logdetV_val(prob::LocOnlyProblem, σ²::Float64, σ²_phy::Float64, chM)
+    return prob.n * log(σ²) + logdet(chM) - _logdet_P(prob, σ²_phy)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -265,11 +306,11 @@ function marginal_loglik(
     prob::LocOnlyProblem, β::AbstractVector, σ²_phy::Float64, σ²::Float64
 )
     (σ²_phy <= 0 || σ² <= 0) && return -Inf
-    P, M, chM, chP = build_M(prob, σ²_phy, σ²)
+    P, M, chM = _build_M_noP(prob, σ²_phy, σ²)
     e = prob.y .- prob.X * β
     Ve = Vinv_mul(prob, chM, σ², e)
     quad = dot(e, Ve)
-    ldV = logdetV_val(prob, σ², chM, chP)
+    ldV = logdetV_val(prob, σ², σ²_phy, chM)
     return -0.5 * (prob.n * log(2π) + ldV + quad)
 end
 
@@ -336,7 +377,7 @@ function _loconly_profile_beta(prob::LocOnlyProblem, lσ::Real, lσ_phy::Real)
     σ²_phy = exp(2 * Float64(lσ_phy))
     σ² = exp(2 * Float64(lσ))
     try
-        _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+        _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
         VX = Vinv_mul(prob, chM, σ², prob.X)
         Vy = Vinv_mul(prob, chM, σ², prob.y)
         XtVX = prob.X' * VX
@@ -509,7 +550,7 @@ function _loconly_reml_sparse_score_diagnostic(prob::LocOnlyProblem, lσ::Real, 
     try
         σ² = exp(2 * θ[1])
         σ²_phy = exp(2 * θ[2])
-        _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+        _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
         chQ = cholesky(Symmetric(prob.Q_cond); check = false)
         issuccess(chQ) || return fail
         VX = Vinv_mul(prob, chM, σ², prob.X)
@@ -732,7 +773,7 @@ function _loconly_reml_sparse_ai_information_diagnostic(prob::LocOnlyProblem,
     try
         σ² = exp(2 * θ[1])
         σ²_phy = exp(2 * θ[2])
-        _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+        _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
         chQ = cholesky(Symmetric(prob.Q_cond); check = false)
         issuccess(chQ) || return fail
         VX = Vinv_mul(prob, chM, σ², prob.X)
@@ -3226,7 +3267,7 @@ function _loconly_marginal_grad!(g, prob::LocOnlyProblem, θ::AbstractVector, p�
     σ² = exp(2 * Float64(lσ))
     σ²_phy = exp(2 * Float64(lσ_phy))
     try
-        _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+        _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
         β = @view θ[1:pμ]
         e = prob.y .- prob.X * β
         Ve = Vinv_mul(prob, chM, σ², e)
@@ -3287,7 +3328,7 @@ function _loconly_takahashi_trace_diagnostic(prob::LocOnlyProblem, lσ::Real, l�
     σ²_phy = exp(2 * Float64(lσ_phy))
     σ² = exp(2 * Float64(lσ))
     try
-        _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+        _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
         tr_QM, tr_SMS = exact_traces(prob, chM)
         finite = isfinite(tr_QM) && isfinite(tr_SMS)
         return (trace_mode = :takahashi_selinv, tr_QM = tr_QM, tr_SMS = tr_SMS,
@@ -3307,7 +3348,7 @@ function _loconly_takahashi_pev_diagnostic(prob::LocOnlyProblem, lσ::Real, lσ_
     σ²_phy = exp(2 * Float64(lσ_phy))
     σ² = exp(2 * Float64(lσ))
     try
-        _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+        _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
         V_sel = takahashi_selinv(chM)
         diag_all = [V_sel[j, j] for j in 1:(prob.n_keep)]
         leaf_diag = diag_all[prob.leaf_pos]
@@ -3355,7 +3396,7 @@ function em_fit(
 
     for it in 1:max_iter
         iter = it
-        P, M, chM, chP = build_M(prob, σ²_phy, σ²)
+        P, M, chM = _build_M_noP(prob, σ²_phy, σ²)
 
         # E-step: posterior mean
         e = prob.y .- prob.X * β
@@ -3389,7 +3430,7 @@ function em_fit(
         ll_prev = ll
     end
 
-    _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+    _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
     e = prob.y .- prob.X * β
     u_post = chM \ (prob.S' * e / σ²)
     ll_final = marginal_loglik(prob, β, σ²_phy, σ²)
