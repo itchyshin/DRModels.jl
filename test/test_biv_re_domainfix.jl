@@ -166,6 +166,11 @@ end
     # Julia process captures the route's own ML and REML objectives (the selection function replaced by
     # a capture, so no fit runs) and evaluates them at the points. With the return at any one of these
     # sites changed to `Inf`, the points of that site return `Inf` and this fails.
+    # The two "negative sum of squares" sites are reached through rounding error only, and rounding
+    # differs between processors (of 20000 ML candidates 1196 reached `ml217` on one OpenBLAS code path
+    # and 119 on another). The stored points reach their site on both paths tried; on a third processor
+    # some may return an ordinary finite value instead, so for those two sites a quarter of the points
+    # is required to reach it. A non-finite return fails on every processor.
     script = """
     using DRModels, DelimitedFiles, Logging
     cap = Ref{Any}(nothing)
@@ -193,10 +198,10 @@ end
     ok = success(pipeline(`$jl --project=$(Base.active_project()) --startup-file=no -e $script`; stdout = out, stderr = devnull))
     @test ok
     rows = [split(l) for l in split(String(take!(out)), '\n') if startswith(l, "POINT")]
-    for (key, npts) in (("ml217", 12), ("ml221", 4), ("reml236", 3))
+    for (key, npts, share) in (("ml217", 24, 0.25), ("ml221", 4, 0.75), ("reml236", 8, 0.25))
         v = [parse(Float64, r[4]) for r in rows if r[2] == key]
         @test length(v) == npts
         @test all(isfinite, v)                              # an `Inf` return at the site fails here
-        @test count(==(1e18), v) >= ceil(Int, 0.75 * npts)   # and the points still reach the site
+        @test count(==(1e18), v) >= ceil(Int, share * npts)  # and the points still reach the site
     end
 end
