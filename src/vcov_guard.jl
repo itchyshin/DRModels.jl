@@ -63,8 +63,9 @@ boundary degeneracy.
 Symmetrises `H`, then inverts it, unless it is numerically singular or not
 positive definite. A clearly negative eigenvalue means the point is not a
 minimum: the function warns and returns a `NaN` covariance rather than
-`inv(H)` or a pseudo-inverse. A numerically zero eigenvalue (a variance
-boundary) warns, naming the flat coordinates; those flagged coordinates are
+`inv(H)` or a pseudo-inverse. A numerically zero eigenvalue of the Hessian scaled
+to unit diagonal, so that the units of y and X do not decide it (the raw Hessian
+when a diagonal entry is non-positive or vanished), is a variance boundary and warns, naming the flat coordinates; those flagged coordinates are
 dropped from the Hessian before the rest is inverted, and their rows and columns of
 the result are `NaN`. If no single coordinate is flagged (the singular direction is
 a combination of several), the Moore-Penrose pseudo-inverse is used as before. The
@@ -121,6 +122,28 @@ function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "",
               A negative eigenvalue means this point is not a minimum, so inv(H) is not a covariance.
               """ context negative_eigenvalue_indices = neg
         return fill(NaN, size(Hs))
+    end
+
+    # #936: the ratio of the raw eigenvalues depends on the units of y and X (an
+    # uncentred `year` near 2000 gives about 1e-12 in an identified fit), so
+    # singularity is judged on the Hessian scaled to unit diagonal. Not when a
+    # diagonal is non-positive or vanished next to the largest one: scaling would
+    # turn that flat direction into ±1 and hide it.
+    d = diag(Hs)
+    dmax = maximum(abs, d)
+    if dmax > 0 && all(>(_VCOV_RTOL * dmax), d)
+        s = 1 ./ sqrt.(d)
+        ev = eigvals(Symmetric(Hs .* s .* s'))
+        scale = maximum(abs, ev)
+        # A saddle that the raw units hid.
+        if minimum(ev) < -_VCOV_RTOL * scale
+            neg = findall(<( -_VCOV_RTOL * scale), ev)
+            @warn """
+                  Hessian is not positive definite at the optimum. Wald standard errors are withheld.
+                  A negative eigenvalue means this point is not a minimum, so inv(H) is not a covariance.
+                  """ context negative_eigenvalue_indices = neg
+            return fill(NaN, size(Hs))
+        end
     end
 
     flagged_here = Int[]
