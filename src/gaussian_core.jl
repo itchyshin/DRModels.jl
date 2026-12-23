@@ -1045,7 +1045,18 @@ function _design(response::Symbol, rhs, data; schema_cache = nothing, schema_key
     # observed-row mask: a transform that is non-finite only on a dropped
     # response row is not an error.
     _require_finite_inputs(; predictors=(Xm, names), context=input_ctx, observed=observed)
-    _note_design_norms!(names, Xm)
+    # #1649: the same terms with every numeric predictor centred, built only if the Hessian
+    # guard asks for it (`_centring_map`).
+    if predict_build || !all(known)
+        _note_design_norms!(names, Xm)
+    else
+        skip = Symbol[response]
+        polys = Any[]
+        _collect_poly_terms!(polys, rhs)
+        append!(skip, first(_poly_args(t)) for t in polys)
+        _note_design_norms!(names, Xm, () -> _centring_candidates(ft, sch, design_data, skip),
+                            vars -> _centred_design(ft, design_data, vars, observed))
+    end
     return y_response, Xm, names
 end
 
@@ -4328,7 +4339,7 @@ function predict_parameters(fit::DrmFit; type::Symbol = :response, se::Bool = fa
          startswith(String(p), "sdtarget_")) && !haskey(out, p) || continue
         val = _fitted_row_parameter(fit, p, n)
         val === nothing && throw(ArgumentError(
-            "predict_parameters: this fit does not keep `$(_sd_block_label(p))` for each fitted row; call " *
+            "predict_parameters: this fit does not keep `$(_sd_block_label(fit, p))` for each fitted row; call " *
             "`predict_parameters(fit, data)` for the values with random effects at zero."))
         out[p] = type === :link ? _fitted_row_parameter_link(fit, p, val) : val
     end
