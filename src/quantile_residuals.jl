@@ -401,7 +401,7 @@ end
 # Zero-truncated Poisson PIT interval [F_t(y−1), F_t(y)], y ≥ 1, with
 # F_t(k) = P(1 ≤ Y ≤ k) / (1 − P(0)), in log space (running `_logaddexp` of the
 # pmf terms; `_log1mexp(-λ)` for the divisor) so a tiny λ cannot make it 0/0.
-# Shared by `TruncatedPoisson()` and the positive part of a hurdle Poisson fit.
+# Used by `TruncatedPoisson()`.
 function _ztpois_pit_interval(λ, yi)
     log1mF0 = _log1mexp(-λ)
     lpmf(j) = j * log(λ) - λ - _logfactorial(j)
@@ -445,10 +445,10 @@ function _ztnb2_pit_interval(r, μi, yi)
     return exp(loga - log1mF0), exp(logb - log1mF0)
 end
 
-# PIT interval [F(y−1), F(y)] of a zero-inflated (`scales[:zi]`) or hurdle
-# (`scales[:hu]`) Poisson / NB2 fit, from the FULL mixture CDF (#922). Both
+# PIT interval [F(y−1), F(y)] of a zero-inflated Poisson / NB2 (`scales[:zi]`) or
+# hurdle NB2 (`scales[:hu]`) fit, from the FULL mixture CDF (#922). Both
 # probabilities are stored on the probability scale (logit link) by
-# `_fit_poisson_zi` / `_fit_negbin2_zi` / `_fit_poisson_hu` / `_fit_negbin2_hu`,
+# `_fit_poisson_zi` / `_fit_negbin2_zi` / `_fit_negbin2_hu`,
 # and `μ` is the COUNT-component mean (`means[:mu]`):
 #   zero-inflated: F(y) = π + (1 − π)·F_c(y),               y ≥ 0;
 #   hurdle:        F(0) = p0, F(y) = p0 + (1 − p0)·F_t(y),   y ≥ 1,
@@ -608,7 +608,7 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
             u[i] = clamp(a + (b - a) * rand(rng), lo, hi)
         end
     elseif haskey(fit.scales, :zi) || haskey(fit.scales, :hu)
-        # Zero-inflated / hurdle Poisson or NB2: the full mixture CDF (#922).
+        # Zero-inflated Poisson / NB2 or hurdle NB2: the full mixture CDF (#922).
         @inbounds for i in 1:n
             a, b = _zi_hurdle_pit_interval(fit, fam, i, round(Int, y[i]); μ = μ, gsis = gsis, mix = mix)
             u[i] = clamp(a + (b - a) * rand(rng), lo, hi)
