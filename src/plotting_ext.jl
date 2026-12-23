@@ -97,6 +97,7 @@ does not store it). Requires Makie + AlgebraOfGraphics.
 function centile_chart(fit, data; covariate, prob=[0.03, 0.15, 0.5, 0.85, 0.97],
                        dpar=nothing, n::Integer=100, kwargs...)
     return drm_figure(centile_data(fit, data; covariate, prob, dpar, n); kind=:centile, kwargs...)
+end
 
 # -- D21 prototype: table routes for plot_corpairs / plot_parameter_surface -----
 # drmTMB's plot_corpairs(data, ...) and plot_parameter_surface(data, x, ...) draw
