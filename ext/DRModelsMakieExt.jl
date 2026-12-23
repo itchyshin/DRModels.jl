@@ -187,7 +187,7 @@ function _corpairs(
         ax = Axis(
             fig[1, 1];
             title=title,
-            subtitle=@sprintf("constant ρ12 = %.4f (rho12 ~ 1)", ρ[1]),
+            subtitle=@sprintf("constant ρ12 = %.4f", ρ[1]) * (get(d, :modelled, false) ? "" : " (rho12 ~ 1)"),
             xlabel="ρ12",
             ylabel="",
         )

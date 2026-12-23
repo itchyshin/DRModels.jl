@@ -2433,6 +2433,9 @@ end
 # `Base.eval` on user-supplied text, which would run arbitrary code.
 function _bridge_eval_I(expr, ctx::_BridgeXlateCtx)
     expr isa Symbol && return _bridge_lookup_column(ctx, expr)
+    # R numeric literals are doubles even without a decimal point; a Julia Int literal
+    # would use wrapping Int arithmetic (2^63 -> -2^63), W13D-11-F3.
+    expr isa Integer && return Float64(expr)
     expr isa Number && return expr
     if expr isa Expr && expr.head === :call && expr.args[1] isa Symbol
         op = expr.args[1]

@@ -1,0 +1,1 @@
+| 2026-12-12 | Truncated NB2 predictor-dependent slope SD parity | Julia 1.13.4, bounds checks, one thread | New parity 8/8 and existing SD-regression file 27/27. Native R 4.6.0 and drmTMB 0.9.0 at `8d950ba76`, matched Laplace. | Codex |
