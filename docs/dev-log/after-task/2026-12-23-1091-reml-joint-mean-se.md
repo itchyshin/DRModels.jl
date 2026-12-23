@@ -125,26 +125,48 @@ No other route reports the GLS-only block. The EM variant is ML only and already
 
 ## What drmTMB must change afterwards
 
-1. `tests/testthat/test-julia-reml-phylo-mean.R` (on main, about lines 162 to 184): the comment
-   "DRM.jl reports the canonical REML fixed-effect covariance", the assertion that the Julia mean SEs equal
-   the hand-built GLS oracle to 1e-5, and the cross-engine bound of 2.5e-3. With this change the GLS
-   assertion fails (the gap on `mu_x` is 1.5e-3 on that fixture). Replace both with a cross-engine bound
-   near 1e-4 on every coefficient.
-2. `tools/write-reml-route-table.R` (row at line 77) and the generated `docs/design/261-reml-by-route.md`
-   (line 98): "ONE documented convention difference remains, engine-dependent BY CONSTRUCTION ... DRM.jl
-   reports the canonical GLS oracle". No longer true for this route.
-3. `NEWS.md` (about lines 2940 to 2950): the phylo-mean REML bullet that says DRM.jl reports the canonical
-   `(Xmu' Vhat^-1 Xmu)^-1` and that the test bounds the gap at 2.5e-3.
-4. Open PR drmTMB #1642 ("Label REML mean-block SE convention per engine"): its `se_convention` label
+Line numbers are for drmTMB `main` at `508e262b` (read 23 December 2026). No drmTMB file was edited and no
+drmTMB test was run with the new Julia build. Items 1 to 3 concern the phylo-mean route changed here. Items 4
+to 6 concern the fixed-effect location-scale route (`y ~ x, sigma ~ z`), which DRModels fixed earlier.
+
+Phylo-mean route:
+
+1. `tests/testthat/test-julia-reml-phylo-mean.R` lines 163 to 184: the comment "DRM.jl reports the canonical
+   REML fixed-effect covariance", the hand-built GLS oracle and its 1e-5 assertion (line 183, which now fails;
+   the gap on `mu_x` is 1.5e-3 on that fixture), and the cross-engine bound of 2.5e-3 (line 184). Replace with
+   a cross-engine bound near 1e-4 on every coefficient.
+2. The statement that DRM.jl reports the canonical GLS covariance:
+   - `tools/write-reml-route-table.R` lines 76 and 77 (the SE ratios and "ONE documented convention
+     difference remains") and lines 395 to 400 (the bullet "SE convention under REML on the phylo-mean cell",
+     ending "Documented, not reconciled");
+   - the generated `docs/design/261-reml-by-route.md` lines 97, 98 and 362 to 367;
+   - `NEWS.md` lines 2941 to 2950.
+3. `tools/write-parity-matrix.R` line 445 names the "REML mean-block" convention as a reason for not comparing
+   cells; drop that reason.
+
+Fixed-effect location-scale route (the gap of 3.086e-3, "documented, not fixed"):
+
+4. `tools/write-reml-route-table.R` lines 62 and 63; `docs/design/261-reml-by-route.md` lines 79 and 80.
+5. `tools/write-parity-matrix.R` lines 827 and 828 ("settle which covariance engine = \"julia\" reports");
+   the generated `docs/design/parity-matrix.md` line 112.
+6. `R/julia-bridge.R` lines 543 and 582, and in line 544 the sentence that `sigma ~ 1` leaves no
+   variance-parameter uncertainty to propagate (not true in general: on the phylo-mean route it does);
+   the matching rows in `inst/extdata/julia-capabilities.tsv` lines 37 and 38 and
+   `docs/dev-log/dashboard/julia-capabilities.tsv` lines 37 and 38;
+   `tests/testthat/test-julia-reml-uncited.R` lines 117 to 131, which expect the mean-block gap to be above
+   1e-3 (line 129) and so should fail against a DRModels with the earlier fix (not run here);
+   `NEWS.md` lines 2663 to 2668.
+
+Both routes:
+
+7. Open PR drmTMB #1642 ("Label REML mean-block SE convention per engine"): its `se_convention` label
    `"canonical GLS"` for `engine = "julia"`, `drm_reml_se_convention()` and its note in `R/methods.R`,
    the printed label, `tests/testthat/test-reml-se-convention.R`, its NEWS entry, and its removal of the
    mean-block comparison from `test-julia-reml-phylo-mean.R`, `test-julia-reml-uncited.R` and
    `test-julia-reml-biv-residual.R`. It rests on the 11 October choice that neither engine changes, which
    the joint choice replaces. Both engines now report the same thing, so the label has nothing to tell apart;
    the PR should be closed or reduced to restoring tight cross-engine SE tests.
-5. `tests/testthat/test-julia-reml-uncited.R` (lines 117 to 130): cell 1 expects the mean-block gap on the
-   fixed-effect location-scale route to be above 1e-3 ("documented, NOT fixed"). DRModels fixed that route
-   earlier (capabilities table), so this line is likely already failing against current DRModels. Not run here.
-6. The minimum DRModels version pinned for the cross-engine REML tests must move to a version with this change.
+8. The minimum DRModels version pinned for the cross-engine REML tests must move to a version with this change.
 
-No drmTMB file was edited and no drmTMB test was run with the new Julia build.
+The dated receipts under `docs/dev-log/evidence/julia-r-parity/` (`reml/reml-phylo-mean-receipt.md`,
+`reml-uncited/receipt.md`) record the old measurements; add a note that they are superseded, do not rewrite them.
