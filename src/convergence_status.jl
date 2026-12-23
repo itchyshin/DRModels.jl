@@ -89,6 +89,10 @@ function _twin_recov_spans_sigma(fit)
 end
 
 function _twin_re_sd_scale(fit, name::AbstractString)
+    # Bivariate Gaussian ordinary `(1 | p | g)`: `re_sd` keys `<g>_mu1` and `<g>_mu2`, each in the units
+    # of its own response.
+    _is_biv_ordinary_re_fit(fit) &&
+        return _twin_response_scale(fit, endswith(name, "_mu2") ? :mu2 : :mu1)
     endswith(name, "_logsigma") && return 1.0
     endswith(name, "_slope") && _twin_recov_spans_sigma(fit) && return 1.0
     return _twin_response_scale(fit, :mu)

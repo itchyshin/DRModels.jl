@@ -139,6 +139,14 @@ end
         @test collect(keys(v)) == [:g]
         @test v[:g] == Σ
         @test v[:g] ≈ DRModels.lc_to_cov(fit.theta[(end-2):end], 2)
+        # re_sd: the two group SDs, named by group and response (was an empty Dict)
+        sds = DRModels.re_sd(fit)
+        @test sds isa Dict{Symbol,Float64}
+        @test sort(collect(keys(sds))) == [:g_mu1, :g_mu2]
+        @test sds[:g_mu1] == sqrt(Σ[1, 1]) && sds[:g_mu2] == sqrt(Σ[2, 2])
+        @test [sds[:g_mu1], sds[:g_mu2]] ≈ sqrt.(diag(v[:g]))
+        @test sds[:g_mu1] > 0.1 && sds[:g_mu2] > 0.1
+        @test DRModels.re_sd(fit; scale = :drmtmb) == sds          # no tree scale on this route
         # fitted, residuals and predict(fit): X b + u_g
         fc = fitted(fit); fz = fitted(fit; re = :zero)
         @test fc[:mu1] ≈ fz[:mu1] .+ U[1, gi] && fc[:mu2] ≈ fz[:mu2] .+ U[2, gi]
