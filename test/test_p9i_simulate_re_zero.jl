@@ -168,3 +168,35 @@ end
     rowmean = vec(sum(S; dims = 2)) ./ size(S, 2)
     @test sum(abs.(rowmean .- mupop)) / length(mupop) < 0.05     # Monte Carlo SE per row is about 0.01
 end
+
+@testset "simulate(re = :zero): phylo(1 | g) fits that store the conditional mean (P9i)" begin
+    # The Gaussian and LogNormal `phylo(1 | g)` routes keep `X beta + S u` in `means[:mu]`.
+    ntip = 32
+    phy = random_balanced_tree(ntip; branch_length = 1 / log2(ntip))
+    rng = Random.Xoshiro(11)
+    C = sigma_phy_dense(phy; σ²_phy = 1.0)
+    u = 0.8 .* (cholesky(Symmetric(C)).L * randn(rng, ntip))
+    sp = repeat(1:ntip, inner = 4)
+    x = randn(rng, length(sp))
+    ly = 0.4 .+ 0.7 .* x .+ u[sp] .+ 0.4 .* randn(rng, length(sp))
+    f = bf(@formula(y ~ x + phylo(1 | sp)), @formula(sigma ~ 1))
+    for (fam, y) in ((Gaussian(), ly), (LogNormal(), exp.(ly)))
+        @testset "$(typeof(fam).name.name)" begin
+            d = (; y, x, sp)
+            fit = drm(f, fam; data = d, tree = phy)
+            @test fit.ranef isa DRModels.LocOnlyRanef
+            @test maximum(abs.(fit.means[:mu] .- fitted(fit; re = :zero))) > 0.2   # stored mean is conditional
+            z = simulate(fit; re = :zero, rng = Random.Xoshiro(11))
+            @test z ≈ simulate(fit; newdata = d, re = :zero, rng = Random.Xoshiro(11))
+        end
+    end
+    @testset "missing responses" begin
+        y = Vector{Union{Missing,Float64}}(ly); y[[3, 40]] .= missing
+        fit = drm(f, Gaussian(); data = (; y, x, sp), tree = phy)
+        z = simulate(fit; re = :zero, rng = Random.Xoshiro(11))
+        used = .!ismissing.(y)      # the same rows, so both draws use the same random numbers
+        p = simulate(fit; newdata = (; x = x[used], sp = sp[used]), re = :zero, rng = Random.Xoshiro(11))
+        @test length(z) == nobs(fit)
+        @test z ≈ p
+    end
+end

@@ -4680,10 +4680,17 @@ end
 # store the CONDITIONAL values (the fitted modes are inside them) and keep the population value
 # next to it: `:sigma_fixed` (Gaussian, Gamma, BetaBinomial and structured sigma routes) or
 # `:sigma_population` (NB2) for sigma, and `:mu_population` for the mean. Swap those in, so the
-# draw carries no random-effect variation, as documented (P9i).
+# draw carries no random-effect variation, as documented (P9i). A Gaussian or LogNormal
+# `phylo(1 | g)` fit keeps its population mean on `fit.ranef`, which `_fitted_component_mu`
+# (the `fitted(fit; re = :zero)` helper) reads. A fit rebuilt over the rows with a missing
+# response already holds population values for every row, so a shorter record is not used.
 function _fit_random_effects_zero(fit::DrmFit)
-    psig = get(fit.scales, :sigma_population, get(fit.scales, :sigma_fixed, nothing))
-    pmu = get(fit.scales, :mu_population, nothing)
+    haskey(fit.means, :mu) || return fit
+    n = length(fit.means[:mu])
+    same_rows(v) = v === nothing || length(v) != n ? nothing : v
+    psig = same_rows(get(fit.scales, :sigma_population, get(fit.scales, :sigma_fixed, nothing)))
+    pmu = fit.ranef isa LocOnlyRanef ? _fitted_component_mu(fit, :zero, :simulate) :
+          same_rows(get(fit.scales, :mu_population, nothing))
     (psig === nothing && pmu === nothing) && return fit
     means = copy(fit.means)
     scales = copy(fit.scales)
