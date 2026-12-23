@@ -37,6 +37,18 @@ function _scale_relative_stationary(g::AbstractVector, θ::AbstractVector, objec
     return isfinite(relative) && relative <= _TWIN_RELATIVE_GRADIENT_TOLERANCE
 end
 
+# `status` of the engines that return a NamedTuple rather than a `DrmFit` (refs
+# #946). `g` and `objective` are the total (not per-observation) score and negative
+# log-likelihood at the reported θ. `zero_filled`: a finite-difference probe was
+# non-finite and its 0 is not a score. The Hessian is not checked here.
+function _engine_fit_status(optim_converged::Bool, zero_filled::Bool,
+                            g::AbstractVector, θ::AbstractVector, objective::Real)
+    isfinite(objective) || return :not_converged
+    zero_filled && return :boundary
+    return optim_converged && _scale_relative_stationary(g, θ, objective) ?
+           :converged : :not_converged
+end
+
 # drmTMB `drm_standard_errors_from_vcov`: sqrt of each finite, non-negative
 # variance; NaN for any other diagonal entry.
 function _twin_standard_errors(V::AbstractMatrix)
@@ -52,6 +64,59 @@ function _twin_vcov_positive_definite(V::AbstractMatrix)
     all(isfinite, V) || return false
     ev = eigvals(Symmetric(Matrix{Float64}(V), :L))
     return all(isfinite, ev) && minimum(ev) > 0
+end
+
+# #1453, drmTMB `drm_re_sd_reference_scale`: the random-effect SD and inflated-SE rules
+# read identity-link location terms (mu, mu1, mu2 of Gaussian, Student, SkewNormal and
+# their bivariate fits) as a ratio to sd(y), so the status does not change with the units
+# of y. Every other term is already on a link scale and keeps scale 1.
+function _twin_response_scale(fit, param::Symbol)
+    fit.family isa Union{Gaussian,Student,SkewNormal} || return 1.0
+    y = get(fit.obs, param, nothing)
+    y === nothing && return 1.0
+    observed = filter(isfinite, y)
+    s = length(observed) > 1 ? std(observed) : NaN
+    return isfinite(s) && s > 0 ? s : 1.0
+end
+
+# A `:recov` block is either a mean block `(1 + x | g)`, all on the response scale, or a
+# labelled `(1 | p | g)` block shared with `sigma`, whose second axis is on the log scale.
+function _twin_recov_spans_sigma(fit)
+    any(p -> first(p) === :resd, fit.blocks) && return false
+    fit.formula isa DrmFormula || return false
+    rhs = get(Dict(fit.formula.forms), :sigma, nothing)
+    return rhs !== nothing && occursin("|", string(rhs))
+end
+
+function _twin_re_sd_scale(fit, name::AbstractString)
+    endswith(name, "_logsigma") && return 1.0
+    endswith(name, "_slope") && _twin_recov_spans_sigma(fit) && return 1.0
+    return _twin_response_scale(fit, :mu)
+end
+
+# drmTMB `drm_se_reference_scales`, one scale per coordinate of θ. The raw off-diagonal
+# Cholesky coordinates of a location covariance carry the units of their row's response
+# too (drmTMB holds correlations there).
+function _twin_se_scales(fit)
+    scales = ones(length(fit.theta))
+    for (p, r) in fit.blocks
+        if p in (:mu, :mu1, :mu2)
+            scales[r] .= _twin_response_scale(fit, p)
+        elseif p in (:recov, :phylocov)
+            i = findfirst(cn -> first(cn) === p, fit.coefnames)
+            i === nothing && continue
+            for (k, name) in zip(r, last(fit.coefnames[i]))
+                if p === :recov
+                    endswith(name, ":L21") && !_twin_recov_spans_sigma(fit) &&
+                        (scales[k] = _twin_response_scale(fit, :mu))
+                elseif name in ("Sigma_a:L21", "Sigma_a:L31", "Sigma_a:L41")
+                    # Row 2 is the mu2 axis; rows 3 and 4 are log-sigma axes.
+                    name == "Sigma_a:L21" && (scales[k] = _twin_response_scale(fit, :mu2))
+                end
+            end
+        end
+    end
+    return scales
 end
 
 # drmTMB `drm_twin_inflated_se_is_true`. The reference is the median of the
@@ -138,11 +203,14 @@ function _twin_re_sd_below_boundary(fit::DrmFit)
             push!(direct_keys, Symbol(nm))
             # Compare the fitted log-SD coordinate directly. Reconstructing
             # `exp(log(boundary))` can round one ulp below the strict public cut.
-            fit.theta[r[j]] < _TWIN_LOG_RE_SD_BOUNDARY && return true
+            fit.theta[r[j]] < _TWIN_LOG_RE_SD_BOUNDARY + log(_twin_re_sd_scale(fit, nm)) &&
+                return true
         end
     end
     return any(kv -> !(first(kv) in direct_keys) &&
-                     isfinite(last(kv)) && last(kv) < _TWIN_RE_SD_BOUNDARY, pairs(d))
+                     isfinite(last(kv)) &&
+                     last(kv) < _TWIN_RE_SD_BOUNDARY * _twin_re_sd_scale(fit, String(first(kv))),
+               pairs(d))
 end
 
 function _twin_rho12_values(fit::DrmFit)
@@ -222,7 +290,8 @@ the penalized objective for MAP fits and the data objective otherwise.
    a fixed-effect-only CumulativeLogit fit with (quasi-)complete separation (#1221),
    a fixed-effect-only BetaBinomial fit with (quasi-)complete separation (#1220),
    a Gaussian residual-scale collapse, or an aliased fixed-effect column.
-4. `:boundary` only when a random-effect SD is below `1e-4`, a residual or
+4. `:boundary` only when a random-effect SD is below `1e-4` (as a ratio to
+   `sd(y)` for the location of `Gaussian`, `Student` and `SkewNormal` fits), a residual or
    random-effect correlation has absolute value above `0.98`, a `temporal()`
    parameter is at an interpretability limit (drmTMB `temporal_boundary`), or a random-
    effect log SD reaches the sparse-Laplace floor near `-8`, and the fitted
@@ -232,7 +301,8 @@ the penalized objective for MAP fits and the data objective otherwise.
 5. `:degenerate` unless the covariance/Hessian is positive definite, standard
    errors are finite, and no standard error exceeds 50 and 1000 times the
    median of standard errors below 50 (or the smallest standard error when
-   none is below 50).
+   none is below 50). Location standard errors of those three families are divided
+   by `sd(y)` first.
 6. `:converged` otherwise.
 
 A q=2 structured REML fit whose final finite-difference gradient replaced a
@@ -498,7 +568,8 @@ function convergence_status(fit::DrmFit)
     se = V isa AbstractMatrix ? _twin_standard_errors(V) : Float64[]
     hessian_pd = V isa AbstractMatrix && _twin_vcov_positive_definite(V)
     standard_errors_ok = !isempty(se) && all(isfinite, se)
-    inflated_se = _twin_inflated_se(se)
+    inflated_se = length(se) == length(fit.theta) ?
+        _twin_inflated_se(se ./ _twin_se_scales(fit)) : _twin_inflated_se(se)
     report = fit.control_info
     if report isa DRMControlReport && report.se in (:discarded, :skipped)
         curvature = report.se === :discarded ? report.discarded_curvature : _twin_objective_curvature(fit)
