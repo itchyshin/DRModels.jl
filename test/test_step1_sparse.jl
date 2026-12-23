@@ -6,7 +6,9 @@ using DRModels
 using Test, LinearAlgebra, SparseArrays
 using DelimitedFiles: readdlm
 
-const D = DRModels
+if !isdefined(Main, :DRM)
+    const DRM = DRModels
+end
 const FIX = joinpath(@__DIR__, "..", "bench", "fixtures")
 
 # ---------------------------------------------------------------------------
@@ -79,7 +81,7 @@ end
     @test maxerr < 1e-8
 
     # --- (d) diagonal of inverse via takahashi_diag -------------------------
-    d_sel = D.takahashi_diag(ch)
+    d_sel = DRM.takahashi_diag(ch)
     d_dense = diag(Minv_dense)
     @test maximum(abs.(d_sel .- d_dense)) < 1e-8
 end
