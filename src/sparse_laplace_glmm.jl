@@ -187,6 +187,10 @@ const _SE_MODE_TOL_USED = Ref(NaN)
 # nonzero on a known run-off, so a family whose inner fits use `se = false`
 # cannot pass by construction (the Tweedie crossed route).
 const _CROSSED_NUISANCE_BOX_REFITS = Ref(0)
+# Attempts of the lower-side re-fit (log-dispersion left past its lower clamp by a
+# first pass that did not converge). Kept apart from the upper-side counter so
+# the tests that assert "no box re-fit" on fits that stay inside the box are unaffected.
+const _CROSSED_NUISANCE_LOWER_REFITS = Ref(0)
 
 function _finite_hessian_from_gradient(grad!, x; require_pd::Bool = true,
                                        context::AbstractString = "Laplace",
@@ -342,8 +346,9 @@ end
 # [-8, 3] (the clamps of `_crossed_mean_laplace_nuisance_fg` / `aux_from`). Bounding only the
 # upper side is not enough: the collapsed log SDs then run off downwards (to ~ -1e9 on the
 # #1088 sets) and the search misses an interior SD. Returns the Optim result, or `nothing`.
-function _crossed_nuisance_box_refit(nll, grad!, θ0, pμ::Int, disp_bound::Real, g_tol)
-    _CROSSED_NUISANCE_BOX_REFITS[] += 1
+function _crossed_nuisance_box_refit(nll, grad!, θ0, pμ::Int, disp_bound::Real, g_tol;
+                                     counter = _CROSSED_NUISANCE_BOX_REFITS)
+    counter[] += 1
     np = length(θ0)
     lo = fill(-Inf, np); hi = fill(Inf, np)
     lo[pμ+1] = -disp_bound; hi[pμ+1] = disp_bound
@@ -4246,6 +4251,35 @@ function _fit_crossed_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, gi
             if isfinite(nll(θrec)) && nll(θrec) < nll_runoff
                 res = rec
                 θ̂ = θrec
+            end
+        end
+    end
+    # Lower-side run-off of the log-dispersion. LBFGS's first, unscaled step can throw log sigma
+    # far below its lower clamp (NB2 / Gamma / Beta: size, shape, precision past exp(2 * bound),
+    # the no-dispersion limit), e.g. from -0.2 to -6.5, -17 or -40 on small NB2 data sets (n about
+    # 50-150). Below the clamp the objective is flat in log sigma but the analytic gradient is not
+    # zero, so the next line searches fail and the fit stops, not converged, at the best point of
+    # the flat region, up to 7.6 log-likelihood below the interior optimum drmTMB finds. Only a
+    # first pass that did NOT meet the gradient test and ended past the lower clamp is re-fitted,
+    # inside the box (same Fminbox re-fit as above) and the re-fit is adopted only if it strictly
+    # lowers the objective; every fit that met the test, or ended inside the clamp, is untouched.
+    if recover_runoff && θ̂[pμ+1] < -disp_bound - 1e-6
+        g_low = zeros(length(θ̂))
+        grad!(g_low, θ̂)
+        nll_low = nll(θ̂)
+        if !_laplace_outer_converged(res, nll_low, g_low, θ̂, n, g_tol)
+            b_keep = copy(last_b)
+            rec = _crossed_nuisance_box_refit(nll, grad!, θ0, pμ, disp_bound, g_tol;
+                                              counter = _CROSSED_NUISANCE_LOWER_REFITS)
+            θrec = rec === nothing ? nothing : copy(Optim.minimizer(rec))
+            # A re-fit that ends on the edge of the box is no estimate either (a separated mean
+            # coefficient then runs off on the flat likelihood and would pass the gradient test).
+            if θrec !== nothing && θrec[pμ+1] > -disp_bound + 1e-2 &&
+               isfinite(nll(θrec)) && nll(θrec) < nll_low
+                res = rec
+                θ̂ = θrec
+            else
+                last_b .= b_keep
             end
         end
     end
