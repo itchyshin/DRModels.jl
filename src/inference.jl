@@ -2097,11 +2097,11 @@ Auditable parametric bootstrap. Returns a `NamedTuple` with:
 - `attempted`, `used`, `failed`: replicate counts (`used` is the denominator of
   every summary);
 - `bootstrap_incomplete`: `true` when any replicate was dropped;
-- `status`: `"bootstrap"` when every replicate was kept, `"bootstrap_incomplete"`
-  when any replicate was dropped and at least two remain, `"bootstrap_at_boundary"`
-  when those retained draws pile up on a variance-component or correlation bound,
-  or `"bootstrap_unavailable"` when exactly one replicate remains. If none
-  remain, the call raises an error;
+- `status`: `"bootstrap_unavailable"` when fewer than `max(10, attempted ÷ 2)`
+  refits were retained. Otherwise `"bootstrap_at_boundary"` when the retained draws
+  pile up on a variance-component or correlation bound, `"bootstrap_incomplete"`
+  when any replicate was dropped, and `"bootstrap"` when every replicate was kept.
+  If none remain, the call raises an error;
 - `boundary_params`: `"param:coef"` names that triggered the boundary status;
 - `estimate_outside_interval`: `"param:coef"` names of random-effect log SDs whose
   estimate lies outside its own interval, or whose SD is below 1e-4. A warning

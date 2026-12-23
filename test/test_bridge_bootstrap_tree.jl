@@ -75,7 +75,7 @@ import Distributions
         @test (bridged["attempted"], bridged["used"], bridged["failed"]) ==
               (direct.attempted, direct.used, direct.failed)
         @test bridged["threaded"] == (threaded && Threads.nthreads() > 1)
-        @test bridged["status"] == (direct.used >= 2 ? "bootstrap" : "bootstrap_unavailable")
+        @test bridged["status"] == DRModels._bootstrap_status(direct.used, direct.failed, false)
         for key in ("estimate", "lower", "upper")
             @test isequal(bridged[key], getproperty(row, Symbol(key)))
         end
