@@ -196,7 +196,7 @@ _ranef_link(fam) = nothing
 _fitted_link(fam) = _ranef_link(fam)
 _fitted_link(fam::Binomial) = (p -> _binomial_start(fam, p), η -> _binomial_mean(fam, η))
 _fitted_link(::ZeroOneBeta) = nothing
-_fitted_link(::Tweedie) = (μ -> log(max(μ, eps())), exp)
+_fitted_link(::Tweedie) = (μ -> log(max(μ, floatmin())), exp)   # no floor at eps(): the mode can offset a low Xβ (#1794)
 
 # A single length-n Dict sliced down to a length-1 Dict at row `i`, so the
 # per-family `_conditional_dist(fam, 1; μ, scales, obs, …)` builder can be
