@@ -1906,6 +1906,10 @@ Binomial `phylo_interaction()` SD route, supply `tree1` and `tree2` to preserve
 the fitted pair field during refits.
 The fit-based form refuses a fit with an explicit `DRMControl.optimizer`
 before any bootstrap refit.
+
+`bootstrap_summary(result)` returns the existing `result.summary` vector from
+[`bootstrap_result`](@ref) without copying it or running another bootstrap.
+A `NamedTuple` without a vector-valued `summary` field raises `ArgumentError`.
 """
 function bootstrap_summary(
     formula::DrmFormula,
@@ -1941,6 +1945,15 @@ function bootstrap_summary(
         algorithm,
         g_tol,
     )
+    return result.summary
+end
+
+function bootstrap_summary(result::NamedTuple)
+    if !haskey(result, :summary) || !isa(result.summary, AbstractVector)
+        throw(ArgumentError(
+            "bootstrap_summary expects a result from bootstrap_result with a vector-valued summary field"
+        ))
+    end
     return result.summary
 end
 
