@@ -36,6 +36,25 @@ using DRModels, Test, Random, StatsModels, StatsAPI, LinearAlgebra
                                    control = DRMControl(se = false))
   end
 
+  @testset "a column typed `Union{Missing,Float64}`; prediction" begin
+    x = collect(-2.0:0.25:2.0)
+    y = 0.3 .+ 0.4 .* x .+ 0.2 .* x .^ 2 .+ 0.1 .* sin.(7 .* x)
+    f = bf(@formula(y ~ x + I(x^2)), @formula(sigma ~ 1))
+    fit = drm(f, Gaussian(); data = (; y, x))
+    byhand = drm(bf(@formula(y ~ x + x2), @formula(sigma ~ 1)), Gaussian(); data = (; y, x, x2 = x .^ 2))
+    @test loglik(fit) ≈ loglik(byhand) rtol = 1e-10
+    # no value is missing, so the column type alone is not a reason to refuse
+    typed = drm(f, Gaussian(); data = (; y, x = Vector{Union{Missing,Float64}}(x)))
+    @test coef(typed) ≈ coef(fit) rtol = 1e-10
+    full = Union{Missing,Float64}[1.0, 2.0]
+    @test DRModels._i_collect(DRModels.Term(:x), (; x = full)) == [1.0, 2.0]
+    b = coef(fit, :mu)
+    @test predict(fit, (; x = [0.5, 3.0])) ≈ [b[1] + b[2] * v + b[3] * v^2 for v in (0.5, 3.0)]
+    col = Union{Missing,Float64}[1.0, missing]
+    @test_throws "contains `missing`" DRModels._i_collect(DRModels.Term(:x), (; x = col))
+    @test_throws "must be numeric" DRModels._i_collect(DRModels.Term(:x), (; x = ["a", "b"]))
+  end
+
   @testset "`I` is LinearAlgebra.I: no export clash, identity operator intact" begin
     @test DRModels.I === LinearAlgebra.I
     # A session that loads both packages must still resolve `I` (two different

@@ -61,6 +61,8 @@ const API_EXPERIMENTAL = [
     "control_info", "DRMControlReport",
     # `poly(x, d)` formula term (R's orthogonal basis); new, tier proposed by the author, not decided
     "poly",
+    # `I(x^2)` formula term (#1625); the name is LinearAlgebra's own `I`, re-exported
+    "I",
     # r2_constant_sigma (2026-09-06): EXPERIMENTAL on purpose. The value it
     # returns is settled -- it is the ordinary lm() R2 -- but its REFUSAL
     # BOUNDARIES are what a caller actually programs against, and those may widen:
