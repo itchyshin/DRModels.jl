@@ -187,11 +187,16 @@ const _PM_BOUND = 1e-6          # the bound used for every drmTMB comparison in 
         end
     end
 
-    @testset "group 1 with a missing response: the fit refuses, the dropped rows are the case (drmTMB default)" begin
+    @testset "group 1 with a missing response: the fit drops the rows (drmTMB default), as does fitting the complete cases" begin
         for id in ("G1M|relmat", "G1M|animal", "G1M|phylo-dense")
             @testset "$id" begin
-                @test_throws ArgumentError cells[id](d)           # unchanged: the dense routes do not take a missing response
+                fit_na = redirect_stderr(devnull) do
+                    cells[id](d)                                   # the masked response itself
+                end
                 fit = cells[id](dc)
+                @test fit_na.loglik == fit.loglik && fit_na.theta == fit.theta
+                @test nobs(fit_na) == nobs(fit) == 144
+                @test fitted(fit_na) == fitted(fit) && fitted(fit_na; re = :zero) == fitted(fit; re = :zero)
                 r = ref[id]
                 cond = fitted(fit); zero = fitted(fit; re = :zero)
                 @test length(cond) == nobs(fit) == length(r.cond) == 144
