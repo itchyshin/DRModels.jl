@@ -213,3 +213,7 @@ Not converted: `bx_coevolution_summary`. It is built on the q4 fit that Shinichi
 Question for Shinichi (Q-D23): should `compare.py` count a matching `txt` field as a compared quantity, so that text-only rows such as `ft_family` can PASS? (rec) Yes: count it, because a mismatch already fails the row, so counting matches makes the rule symmetric. This would change the PASS count by one (`ft_family`), so it is a scoring-rule change and is left for you to decide; it is not in this PR.
 
 Merged and re-run on 23 Dec 2026 (D22 and D23 were D5 and D6 on the #1711 branch). Against drmTMB 0.9.0, on this tree: `ft_profile_curve` (4.3e-6), `ft_profile_targets` (1.5e-10), `ft_corpairs` (4.8e-7), `ft_associate_pairs` (1.0e-7), `ft_check_drm`, `ft_convergence_info` and `ft_structured_effects` PASS; `ft_family` stays EXISTS_ONLY. The committed tables predate this, so they still show the old labels. The Q-D23 question is open and `compare.py` is unchanged.
+
+## D24. `ft_confint_bootstrap` on shared draws (23 Dec 2026, #1714)
+
+#1714 was written while the percentile convention was open. It is settled (D21), so its test now requires Julia's own endpoints, taken from drmTMB's 40 draws, to match drmTMB's; the `@test_broken` is gone. The scorecard row itself, where each side draws its own replicates, PASSES on this tree (worst endpoint 0.365, rule `approx:0.5`). Its row note is updated; no driver or tolerance changed.
