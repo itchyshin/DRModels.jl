@@ -38,3 +38,24 @@ using DRModels, Test, Random, Logging
     @test DRModels.convergence_status(fit) === :boundary
     @test !DRModels.is_converged(fit)
 end
+
+# The stored objective must also be right far above the fitted sigma random-intercept log SD: there
+# the mode search has to start from zero, not from the whitened modes of the fit. The values at 5 and
+# 29 are those of the code before the whitened form (#1845), which used a different parametrisation.
+@testset "Gaussian (1 + x | g) + sigma (1 | g): stored objective at a large sigma log SD (#1771)" begin
+    rng = MersenneTwister(22); G = 12; m = 8
+    g = repeat(1:G, inner = m); x = randn(rng, G * m)
+    b0 = 0.6 .* randn(rng, G); b1 = 0.4 .* randn(rng, G); d0 = 0.6 .* randn(rng, G)
+    y = 0.3 .+ 0.4 .* x .+ b0[g] .+ b1[g] .* x .+ exp.(-0.3 .+ d0[g]) .* randn(rng, G * m)
+    fit = with_logger(NullLogger()) do
+        drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1 + (1 | g))), Gaussian();
+            data = (; y, x, g = string.(g)))
+    end
+    @test DRModels.is_converged(fit)
+    at(v) = (t = copy(fit.theta); t[end] = v; fit.nll(t))
+    @test at(5.0) ≈ 169.6652366 atol = 1e-4
+    @test at(29.0) ≈ 457.6651439 atol = 1e-4
+    # For a large SD the objective rises by G for each unit of the log SD.
+    @test at(30.1) - at(29.0) ≈ 1.1 * G atol = 1e-6
+    @test at(40.0) - at(29.0) ≈ 11.0 * G atol = 1e-6
+end
