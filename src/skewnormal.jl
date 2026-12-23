@@ -13,7 +13,7 @@
 
 import Distributions
 
-"""
+@doc """
     SkewNormal()
 
 Skew-normal response family for continuous, asymmetric data: identity link on
@@ -85,8 +85,7 @@ fit_slope_sd = drm(bf(@formula(y ~ x + (0 + x | site)), @formula(sigma ~ 1),
     responses, and a full-rank group-level SD design. Correlated and structured
     random effects are not supported on this route; interval coverage calibration
     is deferred.
-"""
-struct SkewNormal end
+""" SkewNormal
 
 @drm_entry function drm(f::DrmFormula, fam::SkewNormal; data, g_tol::Real = 1e-8,
              nAGQ::Union{Nothing,Int} = nothing,
