@@ -391,6 +391,26 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
             fell_back = true
         end
     end
+    total_iters = first_pass_iterations + Optim.iterations(res)
+    rem_iters = iterations - total_iters
+    g1 = Optim.g_residual(res)
+    if !restarted && Optim.f_converged(res) && isfinite(Optim.minimum(res)) &&
+       isfinite(g1) && g1 > g_tol && rem_iters > 0
+        phi_pol = Optim.minimizer(res)
+        res2 = Optim.optimize(negreml, g!, phi_pol,
+                              Optim.BFGS(linesearch = Optim.LineSearches.MoreThuente()),
+                              Optim.Options(g_tol = g_tol,
+                                            iterations = rem_iters,
+                                            f_reltol = 0.0))
+        total_iters += Optim.iterations(res2)
+        g2 = Optim.g_residual(res2)
+        if isfinite(Optim.minimum(res2)) && isfinite(g2) &&
+           (Optim.converged(res2) || !Optim.converged(res)) &&
+           (Optim.minimum(res2) < Optim.minimum(res) ||
+            (Optim.minimum(res2) == Optim.minimum(res) && g2 < g1))
+            res = res2
+        end
+    end
     phî = fell_back ? restart_finite[] : Optim.minimizer(res)
     # The line search mutates `β_cache`. Probe the reported point, then put the
     # cache back so the profile below still starts from the minimiser.
@@ -434,7 +454,7 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
             converged = converged,
             status = _reml_fd_status(converged, final_zero),
             restarted = restarted,
-            iterations = first_pass_iterations + Optim.iterations(res),
+            iterations = total_iters,
             u_hat = û)
 end
 
