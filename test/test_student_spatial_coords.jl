@@ -7,7 +7,7 @@
 # ref_student_spatial.R, same folder). Rule fixed before the Julia run:
 #   |logLik diff| <= 1e-4; each fixed effect within 1e-3 R standard errors; each log SD within 5e-3;
 #   R reports is_converged() = TRUE (otherwise the cell is flagged, not counted).
-using DRModels, Test, DelimitedFiles
+using DRModels, Test, DelimitedFiles, Random, Logging
 
 const _STS_DIR = joinpath(@__DIR__, "fixtures", "student_spatial")
 const _STS_COORDS = joinpath(@__DIR__, "fixtures", "struct_sd_counts", "coords.csv")
@@ -52,6 +52,39 @@ const _STS_COORDS = joinpath(@__DIR__, "fixtures", "struct_sd_counts", "coords.c
     @test sort(collect(keys(re_sd(q2))); by = string) == [:g, Symbol("g:x1")]
     @test collect(keys(re_sd(q1))) == [:g]
     @test re_sd(q2)[:g] ≈ exp(q2.theta[7]) && re_sd(q2)[Symbol("g:x1")] ≈ exp(q2.theta[8])
+
+    # #1772: no fixed +-30 box on the spatial log SD or the residual log scale. The objective is
+    # integrated over the scaled effect b / s, so it is finite and accurate however small the SD is:
+    # the SD -> 0 limit is one value (505.2408904416 on this data, the value the earlier form gave at
+    # log SD -25), where 1e18 was returned from log SD -30.1 down. The fit itself is unchanged
+    # (logLik -470.1264024694 before the change).
+    @test loglikelihood(q1) ≈ -470.1264024694 atol = 1e-6
+    at(j, v) = (t = copy(q1.theta); t[j] = v; q1.nll(t))
+    for v in (-25.0, -29.9, -30.1, -40.0, -100.0, -300.0, -800.0)
+        @test at(7, v) ≈ 505.2408904416 atol = 1e-6
+    end
+    @test at(7, 29.0) ≈ 1624.46601288596 rtol = 1e-9      # as before, inside the old box
+    @test at(7, 31.0) - at(7, 29.0) ≈ 2 * 40 atol = 1e-6  # G log s for the 40 sites
+    @test isfinite(at(5, 31.0)) && at(5, 31.0) < 1e17     # residual log scale beyond the old box
+    @test at(7, 400.0) - at(7, 29.0) ≈ 371 * 40 rtol = 1e-9
+    @test at(7, NaN) == 1e18                              # really not finite: still rejected
+    for k in (7, 8), v in (-30.1, -40.0, -800.0)          # both SDs of the slope form
+        t = copy(q2.theta); t[k] = v
+        t25 = copy(q2.theta); t25[k] = -25.0
+        @test q2.nll(t) ≈ q2.nll(t25) rtol = 1e-9
+        @test q2.nll(t) < 1e17
+    end
+    # Data without a spatial effect: the SD heads to zero and the fit ends as a boundary fit.
+    let rng = MersenneTwister(2), n = length(d.y)
+        y0 = 0.3 .+ 0.5 .* d.x1 .+ 0.4 .* randn(rng, n) ./ sqrt.([sum(abs2, randn(rng, 5)) / 5 for _ in 1:n])
+        f0 = with_logger(NullLogger()) do
+            drm(bf(@formula(y ~ x1 + spatial(1 | g)), @formula(sigma ~ 1)), Student();
+                data = merge(d, (; y = y0)), coords = coords)
+        end
+        @test f0.converged && loglikelihood(f0) > -1e17
+        @test re_sd(f0)[:g] < 1e-4
+        @test DRModels.convergence_status(f0) === :boundary
+    end
 
     # se = false: same point estimate, uncertainty skipped (NaN), still converged.
     q2n = drm(bf(@formula(y ~ x1 + x2 + x3 + spatial(1 + x1 | g)), @formula(sigma ~ 1)), Student();
