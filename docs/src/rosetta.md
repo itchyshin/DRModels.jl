@@ -417,3 +417,57 @@ scale is honest about what was scored rather than a reliable estimate.
 For the optional R-to-Julia route, see [Coming from R](coming-from-r.md).
 It is limited to the documented admitted models; ordinary `drmTMB` use
 continues to use the default R engine.
+
+## GLM quick parity (#1829)
+
+Audit revisions: **drmTMB `508e262b`** and **DRModels.jl `d1a00b38`**.
+Use the native R engine and Julia's default ML fits. The paired examples use
+identical observations `d`, prediction rows `nd`, and treatment contrasts for
+`f` (levels `a`, `b`, `c`, with `a` as the reference).
+
+| Model or operation | drmTMB (R) | DRModels.jl (Julia) |
+| --- | --- | --- |
+| Gaussian, identity | `drmTMB(bf(y ~ x + f), family = gaussian(), data = d)` | `drm(bf(@formula(y ~ x + f)), Gaussian(); data = d)` |
+| Bernoulli, logit | `drmTMB(bf(y_bin ~ x + f), family = binomial(), data = d)` | `drm(bf(@formula(y_bin ~ x + f)), Binomial(); data = d)` |
+| Grouped binomial, logit | `drmTMB(bf(cbind(k, n - k) ~ x + f), family = binomial(), data = d)` | `drm(bf(@formula(cbind(k, fail) ~ x + f)), Binomial(); data = d)` |
+| Poisson, log | `drmTMB(bf(y_cnt ~ x + f), family = poisson(), data = d)` | `drm(bf(@formula(y_cnt ~ x + f)), Poisson(); data = d)` |
+| Known offset | `drmTMB(bf(y_cnt ~ x + f + offset(off)), family = poisson(), data = d)` | `drm(bf(@formula(y_cnt ~ x + f + offset(off))), Poisson(); data = d)` |
+| Prior weights | `drmTMB(bf(y_cnt ~ x + f), family = poisson(), data = d, weights = w)` | `drm(bf(@formula(y_cnt ~ x + f)), Poisson(); data = d, weights = w)` |
+| Incomplete model rows | `drmTMB(bf(y ~ x + f), family = gaussian(), data = na.omit(d_na))` | `drm(bf(@formula(y ~ x + f)), Gaussian(); data = d_na)` |
+| Fitted log-likelihood | `as.numeric(logLik(fit))` | `loglik(fit)` |
+| Coefficients | `coef(fit)` | `coef(fit)` |
+| Wald standard errors | `summary(fit)` | `stderror(fit)` |
+| Linear predictor | `predict(fit, nd, type = "link")` | `predict(fit, nd; type = :link)` |
+| Response mean | `predict(fit, nd, type = "response")` | `predict(fit, nd; type = :response)` |
+
+- **Trials (R vs. Julia):** R accepts inline arithmetic in `cbind(k, n - k)`,
+  but DRModels.jl requires two column names in `cbind`. In Julia, precompute
+  `fail = n .- k`, include `fail` in the data table `d`, and use
+  `@formula(cbind(k, fail) ~ x + f)`. In both languages the two arguments
+  supply successes and failures, not successes and totals. The response
+  prediction is a probability, not `n` times that probability. With `n = 1`
+  this is the Bernoulli likelihood.
+- **Links:** for linear predictor `eta`, the response is `eta` (Gaussian),
+  `1 / (1 + exp(-eta))` (both binomial forms), or `exp(eta)` (Poisson).
+- **Offsets and weights:** supply `off` in prediction data too. Adding a constant
+  to the training and prediction offsets shifts the fitted intercept by its
+  negative without changing predictions. A Poisson prior weight of two per
+  observation gives the same likelihood and coefficients as duplicating rows.
+- **Missing data:** `d_na` contains the model columns `y`, `x`, and `f` only.
+  Compare Julia's complete-case fit with R's explicit `na.omit(d_na)`.
+- **Inference:** compare the mean-model coefficients and their Wald SEs in
+  intercept, `x`, `b`, `c` order. Gaussian ML estimates the residual variance
+  using the number of observations, not the residual degrees of freedom.
+
+The reproducible checks are `test/test_glm_api_parity_1829.jl` and its optional
+R companion `test/glm_api_parity_1829.R`. Both construct the same deterministic
+180-row design. The Julia checks use closed-form likelihoods and information
+matrices; the R companion checks the native fits against `stats::glm` with the
+Gaussian ML adjustment. To replay the audit, install drmTMB from `508e262b`
+and run the following from this checkout, pointing Julia at an instantiated
+DRModels.jl checkout of `d1a00b38`:
+
+```sh
+Rscript test/glm_api_parity_1829.R
+julia --project=/path/to/DRModels.jl-d1a00b38 test/test_glm_api_parity_1829.jl
+```
