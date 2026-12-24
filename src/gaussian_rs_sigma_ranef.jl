@@ -167,20 +167,33 @@ function _fit_rs_sigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, xs, n
     # near-boundary ridge cannot end the run on a flat step (cf. #707).
     opts = Optim.Options(g_tol = g_tol, iterations = 2000,
                          f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
+    # Use the same unit-free stationarity test for restarts and the reported fit.
+    # The dual lift in nll supports both derivatives; keep the Hessian for vcov.
+    function stationarity(result, value)
+        if _optim_capped(result) || !isfinite(value) || value >= 1e17
+            return false, nothing
+        end
+        θ = Optim.minimizer(result)
+        Hθ = ForwardDiff.hessian(nll, θ)
+        gθ = ForwardDiff.gradient(nll, θ)
+        return _unitfree_converged(Hθ, gθ), Hθ
+    end
     res = Optim.optimize(nll, φ0, Optim.BFGS(), opts; autodiff = :forward)
+    nllhat = _objective_at_minimizer(nll, res)
+    converged, Hfinal = stationarity(res, nllhat)
     for k in 1:5                                   # bounded restarts, alternating BFGS / L-BFGS
-        (drm_optim_converged(res) && nll(Optim.minimizer(res)) < 1e17) && break
+        converged && break
         res2 = Optim.optimize(nll, Optim.minimizer(res), iseven(k) ? Optim.BFGS() : Optim.LBFGS(),
                               opts; autodiff = :forward)
-        nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
-        res = res2
+        nll2 = _objective_at_minimizer(nll, res2)
+        nll2 < nllhat || break
+        res, nllhat = res2, nll2
+        converged, Hfinal = stationarity(res, nllhat)
     end
     θ̂ = Optim.minimizer(res)
-    nllhat = nll(θ̂)
-    gfinal = ForwardDiff.gradient(nll, θ̂)
-    converged = nllhat < 1e17 && all(isfinite, gfinal) &&
-                (drm_optim_converged(res) || norm(gfinal, Inf) <= max(g_tol, 1e-5) * (1 + abs(nllhat)))
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂);
+    # This route always computes covariance, including for non-converged fits.
+    Hfinal === nothing && (Hfinal = ForwardDiff.hessian(nll, θ̂))
+    V = _vcov_from_hessian(Hfinal;
                            context = "Gaussian random-slope mean + sigma random intercept (Laplace)")
 
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :recov => ia:(ia+2), :resd => (ia+3):(ia+3)]
