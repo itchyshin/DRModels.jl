@@ -216,9 +216,12 @@ function _fit_slope_axis_re(kind, y, Xμ, Xψ, xs, gidx, G, Q;
     end
     nll_val = obj(θ̂r)
 
-    # Reduced vcov over [βμ; βψ; logL11] via FD Hessian of the exact gradient.
+    # Share the reduced FD Hessian of the exact gradient between stationarity
+    # and vcov. Neither check needs the two pinned engine coordinates.
     npr = length(θ̂r)
-    Vr = if se
+    check_stationarity = !_optim_capped(res) && all(isfinite, θ̂r) &&
+                         isfinite(nll_val) && nll_val < 1e17
+    Hred = if se || check_stationarity
         try
             h = 1e-4
             H = zeros(npr, npr)
@@ -229,14 +232,39 @@ function _fit_slope_axis_re(kind, y, Xμ, Xψ, xs, gidx, G, Q;
                 gm = _sigma_re_grad(kind, y, Xμ, Xψ, gidx, G, Q, tm, Zη, Zψ)
                 H[:, j] .= (gp .- gm) ./ (2h)
             end
+            H
+        catch err
+            err isa InterruptException && rethrow(err)
+            nothing
+        end
+    else
+        nothing
+    end
+
+    converged = if check_stationarity && Hred !== nothing
+        try
+            g = _sigma_re_grad(kind, y, Xμ, Xψ, gidx, G, Q, θ̂r, Zη, Zψ)
+            _unitfree_converged(Hred, g)
+        catch err
+            err isa InterruptException && rethrow(err)
+            false
+        end
+    else
+        false
+    end
+
+    Vr = if !se
+        nothing
+    elseif Hred === nothing
+        fill(NaN, npr, npr)
+    else
+        try
             # #956: guarded constructor; an indefinite FD Hessian is not inverted.
-            _vcov_from_fd_hessian(H; context = "slope-axis random effect")
+            _vcov_from_fd_hessian(Hred; context = "slope-axis random effect")
         catch err
             err isa InterruptException && rethrow(err)
             fill(NaN, npr, npr)
         end
-    else
-        nothing
     end
 
     # Embed the reduced estimate into the 5-packing [βμ; βψ; logL11, L21, logL22]
@@ -265,7 +293,7 @@ function _fit_slope_axis_re(kind, y, Xμ, Xψ, xs, gidx, G, Q;
             nll = nll_val,
             nll_fn = _nll_pinned(obj, θ̂r, nll_val),
             nllgrad = grad!,
-            converged = drm_optim_converged(res))
+            converged = converged)
 end
 
 # Parse a formula rhs for a structured correlated slope:
