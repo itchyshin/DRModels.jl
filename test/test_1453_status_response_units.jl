@@ -2,13 +2,15 @@
 # location terms relative to sd(y), as drmTMB does, so `convergence_status` does not
 # change when y is measured in other units.
 
-using DRModels, Test, Random
+using DRModels, Test, DelimitedFiles
 
 @testset "convergence_status does not depend on the units of y (refs #1453)" begin
-    rng = MersenneTwister(1453)
-    n = 200; x = randn(rng, n); g = repeat(1:20, inner = 10)
-    b = randn(rng, 20); b2 = randn(rng, 20)
-    y0 = 0.5 .+ 0.3 .* x .+ 0.7 .* b[g] .+ 0.5 .* b2[g] .* x .+ randn(rng, n)
+    # The data are stored because a seed gives other random numbers on Julia 1.10 than on
+    # 1.13, and the reference values below belong to these data. They were drawn as
+    # y = 0.5 + 0.3x + 0.7b[g] + 0.5b2[g]x + e, y2 = -0.2 + 0.4x + 0.5y + e2, all standard normal.
+    d = readdlm(joinpath(@__DIR__, "fixtures", "status_response_units_1453.csv"), ',', Float64;
+                skipstart = 1)
+    n = size(d, 1); g = Int.(d[:, 1]); x = d[:, 2]; y0 = d[:, 3]; y2 = d[:, 4]
     units = (1e-4, 1.0, 1e4)
 
     fe = bf(@formula(y ~ x), @formula(sigma ~ 1))
@@ -30,7 +32,6 @@ using DRModels, Test, Random
         @test coef(fit, :nu)[1] ≈ -1.441 atol = 5e-3
     end
 
-    y2 = -0.2 .+ 0.4 .* x .+ 0.5 .* y0 .+ randn(rng, n)
     biv = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x), sigma1 = @formula(sigma1 ~ 1),
              sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
     for s in units
@@ -39,7 +40,7 @@ using DRModels, Test, Random
     end
 
     # The rules still fire: a collapsed group SD is a boundary in every unit.
-    noise = randn(MersenneTwister(2), n)          # no spread between group means
+    noise = d[:, 5]                               # no spread between group means
     for k in 1:20
         noise[g .== k] .-= sum(noise[g .== k]) / 10
     end
