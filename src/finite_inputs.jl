@@ -50,9 +50,42 @@ end
 # and a prediction table that has no response).
 function _skip_unobserved_row(observed, i)::Bool
     observed === nothing && return false
-    i isa Integer || return false
-    1 <= i <= length(observed) || return false
-    return !observed[i]
+    i isa Integer && !(i isa Bool) || return false
+    firstindex(observed) <= i <= lastindex(observed) || return false
+    flag = observed[i]
+    flag isa Bool || throw(ArgumentError("observed must contain only Bool values"))
+    return !flag
+end
+
+# Masks correspond to row positions, even when the data and mask have
+# different index origins. Validate the whole mask before skipping any rows.
+function _finite_observed_mask(observed, nrows, context)
+    observed === nothing && return nothing
+    (observed isa AbstractVector || observed isa Tuple) || throw(ArgumentError(
+        "$context: observed must be a vector of Bool values"))
+    length(observed) == nrows || throw(ArgumentError(
+        "$context: observed has length $(length(observed)); expected $nrows rows"))
+    if !(eltype(observed) <: Bool)
+        all(x -> x isa Bool, observed) || throw(ArgumentError(
+            "$context: observed must contain only Bool values"))
+    end
+    return observed
+end
+
+function _finite_skip_position(observed, position)
+    observed === nothing && return false
+    return _skip_unobserved_row(observed, firstindex(observed) + (position - 1))
+end
+
+# Numeric inputs and stored fit values must survive conversion to Float64.
+# A failed conversion is an invalid value, not a reason to swallow Ctrl-C.
+function _finite_float64(x)
+    try
+        return Float64(x)
+    catch err
+        err isa InterruptException && rethrow()
+        return NaN
+    end
 end
 
 # `missing` / `NaN` may mark an unobserved response. `Inf` may not.
@@ -60,13 +93,19 @@ function _input_offender(x; allow_missing::Bool)
     if x === missing
         return allow_missing ? nothing : "missing"
     end
+    x === nothing && return "nothing"
     x isa AbstractFloat && isnan(x) && return allow_missing ? nothing : "NaN"
-    x isa Real || return nothing
-    xf = Float64(x)
+    # Keep nonnumeric categories (including strings) available to formula
+    # processing, but never silently accept a non-real numeric value.
+    x isa Real || return x isa Number ? repr(x) : nothing
+    xf = _finite_float64(x)
     return isfinite(xf) ? nothing : string(xf)
 end
 
 function _require_finite_response(values, name; allow_missing::Bool, context::AbstractString)
+    (values === nothing || values === missing || values isa Number ||
+        values isa AbstractString || values isa Symbol) &&
+        throw(ArgumentError("$context: response `$name` must be a collection of values"))
     for (i, x) in pairs(values)
         bad = _input_offender(x; allow_missing=allow_missing)
         bad === nothing && continue
@@ -87,22 +126,31 @@ _predict_missing_required_predictor_msg(col) =
 
 function _require_finite_predictors(values, names; context::AbstractString, observed=nothing)
     if values isa AbstractVector
-        label = names isa AbstractString ? names : (isempty(names) ? "predictor" : string(first(names)))
+        label = if names isa AbstractString || names isa Symbol
+            string(names)
+        elseif names === nothing || isempty(names)
+            "predictor"
+        else
+            string(first(names))
+        end
         _require_finite_array(values, label; context=context, kind="predictor", observed=observed)
         return nothing
     end
-    values isa AbstractMatrix || return nothing
+    values === nothing && return nothing
+    values isa AbstractMatrix || throw(ArgumentError(
+        "$context: predictors must be a vector or matrix"))
+    observed = _finite_observed_mask(observed, size(values, 1), context)
     ncol = size(values, 2)
-    for j in 1:ncol
-        label = if names isa AbstractString
-            ncol == 1 ? names : "$names column $j"
-        elseif names isa AbstractVector && j <= length(names)
-            string(names[j])
+    for (column, j) in enumerate(axes(values, 2))
+        label = if names isa AbstractString || names isa Symbol
+            ncol == 1 ? string(names) : "$names column $column"
+        elseif (names isa AbstractVector || names isa Tuple) && column <= length(names)
+            string(names[firstindex(names) + (column - 1)])
         else
-            "column $j"
+            "column $column"
         end
-        for i in 1:size(values, 1)
-            _skip_unobserved_row(observed, i) && continue
+        for (position, i) in enumerate(axes(values, 1))
+            _finite_skip_position(observed, position) && continue
             bad = _input_offender(values[i, j]; allow_missing=false)
             bad === nothing && continue
             context == "predict" && bad == "missing" &&
@@ -119,20 +167,64 @@ end
 # kept the NaN. Materialise a table and check that. Anything else that is not
 # an array is left to the caller (a scalar offset is not a coordinate table).
 function _finite_check_values(values)
+    # A Tables.jl row table can itself be an AbstractVector. Checking its
+    # NamedTuples as individual scalar values would miss every numeric field.
+    if values isa AbstractVector{<:NamedTuple} && Tables.istable(values)
+        return _finite_table_values(values)
+    end
     values isa AbstractArray && return values
+    values isa NamedTuple && isempty(values) && return Matrix{Any}(undef, 0, 0)
     Tables.istable(values) || return nothing
-    return Tables.matrix(values)
+    return _finite_table_values(values)
+end
+
+# Preserve each cell's original numeric type until it is checked and converted
+# to Float64. Tables.matrix may promote Int and Float32 columns to Float32,
+# losing integer precision before the finite-input guard sees the values.
+function _finite_table_values(table)
+    columns = Tables.columns(table)
+    names = Tables.columnnames(columns)
+    if isempty(names)
+        nrows = table isa AbstractVector ? length(table) : 0
+        return Matrix{Any}(undef, nrows, 0)
+    end
+    nrows = length(Tables.getcolumn(columns, first(names)))
+    result = Matrix{Any}(undef, nrows, length(names))
+    for (j, name) in enumerate(names)
+        column = Tables.getcolumn(columns, name)
+        length(column) == nrows || throw(ArgumentError(
+            "table column `$name` has length $(length(column)); expected $nrows rows"))
+        for (i, value) in enumerate(column)
+            result[i, j] = value
+        end
+    end
+    return result
 end
 
 function _require_finite_array(values, argument; context::AbstractString="drm",
                                kind::AbstractString="", observed=nothing)
-    values = _finite_check_values(values)
-    values === nothing && return nothing
     prefix = kind == "" ? "`$argument`" : "$kind `$argument`"
+    raw = values
+    values = _finite_check_values(raw)
+    if values === nothing
+        # Scalar offsets are left to the caller, but cannot hide NaN or Inf.
+        if raw isa Number || raw === missing
+            bad = _input_offender(raw; allow_missing=false)
+            bad === nothing || throw(ArgumentError(
+                "$context: $prefix contains a non-finite value ($bad)."))
+        end
+        return nothing
+    end
+    nrows = ndims(values) == 0 ? 1 : size(values, 1)
+    observed = _finite_observed_mask(observed, nrows, context)
     if ndims(values) == 1
-        for (i, x) in pairs(values)
-            _skip_unobserved_row(observed, i) && continue
+        for (position, i) in enumerate(axes(values, 1))
+            _finite_skip_position(observed, position) && continue
+            x = values[i]
             bad = _input_offender(x; allow_missing=false)
+            if bad === nothing && kind != "predictor" && !(x isa Real)
+                bad = repr(x)
+            end
             bad === nothing && continue
             if context == "predict" && bad == "missing" && kind == "predictor"
                 throw(ArgumentError(_predict_missing_required_predictor_msg(argument)))
@@ -143,8 +235,13 @@ function _require_finite_array(values, argument; context::AbstractString="drm",
         return nothing
     end
     for I in CartesianIndices(values)
-        _skip_unobserved_row(observed, I[1]) && continue
-        bad = _input_offender(values[I]; allow_missing=false)
+        position = ndims(values) == 0 ? 1 : I[1] - first(axes(values, 1)) + 1
+        _finite_skip_position(observed, position) && continue
+        x = values[I]
+        bad = _input_offender(x; allow_missing=false)
+        if bad === nothing && kind != "predictor" && !(x isa Real)
+            bad = repr(x)
+        end
         bad === nothing && continue
         loc = ndims(values) == 2 ? "row $(I[1]), column $(I[2])" : "index $I"
         throw(ArgumentError(
@@ -169,8 +266,22 @@ end
 # User-supplied relatedness / phylogenetic covariance. Checked before
 # `Matrix{Float64}` so a table-shaped `K` or `A` cannot skip the finite test.
 function _finite_user_matrix(M, name::AbstractString)
-    _require_finite_array(M, name)
-    return Matrix{Float64}(M)
+    values = _finite_check_values(M)
+    values isa AbstractMatrix || throw(ArgumentError(
+        "drm: `$name` must be a matrix or a table"))
+    _require_finite_array(values, name)
+    if axes(values, 1) == Base.OneTo(size(values, 1)) &&
+       axes(values, 2) == Base.OneTo(size(values, 2))
+        return Matrix{Float64}(values)
+    end
+    # Matrix conversion normally requires one-based source axes.
+    result = Matrix{Float64}(undef, size(values))
+    for (j, source_j) in enumerate(axes(values, 2))
+        for (i, source_i) in enumerate(axes(values, 1))
+            result[i, j] = Float64(values[source_i, source_j])
+        end
+    end
+    return result
 end
 
 # Failed-fit markers. A failed objective evaluation returns nll = 1e18 exactly, so a
@@ -181,12 +292,8 @@ end
 # 1e15 give a valid one below -1e15 (#1769). `DrmFit` records the verdict in `failed`.
 const _FAILED_OBJECTIVE = 1e18
 function _loglik_is_sentinel(loglik)::Bool
-    ll = try
-        Float64(loglik)
-    catch err
-        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
-        return true
-    end
+    loglik isa Real && !(loglik isa Bool) || return true
+    ll = _finite_float64(loglik)
     return !isfinite(ll) || abs(ll + _FAILED_OBJECTIVE) <= 1e-9 * _FAILED_OBJECTIVE ||
         ll <= -floatmax(Float64) / 2
 end
@@ -197,7 +304,7 @@ end
 # positive log-likelihood is left alone.
 function _loglik_is_failed(loglik, converged)::Bool
     _loglik_is_sentinel(loglik) && return true
-    return converged === false && abs(Float64(loglik)) >= 1e15
+    return converged !== true && abs(_finite_float64(loglik)) >= 1e15
 end
 
 # The value `show` and `summary` print: NaN, not the sentinel, for a failed fit (no warning:
@@ -205,8 +312,12 @@ end
 _display_loglik(fit) = fit.failed ? NaN : fit.loglik
 
 function _coefficients_finite(theta)::Bool
+    (theta === nothing || theta === missing || theta isa Number ||
+        theta isa AbstractString || !applicable(iterate, theta)) && return false
+    # Empty coefficient collections are valid for parameter-free models.
     for x in theta
-        isfinite(x) || return false
+        x isa Real && !(x isa Bool) || return false
+        isfinite(_finite_float64(x)) || return false
     end
     return true
 end
@@ -219,7 +330,7 @@ failed-fit sentinel (`-1e18` or `-floatmax`), or when any coefficient is non-fin
 [`is_converged`](@ref) agrees on the same two conditions.
 """
 function _report_converged(converged, loglik, theta)::Bool
-    converged || return false
+    converged === true || return false
     _loglik_is_sentinel(loglik) && return false
     _coefficients_finite(theta) || return false
     return true
