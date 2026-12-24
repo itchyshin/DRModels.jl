@@ -379,6 +379,38 @@ function _finite_joint_blocks(model::PreparedFiniteJointModel)
     return blocks, names
 end
 
+# Keep the observed information computed by _joint_hessian_covariance, which
+# owns the covariance inversion and failure-status conventions. Retain the raw
+# Hessian even when inversion fails: stationarity has a singular-Hessian fallback.
+mutable struct _FiniteJointInformation{F} <: Function
+    nll::F
+    H::Union{Nothing,Matrix{Float64}}
+end
+
+(info::_FiniteJointInformation)(theta) = info.nll(theta)
+
+function ForwardDiff.hessian(info::_FiniteJointInformation, theta::AbstractVector{Float64})
+    H = ForwardDiff.hessian(info.nll, theta)
+    info.H = copy(H)
+    return H
+end
+
+function _finite_joint_converged(res, nll, theta, nll_value, H)
+    _optim_capped(res) && return false
+    all(isfinite, theta) || return false
+    isfinite(nll_value) && nll_value < 1e18 || return false
+    H === nothing && return false
+    all(isfinite, H) || return false
+    try
+        g = ForwardDiff.gradient(nll, theta)
+        all(isfinite, g) || return false
+        return _unitfree_converged(H, g)
+    catch err
+        err isa InterruptException && rethrow()
+        return false
+    end
+end
+
 """Fit the finite-state joint likelihood by forward-mode AD and LBFGS."""
 function fit_prepared_joint(model::PreparedFiniteJointModel;
                             initial::AbstractVector = prepared_joint_initial(model),
@@ -391,11 +423,21 @@ function fit_prepared_joint(model::PreparedFiniteJointModel;
     nll = theta -> prepared_joint_nll(frozen, theta)
     result = Optim.optimize(nll, theta0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     theta = Float64.(Optim.minimizer(result))
-    nll_value = nll(theta)
-    converged = drm_optim_converged(result) && isfinite(nll_value) && all(isfinite, theta)
+    finite_theta = all(isfinite, theta)
+    nll_value = finite_theta ? nll(theta) : Inf
+    info = _FiniteJointInformation(nll, nothing)
+    covariance, covariance_status = _joint_hessian_covariance(info, theta)
+    converged = _finite_joint_converged(result, nll, theta, nll_value, info.H)
     optimizer_status = converged ? :converged : :not_converged
-    covariance, covariance_status = _joint_hessian_covariance(nll, theta)
-    moments = prepared_joint_conditional_moments(frozen, theta)
+    moments = if finite_theta && isfinite(nll_value)
+        prepared_joint_conditional_moments(frozen, theta)
+    else
+        # Posterior probabilities are unavailable at invalid likelihood points.
+        # Do not substitute a different parameter vector to conceal a failed fit.
+        n = length(frozen.y)
+        (probabilities = fill(NaN, n, length(frozen.levels)), mean = fill(NaN, n),
+         variance = fill(NaN, n), status = fill(:unavailable, n))
+    end
     state_means = _finite_joint_state_means(frozen, @view theta[_finite_joint_ranges(frozen).beta])
     mu = [sum(moments.probabilities[i, k] * state_means[i, k] for k in 1:length(frozen.levels))
           for i in eachindex(frozen.y)]
