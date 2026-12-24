@@ -374,14 +374,10 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     end
     θ̂ = Optim.minimizer(res)
     famname = _indep_famname(kind)
-    # Barrier and non-finite fits have no usable curvature. Withhold Wald
-    # covariance without sending a non-finite matrix through a decomposition.
-    V = if all(isfinite, Hfinal)
-        _vcov_from_hessian(Hfinal;
+    # A barrier or non-finite Hessian goes through `_vcov_from_hessian`, which
+    # raises the #1220 `ArgumentError` instead of returning a silent NaN covariance.
+    V = _vcov_from_hessian(Hfinal;
                            context = "Laplace $famname (independent random intercepts/slopes)")
-    else
-        fill(NaN, size(Hfinal))
-    end
     labels = [c[4] for c in comps]
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ]
     names = Pair{Symbol,Vector{String}}[:mu => nmμ]

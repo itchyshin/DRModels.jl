@@ -207,11 +207,48 @@ end
 
     @testset "flat log-SD barrier cannot certify convergence" begin
         start = [2.0, 0.0, DRModels._INDEP_LOGSD_GUARD + 1.0, log(0.3)]
-        fit = fit_poisson(d; start = start)
-        @test !fit.converged
-        @test fit.nll(fit.theta) == 1e18
-        @test fit.nll.cold(fit.theta) == 1e18
-        @test all(iszero, FD.gradient(fit.nll, fit.theta))
+        # Restoring `_vcov_from_hessian` (#1220): the barrier fit no longer
+        # returns a silent NaN covariance; it raises the #1220 ArgumentError.
+        err = try
+            fit_poisson(d; start = start)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin("contains Inf or NaN entries", sprint(showerror, err))
+        @test occursin("Laplace Poisson (independent random intercepts/slopes)",
+                       sprint(showerror, err))
+    end
+
+    @testset "barrier and non-finite Hessian covariance raises #1220 error" begin
+        rng = Xoshiro(1430)
+        start = [2.0, 0.0, DRModels._INDEP_LOGSD_GUARD + 1.0, log(0.3)]
+        # Barrier fit (nll == 1e18).
+        @test_throws ArgumentError fit_poisson(d; start = start)
+        # Non-finite Hessians handed to the covariance step.
+        k = 4
+        for bad in (NaN, Inf, -Inf)
+            H = Matrix{Float64}(I, k, k)
+            H[1 + rand(rng, 0:k-1), 1] = bad
+            err = try
+                DRModels._vcov_from_hessian(H;
+                    context = "Laplace Poisson (independent random intercepts/slopes)")
+                nothing
+            catch e
+                e
+            end
+            @test err isa ArgumentError
+            @test occursin("contains Inf or NaN entries", sprint(showerror, err))
+        end
+        # The barrier diagnostics still hand a non-finite Hessian to that step.
+        res = loose_result(x -> sum(abs2, x), [0.0])
+        _, H, ok = DRModels._indep_laplace_diagnostics(x -> oftype(x[1], 1e18), res)
+        @test !ok
+        @test !all(isfinite, H)
+        @test_throws ArgumentError DRModels._vcov_from_hessian(H)
+        # A finite Hessian still yields a finite covariance.
+        @test all(isfinite, DRModels._vcov_from_hessian(Matrix{Float64}(I, k, k)))
     end
 end
 
