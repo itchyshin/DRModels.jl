@@ -188,6 +188,23 @@ function _indep_laplace_diagnostics(nll, res)
     return nllhat, H, converged
 end
 
+function _indep_laplace_restarts(restart, nll, res, last_b)
+    nllhat, Hfinal, converged = _indep_laplace_diagnostics(nll, res)
+    for k in 1:8                                       # bounded restarts (see student.jl #827)
+        converged && break
+        # A rejected restart must not replace the incumbent's warm inner mode.
+        bprev = copy(last_b)
+        res2 = restart(res, k)
+        nll2, H2, converged2 = _indep_laplace_diagnostics(nll, res2)
+        if !(isfinite(nll2) && (!isfinite(nllhat) || nll2 < nllhat))
+            last_b .= bprev
+            continue
+        end
+        res, nllhat, Hfinal, converged = res2, nll2, H2, converged2
+    end
+    return res, nllhat, Hfinal, converged
+end
+
 """
     _fit_indep_re_laplace(fam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol) -> DrmFit
 
@@ -351,19 +368,9 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     # probe (simulated growth data) while BFGS reaches drmTMB's optimum in 5–25 iterations.
     opts = Optim.Options(g_tol = g_tol, iterations = 1000, f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
     res = Optim.optimize(nll, θ0, Optim.BFGS(), opts; autodiff = :forward)
-    nllhat, Hfinal, converged = _indep_laplace_diagnostics(nll, res)
-    for k in 1:8                                       # bounded restarts (see student.jl #827)
-        (converged || !isfinite(nllhat)) && break
-        # A rejected restart must not replace the incumbent's warm inner mode.
-        bprev = copy(last_b)
-        res2 = Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
-                              opts; autodiff = :forward)
-        nll2, H2, converged2 = _indep_laplace_diagnostics(nll, res2)
-        if !(isfinite(nll2) && nll2 < nllhat)
-            last_b .= bprev
-            break
-        end
-        res, nllhat, Hfinal, converged = res2, nll2, H2, converged2
+    res, nllhat, Hfinal, converged = _indep_laplace_restarts(nll, res, last_b) do incumbent, k
+        Optim.optimize(nll, Optim.minimizer(incumbent), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
+                       opts; autodiff = :forward)
     end
     θ̂ = Optim.minimizer(res)
     famname = _indep_famname(kind)

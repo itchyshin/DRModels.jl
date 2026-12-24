@@ -14,6 +14,61 @@ function loose_result(f, x)
     return O.optimize(f, copy(x), O.BFGS(), opts; autodiff = :forward)
 end
 
+@testset "#1430 independent Laplace restart recovery" begin
+    rng = Random.Xoshiro(1430)
+    quadratic(x) = 0.5 * x[1]^2
+    for initial_value in (NaN, Inf, -Inf)
+        # Use genuine Optim results at prescribed points, independently of the
+        # fresh objective values used by the production diagnostics.
+        a = 1.0 + rand(rng)
+        points = ([-1.0], [a], [2a], [-1.0], [0.0])
+        initial = loose_result(quadratic, [-2.0])
+        nll(x) = x[1] == -2.0 ? initial_value : x[1] == -1.0 ? Inf : quadratic(x)
+        last_b = [rand(rng)]
+        initial_b = copy(last_b)
+        attempts = Int[]
+        result = DRModels._indep_laplace_restarts(nll, initial, last_b) do incumbent, k
+            push!(attempts, k)
+            # The first failure preserves the initial mode. Once the finite
+            # candidate is accepted, neither a worse nor an invalid trial wins.
+            @test O.minimizer(incumbent) == (k <= 2 ? [-2.0] : [a])
+            @test last_b == (k <= 2 ? initial_b : [2.0])
+            last_b .= k
+            return loose_result(quadratic, points[k])
+        end
+        res, value, H, converged = result
+        @test attempts == collect(1:5)
+        @test O.minimizer(res) == [0.0]
+        @test value == 0.0
+        @test H == ones(1, 1)
+        @test converged
+        @test last_b == [5.0]
+    end
+
+    @testset "exhausted invalid restarts preserve a finite incumbent" begin
+        a = 1.0 + rand(rng)
+        initial = loose_result(quadratic, [a])
+        nll(x) = x[1] < 0 ? NaN : quadratic(x)
+        last_b = [rand(rng)]
+        initial_b = copy(last_b)
+        attempts = Int[]
+        result = DRModels._indep_laplace_restarts(nll, initial, last_b) do incumbent, k
+            push!(attempts, k)
+            @test incumbent === initial
+            @test last_b == initial_b
+            last_b .= -k
+            return loose_result(quadratic, [-1.0])
+        end
+        res, value, H, converged = result
+        @test attempts == collect(1:8)
+        @test res === initial
+        @test value == quadratic([a])
+        @test H == ones(1, 1)
+        @test !converged
+        @test last_b == initial_b
+    end
+end
+
 @testset "#1430 independent Laplace outer stationarity" begin
     @testset "unit-free verdict rather than Optim's stopping flag" begin
         for scale in (1.0, 1e6)
