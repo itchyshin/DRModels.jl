@@ -394,21 +394,49 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     total_iters = first_pass_iterations + Optim.iterations(res)
     rem_iters = iterations - total_iters
     g1 = Optim.g_residual(res)
-    if !restarted && Optim.f_converged(res) && isfinite(Optim.minimum(res)) &&
-       isfinite(g1) && g1 > g_tol && rem_iters > 0
-        phi_pol = Optim.minimizer(res)
+    # A small change in the objective (or a small absolute mean score) need
+    # not imply stationarity of the summed restricted likelihood. Keep an
+    # intentional zero-iteration stop and an exhausted budget untouched.
+    if !restarted && !_optim_capped(res) && Optim.iterations(res) > 0 &&
+       isfinite(Optim.minimum(res)) && isfinite(g1) && rem_iters > 0
+        phi_pol = copy(Optim.minimizer(res))
+        β_before_polish = copy(β_cache[])
+        f_pol = negreml(phi_pol)
+        stationary_pol = _coevo_fd_stationary(negreml, phi_pol, fd_h, n, n * f_pol)
+        β_cache[] = β_before_polish
+        if !stationary_pol || (Optim.f_converged(res) && g1 > g_tol)
+        # A fresh inverse-Hessian approximation and a different line search
+        # help when L-BFGS has stalled in a shallow covariance direction.
         res2 = Optim.optimize(negreml, g!, phi_pol,
-                              Optim.BFGS(linesearch = Optim.LineSearches.MoreThuente()),
-                              Optim.Options(g_tol = g_tol,
+                              Optim.BFGS(linesearch = Optim.LineSearches.BackTracking()),
+                              Optim.Options(g_tol = min(g_tol, 1e-8),
                                             iterations = rem_iters,
                                             f_reltol = 0.0))
         total_iters += Optim.iterations(res2)
         g2 = Optim.g_residual(res2)
-        if isfinite(Optim.minimum(res2)) && isfinite(g2) &&
-           (Optim.converged(res2) || !Optim.converged(res)) &&
-           (Optim.minimum(res2) < Optim.minimum(res) ||
-            (Optim.minimum(res2) == Optim.minimum(res) && g2 < g1))
-            res = res2
+        if isfinite(Optim.minimum(res2)) && isfinite(g2)
+            # Compare actual scores rather than Optim's f/x stopping flags.
+            # Restore the profile cache after probing each candidate.
+            β_pol = copy(β_cache[])
+            try
+                f1 = negreml(Optim.minimizer(res))
+                stationary1 = !_optim_capped(res) &&
+                    _coevo_fd_stationary(negreml, Optim.minimizer(res), fd_h, n, n * f1)
+                β_cache[] = copy(β_pol)
+                f2 = negreml(Optim.minimizer(res2))
+                stationary2 = !_optim_capped(res2) &&
+                    _coevo_fd_stationary(negreml, Optim.minimizer(res2), fd_h, n, n * f2)
+                better = !isfinite(f1) || f2 < f1 ||
+                         (f2 == f1 && (!isfinite(g1) || g2 < g1))
+                tied = isfinite(f1) && abs(f2 - f1) <= 16eps(Float64) * max(1.0, abs(f1))
+                if isfinite(f2) && ((stationary2 && !stationary1 && (better || tied)) ||
+                                    (stationary2 == stationary1 && better))
+                    res = res2
+                end
+            finally
+                β_cache[] = β_pol
+            end
+        end
         end
     end
     phî = fell_back ? restart_finite[] : Optim.minimizer(res)
@@ -417,6 +445,8 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     β_saved = copy(β_cache[])
     final_grad = similar(phî, Float64)
     final_zero = _fd_central_zero_filled!(final_grad, negreml, phî, fd_h)
+    # Match the summed, unnormalised restricted NLL used for stationarity.
+    final_grad .*= n
     β_cache[] = β_saved
     Λ̂, D̂, chΛ̂ = _q2_reml_unpack_phi(phî)
     reml_ll, β̂, û = _q2_reml_ll(prob, Q_cond, Λ̂, D̂, chΛ̂, β_cache[])
@@ -425,7 +455,9 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     # non-finite, so `Optim.converged` reports true there. A fit whose own objective is not
     # finite at the reported point is not converged, as in `fit_coevolution_q2_residual`.
     reml_ok = isfinite(reml_ll)
-    converged = reml_ok && !restarted && Optim.converged(res)
+    converged = reml_ok && !restarted && !_optim_capped(res) && !final_zero &&
+                _coevo_fd_step_valid(phî, fd_h) && all(isfinite, final_grad) &&
+                _scale_relative_stationary(final_grad, phî, -reml_ll)
     # #503 (follow-up): same unguarded factorisation, at the FINAL point. Here a
     # failure must not abort a REML fit that otherwise succeeded -- ml_loglik is
     # a secondary quantity reported for cross-structure comparison, so NaN is the
@@ -453,9 +485,8 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
             # A restarted fit ends at or near the admissibility limit, where a better
             # interior optimum can exist, so it is never reported as converged.
             converged = converged,
-            # Same gradient rule as the ML engines (refs #946).
-            status = _reml_fd_status(converged &&
-                _scale_relative_stationary(n .* final_grad, phî, -reml_ll), final_zero),
+            # A failed stencil is a boundary, not a stationary score (#946).
+            status = _reml_fd_status(converged, final_zero),
             restarted = restarted,
             iterations = total_iters,
             u_hat = û)
@@ -481,8 +512,8 @@ function _fd_central_zero_filled!(G, f, x, h)
     return zero_filled
 end
 
-# `:boundary` when a finite-difference probe was non-finite. The optimiser
-# flag is reported separately and is not rewritten.
+# A non-finite finite-difference probe takes precedence over the convergence
+# verdict so callers can distinguish a boundary from an ordinary failed fit.
 function _reml_fd_status(optim_converged::Bool, zero_filled::Bool)
     zero_filled && return :boundary
     return optim_converged ? :converged : :not_converged
