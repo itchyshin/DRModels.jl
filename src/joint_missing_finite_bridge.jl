@@ -5,29 +5,34 @@ function _prepare_finite_joint_bridge(d)
         "X_mu","X_mu_state","state_layout","X_sigma","X_predictor","mu_names","sigma_names",
         "predictor_names","original_row","options"])
     Set(keys(d))==required || throw(ArgumentError("joint finite bridge: payload fields differ from joint_missing_finite_v1"))
-    d["predictor"] in ("ordinal","categorical") || throw(ArgumentError("joint finite bridge: unknown predictor family"))
+    d["schema"] isa AbstractString && d["schema"] == "joint_missing_finite_v1" ||
+        throw(ArgumentError("joint finite bridge: unknown schema"))
+    d["predictor"] isa AbstractString && d["predictor"] in ("ordinal","categorical") ||
+        throw(ArgumentError("joint finite bridge: unknown predictor family"))
     variable=d["variable"]
-    variable isa AbstractString && !isempty(variable) || throw(ArgumentError("joint finite bridge: invalid variable"))
+    _joint_bridge_string(variable) || throw(ArgumentError("joint finite bridge: invalid variable"))
     levels=d["levels"]
     levels isa AbstractVector && length(levels)>=3 || throw(ArgumentError("joint finite bridge: at least three declared levels required"))
     levels=_joint_bridge_names(levels,length(levels),"levels");K=length(levels)
     y,x=d["y"],d["x"]
     y isa AbstractVector && x isa AbstractVector && length(y)==length(x) || throw(ArgumentError("joint finite bridge: invalid response/predictor vectors"))
-    n=length(y);oy=_joint_bridge_mask(d["observed_y"],n,"observed_y");ox=_joint_bridge_mask(d["observed_x"],n,"observed_x")
-    all(i -> !oy[i] || (y[i] isa Real && isfinite(y[i])),1:n) || throw(ArgumentError("joint finite bridge: observed response must be finite"))
+    n=length(y);original_row=_joint_bridge_rows(d["original_row"],n)
+    oy=_joint_bridge_mask(d["observed_y"],n,"observed_y");ox=_joint_bridge_mask(d["observed_x"],n,"observed_x")
+    response=[oy[i] ? _joint_bridge_number(y[i],"observed y") : missing for i in 1:n]
     all(i -> !ox[i] || (x[i] isa Real && !(x[i] isa Bool) && isfinite(x[i]) && isinteger(x[i]) && 1<=x[i]<=K),1:n) ||
         throw(ArgumentError("joint finite bridge: observed predictor must be a declared state code"))
-    d["state_layout"]=="row_then_state" || throw(ArgumentError("joint finite bridge: invalid state layout"))
-    matrices=[d[key] for key in ("X_mu","X_sigma","X_predictor")]
-    all(A -> A isa AbstractMatrix && size(A,1)==n && all(v -> v isa Real && isfinite(v),A),matrices) ||
-        throw(ArgumentError("joint finite bridge: design matrices must be finite with matching rows"))
-    Xmu,Xsigma,Xp=Matrix{Float64}.(matrices);p=size(Xmu,2)
+    d["state_layout"] isa AbstractString && d["state_layout"]=="row_then_state" ||
+        throw(ArgumentError("joint finite bridge: invalid state layout"))
+    Xmu=_joint_bridge_design(d["X_mu"],n,"X_mu")
+    Xsigma=_joint_bridge_design(d["X_sigma"],n,"X_sigma")
+    Xp=_joint_bridge_design(d["X_predictor"],n,"X_predictor")
+    p=size(Xmu,2)
     Xstate=d["X_mu_state"]
-    Xstate isa AbstractMatrix && size(Xstate)==(n*K,p) && all(v -> v isa Real && isfinite(v),Xstate) ||
+    n <= div(typemax(Int),K) && Xstate isa AbstractMatrix && size(Xstate)==(n*K,p) ||
         throw(ArgumentError("joint finite bridge: state design must have n*K rows and p columns"))
     A=Array{Float64}(undef,n,K,p)
-    for i in 1:n,k in 1:K
-        A[i,k,:].=Xstate[(i-1)*K+k,:]
+    for j in 1:p,i in 1:n,k in 1:K
+        A[i,k,j]=_joint_bridge_number(Xstate[(i-1)*K+k,j],"X_mu_state")
     end
     for i in 1:n
         if ox[i]
@@ -38,17 +43,25 @@ function _prepare_finite_joint_bridge(d)
     mn=_joint_bridge_names(d["mu_names"],p,"mu_names")
     sn=_joint_bridge_names(d["sigma_names"],size(Xsigma,2),"sigma_names")
     pn=_joint_bridge_names(d["predictor_names"],size(Xp,2),"predictor_names")
-    options=_joint_bridge_dict(d["options"],"options")
-    all(==("g_tol"),keys(options)) || throw(ArgumentError("joint finite bridge: unsupported options"))
-    g_tol=get(options,"g_tol",1e-8)
-    g_tol isa Real && isfinite(g_tol) && g_tol>0 || throw(ArgumentError("joint finite bridge: invalid gradient tolerance"))
-    model=prepared_joint_model([oy[i] ? Float64(y[i]) : missing for i in 1:n],
+    g_tol=_joint_bridge_tolerance(d["options"])
+    model=prepared_joint_model(response,
         [ox[i] ? levels[Int(x[i])] : missing for i in 1:n],A,Xsigma,Xp;
         predictor=Symbol(d["predictor"]),levels=levels,variable=Symbol(variable),
-        mu_names=mn,sigma_names=sn,predictor_names=pn,original_row=d["original_row"])
+        mu_names=mn,sigma_names=sn,predictor_names=pn,original_row=original_row)
     ranges=_finite_joint_ranges(model)
     permutation=vcat(collect(ranges.beta),collect(ranges.delta),collect(ranges.cutraw),collect(ranges.alpha))
-    return (;model,permutation,mu_names=mn,sigma_names=sn,predictor_names=pn,variable=String(variable),g_tol=Float64(g_tol))
+    return (;model,permutation,mu_names=mn,sigma_names=sn,predictor_names=pn,variable=String(variable),g_tol)
+end
+
+# Positive raw spacings can overflow, underflow, or disappear when added to
+# a much larger cutpoint. Never transport collapsed or nonfinite thresholds.
+function _joint_bridge_cutpoints(cutraw)
+    !isempty(cutraw) && all(isfinite,cutraw) ||
+        throw(ArgumentError("joint finite bridge: invalid raw cutpoints"))
+    cuts=cumsum(vcat(cutraw[1],exp.(cutraw[2:end])))
+    all(isfinite,cuts) && all(i -> cuts[i-1] < cuts[i],2:length(cuts)) ||
+        throw(ArgumentError("joint finite bridge: cutpoints must be finite and strictly increasing"))
+    return cuts
 end
 
 function _fit_finite_joint_bridge(prepared)
@@ -59,7 +72,7 @@ function _fit_finite_joint_bridge(prepared)
     ranges=_finite_joint_ranges(model)
     if model.predictor===:ordinal
         cutraw=fit.fit.theta[ranges.cutraw]
-        cuts=cumsum(vcat(cutraw[1],exp.(cutraw[2:end])))
+        cuts=_joint_bridge_cutpoints(cutraw)
         append!(blocks,fill("rawcut_"*prepared.variable,length(cutraw)))
         append!(terms,[k==1 ? "cut1" : "log_spacing$k" for k in eachindex(cutraw)])
         out["ordinal"]=Dict("cutpoints"=>cuts,"theta_raw"=>copy(cutraw),"labels"=>[model.levels[k]*"|"*model.levels[k+1] for k in 1:length(cutraw)])
