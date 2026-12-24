@@ -307,7 +307,15 @@ function fit_prepared_joint(model::PreparedTwoJointGaussianModel;
     result = Optim.optimize(nll, theta0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     theta = Float64.(Optim.minimizer(result))
     nll_value = nll(theta)
-    converged = drm_optim_converged(result) && isfinite(nll_value) && all(isfinite, theta)
+    converged = if !_optim_capped(result) && isfinite(nll_value) && all(isfinite, theta)
+        # The covariance helper does not expose H. Evaluate both derivatives
+        # at the returned minimizer using the same dual-safe likelihood as Optim.
+        g = ForwardDiff.gradient(nll, theta)
+        H = ForwardDiff.hessian(nll, theta)
+        _unitfree_converged(H, g)
+    else
+        false
+    end
     optimizer_status = converged ? :converged : :not_converged
     covariance, covariance_status = _joint_hessian_covariance(nll, theta)
     moments = prepared_joint_conditional_moments(frozen, theta)
