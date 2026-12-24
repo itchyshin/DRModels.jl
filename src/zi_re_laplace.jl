@@ -258,7 +258,8 @@ end
 # 0, -1, 1, random-effect log SD log(0.3). Refits run only on default starts.
 # A refit replaces the first fit only if its log-likelihood is higher (or equal and it converged).
 # If restarts find no valid candidate, `converged` is cleared so a spike with non-PD vcov is not
-# returned as converged.
+# returned as converged. One exception (#1470): a fit whose only fault is the zero-mass predictor
+# at 15 or beyond keeps the optimiser flag and is marked as a boundary fit (`:boundary`).
 # Zero-inflated Poisson with `zi ~ x` on `(1 | g)` can converge at a worse mode (DRModels.jl#1371);
 # restarts run whenever the default fit fails the validity gate (including converged defaults with
 # non-PD vcov); an interior probe can also expose a higher plateau on multi-covariate `zi`.
@@ -398,7 +399,13 @@ function _zi_re_restarts(fit::DrmFit, run, run_sharp, kind::Val, fam, y, Xμ, X�
         best = _zi_re_pick_best(best, cand, valid)
     end
     kind isa Val{:zip} && (best = _zi_re_refine_zip!(best, run_work, pμ, pσ, pν, valid))
-    if best.converged && !valid(best)
+    # #1470: a fit whose only fault is the zero-mass predictor at 15 or beyond (optimiser
+    # finished, covariance finite and positive definite, log-likelihood reproduced) keeps
+    # the optimiser flag and is marked, so `convergence_status` reads `:boundary`.
+    if best.converged && !valid(best) && at_boundary(best) &&
+            _zi_re_restart_valid(best, ft -> ft.converged && isfinite(ft.loglik) && ft.loglik > -1e17)
+        best.scales[:zi_eta_boundary] = [maximum(abs, Xν * best.theta[νr])]
+    elseif best.converged && !valid(best)
         best = DrmFit(best.family, best.blocks, best.coefnames, best.theta,
             best.vcov, best.loglik, best.nobs, false, best.means, best.obs, best.scales, best.formula,
             best.nll, best.nllgrad, best.ranef, best.estim_method, best.reml_loglik, best.ml_loglik,

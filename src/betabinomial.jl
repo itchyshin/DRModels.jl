@@ -613,12 +613,14 @@ function _fit_betabinomial(fam::BetaBinomial, s, ntr, Xμ, Xσ, nmμ, nmσ, g_to
     θ0[1] = log(p̄ / (1 - p̄))                                # logit p̄
     θ0[pμ+1] = -0.5 * log(10.0)                             # moderate precision init (φ ≈ 10)
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
-    res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
+    # #1220: a line search that throws on separated data is rerun with BackTracking.
+    res = _ctl_optimize((x0, opts, method) -> _optimize_or_backtrack(nll, x0, opts, method),
                        θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
     θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
     # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
     H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
-    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    # #1220: a non-finite Hessian (separated data) gives a NaN covariance with a warning, not an error.
+    V = _ctl_se(() -> _vcov_or_nan(H), θ̂)
     converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     # (quasi-)complete separation of the mean block (#1220): the MLE does not exist, so
     # the fit is flagged and the converged rule reports `:degenerate`.
