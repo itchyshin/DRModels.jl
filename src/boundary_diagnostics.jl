@@ -33,24 +33,100 @@ its SD, as a fraction of the SD of everything else in the model (see
 const _VARIANCE_BOUNDARY_RATIO = 1e-3
 
 # Task-local switch so bootstrap / profile REFITS (which routinely land on the same
-# boundary as the base fit) do not repeat the warning B times.
+# boundary as the base fit) do not repeat the warning B times. Base's scoped form
+# restores both the old value and an originally absent key, even on exceptions.
 function _without_boundary_warnings(f)
-    tls = task_local_storage()
-    old = get(tls, :drm_quiet_boundary, false)
-    tls[:drm_quiet_boundary] = true
-    try
-        return f()
-    finally
-        tls[:drm_quiet_boundary] = old
-    end
+    return task_local_storage(() -> f(), :drm_quiet_boundary, true)
 end
 
-# rms of a BLUP vector, or `nothing` when it is not a plain finite numeric vector.
+# RMS of a BLUP vector, or `nothing` when it is not a plain finite numeric vector.
+# Scale before squaring: neither integer abs2 nor a sum of raw floating-point
+# squares is safe, even when the final RMS is perfectly representable.
 function _blup_rms(b)
     b isa AbstractVector{<:Real} || return nothing
     isempty(b) && return nothing
-    all(isfinite, b) || return nothing
-    return sqrt(sum(abs2, b) / length(b))
+    scale = 0.0
+    ssq = 0.0
+    for x in b
+        x isa Bool && return nothing
+        isfinite(x) || return nothing
+        # Convert before abs (typemin(Int) has no positive Int counterpart).
+        # Widen low-precision inputs before division and squaring, not just
+        # when accumulating the normalized sum.
+        y = float(x)
+        a = abs(y isa Union{Float16,Float32} ? Float64(y) : y)
+        if a > scale
+            ssq = 1.0 + ssq * (scale / a)^2
+            scale = a
+        elseif !iszero(a)
+            ssq += (a / scale)^2
+        end
+    end
+    # Roundoff in the normalized sum must not turn floatmax into Inf.
+    result = scale * sqrt(min(ssq / length(b), 1.0))
+    isfinite(result) || return nothing
+    # Keep the floating element type for homogeneous floating-point inputs.
+    return eltype(b) <: AbstractFloat && isconcretetype(eltype(b)) ?
+           convert(eltype(b), result) : result
+end
+
+function _variance_boundary_ratio(ratio::Real)
+    !(ratio isa Bool) && isfinite(ratio) && ratio > 0 || throw(ArgumentError(
+        "_variance_boundary: ratio must be a finite positive real number, not Bool"))
+    return ratio
+end
+
+# numerator / norm([base; rms excluding omitted]). Compute the denominator
+# directly, not as total² - component²: the latter loses the entire residual
+# when one component dominates. Normalize the denominator before summation so
+# even a norm larger than floatmax can give a finite, meaningful ratio.
+function _boundary_scale_ratio(numerator::Float64, base::Float64,
+                               rms::AbstractVector{Float64}, omitted)
+    scale = base
+    for i in eachindex(rms)
+        i == omitted && continue
+        scale = max(scale, rms[i])
+    end
+    iszero(scale) && return Inf
+    ssq = (base / scale)^2
+    for i in eachindex(rms)
+        i == omitted && continue
+        ssq += (rms[i] / scale)^2
+    end
+    root = sqrt(ssq)
+    # Divide matching tiny scales directly. Rearrange only when the first
+    # quotient overflows but division by root could still rescue the result.
+    relative = numerator / scale
+    return isfinite(relative) ? relative / root : (numerator / root) / scale
+end
+
+# Keep the numerical decision independent of fit plumbing. An unavailable or
+# invalid component set is not a clean bill of health.
+function _variance_boundary_summary(σe::Real, comps::AbstractVector{Symbol},
+                                    rms::AbstractVector{Float64},
+                                    ngroups::AbstractVector{<:Integer}, nobs::Integer;
+                                    ratio::Real = _VARIANCE_BOUNDARY_RATIO)
+    cut = _variance_boundary_ratio(ratio)
+    isempty(comps) && return nothing
+    length(comps) == length(rms) == length(ngroups) || return nothing
+    σe isa Bool && return nothing
+    isfinite(σe) && σe >= 0 || return nothing
+    residual = Float64(σe)
+    isfinite(residual) && !(iszero(residual) && !iszero(σe)) || return nothing
+    all(x -> isfinite(x) && x >= 0, rms) || return nothing
+    all(n -> !(n isa Bool) && n > 0, ngroups) || return nothing
+    resid_ratio = _boundary_scale_ratio(residual, 0.0, rms, nothing)
+    sratios = Dict{Symbol,Float64}()
+    for (c, i) in zip(comps, eachindex(rms))
+        sratios[c] = _boundary_scale_ratio(rms[i], residual, rms, i)
+    end
+    return (
+        residual_at_boundary = isfinite(resid_ratio) && resid_ratio < cut,
+        residual_ratio = resid_ratio,
+        structured_at_boundary = Symbol[c for c in comps if sratios[c] < cut],
+        structured_ratios = sratios,
+        one_obs_per_group = any(==(nobs), ngroups),
+    )
 end
 
 """
@@ -62,7 +138,8 @@ HOMOSCEDASTIC residual (`sigma ~ 1`). Random intercepts on the scale
 (`sigma ~ (1 | g)`, reported as `<group>_logsigma`) are not structured components;
 when present, the residual reference is the marginal `sqrt(E[σ²])`. Returns `nothing` when the fit has no such
 structure (covariate-dependent `sigma`, `sd(group) ~ …`, no random effect, no stored
-BLUPs): the diagnostic is then not defined, not "clean".
+BLUPs): the diagnostic is then not defined, not "clean". The threshold `ratio`
+must be finite and positive. Equality with the threshold is not a boundary.
 
 Scale reference. The structured scale of component `k` is `rms(BLUP_k)` — the
 root-mean-square of its conditional modes, which are stored in response units on
@@ -79,9 +156,10 @@ Fields of the result:
   `rms_k < ratio · sqrt(σ̂_e² + Σ_{j≠k} rms_j²)` (the structured SD has collapsed to 0).
 - `structured_ratios` — those ratios, one per component.
 - `one_obs_per_group` — some component has exactly one BLUP per observation, so
-  σ_a and σ_e are separated only by the covariance structure `A`, not by replicates.
+  σ_a and σ_e are separated only by the off-diagonal structure of the covariance matrix `A`, not by replicates.
 """
 function _variance_boundary(fit::DrmFit; ratio::Real = _VARIANCE_BOUNDARY_RATIO)
+    _variance_boundary_ratio(ratio)
     fit.family isa Gaussian || return nothing
     have = Dict(p => r for (p, r) in fit.blocks)
     # Residual log σ: homoscedastic only (`sigma ~ 1`, or the dedicated :resid block).
@@ -97,9 +175,12 @@ function _variance_boundary(fit::DrmFit; ratio::Real = _VARIANCE_BOUNDARY_RATIO)
     # modes are on the log-σ scale, not in response units, so it is never a
     # structured component here. It does make the residual SD vary by group; the
     # residual reference is then the marginal sqrt(E[σ²]) = exp(b₀ + Σ_k ω_k²), as
-    # in `repeatability`.
+    # in `repeatability`. A log scale of -Inf represents an exact zero SD.
+    logσ = fit.theta[first(rblock)]
+    logσ < Inf || return nothing
     logω = [fit.theta[have[:resd][j]] for (j, nm) in enumerate(nms) if _is_logsigma_re(fit, nm)]
-    σe = exp(fit.theta[first(rblock)] + sum(exp(2w) for w in logω; init = 0.0))
+    all(w -> w < Inf, logω) || return nothing
+    σe = exp(logσ + sum(exp(2w) for w in logω; init = 0.0))
     isfinite(σe) || return nothing
 
     comps = Symbol[]
@@ -110,24 +191,13 @@ function _variance_boundary(fit::DrmFit; ratio::Real = _VARIANCE_BOUNDARY_RATIO)
         b = get(fit.ranef, Symbol(nm), nothing)
         r = b === nothing ? nothing : _blup_rms(b)
         r === nothing && continue
-        push!(comps, Symbol(nm)); push!(rms, r); push!(ngroups, length(b))
+        scale = Float64(r)
+        # An out-of-range arbitrary-precision scale is not a zero BLUP, nor
+        # should it inject an infinite denominator into the other diagnostics.
+        isfinite(scale) && !(iszero(scale) && !iszero(r)) || continue
+        push!(comps, Symbol(nm)); push!(rms, scale); push!(ngroups, length(b))
     end
-    isempty(comps) && return nothing
-
-    tot_struct = sqrt(sum(abs2, rms))
-    resid_ratio = tot_struct > 0 ? σe / tot_struct : Inf
-    sratios = Dict{Symbol,Float64}()
-    for (k, c) in enumerate(comps)
-        other = sqrt(σe^2 + sum(abs2, rms) - rms[k]^2)
-        sratios[c] = other > 0 ? rms[k] / other : Inf
-    end
-    return (
-        residual_at_boundary = isfinite(resid_ratio) && resid_ratio < ratio,
-        residual_ratio = resid_ratio,
-        structured_at_boundary = [c for c in comps if sratios[c] < ratio],
-        structured_ratios = sratios,
-        one_obs_per_group = any(==(fit.nobs), ngroups),
-    )
+    return _variance_boundary_summary(σe, comps, rms, ngroups, fit.nobs; ratio = ratio)
 end
 
 # A boundary diagnostic must never break a fit, but a failure inside it must not
@@ -184,10 +254,22 @@ end
 # r = 1/sigma^2 without bound, so the MLE is the Poisson limit and the reported
 # log sigma is an optimiser-stopping value, not an estimate. `converged` is left as
 # the optimiser reported it (a valid boundary MLE); this only says what the fit is.
-# `fit.scales[:sigma]` is exp(Xσ β̂σ) per row.
-_nb2_at_poisson_limit(fit::DrmFit) =
-    fit.family isa NegBinomial2 && haskey(fit.scales, :sigma) &&
-    _nb2_at_poisson_limit(log.(fit.scales[:sigma]))
+# `fit.scales[:sigma]` is exp(Xσ β̂σ) per row. An underflowed zero is a valid
+# limiting scale; a negative, non-finite, or absent scale is not evidence for it.
+function _boundary_logsigma(scales)
+    scales isa AbstractVector{<:Real} || return nothing
+    isempty(scales) && return nothing
+    all(x -> !(x isa Bool) && isfinite(x) && x >= 0, scales) || return nothing
+    # Read through the input's own indices, but collect into a conventional
+    # one-based vector without requiring allocation support for offset axes.
+    return [log(float(scales[i])) for i in eachindex(scales)]
+end
+
+function _nb2_at_poisson_limit(fit::DrmFit)
+    fit.family isa NegBinomial2 && haskey(fit.scales, :sigma) || return false
+    logsigma = _boundary_logsigma(fit.scales[:sigma])
+    return logsigma !== nothing && _nb2_at_poisson_limit(logsigma)
+end
 
 # Warn when an NB2 fit is at the Poisson limit (silent inside bootstrap / profile refits).
 # `clamp = nothing`: an unclamped route (fixed effects, GHQ `(1 | g)`), where the limit is
@@ -199,8 +281,10 @@ function _warn_nb2_poisson_limit(fit; logsigma = nothing, clamp::Union{Nothing,R
     fit.family isa NegBinomial2 || return fit
     if logsigma === nothing
         haskey(fit.scales, :sigma) || return fit
-        logsigma = log.(fit.scales[:sigma])
+        logsigma = _boundary_logsigma(fit.scales[:sigma])
+        logsigma === nothing && return fit
     end
+    isempty(logsigma) && return fit
     limit = clamp === nothing ? _NB2_POISSON_LIMIT_LOGSIGMA : clamp + _CLAMP_ACTIVE_TOL
     _nb2_at_poisson_limit(logsigma; limit = limit) || return fit
     get(task_local_storage(), :drm_quiet_boundary, false) === true && return fit
@@ -241,10 +325,11 @@ function _warn_laplace_clamp(fit::DrmFit; logsigma = nothing)
     # #1072: an NB2 dispersion at its lower clamp on every row is this route's Poisson
     # limit. It gets its own warning, which says what that means and what to do, in place
     # of the generic clamp line.
-    nb2_limit = logsigma !== nothing && fit.family isa NegBinomial2 &&
-                _nb2_at_poisson_limit(collect(Float64, logsigma); limit = _nb2_laplace_poisson_limit())
-    (logsigma === nothing || nb2_limit) ||
-        push!(checks, "dispersion log sigma" => (collect(Float64, logsigma), -4.0, 4.0))
+    logvalues = logsigma === nothing ? nothing : collect(Float64, logsigma)
+    nb2_limit = logvalues !== nothing && !isempty(logvalues) && fit.family isa NegBinomial2 &&
+                _nb2_at_poisson_limit(logvalues; limit = _nb2_laplace_poisson_limit())
+    (logvalues === nothing || nb2_limit) ||
+        push!(checks, "dispersion log sigma" => (logvalues, -4.0, 4.0))
     hits = _warn_at_clamp("sparse Laplace", checks)
     if any(hit -> startswith(hit, "random-effect log SD at its "), hits)
         r = _block_range(fit, :resd)
@@ -258,7 +343,7 @@ function _warn_laplace_clamp(fit::DrmFit; logsigma = nothing)
             append!(get!(fit.scales, :optimizer_logsd_bound, Float64[]), wall)
         end
     end
-    nb2_limit && _warn_nb2_poisson_limit(fit; logsigma = collect(Float64, logsigma),
+    nb2_limit && _warn_nb2_poisson_limit(fit; logsigma = logvalues,
                                          clamp = _NB2_LAPLACE_LOGSIGMA_CLAMP)
     return fit
 end

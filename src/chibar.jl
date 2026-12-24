@@ -38,7 +38,64 @@
 #   Self, S.G. & Liang, K.-Y. (1987) JASA 82:605–610.
 #   Stram, D.O. & Lee, J.W. (1994) Biometrics 50:1171–1177.
 
-using Distributions: Chisq, ccdf
+using Distributions: Chisq, Normal, ccdf
+
+# There are only two supported mixtures. Keep their exact binary weights fixed:
+# an unsupported order must never silently select the two-component mixture.
+function _chibar_order(q::Integer)
+    if !(q isa Bool) && (q == 1 || q == 2)
+        return Int(q)
+    end
+    throw(ArgumentError(
+        "chibar_pvalue: only q = 1 or q = 2 boundary parameters are supported " *
+        "(got q = $q). For q = 1 the mixture is 0.5·χ²(0)+0.5·χ²(1); for q = 2 " *
+        "(independent components) it is 0.25·χ²(0)+0.5·χ²(1)+0.25·χ²(2)."))
+end
+
+function _chibar_statistic(stat::Real)
+    stat isa Bool && throw(ArgumentError("chibar_pvalue: stat must be a real LR statistic, not Bool"))
+    # Ordinary numeric inputs have a Float64 result, including BigInt and
+    # BigFloat. Do not coerce a differentiable Real wrapper to Float64: doing
+    # so can either discard its derivatives or throw a conversion error.
+    x = float(stat)
+    s = x isa AbstractFloat ? Float64(x) : x
+    return s <= zero(s) ? zero(s) : s  # also handles -Inf and -0.0; preserve NaN
+end
+
+# For vastly separated arguments, avoid intermediate overflow in the incomplete
+# gamma backend. The chi-square Chernoff bound on the smaller tail is at most
+# exp(-(s-df)^2 / (4*max(s,df))); at 64 this is below Float64 subnormal range.
+function _chibar_ccdf(df::Float64, s::Float64)
+    isnan(s) && return NaN
+    s == 0.0 && return 1.0
+    s == Inf && return 0.0
+    if abs(s - df) > 64.0 * sqrt(max(s, df))
+        return s > df ? 0.0 : 1.0
+    end
+    # At enormous df the central incomplete-gamma calculation can overflow
+    # even though the tail is near one half. Use the first skewness correction
+    # to the normal limit; the remaining absolute error is O(1/df). Divide
+    # before multiplying so even df near floatmax is safe.
+    if df >= 1e16
+        z = ((s - df) / sqrt(df)) / sqrt(2.0)
+        correction = (sqrt(2.0) / (3.0 * sqrt(df))) * (z^2 - 1.0) *
+                     exp(-0.5 * z^2) / sqrt(2π)
+        return clamp(ccdf(Normal(), z) + correction, 0.0, 1.0)
+    end
+    return Float64(ccdf(Chisq(df), s))
+end
+
+# Preserve generic Real arithmetic for AD callers. The two unshifted tails
+# have elementary/normal representations that avoid a gamma backend requiring
+# conversion of the statistic to a machine float.
+function _chibar_ccdf(df::Float64, s::Real)
+    isnan(s) && return s
+    iszero(s) && return one(s)
+    isinf(s) && return zero(s)
+    df == 1.0 && return 2 * ccdf(Normal(), sqrt(s))
+    df == 2.0 && return exp(-s / 2)
+    return ccdf(Chisq(df), s)
+end
 
 """
     chibar_pvalue(stat::Real, q::Integer = 1) -> Float64
@@ -75,8 +132,9 @@ Supported `q`:
 
 A negative `stat` (the reduced model fit *better* — non-nesting or non-convergence)
 is clamped to `0`, returning the boundary value (`0.5` for `q = 1`, `0.75` for
-`q = 2`); inspect `stat` directly in that case. Only `q ∈ (1, 2)` are supported;
-other values throw an `ArgumentError`.
+`q = 2`); inspect `stat` directly in that case. This includes `-Inf`; `Inf`
+returns `0.0` and `NaN` propagates. Only `q ∈ (1, 2)` are supported; other
+values and Boolean arguments throw an `ArgumentError`.
 
 # Example
 ```julia
@@ -88,31 +146,31 @@ chibar_pvalue(0.0, 2) == 0.75
 ```
 """
 function chibar_pvalue(stat::Real, q::Integer = 1)
-    s = max(float(stat), 0.0)               # boundary clamp (see docstring)
-    if q == 1
-        return 0.5 * ccdf(Chisq(1), s)
-    elseif q == 2
-        return 0.5 * ccdf(Chisq(1), s) + 0.25 * ccdf(Chisq(2), s)
-    else
-        throw(ArgumentError(
-            "chibar_pvalue: only q = 1 or q = 2 boundary parameters are supported " *
-            "(got q = $q). For q = 1 the mixture is 0.5·χ²(0)+0.5·χ²(1); for q = 2 " *
-            "(independent components) it is 0.25·χ²(0)+0.5·χ²(1)+0.25·χ²(2)."))
-    end
+    order = _chibar_order(q)
+    s = _chibar_statistic(stat)
+    p = 0.5 * _chibar_ccdf(1.0, s)
+    return order == 1 ? p : p + 0.25 * _chibar_ccdf(2.0, s)
 end
 
 # Same binomial weights as `chibar_pvalue`, on χ²(r + k) for k = 0…q.
 # `r = 0` stays in `chibar_pvalue` so the χ²(0) atom is not built as `Chisq(0)`.
 function _chibar_shifted_pvalue(stat::Real, q::Integer, r::Integer)
-    r > 0 || return chibar_pvalue(stat, q)
-    q == 1 || q == 2 || return chibar_pvalue(stat, q)
-    s = max(float(stat), 0.0)
-    if q == 1
-        return 0.5 * ccdf(Chisq(r), s) + 0.5 * ccdf(Chisq(r + 1), s)
+    !(r isa Bool) && r >= 0 || throw(ArgumentError(
+        "_chibar_shifted_pvalue: r must be a non-negative integer, not Bool (got r = $r)"))
+    iszero(r) && return chibar_pvalue(stat, q)
+    order = _chibar_order(q)
+    # Add offsets in the distribution's floating-point type, not in r's
+    # possibly narrow, unsigned, or already maximal integer type.
+    df = Float64(r)
+    isfinite(df) || throw(ArgumentError(
+        "_chibar_shifted_pvalue: r is too large for finite Float64 degrees of freedom"))
+    s = _chibar_statistic(stat)
+    if order == 1
+        return 0.5 * _chibar_ccdf(df, s) + 0.5 * _chibar_ccdf(df + 1.0, s)
     else
-        return 0.25 * ccdf(Chisq(r), s) +
-               0.5 * ccdf(Chisq(r + 1), s) +
-               0.25 * ccdf(Chisq(r + 2), s)
+        return 0.25 * _chibar_ccdf(df, s) +
+               0.5 * _chibar_ccdf(df + 1.0, s) +
+               0.25 * _chibar_ccdf(df + 2.0, s)
     end
 end
 
@@ -194,7 +252,7 @@ reduced = drm(bf(@formula(y ~ x),           @formula(sigma ~ 1)), Gaussian(); da
 t = lrt_boundary(full, reduced; q = 1)
 t.statistic        # 2·(ℓ_full − ℓ_reduced)
 t.pvalue           # χ̄²: 0.5·P(χ²₁ > stat)   — correct for the boundary
-t.pvalue_naive     # χ²(1): P(χ²₁ > stat)     — conservative (≈ 2× too large)
+t.pvalue_naive     # χ²₁ p-value     — conservative (≈ 2× too large)
 ```
 """
 function lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1)
@@ -214,9 +272,10 @@ function lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1)
         "did you pass the arguments as (fit_reduced, fit_full)?)"))
     q > 0 && q <= Δdof || throw(ArgumentError(
         "lrt_boundary: `q` must satisfy 1 <= q <= dof(full) - dof(reduced) = $Δdof (got q = $q)"))
+    order = _chibar_order(q)
     statistic = 2 * (fit_full.loglik - fit_reduced.loglik)   # failed fits were refused above
     # r regular restrictions plus q boundary restrictions (Self & Liang).
-    pvalue = _chibar_shifted_pvalue(statistic, q, Δdof - q)
-    pvalue_naive = ccdf(Chisq(Δdof), max(statistic, 0.0))
+    pvalue = _chibar_shifted_pvalue(statistic, order, Δdof - order)
+    pvalue_naive = _chibar_ccdf(Float64(Δdof), _chibar_statistic(statistic))
     return (; statistic, q, pvalue, pvalue_naive)
 end
