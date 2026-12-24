@@ -31,29 +31,49 @@ import Distributions
 end
 _safe_objective(f) = θ -> _finite_or_sentinel(f(θ))
 
+# Judge restarts in the same SE units as the final fit (#1050). Differentiate the
+# original objective: the line-search sentinel has a misleading zero gradient.
+function _binomial_restart_stationary(nll, res)
+    _optim_capped(res) && return false
+    θ = Optim.minimizer(res)
+    all(isfinite, θ) || return false
+    try
+        isfinite(nll(θ)) || return false
+        g = ForwardDiff.gradient(nll, θ)
+        all(isfinite, g) || return false
+        H = ForwardDiff.hessian(nll, θ)
+        all(isfinite, H) || return false
+        return _unitfree_converged(H, g)
+    catch err
+        err isa InterruptException && rethrow()
+        return false
+    end
+end
+
 # L-BFGS with the default HagerZhang line search asserts (`B > A`, `isfinite(phi_c)`)
 # on pathological brackets near a runaway optimum and throws, losing the fit. Retry
 # from the start with BackTracking (no such assertions) and report whatever it
-# reaches; `converged` stays honest (false if the gradient tolerance is not met).
+# reaches; the final fit still checks stationarity independently.
 # `retry = true` (correlated Binomial fits with an `sd()` formula only, #1334) also restarts with
-# BackTracking when the first run ends without meeting the gradient tolerance.
+# BackTracking when the first run ends without meeting unit-free stationarity.
 function _optimize_with_fallback(nll, θ0, g_tol;
                                  opts = Optim.Options(g_tol = g_tol), retry::Bool = false)
     f = _safe_objective(nll)
     bt = Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking())
     res = try
         Optim.optimize(f, θ0, Optim.LBFGS(), opts; autodiff = :forward)
-    catch e
-        e isa AssertionError || rethrow()
+    catch err
+        err isa InterruptException && rethrow()
+        err isa AssertionError || rethrow()
         return Optim.optimize(f, θ0, bt, opts; autodiff = :forward)
     end
-    # Hager–Zhang can stop without meeting g_tol (or after a rejected line search
+    # Hager–Zhang can stop away from stationarity (or after a rejected line search
     # leaves a stale objective); BackTracking from the same or returned point is
     # the established recovery path (`optim_minimum_guard.jl`).
-    (!retry || drm_optim_converged(res)) && return res
+    (!retry || _binomial_restart_stationary(nll, res)) && return res
     for x0 in (θ0, Optim.minimizer(res))
         res = _better_restart(nll, res, Optim.optimize(f, x0, bt, opts; autodiff = :forward))
-        drm_optim_converged(res) && break
+        _binomial_restart_stationary(nll, res) && break
     end
     return res
 end
