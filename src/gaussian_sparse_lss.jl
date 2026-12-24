@@ -148,7 +148,7 @@ function _fit_phylo_gaussian_lss_sparse(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G,
         return (nll_ml, grad, r, â, Zâ, w, wts, diag_ZtWZ, ch, true)
     end
 
-    function eval_reml(βμ, βσ, α; use_ref::Bool = true)
+    function eval_reml(βμ, βσ, α; use_ref::Bool = true, nonpd_penalty = REML_NONPD_PENALTY)
         nll_ml, _, r, â, Zâ, w, wts, diag_ZtWZ, ch, ok = eval_core(βμ, βσ, α; want_grad = false, use_ref = use_ref)
         ok || return 1e18
         XtVinvX = zeros(pμ, pμ)
@@ -167,7 +167,7 @@ function _fit_phylo_gaussian_lss_sparse(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G,
             end
         end
         chX = cholesky(Symmetric(XtVinvX); check = false)
-        issuccess(chX) || return nll_ml + REML_NONPD_PENALTY
+        issuccess(chX) || return nll_ml + nonpd_penalty
         return nll_ml + 0.5 * logdet(chX) - 0.5 * pμ * log(2π)
     end
 
@@ -190,6 +190,9 @@ function _fit_phylo_gaussian_lss_sparse(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G,
         return g
     end
     nll_reml_only(θ) = eval_reml(unpack(θ)...; use_ref = false)
+    # Keep the optimizer's finite penalty, but never differentiate through
+    # a failed REML factorization or accept it as a stationary point.
+    nll_reml_checked(θ) = eval_reml(unpack(θ)...; use_ref = false, nonpd_penalty = NaN)
 
     βμ0 = Xμ \ y; res0 = y - Xμ * βμ0
     s0 = std(res0)
@@ -223,7 +226,7 @@ function _fit_phylo_gaussian_lss_sparse(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G,
 
         # Finite difference Hessian for REML (value-based). A probe that is non-finite or hits
         # the 1e18 failure sentinel reports the NaN vcov, not a garbage finite Hessian.
-        Hmat, hess_ok = _fd_hessian_from_values(nll_reml_only, θ̂)
+        Hmat, hess_ok = _fd_hessian_from_values(nll_reml_checked, θ̂)
         Vcov = hess_ok ? _vcov_from_hessian(Hmat; context = "sparse LSS phylo REML") : fill(NaN, np, np)
     end
 
@@ -241,7 +244,28 @@ function _fit_phylo_gaussian_lss_sparse(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G,
     # endpoint search report a failed arm (returned as +/-Inf).  Bare CHOLMOD and
     # BLAS were exonerated on the same matrices; the box was the whole cause.
     βμ_hat, βσ_hat, α_hat = unpack(θ̂)
-    _, _, _, â_hat, _, _, _, _, _, _ = eval_core(βμ_hat, βσ_hat, α_hat; want_grad = false, use_ref = false)
+    check_fit = hess_ok && !_optim_capped(res)
+    ml_value_hat, ml_grad_hat, _, â_hat, _, _, _, _, _, ml_ok_hat =
+        eval_core(βμ_hat, βσ_hat, α_hat; want_grad = check_fit && !reml, use_ref = false)
+    converged = false
+    if check_fit && ml_ok_hat && isfinite(ml_value_hat) && ml_value_hat < 1e18
+        if reml
+            reml_value_hat = nll_reml_checked(θ̂)
+            if isfinite(reml_value_hat) && reml_value_hat < 1e18
+                # The multi-component analytic REML score also applies to a
+                # single block. Reuse the existing precision and leaf scaling;
+                # the value-based REML Hessian above remains the vcov Hessian.
+                comp_hat = _SparseLssComp(collect(Int, gidx), G, Matrix{Float64}(Zg),
+                                          q, leaf_pos, Qs, inv_sd, logdetCprior)
+                score_value_hat, reml_grad_hat = _lss_sparse_multi_objective_and_grad(
+                    θ̂, y, Xμ, Xσ, [comp_hat]; reml = true)
+                converged = isfinite(score_value_hat) && score_value_hat < 1e18 &&
+                            length(reml_grad_hat) == np && _unitfree_converged(Hmat, reml_grad_hat)
+            end
+        else
+            converged = length(ml_grad_hat) == np && _unitfree_converged(Hmat, ml_grad_hat)
+        end
+    end
     σa_hat = exp.(Zg * α_hat)
     u_phylo = [σa_hat[t] * inv_sd[t] * â_hat[leaf_pos[t]] for t in 1:G]
     re_dict = Dict(Symbol(grp) => u_phylo)
@@ -253,7 +277,7 @@ function _fit_phylo_gaussian_lss_sparse(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G,
     scales = Dict(:sigma => exp.(Xσ * θ̂[iβσ]))
 
     fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, Vcov, -nll_ml_only(θ̂), n,
-                                     drm_optim_converged(res), means, obs, scales), nll_ml_only,
+                                     converged, means, obs, scales), nll_ml_only,
                                 reml ? nothing : nllgrad!), re_dict)
     if reml
         return _withreml(fit, -nll_reml_only(θ̂), -nll_ml_only(θ̂))
@@ -920,13 +944,6 @@ function _fit_gaussian_lss_sparse_multi(fam::Gaussian, y, Xμ, Xσ, comps::Vecto
     od = Optim.NLSolversBase.only_fg!(fg!)
     res = Optim.optimize(od, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol))
     θ̂ = Optim.minimizer(res)
-    # A failed evaluation (non-PD factor, non-finite objective, or a REML
-    # X'V^-1 X factor that fails because the mean design is collinear) returns an
-    # EMPTY gradient, which `fg!` writes as zeros. A penalised plateau with a zero
-    # gradient passes Optim's gradient test, so such a point reported
-    # `converged = true` with a log-likelihood of about -1e8. It is not an optimum.
-    eval_ok = !isempty(grad_at(θ̂))
-
     # Finite differences on the exact analytic gradient (ML or REML, per
     # `reml`) for the variance-covariance matrix — see the docstring for why
     # this differs from #551's REML branch.
@@ -934,6 +951,17 @@ function _fit_gaussian_lss_sparse_multi(fam::Gaussian, y, Xμ, Xσ, comps::Vecto
     Vcov = hess_ok ?
         _vcov_from_hessian(Hmat; context = reml ? "sparse LSS multi REML" : "sparse LSS multi") :
         fill(NaN, np, np)
+
+    converged = false
+    if hess_ok && !_optim_capped(res)
+        # Evaluate the actual ML or REML score at the minimizer. Failed
+        # factorizations and REML penalties return an empty gradient, which
+        # the optimizer callback replaces with zeros only for the line search.
+        value_hat, grad_hat = _lss_sparse_multi_objective_and_grad(
+            θ̂, y, Xμ, Xσ, comps; reml = reml)
+        converged = isfinite(value_hat) && value_hat < 1e18 &&
+                    length(grad_hat) == np && _unitfree_converged(Hmat, grad_hat)
+    end
 
     # Random effects (BLUPs): joint â at θ̂, then each component's own
     # contribution at its own block offset — generalising :244-248's
@@ -979,7 +1007,7 @@ function _fit_gaussian_lss_sparse_multi(fam::Gaussian, y, Xμ, Xσ, comps::Vecto
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))
 
     fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, Vcov, -nll_ml_only(θ̂), n,
-                                     drm_optim_converged(res) && eval_ok, means, obs, scales), nll_ml_only,
+                                     converged, means, obs, scales), nll_ml_only,
                                 reml ? nothing : nllgrad!), re_dict)
     if reml
         return _withreml(fit, -nll_reml_only(θ̂), -nll_ml_only(θ̂))
