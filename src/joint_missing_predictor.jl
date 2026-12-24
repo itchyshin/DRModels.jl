@@ -326,28 +326,39 @@ function prepared_joint_initial(model::PreparedJointModel)
     return theta
 end
 
-function _joint_hessian_covariance(nll, theta::Vector{Float64})
-    H = try
-        ForwardDiff.hessian(nll, theta)
+function _joint_derivatives(nll, theta::Vector{Float64})
+    # Recover the gradient from the same AD pass used for observed information.
+    try
+        result = ForwardDiff.DiffResults.HessianResult(theta)
+        result = ForwardDiff.hessian!(result, nll, theta)
+        return ForwardDiff.DiffResults.hessian(result), ForwardDiff.DiffResults.gradient(result)
     catch _e
         _e isa InterruptException && rethrow()
-        return fill(NaN, length(theta), length(theta)), :hessian_unavailable
+        return fill(NaN, length(theta), length(theta)), fill(NaN, length(theta))
     end
+end
+
+function _joint_hessian_covariance(nll, theta::Vector{Float64})
+    H, _ = _joint_derivatives(nll, theta)
+    return _joint_hessian_covariance(H)
+end
+
+function _joint_hessian_covariance(H::AbstractMatrix)
     if !all(isfinite, H)
-        return fill(NaN, length(theta), length(theta)), :hessian_unavailable
+        return fill(NaN, size(H)), :hessian_unavailable
     end
     Hs = Matrix(Symmetric(_sym_mid.(H, H')))
     factor = cholesky(Symmetric(Hs); check = false)
     if !issuccess(factor)
-        return fill(NaN, length(theta), length(theta)), :hessian_not_positive_definite
+        return fill(NaN, size(H)), :hessian_not_positive_definite
     end
     covariance = try
         Matrix(factor \ I)
     catch _e
         _e isa InterruptException && rethrow()
-        fill(NaN, length(theta), length(theta))
+        fill(NaN, size(H))
     end
-    all(isfinite, covariance) || return fill(NaN, length(theta), length(theta)), :hessian_unavailable
+    all(isfinite, covariance) || return fill(NaN, size(H)), :hessian_unavailable
     return Matrix(Symmetric(_sym_mid.(covariance, covariance'))), :observed_information_inverse
 end
 
@@ -379,9 +390,11 @@ function fit_prepared_joint(model::PreparedJointModel;
     result = Optim.optimize(nll, theta0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     theta = Float64.(Optim.minimizer(result))
     nll_value = nll(theta)
-    converged = drm_optim_converged(result) && isfinite(nll_value) && all(isfinite, theta)
+    H, g = _joint_derivatives(nll, theta)
+    converged = !_optim_capped(result) && isfinite(nll_value) && all(isfinite, theta) &&
+                _unitfree_converged(H, g)
     optimizer_status = converged ? :converged : :not_converged
-    covariance, covariance_status = _joint_hessian_covariance(nll, theta)
+    covariance, covariance_status = _joint_hessian_covariance(H)
     moments = prepared_joint_conditional_moments(model, theta)
     family = model.predictor === :gaussian ? PreparedJointGaussian() : PreparedJointBernoulli()
     p = _joint_nbeta(model)
