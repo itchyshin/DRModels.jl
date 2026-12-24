@@ -2,23 +2,51 @@
 # eligibility are deliberately separate: parsing must not discard SD intent.
 const _PRIOR_NUMBER = raw"[+-]?(?:(?:[0-9]+(?:\.[0-9]*)?)|(?:\.[0-9]+))(?:[eE][+-]?[0-9]+)?"
 const _PRIOR_WS = raw"[ \t\r\n\f\v]*"
-const _PRIOR_CALL = Regex("^" * _PRIOR_WS * "(normal|student_t|ridge|gamma|lkj)" * _PRIOR_WS * raw"\(" * _PRIOR_WS * "(" * _PRIOR_NUMBER * ")" * _PRIOR_WS * "(?:," * _PRIOR_WS * "(" * _PRIOR_NUMBER * ")" * _PRIOR_WS * ")?(?:," * _PRIOR_WS * "(" * _PRIOR_NUMBER * ")" * _PRIOR_WS * ")?" * raw"\)" * _PRIOR_WS * raw"$")
+const _PRIOR_CALL = Regex("^" * _PRIOR_WS * "(normal|student_t|ridge|gamma|lkj)" * _PRIOR_WS * raw"\(" * _PRIOR_WS * "(" * _PRIOR_NUMBER * ")" * _PRIOR_WS * "(?:," * _PRIOR_WS * "(" * _PRIOR_NUMBER * ")" * _PRIOR_WS * ")?(?:," * _PRIOR_WS * "(" * _PRIOR_NUMBER * ")" * _PRIOR_WS * ")?" * raw"\)" * _PRIOR_WS * raw"\z")
+
+# A nonzero decimal literal must not silently become a zero parameter when
+# converted to Float64. Exponent digits are not part of the significand.
+function _prior_table_number(text)
+    value = tryparse(Float64, text)
+    value !== nothing && isfinite(value) ||
+        throw(ArgumentError("prior parameters must be finite numbers"))
+    if iszero(value)
+        significand = first(split(text, r"[eE]"; limit=2))
+        occursin(r"[1-9]", significand) &&
+            throw(ArgumentError("prior parameter underflows Float64"))
+    end
+    return value
+end
 
 function _parse_prior_table(table)
     Tables.istable(table) || throw(ArgumentError("priors table must implement Tables.jl"))
     columns = Tables.columns(table)
     names = collect(Tables.columnnames(columns))
+    all(n -> n isa Symbol, names) || throw(ArgumentError("prior table column names must be symbols"))
     length(unique(names)) == length(names) || throw(ArgumentError("duplicate prior table columns"))
     required = (:prior, :class, :coef)
     all(in(names), required) || throw(ArgumentError("prior table requires prior, class and coef columns"))
     all(in((required..., :dpar, :group, :scale, :from_coef, :to_coef)), names) || throw(ArgumentError("unknown prior table column"))
     cols = Dict(n => Tables.getcolumn(columns, n) for n in names)
+    all(c -> !(c isa Union{AbstractString,Number,Missing,Nothing,AbstractDict}) &&
+             applicable(length, c) && applicable(getindex, c, 1) &&
+             (!(c isa AbstractArray) || (ndims(c) == 1 && firstindex(c) == 1)),
+        values(cols)) || throw(ArgumentError("prior table columns must be one-based indexable sequences"))
     n = length(cols[:prior])
     n > 0 || throw(ArgumentError("prior table must not be empty"))
     all(c -> length(c) == n, values(cols)) || throw(ArgumentError("prior table columns must have equal lengths"))
     result = NamedTuple[]
     for i in 1:n
         all(c -> c[i] isa AbstractString, values(cols)) || throw(ArgumentError("prior table cells must be non-missing strings"))
+        for name in names
+            cell = cols[name][i]
+            isvalid(cell) && !occursin('\0', cell) ||
+                throw(ArgumentError("invalid text in prior table column $name"))
+            # Empty selectors carry meaning, but whitespace must not silently
+            # turn a misspelled selector into a broad/default target.
+            name === :prior || strip(cell) == cell ||
+                throw(ArgumentError("unexpected surrounding whitespace in prior table column $name"))
+        end
         prior, class, coef = (String(cols[k][i]) for k in required)
         dpar = haskey(cols, :dpar) ? String(cols[:dpar][i]) : ""
         group = haskey(cols, :group) ? String(cols[:group][i]) : ""
@@ -34,8 +62,7 @@ function _parse_prior_table(table)
         arity = kind === :student_t ? 3 : kind in (:ridge, :lkj) ? 1 : 2
         raw_nums = filter(!isnothing, m.captures[2:4])
         length(raw_nums) == arity || throw(ArgumentError("wrong prior distribution arity"))
-        nums = map(x -> tryparse(Float64, x), raw_nums)
-        all(x -> x !== nothing && isfinite(x), nums) || throw(ArgumentError("prior parameters must be finite numbers"))
+        nums = map(_prior_table_number, raw_nums)
         a = nums[1]
         if kind === :normal
             class == "fixef" || throw(ArgumentError("normal requires fixef"))
@@ -43,7 +70,7 @@ function _parse_prior_table(table)
             sd > 0 && isfinite(inv(sd * sd)) && inv(sd * sd) > 0 || throw(ArgumentError("normal sd is outside the representable precision range"))
         elseif kind === :student_t
             class == "fixef" || throw(ArgumentError("student_t requires fixef"))
-            nums[2] > 0 && isfinite(inv(nums[2] * nums[2])) && inv(nums[2] * nums[2]) > 0 && nums[3] > 0 ||
+            nums[2] > 0 && isfinite(inv(nums[2] * nums[2])) && inv(nums[2] * nums[2]) > 0 && nums[3] / 2 > 0 ||
                 throw(ArgumentError("Student-t scale and degrees of freedom must be positive and representable"))
         elseif kind === :ridge
             class == "fixef" && a >= 0 || throw(ArgumentError("ridge requires fixef and nonnegative lambda"))
@@ -112,6 +139,7 @@ function _expand_prior_table(rows, groups)
     length(unique(groups)) == length(groups) || throw(ArgumentError("ambiguous random-intercept groups"))
     output = NamedTuple[]
     seen = Set{String}()
+    seen_fixed = Set{Tuple{String,String}}()
     residual_sd_seen = false
     seen_correlations = Set{Tuple{String,String,String,String}}()
     for row in rows
@@ -127,9 +155,15 @@ function _expand_prior_table(rows, groups)
             push!(output, row)
             continue
         elseif row.class == "fixef"
+            # Broad and explicit selectors are resolved against the model;
+            # identical selectors already conflict without model information.
+            key = (row.dpar, row.coef)
+            key in seen_fixed && throw(ArgumentError("overlapping fixed-effect prior target $(key)"))
+            push!(seen_fixed, key)
             push!(output, row)
             continue
         end
+        row.class == "ranef_sd" || throw(ArgumentError("unsupported prior class $(row.class)"))
         row.dpar == "mu" || throw(ArgumentError("SD priors require dpar=mu"))
         selected = if isempty(row.group)
             if isempty(row.coef)
@@ -173,10 +207,12 @@ function _prior_table_specs(rows, groups)
             drm_prior_student_t(dpar=row.dpar, coef=isempty(row.coef) ? "all" : row.coef,
                                 intercept=isempty(row.coef) ? "exclude" : nothing,
                                 location=row.arguments[1], scale=row.arguments[2], df=row.arguments[3])
-        else
+        elseif row.kind === :ridge
             drm_prior_ridge(dpar=row.dpar, coef=isempty(row.coef) ? "all" : row.coef,
                             intercept=isempty(row.coef) ? "exclude" : nothing,
                             lambda=row.arguments[1])
+        else
+            throw(ArgumentError("unsupported fixed-effect prior distribution $(row.kind)"))
         end
     end
 end
@@ -220,7 +256,10 @@ end
 function _table_priors_for_model(f, fam, data, table)
     rows = _parse_prior_table(table)
     resolved = _resolve_priors_native(f, fam; data=data, priors=table)
-    groups = String[r.group for r in resolved if hasproperty(r, :group)]
+    # Correlation targets can also carry a group, but they are not SD
+    # targets and must neither expand a broad SD selector nor duplicate one.
+    groups = String[r.group for r in resolved if hasproperty(r, :group) &&
+                    hasproperty(r, :class) && r.class in (:random_effect_sd, :ranef_sd)]
     specs = _prior_table_specs(rows, groups)
     fixed_rows = filter(r -> hasproperty(r, :precision), resolved)
     replay = AbstractDrmPrior[]
