@@ -173,6 +173,21 @@ _indep_primal(x::Real) = Float64(x)
 const _INDEP_LOGSD_GUARD = 30.0
 const _INDEP_WALL_TOL = 1.0
 
+# Use the same outer stationarity test for restarts and the reported fit. The
+# inner solve returns a flat barrier on failure, so a zero gradient alone is
+# not evidence of convergence. Keep the Hessian for the existing vcov path.
+function _indep_laplace_diagnostics(nll, res)
+    θ̂ = Optim.minimizer(res)
+    nllhat = all(isfinite, θ̂) ? nll(θ̂) : Inf
+    if !isfinite(nllhat) || nllhat >= 1e17
+        return nllhat, fill(NaN, length(θ̂), length(θ̂)), false
+    end
+    g = ForwardDiff.gradient(nll, θ̂)
+    H = ForwardDiff.hessian(nll, θ̂)
+    converged = !_optim_capped(res) && _unitfree_converged(H, g)
+    return nllhat, H, converged
+end
+
 """
     _fit_indep_re_laplace(fam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol) -> DrmFit
 
@@ -336,21 +351,30 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     # probe (simulated growth data) while BFGS reaches drmTMB's optimum in 5–25 iterations.
     opts = Optim.Options(g_tol = g_tol, iterations = 1000, f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
     res = Optim.optimize(nll, θ0, Optim.BFGS(), opts; autodiff = :forward)
+    nllhat, Hfinal, converged = _indep_laplace_diagnostics(nll, res)
     for k in 1:8                                       # bounded restarts (see student.jl #827)
-        (Optim.converged(res) && nll(Optim.minimizer(res)) < 1e17) && break
+        (converged || !isfinite(nllhat)) && break
+        # A rejected restart must not replace the incumbent's warm inner mode.
+        bprev = copy(last_b)
         res2 = Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
                               opts; autodiff = :forward)
-        nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
-        res = res2
+        nll2, H2, converged2 = _indep_laplace_diagnostics(nll, res2)
+        if !(isfinite(nll2) && nll2 < nllhat)
+            last_b .= bprev
+            break
+        end
+        res, nllhat, Hfinal, converged = res2, nll2, H2, converged2
     end
     θ̂ = Optim.minimizer(res)
-    nllhat = nll(θ̂)
-    gfinal = ForwardDiff.gradient(nll, θ̂)
-    converged = nllhat < 1e17 && all(isfinite, gfinal) &&
-                (Optim.converged(res) || _laplace_outer_converged(res, nllhat, gfinal, θ̂, n, g_tol))
     famname = _indep_famname(kind)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂);
+    # Barrier and non-finite fits have no usable curvature. Withhold Wald
+    # covariance without sending a non-finite matrix through a decomposition.
+    V = if all(isfinite, Hfinal)
+        _vcov_from_hessian(Hfinal;
                            context = "Laplace $famname (independent random intercepts/slopes)")
+    else
+        fill(NaN, size(Hfinal))
+    end
     labels = [c[4] for c in comps]
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ]
     names = Pair{Symbol,Vector{String}}[:mu => nmμ]
