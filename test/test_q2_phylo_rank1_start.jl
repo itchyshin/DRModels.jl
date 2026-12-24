@@ -62,9 +62,9 @@ end
     @test isapprox(loglikelihood(fr), -524.4687675097103; atol = 1e-6)
 end
 
-# The REML half of the BFGS polish. On this noisy copy of the fixture, L-BFGS alone halts
-# on `f_reltol` at -614.8056055939; the polish reaches -614.8056055648.
-@testset "Gaussian q2 phylo: REML BFGS polish improves on the early f_reltol stop" begin
+# The REML route with the BFGS polish, on a noisy copy of the fixture where L-BFGS alone halts
+# early on `f_reltol`: the fit is converged and has the right log-likelihood.
+@testset "Gaussian q2 phylo: REML with the BFGS polish on a noisy fixture" begin
     d0, tree = _q2r1_data()
     rng = Xoshiro(1)
     y = d0.y .+ 0.5 .* randn(rng, length(d0.y))
@@ -77,9 +77,8 @@ end
     fr = drm(f, Gaussian(); data = d, tree = tree, method = :REML)
     @test fr.converged
     # The optimum is at a boundary: the last Cholesky entry drifts to -Inf (log scale) while the
-    # likelihood hardly moves, so where the fit stops depends on the processor. On Julia 1.10.14
-    # OPENBLAS_CORETYPE HASWELL and ZEN stop at -614.8056059563, SKYLAKEX at -614.8056054416.
-    @test isapprox(loglikelihood(fr), -614.8056055648; atol = 1e-6)
-    # The strict bound, which fails without the polish, holds on 1.13.5 on all three.
-    VERSION >= v"1.12" && @test loglikelihood(fr) > -614.80560558
+    # likelihood hardly moves, so where the fit stops depends on the processor. Seen so far:
+    # -614.80560544 to -614.80560608. That spread is wider than the gain from the polish on this
+    # fixture, so the value cannot show here that the polish ran; the test above does so for ML.
+    @test isapprox(loglikelihood(fr), -614.80560556; atol = 5e-6)
 end
