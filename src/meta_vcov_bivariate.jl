@@ -28,6 +28,50 @@
 # the natural shape anyway: drmTMB parses `meta_V(V = …)` on the R side and
 # ships arrays in the payload, never Julia formula syntax.
 
+# Validate the actual Float64 storage, not just the source element type: a
+# finite BigFloat can become Inf or zero when converted to the engine's scale.
+function _biv_meta_variances(v1::Vector{Float64}, v2::Vector{Float64})
+    n = length(v1)
+    n > 0 || throw(ArgumentError(
+        "meta_vcov_bivariate: `v1` and `v2` must be non-empty"))
+    length(v2) == n || throw(ArgumentError(
+        "meta_vcov_bivariate: `v1` and `v2` must have equal length " *
+        "(got $(n) and $(length(v2)))"))
+    all(x -> isfinite(x) && x > 0, v1) || throw(ArgumentError(
+        "meta_vcov_bivariate: every sampling variance in `v1` must be a positive finite number"))
+    all(x -> isfinite(x) && x > 0, v2) || throw(ArgumentError(
+        "meta_vcov_bivariate: every sampling variance in `v2` must be a positive finite number"))
+    return n
+end
+
+# Taking square roots separately avoids overflowing or underflowing v1*v2.
+# Equal variances have an exact geometric mean, even at floatmax(Float64).
+_biv_meta_bound(a::Float64, b::Float64) = a == b ? a : sqrt(a) * sqrt(b)
+
+# Compare on the correlation scale, rather than adding absolute slack or
+# multiplying a near-floatmax bound by a tolerance. Divide by the smaller SD
+# first so a representable covariance cannot underflow before the second
+# division. This also distinguishes adjacent subnormal covariances when the
+# geometric mean itself rounds up to the next representable number.
+function _biv_meta_psd(a::Float64, b::Float64, c::Float64)
+    lo, hi = minmax(a, b)
+    return abs(c) / sqrt(lo) / sqrt(hi) <= 1 + 4 * eps(Float64)
+end
+
+function _validate_biv_meta(v1::Vector{Float64}, v2::Vector{Float64}, c::Vector{Float64})
+    n = _biv_meta_variances(v1, v2)
+    length(c) == n || throw(ArgumentError(
+        "meta_vcov_bivariate: `cov12` must be a scalar or length-$(n) vector"))
+    all(isfinite, c) || throw(ArgumentError(
+        "meta_vcov_bivariate: every `cov12` must be finite"))
+    for i in 1:n
+        _biv_meta_psd(v1[i], v2[i], c[i]) || throw(ArgumentError(
+            "meta_vcov_bivariate: study $(i) has |cov12| > sqrt(v1*v2) " *
+            "($(c[i]) vs $(_biv_meta_bound(v1[i], v2[i]))) — not a valid sampling covariance block"))
+    end
+    return n
+end
+
 """
     MetaVcovBivariate
 
@@ -43,6 +87,31 @@ struct MetaVcovBivariate
     v1::Vector{Float64}
     v2::Vector{Float64}
     cov12::Vector{Float64}
+
+    function MetaVcovBivariate(v1::Vector{Float64}, v2::Vector{Float64}, cov12::Vector{Float64})
+        _validate_biv_meta(v1, v2, cov12)
+        return new(v1, v2, cov12)
+    end
+end
+
+# Retain the converting three-field constructor Julia normally supplies.
+MetaVcovBivariate(v1, v2, cov12) = MetaVcovBivariate(
+    convert(Vector{Float64}, v1), convert(Vector{Float64}, v2),
+    convert(Vector{Float64}, cov12))
+
+function _biv_meta_values(x, n::Int, name::Symbol)
+    scalar = x isa Real
+    scalar || (x isa AbstractVector && length(x) == n && all(y -> y isa Real, x)) ||
+        throw(ArgumentError(
+            "meta_vcov_bivariate: `$(name)` must be a scalar or length-$(n) vector of real numbers"))
+    if name === :cor12
+        # Narrowing a BigFloat or rational just outside the interval can
+        # otherwise turn an invalid correlation into exactly +1 or -1.
+        valid = y -> isfinite(y) && -1 <= y <= 1
+        (scalar ? valid(x) : all(valid, x)) || throw(ArgumentError(
+            "meta_vcov_bivariate: every `cor12` must be a finite number in [-1, 1]"))
+    end
+    return scalar ? fill(Float64(x), n) : collect(Float64, x)
 end
 
 """
@@ -77,57 +146,41 @@ univariate `meta_V` contract: `sigma` is heterogeneity alone, `V` separate.)
 """
 function meta_vcov_bivariate(v1::AbstractVector{<:Real}, v2::AbstractVector{<:Real};
                              cov12 = nothing, cor12 = nothing)
-    n = length(v1)
-    n > 0 || throw(ArgumentError(
-        "meta_vcov_bivariate: `v1` and `v2` must be non-empty"))
-    length(v2) == n || throw(ArgumentError(
-        "meta_vcov_bivariate: `v1` and `v2` must have equal length " *
-        "(got $(n) and $(length(v2)))"))
-    all(x -> isfinite(x) && x > 0, v1) || throw(ArgumentError(
-        "meta_vcov_bivariate: every sampling variance in `v1` must be a positive finite number"))
-    all(x -> isfinite(x) && x > 0, v2) || throw(ArgumentError(
-        "meta_vcov_bivariate: every sampling variance in `v2` must be a positive finite number"))
+    a = collect(Float64, v1)
+    b = collect(Float64, v2)
+    n = _biv_meta_variances(a, b)
     (cov12 === nothing || cor12 === nothing) || throw(ArgumentError(
         "meta_vcov_bivariate: supply at most one of `cov12` and `cor12`"))
 
     c = if cor12 !== nothing
-        r = cor12 isa Real ? fill(Float64(cor12), n) : Vector{Float64}(cor12)
-        length(r) == n || throw(ArgumentError(
-            "meta_vcov_bivariate: `cor12` must be a scalar or length-$(n) vector"))
+        r = _biv_meta_values(cor12, n, :cor12)
         all(x -> isfinite(x) && abs(x) <= 1, r) || throw(ArgumentError(
             "meta_vcov_bivariate: every `cor12` must be a finite number in [-1, 1]"))
-        r .* sqrt.(Float64.(v1) .* Float64.(v2))
+        for i in 1:n
+            bound = _biv_meta_bound(a[i], b[i])
+            ci = r[i] * bound
+            # At subnormal scales rounding to nearest can produce a genuinely
+            # indefinite block even for |r| == 1. Round towards zero instead.
+            if issubnormal(bound) && !_biv_meta_psd(a[i], b[i], ci)
+                ci = copysign(prevfloat(abs(ci)), ci)
+            end
+            r[i] = ci
+        end
+        r
     elseif cov12 !== nothing
-        cc = cov12 isa Real ? fill(Float64(cov12), n) : Vector{Float64}(cov12)
-        length(cc) == n || throw(ArgumentError(
-            "meta_vcov_bivariate: `cov12` must be a scalar or length-$(n) vector"))
-        all(isfinite, cc) || throw(ArgumentError(
-            "meta_vcov_bivariate: every `cov12` must be finite"))
-        cc
+        _biv_meta_values(cov12, n, :cov12)
     else
         zeros(n)
     end
-    # Each 2x2 sampling block must be PSD on its own — a cov12 exceeding
-    # sqrt(v1*v2) is not a covariance matrix, and refusing here beats letting a
-    # later fit wander into an indefinite total covariance.
-    # The bound is scale-relative (CCE-18 D20-F2): the old absolute slack
-    # (c^2 <= v1*v2 + 1e-12) let clearly indefinite blocks through whenever the
-    # variances were small, e.g. v1 = v2 = 1e-8 with cov12 = 5e-7 (eigenvalues
-    # about 5.1e-7 and -4.9e-7). sqrt(v1)*sqrt(v2) avoids underflow of v1*v2, and
-    # the 4 eps relative slack only absorbs rounding in cor12 * sqrt(v1*v2), so a
-    # sampling correlation of exactly +/-1 is still accepted as before.
-    for i in 1:n
-        abs(c[i]) <= sqrt(Float64(v1[i])) * sqrt(Float64(v2[i])) * (1 + 4 * eps(Float64)) || throw(ArgumentError(
-            "meta_vcov_bivariate: study $(i) has |cov12| > sqrt(v1*v2) " *
-            "($(c[i]) vs $(sqrt(v1[i]*v2[i]))) — not a valid sampling covariance block"))
-    end
-    return MetaVcovBivariate(Float64.(v1), Float64.(v2), c)
+    return MetaVcovBivariate(a, b, c)
 end
 
 # drmTMB (`R/meta-vcov.R`): `cov12` is the optional third positional argument;
 # `cor12` is keyword-only in Julia (R allows a fourth positional with the same name).
 function meta_vcov_bivariate(v1::AbstractVector{<:Real}, v2::AbstractVector{<:Real},
-                             cov12::Union{Real,AbstractVector{<:Real}}; kwargs...)
+                             cov12::Union{Nothing,Real,AbstractVector{<:Real}}; kwargs...)
+    haskey(kwargs, :cov12) && throw(ArgumentError(
+        "meta_vcov_bivariate: supply `cov12` either positionally or by keyword, not both"))
     return meta_vcov_bivariate(v1, v2; cov12 = cov12, kwargs...)
 end
 
@@ -135,7 +188,8 @@ Base.length(V::MetaVcovBivariate) = length(V.v1)
 
 # drmTMB's dense shape: 2n x 2n block-diagonal, stack order y1[i], y2[i].
 function Base.Matrix(V::MetaVcovBivariate)
-    n = length(V)
+    # The struct is immutable but callers can resize or edit its vectors.
+    n = _validate_biv_meta(V.v1, V.v2, V.cov12)
     M = zeros(2n, 2n)
     @inbounds for i in 1:n
         r = 2i - 1
@@ -155,18 +209,28 @@ function MetaVcovBivariate(M::AbstractMatrix{<:Real})
     iseven(size(M, 1)) || throw(ArgumentError(
         "MetaVcovBivariate: the dense form must be 2n × 2n (got $(size(M, 1)) rows)"))
     n = size(M, 1) ÷ 2
+    n > 0 || throw(ArgumentError(
+        "MetaVcovBivariate: the dense form must be non-empty"))
+    Base.require_one_based_indexing(M)
     v1 = Vector{Float64}(undef, n); v2 = similar(v1); c = similar(v1)
-    @inbounds for i in 1:n
+    for i in 1:n
         r = 2i - 1
         v1[i] = M[r, r]; v2[i] = M[r+1, r+1]
-        M[r, r+1] ≈ M[r+1, r] || throw(ArgumentError(
+        # Match the fit path's Float64 symmetry tolerance regardless of the
+        # source element type. Do not narrow the off-block entries below.
+        upper = Float64(M[r, r+1])
+        lower = Float64(M[r+1, r])
+        isfinite(upper) && isfinite(lower) ||
+            throw(ArgumentError("MetaVcovBivariate: block $(i) must be finite"))
+        upper ≈ lower || throw(ArgumentError(
             "MetaVcovBivariate: block $(i) is not symmetric"))
-        c[i] = M[r, r+1]
+        c[i] = upper
     end
     # Everything outside the row-paired 2×2 blocks must be exactly zero —
     # silently dropping cross-study covariance would fit a DIFFERENT model than
-    # the matrix describes. (Read-only scan; the caller's matrix is never touched.)
-    @inbounds for j in 1:2n, i in 1:2n
+    # the matrix describes. Inspect the original entries so even a nonzero
+    # high-precision value below the Float64 range cannot disappear.
+    for j in 1:2n, i in 1:2n
         same_block = (i - 1) ÷ 2 == (j - 1) ÷ 2
         if !same_block && !iszero(M[i, j])
             throw(ArgumentError(
@@ -174,7 +238,7 @@ function MetaVcovBivariate(M::AbstractMatrix{<:Real})
                 "row-paired 2×2 blocks; cross-study sampling covariance is not supported"))
         end
     end
-    return meta_vcov_bivariate(v1, v2; cov12 = c)
+    return MetaVcovBivariate(v1, v2, c)
 end
 
 # Normalise what `drm(...; V = ...)` accepts.
@@ -182,10 +246,11 @@ _resolve_biv_meta_v(V::Nothing, n::Int) = nothing
 function _resolve_biv_meta_v(V::MetaVcovBivariate, n::Int)
     length(V) == n || throw(ArgumentError(
         "drm: `V` has $(length(V)) studies but the data have $(n) rows"))
+    _validate_biv_meta(V.v1, V.v2, V.cov12)
     return V
 end
 _resolve_biv_meta_v(V::AbstractMatrix{<:Real}, n::Int) =
-    _resolve_biv_meta_v(MetaVcovBivariate(Matrix{Float64}(V)), n)
+    _resolve_biv_meta_v(MetaVcovBivariate(V), n)
 _resolve_biv_meta_v(V, n::Int) = throw(ArgumentError(
     "drm: `V` must be a `meta_vcov_bivariate(...)` object or the dense 2n×2n " *
     "drmTMB-shaped matrix (got $(typeof(V)))"))
