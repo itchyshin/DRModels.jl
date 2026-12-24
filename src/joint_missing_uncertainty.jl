@@ -9,6 +9,21 @@ function _joint_uncertainty_status(status::Symbol)
     return "sdreport_unavailable"
 end
 
+# Covariance failures are diagnostics, not failures of the conditional estimate.
+# In particular, missing entries and overflow during conversion are unavailable
+# information, distinct from a finite but non-positive-definite Hessian inverse.
+function _joint_uncertainty_covariance(covariance, p)
+    covariance isa AbstractMatrix && size(covariance) == (p,p) || return nothing
+    all(v -> v isa Real && isfinite(v),covariance) || return nothing
+    V = try
+        Matrix{Float64}(covariance)
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
+    end
+    return all(isfinite,V) ? V : nothing
+end
+
 function _joint_imputation_uncertainty(model::PreparedJointModel, theta, covariance;
                                       se::Bool = true,
                                       covariance_status::Symbol = :observed_information_inverse)
@@ -25,13 +40,30 @@ function _joint_imputation_uncertainty(model::PreparedJointModel, theta, covaria
     # uncertainty failure. Optimizer convergence is a separate diagnostic.
     (!se || status != "ok") && return result()
     p = length(theta)
-    if size(covariance) != (p,p) || !all(isfinite,covariance)
+    V = _joint_uncertainty_covariance(covariance,p)
+    if V === nothing
         fill!(statuses,"sdreport_unavailable")
         return result()
     end
-    V = Matrix{Float64}(covariance)
-    if !isapprox(V,V';rtol=1e-12,atol=1e-12) ||
-       !issuccess(cholesky(Symmetric(V);check=false))
+    # Compare corresponding entries, so a huge unrelated diagonal cannot hide
+    # asymmetry in a small covariance block or overflow a matrix norm. Bound the
+    # absolute tolerance by the local covariance scale: a fixed absolute floor
+    # alone could admit an asymmetric matrix with tiny marginal variances.
+    for j in 1:p
+        if V[j,j] <= 0
+            fill!(statuses,"sdreport_non_pd_hessian")
+            return result()
+        end
+        for i in 1:j-1
+            scale = min(1.0,sqrt(V[i,i])*sqrt(V[j,j]))
+            if !isapprox(V[i,j],V[j,i];rtol=1e-12,atol=1e-12*scale)
+                fill!(statuses,"sdreport_non_pd_hessian")
+                return result()
+            end
+        end
+    end
+    factor = cholesky(Symmetric(V);check=false)
+    if !issuccess(factor) || !all(isfinite,factor.U)
         fill!(statuses,"sdreport_non_pd_hessian")
         return result()
     end
@@ -46,12 +78,19 @@ function _joint_imputation_uncertainty(model::PreparedJointModel, theta, covaria
             _e isa InterruptException && rethrow()
             fill(NaN,length(ids),p)
         end
-        delta = vec(sum((J*V).*J;dims=2))
-        parameter_variance[ids] .= delta
+        # V = U' U. A squared row norm avoids cancellation producing negative
+        # parameter variances for nearly singular positive-definite matrices.
+        projected = J * factor.U'
+        for (row,i) in enumerate(ids)
+            delta = sum(abs2,view(projected,row,:))
+            parameter_variance[i] = isfinite(delta) ? delta : NaN
+        end
     end
     for i in ids
-        variance = moments.variance[i]+parameter_variance[i]
-        if isfinite(variance) && variance >= 0
+        conditional = moments.variance[i]
+        variance = conditional + parameter_variance[i]
+        if isfinite(moments.mean[i]) && isfinite(conditional) && conditional >= 0 &&
+           isfinite(variance) && variance >= 0
             std_error[i] = sqrt(variance)
         else
             statuses[i] = "route_conditional_se_unavailable"
@@ -94,6 +133,7 @@ The prepared-array interface names its predictor `x`; formula fits retain their
 user-supplied predictor name.
 """
 function imputed(fit::PreparedJointFit; variable = :x, rows = :missing, se::Bool = true)
-    variable in (:x,"x",nothing) || throw(ArgumentError("imputed: the prepared predictor is named x"))
+    (variable === :x || variable === nothing || (variable isa AbstractString && variable == "x")) ||
+        throw(ArgumentError("imputed: the prepared predictor is named x"))
     return _imputed_joint(fit,:x;rows=rows,se=se)
 end
