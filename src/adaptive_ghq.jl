@@ -413,11 +413,45 @@ end
 _corr_ranef_L(a, b, cc) = (l11 = exp(a); l22 = exp(b); z = zero(promote_type(typeof(l11), typeof(cc)));
                            [l11 z; cc l22])
 
+# Evaluate the original objective, not the safe wrapper: a flat barrier can have
+# zero gradient and Hessian without representing a usable fit. A failed line
+# search can also leave Optim's cached minimum at a different point.
+function _corr_ranef_value(nll, res)
+    all(isfinite, Optim.minimizer(res)) || return Inf
+    v = try
+        _objective_at_minimizer(nll, res)
+    catch e
+        e isa AssertionError || rethrow()
+        return Inf
+    end
+    return isfinite(v) && v < 1e18 ? v : Inf
+end
+
+# Return the fresh comparison value alongside the decision to skip polishing.
+# Differentiate the unwrapped likelihood at the actual BackTracking minimizer.
+function _corr_ranef_retry_status(nll, res)
+    v = _corr_ranef_value(nll, res)
+    if _optim_capped(res) || !isfinite(v)
+        return v, false
+    end
+    θ = Optim.minimizer(res)
+    try
+        g = ForwardDiff.gradient(nll, θ)
+        all(isfinite, g) || return v, false
+        H = ForwardDiff.hessian(nll, θ)
+        all(isfinite, H) || return v, false
+        return v, _unitfree_converged(H, g)
+    catch e
+        e isa AssertionError || rethrow()
+        return v, false
+    end
+end
+
 # L-BFGS for the `(1 + x | g)` routes. The first attempt is the plain default call, so every fit
 # that worked before is bit-for-bit unchanged. Only a fit that threw an AssertionError (the default
 # HagerZhang line search met a non-finite objective) is retried from the start with a finite
-# sentinel and BackTracking, then polished from that point with the default line search; the polish
-# is kept only if it ran and did not end higher. `converged` stays honest (see `drm_optim_converged`).
+# sentinel and BackTracking. Unless that retry is stationary in SE units, polish it with the
+# default line search and keep the polish only if its fresh objective is finite and no higher.
 # `bcache` holds the per-group modes; it is reset so modes cached at the extreme probe are dropped.
 function _optimize_corr_ranef(nll, θ0, g_tol, bcache)
     try
@@ -428,12 +462,20 @@ function _optimize_corr_ranef(nll, θ0, g_tol, bcache)
         r1 = Optim.optimize(_safe_objective(nll), θ0,
             Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()),
             Optim.Options(g_tol = g_tol); autodiff = :forward)
-        r2 = drm_optim_converged(r1) ? nothing : try
+        v1, stationary = _corr_ranef_retry_status(nll, r1)
+        stationary && return r1
+        modes1 = copy(bcache)
+        r2 = try
             Optim.optimize(nll, Optim.minimizer(r1), Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
         catch e2
             e2 isa AssertionError ? nothing : rethrow()
         end
-        return r2 !== nothing && Optim.minimum(r2) <= Optim.minimum(r1) ? r2 : r1
+        if r2 !== nothing
+            v2 = _corr_ranef_value(nll, r2)
+            isfinite(v2) && v2 <= v1 && return r2
+        end
+        bcache .= modes1
+        return r1
     end
 end
 
