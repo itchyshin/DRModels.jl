@@ -102,3 +102,100 @@ end
         @test isapprox(fit.ranef[:g_logsigma], Float64.(s .* vb); atol = 1e-6)
     end
 end
+
+# Issue #1366, REML: the restricted Laplace value of the same model, one Laplace approximation over
+# w = (va, vb, beta_mu, beta_sigma), against a 256-bit reference. The reference is independent of the
+# package: a dense damped Newton in BigFloat on the ORIGINAL (unwhitened) joint density with
+# 1 - rho^2 = sech(eta)^2, then F + 1/2 logdet H + (G/2) log(1 - rho^2) - (p/2) log 2pi.
+# α = [log s_mu; log s_sigma; eta].
+function _ref_musigma_corr_reml(α, y, Xμ, Xσ, gidx, G)
+    T = BigFloat
+    n = length(y); pμ, pσ = size(Xμ, 2), size(Xσ, 2); p = pμ + pσ; q = 2G + p
+    c = exp(T(α[1])); d = exp(T(α[2])); η = T(α[3])
+    ρ = tanh(η)
+    omr2 = 4 / (exp(η) + exp(-η))^2
+    l2π = log(2 * T(π))
+    iμ = [vcat(gidx[i], (2G+1):(2G+pμ)) for i in 1:n]; zμ = [vcat(c, T.(Xμ[i, :])) for i in 1:n]
+    ie = [vcat(G + gidx[i], (2G+pμ+1):q) for i in 1:n]; ze = [vcat(d, T.(Xσ[i, :])) for i in 1:n]
+    function fgh(w; deriv = true)                          # Fv, gv, Hv: not the caller's F, g, H
+        va = @view w[1:G]; vb = @view w[(G+1):2G]
+        Fv = (dot(va, va) - 2ρ * dot(va, vb) + dot(vb, vb)) / (2 * omr2)
+        gv = zeros(T, q); Hv = zeros(T, q, q)
+        for k in 1:G
+            gv[k] = (va[k] - ρ * vb[k]) / omr2; gv[G+k] = (vb[k] - ρ * va[k]) / omr2
+            Hv[k, k] = 1 / omr2; Hv[G+k, G+k] = 1 / omr2
+            Hv[k, G+k] = -ρ / omr2; Hv[G+k, k] = -ρ / omr2
+        end
+        for i in 1:n
+            r = y[i] - dot(zμ[i], w[iμ[i]]); e = dot(ze[i], w[ie[i]])
+            iv = exp(-2e); qq = r * r * iv
+            Fv += e + qq / 2 + l2π / 2
+            deriv || continue
+            fa, fe, faa, fae, fee = -r * iv, 1 - qq, iv, 2r * iv, 2qq
+            gv[iμ[i]] .+= fa .* zμ[i]; gv[ie[i]] .+= fe .* ze[i]
+            Hv[iμ[i], iμ[i]] .+= faa .* (zμ[i] * zμ[i]')
+            Hv[ie[i], ie[i]] .+= fee .* (ze[i] * ze[i]')
+            Hv[iμ[i], ie[i]] .+= fae .* (zμ[i] * ze[i]')
+            Hv[ie[i], iμ[i]] .+= fae .* (ze[i] * zμ[i]')
+        end
+        return Fv, gv, Hv
+    end
+    w = zeros(T, q)
+    β0 = Xμ \ y
+    w[(2G+1):(2G+pμ)] .= β0
+    w[2G+pμ+1] = log(sqrt(sum(abs2, y - Xμ * β0) / n))
+    F, g, H = fgh(w)
+    for it in 1:1000
+        C = cholesky(Symmetric(H); check = false)
+        λ = T(1e-6)
+        while !issuccess(C)                                # shift a non-PD Hessian
+            C = cholesky(Symmetric(H + λ * I); check = false); λ *= 10
+        end
+        step = C \ g
+        λ == T(1e-6) && dot(g, step) < T(1e-60) && break   # Newton decrement at a PD Hessian
+        it == 1000 && error("REML reference Newton did not converge")
+        t = one(T)
+        while t > T(1e-30)
+            Fn = fgh(w .- t .* step; deriv = false)[1]
+            if Fn <= F
+                w = w .- t .* step
+                break
+            end
+            t /= 2
+        end
+        F, g, H = fgh(w)
+    end
+    return F + logdet(cholesky(Symmetric(H))) / 2 + G * log(omr2) / 2 - p * l2π / 2
+end
+
+@testset "Gaussian (1|p|g) mu+sigma REML Laplace vs 256-bit reference near rho = +-1 (#1366)" begin
+    setprecision(BigFloat, 256) do
+        raw, _ = readdlm(joinpath(@__DIR__, "fixtures", "gaussian_musigma_corr_ml_near1", "data.csv"),
+                         ','; header = true)
+        y = Float64.(raw[:, 1]); x1 = Float64.(raw[:, 2]); x2 = Float64.(raw[:, 3]); g = String.(raw[:, 4])
+        gidx, G = DRModels._group_index(g)
+        Xμ = hcat(ones(length(y)), x1, x2); Xσ = hcat(ones(length(y)), x1)
+        p = 5; q = 2G + p
+        w0 = zeros(q); w0[(2G+1):(2G+3)] .= Xμ \ y
+        # the package's restricted Laplace value at a fixed α (its own joint density and mode solve)
+        function pkg(α)
+            joint = (w, deriv) -> DRModels._gmsc_joint_reml(y, Xμ, Xσ, gidx, G, exp(α[1]), exp(α[2]), α[3], w;
+                                                            deriv = deriv)
+            w, ok = DRModels._gsl_mode(joint, w0)
+            ok || return NaN
+            F, _, H = joint(w, true)
+            return F + 0.5 * logdet(cholesky(Symmetric(H))) - 0.5 * p * log(2π)
+        end
+        for η in (1.0, 8.0, -8.0, 14.0, -14.0, atanh(prevfloat(1.0)))
+            α = [-0.5696, -1.3839, η]
+            @test isapprox(pkg(α), Float64(_ref_musigma_corr_reml(α, y, Xμ, Xσ, gidx, G)); atol = 1e-6)
+        end
+        # the reported REML log-likelihood is the reference value at the reported estimate
+        f = bf(@formula(y ~ x1 + x2 + (1 | p | g)), @formula(sigma ~ 1 + x1 + (1 | p | g)))
+        fit = with_logger(NullLogger()) do
+            drm(f, Gaussian(); data = (; y, x1, x2, g), method = :REML)
+        end
+        ref = _ref_musigma_corr_reml(fit.theta[(p+1):(p+3)], y, Xμ, Xσ, gidx, G)
+        @test isapprox(reml_loglik(fit), -Float64(ref); atol = 1e-6)
+    end
+end
