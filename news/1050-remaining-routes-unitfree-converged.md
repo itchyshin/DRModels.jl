@@ -13,7 +13,8 @@
   With `se = false` the Hessian is still computed for this check, unless the fit hit the
   iteration limit. Still on the absolute rule: the flag of the sparse Gaussian
   location-scale fits (`gaussian_sparse_lss.jl`, two places), the `sigma` random-effect
-  Laplace fits (`locscale_sigma.jl`, `locscale_corr.jl`, `gaussian_locscale_phylo.jl`), the
+  Laplace fits (`sigma_ranef_blocks_laplace.jl` and `gaussian_locscale_phylo.jl`, and the
+  internal fitters in `locscale_sigma.jl` and `locscale_corr.jl`, which `drm()` does not reach), the
   mixed-family pair fit (`mixed_family.jl`) and the three joint missing-data fitters
   (`joint_missing_finite.jl`, `joint_missing_two_predictor.jl`,
   `joint_missing_predictor.jl`), and the places where the rule only decides whether a

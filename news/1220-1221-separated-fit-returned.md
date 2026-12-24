@@ -11,7 +11,9 @@
   Both fitters also stopped on some separated data with `AssertionError: isfinite(phi_c) &&
   isfinite(dphi_c)` from the line search of the optimiser, with or without standard errors
   (a predictor in units of 100, or one far from zero, for example). That fit is now rerun with a
-  backtracking line search and returned. Bootstrap refits: a separated `BetaBinomial()` or `CumulativeLogit()`
+  backtracking line search and returned. This holds for the default optimiser: with
+  `DRMControl(optimizer = :bfgs)` a few separated `CumulativeLogit()` fits still stop with
+  "none of the 1 starts reached a finite objective", as before. Bootstrap refits: a separated `BetaBinomial()` or `CumulativeLogit()`
   refit used to stop with the Hessian error and so was counted as failed. Now that it is
   returned, `bootstrap_result`, `bootstrap_summary` and `bootstrap_ci` with the default
   `check_converged = true` drop it as they drop a separated `Binomial()` refit (#1570), so it
