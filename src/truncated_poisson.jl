@@ -194,8 +194,13 @@ function _fit_truncated_poisson_sd_regression(fam::TruncatedPoisson, y, Xmu,
     res = Optim.optimize(nll, theta0, Optim.LBFGS(),
         Optim.Options(g_tol = g_tol); autodiff = :forward)
     theta_hat = Optim.minimizer(res)
-    V = se ? _vcov_from_hessian(ForwardDiff.hessian(nll, theta_hat)) :
+    capped = _optim_capped(res)
+    # The Hessian also feeds the unit-free convergence check (#1050).
+    H = (capped && !se) ? nothing : ForwardDiff.hessian(nll, theta_hat)
+    V = se ? _vcov_from_hessian(H) :
              fill(NaN, length(theta_hat), length(theta_hat))
+    opt_converged = !capped &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, theta_hat))
     blocks = [:mu => 1:pmu, :sd => (pmu+1):(pmu+psd)]
     names = [:mu => nmmu, :sd => nmsd]
     sdgroup = exp.(Zg * theta_hat[(pmu+1):end])
@@ -205,7 +210,7 @@ function _fit_truncated_poisson_sd_regression(fam::TruncatedPoisson, y, Xmu,
                   :sd_group_index => Float64.(gidx),
                   :aghq_nodes => [Float64(nAGQ)])
     return _withiterations(_withnll(DrmFit(fam, blocks, names, theta_hat,
-        V, -nll(theta_hat), n, drm_optim_converged(res), means, obs, scales), nll),
+        V, -nll(theta_hat), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -230,12 +235,17 @@ function _fit_truncated_poisson(fam::TruncatedPoisson, y, Xμ, nmμ, g_tol;
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
                        θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
     θ̂ = Optim.minimizer(res)
-    V = se ? _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂) :
+    capped = _optim_capped(res)
+    # The Hessian also feeds the unit-free convergence check (#1050).
+    H = (capped && !se) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = se ? _ctl_se(() -> _vcov_from_hessian(H), θ̂) :
              fill(NaN, length(θ̂), length(θ̂))
+    opt_converged = !capped &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ]
     names = [:mu => nmμ]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂, offset))); obs = Dict(:mu => Vector{Float64}(y))   # untruncated Poisson mean λ̂
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, Dict{Symbol,Vector{Float64}}()), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, Dict{Symbol,Vector{Float64}}()), nll),
         Optim.iterations(res))
 end
