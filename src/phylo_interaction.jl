@@ -16,7 +16,7 @@
 # come from a tree via `phylo_correlation` (reusing `sigma_phy_dense`) or are
 # supplied directly.
 
-using LinearAlgebra: cholesky, Symmetric, dot, logdet, kron, I, issuccess, diag
+using LinearAlgebra: cholesky, Symmetric, dot, logdet, kron, I, issuccess, diag, norm
 using Statistics: std
 
 """
@@ -82,6 +82,12 @@ function fit_phylo_interaction(y::AbstractVector, X::AbstractMatrix,
                                munames::Vector{String} = ["(Intercept)"],
                                group::Symbol = :interaction,
                                g_tol::Real = 1e-8)
+    return _fit_phylo_interaction(y, X, C_A, C_B;
+                                  pμ, munames, group, g_tol, se = true)
+end
+
+function _fit_phylo_interaction(y, X, C_A, C_B;
+                                pμ, munames, group, g_tol, se::Bool)
     _require_finite_inputs(; response=(y, "y"), response_allow_missing=false,
                            context="fit_phylo_interaction")
     _require_finite_array(X, "X"; context="fit_phylo_interaction")
@@ -108,9 +114,41 @@ function fit_phylo_interaction(y::AbstractVector, X::AbstractMatrix,
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol);
                          autodiff = :forward)
     θ̂ = Optim.minimizer(res)
+    capped = _optim_capped(res)
+
+    # #1050: diagnose curvature in coordinates φ = d .* θ, where each
+    # mean predictor has unit RMS. Changing predictor units must not turn
+    # an identifiable coefficient into a numerically flat direction.
+    # Leave zero columns untouched so genuine rank deficiency is detected.
+    d = ones(pμ + 2)
+    for j in 1:pμ
+        rms = norm(view(X, :, j)) / sqrt(n)
+        if isfinite(rms) && rms > 0
+            d[j] = rms
+        end
+    end
+    dd = d * d'
+    H = try
+        (se || !capped) ? ForwardDiff.hessian(nll, θ̂) ./ dd : nothing
+    catch _e
+        _e isa InterruptException && rethrow()
+        nothing
+    end
+
+    # Evaluate stationarity independently of covariance computation, using
+    # the gradient and Hessian in the same coordinates at the minimizer.
+    converged = !capped && H !== nothing &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂) ./ d)
+
+    # A successful DrmFit needs a valid covariance for its degeneracy
+    # diagnostic even when optional SE computation was not requested.
+    # Transform Cov(φ) back to the original coefficient units.
     V = try
-        _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂);
-                           context = "phylo interaction")
+        if H !== nothing && (se || converged)
+            _vcov_from_hessian(H; context = "phylo interaction") ./ dd
+        else
+            fill(NaN, pμ + 2, pμ + 2)
+        end
     catch _e
         _e isa InterruptException && rethrow()
         fill(NaN, pμ + 2, pμ + 2)
@@ -124,5 +162,5 @@ function fit_phylo_interaction(y::AbstractVector, X::AbstractMatrix,
     obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => fill(exp(θ̂[pμ+1]), n))
     return _withnll(DrmFit(Gaussian(), blocks, names, θ̂, V, -nll(θ̂), n,
-                           drm_optim_converged(res), means, obs, scales), nll)
+                           converged, means, obs, scales), nll)
 end
