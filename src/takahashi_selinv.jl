@@ -28,15 +28,24 @@
 # Let `P Q Pᵀ = L Lᵀ`. Compute `Z = (P Q Pᵀ)⁻¹` at the symmetric `L + Lᵀ`
 # pattern; recover `Q⁻¹` by `Z[invperm(ch.p), invperm(ch.p)]`.
 
-# Binary search for row `i` in column `j` of a CSC sparse matrix; returns the
-# nzval index if found, -1 otherwise. CSC row indices are sorted increasing.
-@inline function _csc_rowidx(colptr::AbstractVector{Ti}, rowval::AbstractVector{Ti},
-                              j::Integer, i::Integer) where {Ti<:Integer}
-    j = Ti(j)
-    i = Ti(i)
-    lo = colptr[j]; hi = colptr[j + 1] - 1
+# Binary search for row i in column j. Keep offsets in native Int, including
+# on the Int32 CHOLMOD path. A sought row need not fit the stored index type:
+# it can simply be absent. Check the slice before the unchecked search.
+@inline function _csc_rowidx(colptr::AbstractVector{<:Integer},
+                             rowval::AbstractVector{<:Integer},
+                             j::Integer, i::Integer)
+    Base.require_one_based_indexing(colptr, rowval)
+    (j isa Bool || i isa Bool) && throw(ArgumentError("CSC indices must not be Bool"))
+    1 <= j < length(colptr) || throw(BoundsError(colptr, j))
+    c = Int(j)
+    first = colptr[c]
+    stop = colptr[c + 1]
+    1 <= first <= stop <= length(rowval) + 1 ||
+        throw(ArgumentError("invalid CSC column pointers"))
+    lo = Int(first)
+    hi = Int(stop) - 1
     @inbounds while lo <= hi
-        m = (lo + hi) >>> 1
+        m = lo + ((hi - lo) >>> 1)
         rm = rowval[m]
         if rm == i
             return m
@@ -49,64 +58,90 @@
     return -1
 end
 
-# Shared Takahashi recursion, reused by takahashi_selinv and takahashi_diag.
-# Returns the selected-inverse values `Zvals` aligned to the
-# CSC structure of `L = sparse(ch.L)` (permuted ordering; column `j`'s diagonal is
-# at `colptr[j]`, off-diagonals at the following nonzero offsets), plus the CSC
-# arrays and permutation to map back to the original ordering. Cost is
-# `Θ(Σⱼ|L[:,j]|²)` (see the WHY block above), NOT `O(nnz(L))`; the
-# `L + Lᵀ` pattern entries are exact regardless of that cost.
+const _SELINV_FACTOR_ERROR =
+    "takahashi_selinv / takahashi_diag need a successful Cholesky factor; " *
+    "the matrix is not positive definite"
+
+# Validate the assumptions of the inbounds recursion once, not per clique.
+# CHOLMOD can report success even for a NaN pivot. It can also expose an
+# LDLᵀ factor through the same Julia Factor type as an LLᵀ factor.
+function _selinv_check_lower(L::SparseMatrixCSC, perm)
+    n = size(L, 1)
+    size(L, 2) == n || throw(DimensionMismatch("Cholesky factor must be square"))
+    cp, rows, vals = L.colptr, L.rowval, L.nzval
+    Base.require_one_based_indexing(cp, rows, vals, perm)
+    length(perm) == n && isperm(perm) ||
+        throw(ArgumentError("invalid Cholesky permutation"))
+    length(cp) == n + 1 && cp[1] == 1 && cp[end] == length(vals) + 1 &&
+        length(rows) == length(vals) || throw(ArgumentError("invalid Cholesky CSC storage"))
+    maxm = 0
+    for j in 1:n
+        start, stop = cp[j], cp[j + 1]
+        1 <= start < stop <= length(vals) + 1 ||
+            throw(ArgumentError("Cholesky factor has a missing diagonal or invalid column pointers"))
+        rows[start] == j && isfinite(vals[start]) && vals[start] > 0 ||
+            throw(ArgumentError("Cholesky factor must have a positive finite diagonal"))
+        prev = j
+        for k in (Int(start) + 1):(Int(stop) - 1)
+            r = rows[k]
+            prev < r <= n || throw(ArgumentError("invalid Cholesky lower-triangular row pattern"))
+            isfinite(vals[k]) || throw(ArgumentError("Cholesky factor contains non-finite entries"))
+            prev = r
+        end
+        maxm = max(maxm, Int(stop) - Int(start) - 1)
+    end
+    return maxm
+end
+
+# A finite positive factor can still have an inverse outside Float64 range.
+# Never silently return non-finite entries or a zero/negative variance.
+function _selinv_check_result(Zvals, colptr, n)
+    all(isfinite, Zvals) || throw(ArgumentError("selected inverse contains non-finite entries"))
+    for j in 1:n
+        Zvals[colptr[j]] > 0 || throw(ArgumentError("selected inverse diagonal must be positive"))
+    end
+    return nothing
+end
+
+# Shared Takahashi recursion. The returned values are aligned with sparse(ch.L)
+# in permuted ordering, each column starting with its diagonal.
 function _selinv_zvals(ch::SparseArrays.CHOLMOD.Factor{Float64}; per_pair::Bool = false,
                        strict_order::Bool = false)
-    # A factor from `cholesky(Q; check = false)` that failed has no valid L; the
-    # recursion would return Inf/-Inf entries as if they were Q⁻¹.
-    issuccess(ch) || throw(ArgumentError(
-        "takahashi_selinv / takahashi_diag need a successful Cholesky factor; " *
-        "the matrix is not positive definite"))
-    L = sparse(ch.L)
+    issuccess(ch) || throw(ArgumentError(_SELINV_FACTOR_ERROR))
+    L = try
+        sparse(ch.L)
+    catch e
+        e isa InterruptException && rethrow()
+        e isa OutOfMemoryError && rethrow()
+        throw(ArgumentError("takahashi_selinv / takahashi_diag need a successful Cholesky factor in LLᵀ form: $(sprint(showerror, e))"))
+    end
     perm = ch.p
     n = size(L, 1)
+    maxm = _selinv_check_lower(L, perm)
     colptr = L.colptr
     rowval = L.rowval
     Lvals = L.nzval
-
     Zvals = zeros(Float64, length(Lvals))
     if per_pair
         _selinv_zvals_per_pair!(Zvals, colptr, rowval, Lvals, n)
+        _selinv_check_result(Zvals, colptr, n)
         return Zvals, colptr, rowval, perm, n
     end
 
-    # PERFORMANCE. Column `j` needs, for each of its clique rows `i_q` (its row pattern
-    # below the diagonal, `i_1 < … < i_m`), the sum `s_q = Σ_p L[i_p, j] · Z[i_p, i_q]`
-    # over ALL clique members `p`, accumulated in ascending `p`. `Z[i_p, i_q]` with
-    # `p < q` is stored in column `i_p` at row `i_q` (entries live at column
-    # `min(row, col)`), and by the Cholesky fill-path property every clique row after
-    # `i_p` IS in column `i_p`'s pattern. So walk `p = 1…m` once: at step `p`, add the
-    # diagonal term to `s_p`, then merge column `i_p`'s rows with the clique tail
-    # `i_{p+1}…i_m`; each match `v = Z[i_p, i_q]` contributes `L[i_q, j]·v` to `s_p` and
-    # `L[i_p, j]·v` to `s_q`. Every `s_q` therefore receives its terms in exactly
-    # ascending `p` — the order of the original per-pair recursion — so the output is
-    # BIT-IDENTICAL to it (`test/runtests.jl` pins this). Structurally absent entries
-    # (the per-pair path adds `L·0.0`) are skipped: `s + ±0.0 == s` for every `s`
-    # reachable here, because an accumulator that starts at `+0.0` can never become
-    # `-0.0`. Scratch is one length-`maxm` vector; there is no clique-width cap.
-    maxm = 0
-    @inbounds for c in 1:n
-        mc = colptr[c + 1] - colptr[c] - 1
-        mc > maxm && (maxm = mc)
-    end
+    # Column j needs, for each clique row i_q, the sum over all clique
+    # members p of L[i_p,j] * Z[i_p,i_q], accumulated in ascending p.
+    # Walk p once and merge column i_p with the clique tail. Each match
+    # contributes both to s_p and to s_q. The strict merge preserves the
+    # original per-pair accumulation order. Scratch has no clique-width cap.
     acc = zeros(Float64, maxm)
-
     @inbounds for j in n:-1:1
         cs = colptr[j]; ce = colptr[j + 1] - 1
         invLjj = 1.0 / Lvals[cs]
         m = ce - cs
-
         if m == 0
             Zvals[cs] = invLjj * invLjj
             continue
         end
-
         for q in 1:m
             acc[q] = 0.0
         end
@@ -114,18 +149,13 @@ function _selinv_zvals(ch::SparseArrays.CHOLMOD.Factor{Float64}; per_pair::Bool 
             ip = rowval[cs + p]
             lp = Lvals[cs + p]
             pcs = colptr[ip]; pce = colptr[ip + 1] - 1
-            sp = acc[p] + lp * Zvals[pcs]               # p == q: Z[i_p, i_p]
+            sp = acc[p] + lp * Zvals[pcs]
             ntail = m - p
             if ntail > 0
-                # ALIGNED TAIL. When column `i_p`'s first `ntail` off-diagonal rows ARE the
-                # clique tail, the merge degenerates to a unit-stride walk. The three cheap
-                # tests below are exact, not heuristic: the tail is a subset of column `i_p`'s
-                # pattern (fill-path property), it has `ntail` elements, they lie in
-                # `[i_{p+1}, i_m]`, and column `i_p` holds exactly `ntail` rows in that range
-                # when its `ntail`-th row is `i_m` — so the two lists coincide. `@simd`
-                # reassociates the `sp` reduction, which is why this path is gated at rtol
-                # rather than bitwise (measured 1.3e-15 relative on a fill-471 factor);
-                # `strict_order = true` keeps the bit-identical merge.
+                # By the Cholesky fill-path property the clique tail is a
+                # subset of column i_p's pattern. Matching endpoints with
+                # exactly ntail entries between them implies alignment.
+                # SIMD may reassociate the reduction; strict_order disables it.
                 if !strict_order && (pce - pcs) >= ntail &&
                    rowval[pcs + 1] == rowval[cs + p + 1] && rowval[pcs + ntail] == rowval[cs + m]
                     @simd for t in 1:ntail
@@ -134,7 +164,6 @@ function _selinv_zvals(ch::SparseArrays.CHOLMOD.Factor{Float64}; per_pair::Bool 
                         acc[p + t] = muladd(lp, v, acc[p + t])
                     end
                 elseif (pce - pcs) <= 11 * ntail
-                    # linear merge of two ascending row lists
                     a = pcs + 1
                     q = p + 1
                     while q <= m && a <= pce
@@ -152,7 +181,7 @@ function _selinv_zvals(ch::SparseArrays.CHOLMOD.Factor{Float64}; per_pair::Bool 
                         end
                     end
                 else
-                    # column i_p is long relative to the tail we want: search per entry
+                    # Column i_p is long relative to the tail: search per entry.
                     for q in (p + 1):m
                         idx = _csc_rowidx(colptr, rowval, ip, rowval[cs + q])
                         if idx != -1
@@ -168,20 +197,17 @@ function _selinv_zvals(ch::SparseArrays.CHOLMOD.Factor{Float64}; per_pair::Bool 
         for q in 1:m
             Zvals[cs + q] = -acc[q] * invLjj
         end
-
         s = 0.0
         for off_k in (cs + 1):ce
             s += Lvals[off_k] * Zvals[off_k]
         end
         Zvals[cs] = invLjj * invLjj - s * invLjj
     end
-
+    _selinv_check_result(Zvals, colptr, n)
     return Zvals, colptr, rowval, perm, n
 end
 
-# The original per-pair recursion (one binary search per clique pair), kept as the
-# bitwise reference `_selinv_zvals(ch; per_pair = true)` that the tests pin the
-# scatter path against. Not used on any production path.
+# Original per-pair recursion, kept as a bitwise reference for strict_order.
 function _selinv_zvals_per_pair!(Zvals, colptr, rowval, Lvals, n)
     @inbounds for j in n:-1:1
         cs = colptr[j]; ce = colptr[j + 1] - 1
@@ -216,16 +242,17 @@ end
 
 """
     takahashi_selinv(ch::SparseArrays.CHOLMOD.Factor{Float64}) -> SparseMatrixCSC
+    takahashi_selinv(Q::AbstractMatrix{<:Real}) -> SparseMatrixCSC
 
-Compute the Takahashi selected inverse of the matrix `Q` whose sparse Cholesky
-factor is `ch` (`P · C · Pᵀ = L · Lᵀ`). Returns a `SparseMatrixCSC` holding
-`Q⁻¹` (in the ORIGINAL un-permuted ordering) at the union sparsity of
-`Pᵀ (L + Lᵀ) P`. Entries outside that pattern are NOT computed (and are NOT zero
-in general). Kernel ported from HSquared.jl #361/#363 (MIT); API native to DRModels.jl.
+Compute the Takahashi selected inverse of the positive-definite matrix `Q`
+or its sparse LLᵀ Cholesky factor `ch` (`P · Q · Pᵀ = L · Lᵀ`). Returns a
+`SparseMatrixCSC` holding `Q⁻¹` in the ORIGINAL ordering at the union sparsity
+of `Pᵀ (L + Lᵀ) P`. Entries outside that pattern are NOT computed (and are
+NOT zero in general). Matrix inputs are factored in Float64. Kernel ported
+from HSquared.jl #361/#363 (MIT); API native to DRModels.jl.
 """
 function takahashi_selinv(ch::SparseArrays.CHOLMOD.Factor{Float64})
     Zvals, colptr, rowval, perm, n = _selinv_zvals(ch)
-
     nnz_out = 2 * length(Zvals) - n
     I_out = Vector{Int}(undef, nnz_out)
     J_out = Vector{Int}(undef, nnz_out)
@@ -249,12 +276,14 @@ end
 
 """
     takahashi_diag(ch::SparseArrays.CHOLMOD.Factor{Float64}) -> Vector{Float64}
+    takahashi_diag(Q::AbstractMatrix{<:Real}) -> Vector{Float64}
 
-Return ONLY `diag(Q⁻¹)` (length-n, in the ORIGINAL ordering) via the Takahashi
-recursion, without materialising the full sparse output (a real memory saving;
-the recursion's own FLOP cost is `Θ(Σⱼ|L[:,j]|²)`, comparable to the Cholesky
-factorization itself, NOT `O(nnz(L))` — see the file header). The diagonal is
-always in the `L + Lᵀ` pattern, so it is exact. Kernel ported from HSquared.jl #361/#363 (MIT); API native to DRModels.jl.
+Return ONLY `diag(Q⁻¹)` in the ORIGINAL ordering via the Takahashi recursion,
+without materialising the full sparse output. The recursion's FLOP cost is
+`Θ(Σⱼ|L[:,j]|²)`, comparable to the Cholesky factorization itself, NOT
+`O(nnz(L))`. The diagonal is always in the `L + Lᵀ` pattern, so it is exact.
+Matrix inputs are factored in Float64. Kernel ported from HSquared.jl #361/#363
+(MIT); API native to DRModels.jl.
 """
 function takahashi_diag(ch::SparseArrays.CHOLMOD.Factor{Float64})
     Zvals, colptr, _, perm, n = _selinv_zvals(ch)
@@ -263,4 +292,41 @@ function takahashi_diag(ch::SparseArrays.CHOLMOD.Factor{Float64})
         d[perm[j]] = Zvals[colptr[j]]
     end
     return d
+end
+
+# Matrix convenience methods share the same factor and recursion checks.
+# Check symmetry before wrapping in Symmetric: otherwise one triangle of an
+# invalid precision is silently discarded. Keep sparse inputs sparse.
+function _selinv_matrix_factor(Q::AbstractMatrix{<:Real})
+    Base.require_one_based_indexing(Q)
+    size(Q, 1) == size(Q, 2) || throw(DimensionMismatch("precision matrix must be square"))
+    eltype(Q) <: Bool && throw(ArgumentError("precision matrix must not be Boolean"))
+    isempty(Q) && return nothing
+    A = sparse(Q)
+    all(x -> !(x isa Bool) && isfinite(x), nonzeros(A)) ||
+        throw(ArgumentError("precision matrix must contain finite real numbers"))
+    issymmetric(A) || throw(ArgumentError("precision matrix must be symmetric"))
+    B = try
+        convert(SparseMatrixCSC{Float64,Int}, A)
+    catch e
+        e isa InterruptException && rethrow()
+        e isa OutOfMemoryError && rethrow()
+        throw(ArgumentError("precision matrix must be representable in Float64"))
+    end
+    all(isfinite, nonzeros(B)) ||
+        throw(ArgumentError("precision matrix must be finite in Float64"))
+    for (x, y) in zip(nonzeros(A), nonzeros(B))
+        !iszero(x) && iszero(y) && throw(ArgumentError("precision matrix entry underflows Float64"))
+    end
+    return cholesky(Symmetric(B); check = false)
+end
+
+function takahashi_selinv(Q::AbstractMatrix{<:Real})
+    ch = _selinv_matrix_factor(Q)
+    return ch === nothing ? spzeros(Float64, 0, 0) : takahashi_selinv(ch)
+end
+
+function takahashi_diag(Q::AbstractMatrix{<:Real})
+    ch = _selinv_matrix_factor(Q)
+    return ch === nothing ? Float64[] : takahashi_diag(ch)
 end

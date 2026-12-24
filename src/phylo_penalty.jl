@@ -1,37 +1,30 @@
-# phylo_penalty.jl — penalized (MAP) phylogenetic variance components, the Julia
-# twin of drmTMB's `drm_phylo_penalty()` / `drm_phylo_penalty_sweep()`
-# (drmTMB `R/penalty.R`, `src/drmTMB.cpp:93`).
+# Penalized (MAP) phylogenetic variance components, matching drmTMB's
+# drm_phylo_penalty() and drm_phylo_penalty_sweep(). The penalty changes the
+# objective and its curvature, but not the reported data log-likelihood.
 #
-# THIS CHANGES THE OBJECTIVE. A penalty is added to the negative log-likelihood,
-# so the estimator stops being ML and becomes maximum-a-posteriori. That is why
-# this is engine capability and not a post-fit accessor: every affected route's
-# objective AND its analytic gradient have to carry the extra term.
-#
-# Two terms, matching drmTMB's C++ exactly:
-#
-#   SD   (per phylogenetic SD, PC-prior style)
-#       pen += rate*sd - log(sd) - log(rate)
-#   which is the negative log Exponential(rate) density on the SD scale plus the
-#   log-Jacobian of the log_sd -> sd transform. Since the routes optimise on
-#   v = log(sd), d(pen)/dv = rate*exp(v) - 1.
-#
-#   COR  (only when `cor_sd` is given and the route HAS a correlation parameter)
-#       pen += 0.5*z^2/s^2 + log(s) + 0.5*log(2pi),   z = atanh(cor)
-#   the full negative log Normal(0, s) density, normalising constant included, on
-#   the UNCONSTRAINED correlation.
-#
-# THE PARAMETERISATION TRAP. drmTMB penalises `eta_cor_phylo`, its unconstrained
-# correlation. DRModels.jl's coupled route optimises `L21`, a Cholesky off-diagonal.
-# Penalising `L21` directly would be a DIFFERENT PRIOR, not a port. So the
-# correlation is recovered first --- cor = L21 / sqrt(L21^2 + L22^2) --- and
-# atanh(cor) is penalised. That stays closed-form differentiable, so the affected
-# routes keep their analytic gradients and no finite differencing creeps in.
-#
-# `loglik` on the returned fit stays the UNPENALIZED data log-likelihood, exactly
-# as drmTMB keeps `fit$logLik` unpenalized and reports `fit$phylo_penalty`
-# separately. The reported vcov, by contrast, IS the penalized curvature --- that
-# is what a MAP fit should report, and it is why drmTMB warns that the standard
-# errors are credible-interval-shaped rather than frequentist.
+# The SD prior includes the Jacobian for v = log(sd). The correlation prior
+# is on Fisher z, NOT on the Cholesky off-diagonal L21. In the coupled block
+# z = atanh(L21 / hypot(L21, L22)) = asinh(L21 / L22).
+
+# Specifications are stored in Float64, so validate both the supplied number
+# and its representation. In particular, a positive BigFloat can round to zero.
+function _phylo_spec_number(x, name, probability = false)
+    msg = probability ? "a single number in (0, 1)" : "a single positive number"
+    if !(x isa Real) || x isa Bool || !isfinite(x) || !(x > 0) ||
+       (probability && !(x < 1))
+        throw(ArgumentError("drm_phylo_penalty: `$name` must be $msg (got $x)"))
+    end
+    y = try
+        Float64(x)
+    catch e
+        e isa InterruptException && rethrow()
+        e isa OutOfMemoryError && rethrow()
+        throw(ArgumentError("drm_phylo_penalty: `$name` must be representable as Float64"))
+    end
+    (isfinite(y) && y > 0 && (!probability || y < 1)) ||
+        throw(ArgumentError("drm_phylo_penalty: `$name` must be $msg after conversion to Float64 (got $x)"))
+    return y
+end
 
 """
     PhyloPenalty
@@ -39,14 +32,22 @@
 A penalty specification for phylogenetic variance components — drmTMB's
 `drm_phylo_penalty()` object. Fields `sd_u`, `sd_alpha`, `rate`, `cor_sd`.
 
-`rate` is derived, not supplied: `rate = -log(sd_alpha) / sd_u`, so that a priori
-`P(sd > sd_u) = sd_alpha`.
+`rate` is derived, not supplied to `drm_phylo_penalty`: `rate = -log(sd_alpha) / sd_u`,
+so that a priori `P(sd > sd_u) = sd_alpha`.
 """
 struct PhyloPenalty
     sd_u::Float64
     sd_alpha::Float64
     rate::Float64
     cor_sd::Union{Nothing,Float64}
+
+    function PhyloPenalty(sd_u, sd_alpha, rate, cor_sd)
+        u = _phylo_spec_number(sd_u, :sd_u)
+        alpha = _phylo_spec_number(sd_alpha, :sd_alpha, true)
+        r = _phylo_spec_number(rate, :rate)
+        s = cor_sd === nothing ? nothing : _phylo_spec_number(cor_sd, :cor_sd)
+        return new(u, alpha, r, s)
+    end
 end
 
 """
@@ -69,8 +70,8 @@ Base.showerror(io::IO, e::PhyloCorPenaltyNeedsTwoSD) = print(io, e.msg)
     drm_phylo_penalty(; sd_u = 1.0, sd_alpha = 0.05, cor_sd = nothing)
 
 A PC-prior-style penalty on phylogenetic variance components — the Julia twin of
-drmTMB's `drm_phylo_penalty()`. Passing it to [`drm`](@ref) as `penalty = …`
-turns the fit into a **MAP** estimate.
+drmTMB's `drm_phylo_penalty()`. Passing it to [`drm`](@ref) as `penalty = …` turns the fit
+into a **MAP** estimate.
 
 - `sd_u`, `sd_alpha`: an exponential prior on each phylogenetic SD, calibrated so
   that a priori `P(sd > sd_u) = sd_alpha`. Smaller `sd_u` shrinks harder.
@@ -78,6 +79,9 @@ turns the fit into a **MAP** estimate.
   (Fisher-z) phylogenetic correlation. Only meaningful for a route that actually
   estimates a correlation — the coupled mean↔σ block. Requesting it elsewhere
   raises [`PhyloCorPenaltyNeedsTwoSD`](@ref) rather than silently doing nothing.
+
+Scales and the derived rate must be positive and finite in Float64. The
+probability must remain strictly between zero and one in Float64.
 
 The penalized fit reports an **unpenalized** `loglik`; the penalty value is on
 `fit.phylo_penalty`. Standard errors come from the penalized curvature and are
@@ -105,8 +109,7 @@ penalized fits with `aic` / `lrtest` (both refuse).
 
     Measured: on an `ape::rcoal` tree of height 1.5285 the two SDs differed by
     exactly `sqrt(1.5285) = 1.2363` while the log-likelihoods agreed to five
-    decimals — the same fit, two scales. See
-    `tools/parity_phylo_penalty.R`.
+    decimals — the same fit, two scales. See `tools/parity_phylo_penalty.R`.
 
 # Example
 ```julia
@@ -119,37 +122,70 @@ loglik(fit)              # UNPENALIZED data log-likelihood
 """
 function drm_phylo_penalty(; sd_u::Real = 1.0, sd_alpha::Real = 0.05,
                            cor_sd::Union{Nothing,Real} = nothing)
-    (isfinite(sd_u) && sd_u > 0) ||
-        throw(ArgumentError("drm_phylo_penalty: `sd_u` must be a single positive number (got $sd_u)"))
-    (isfinite(sd_alpha) && 0 < sd_alpha < 1) ||
-        throw(ArgumentError("drm_phylo_penalty: `sd_alpha` must be a single number in (0, 1) (got $sd_alpha)"))
-    if cor_sd !== nothing
-        (isfinite(cor_sd) && cor_sd > 0) ||
-            throw(ArgumentError("drm_phylo_penalty: `cor_sd` must be a single positive number or nothing (got $cor_sd)"))
+    u = _phylo_spec_number(sd_u, :sd_u)
+    alpha = _phylo_spec_number(sd_alpha, :sd_alpha, true)
+    s = cor_sd === nothing ? nothing : _phylo_spec_number(cor_sd, :cor_sd)
+    rate = -log(alpha) / u
+    (isfinite(rate) && rate > 0) || throw(ArgumentError(
+        "drm_phylo_penalty: `sd_u` and `sd_alpha` must give a positive finite Float64 rate"))
+    return PhyloPenalty(u, alpha, rate, s)
+end
+
+# Do not convert fitted parameters to Float64: they may carry AD partials.
+@inline function _phylo_parameter(x, name)
+    (x isa Real && !(x isa Bool) && isfinite(x)) ||
+        throw(ArgumentError("phylo penalty: `$name` must be a finite real number (got $x)"))
+    return x
+end
+
+@inline function _phylo_scale(x::Real, name)
+    (!(x isa Bool) && isfinite(x) && x > 0) ||
+        throw(ArgumentError("phylo penalty: `$name` must be positive and finite (got $x)"))
+    return x
+end
+
+# On the log-SD scale, write x = log(rate) + v. Computing exp(x) rather
+# than rate*exp(v) avoids both premature underflow and premature overflow.
+# expm1 also retains the small score near the mode. For very negative x,
+# use exp directly so its AD derivative need not be recovered from 1 + (-1).
+@inline function _phylo_sd_term(rate, v)
+    x = v + log(rate)
+    if abs(x) < 0.5
+        d = expm1(x)
+        return (one(x) + (d - x), d)
     end
-    rate = -log(Float64(sd_alpha)) / Float64(sd_u)
-    return PhyloPenalty(Float64(sd_u), Float64(sd_alpha), rate,
-                        cor_sd === nothing ? nothing : Float64(cor_sd))
+    t = exp(x)
+    return (t - x, t - one(t))
 end
 
-# ---------------------------------------------------------------------------
-# The two penalty terms, each returning (value, derivative).
-# ---------------------------------------------------------------------------
-
-# SD term on the LOG-SD scale: the routes all optimise v = log(sd).
-#   value = rate*exp(v) - v - log(rate)
-#   dv    = rate*exp(v) - 1
-@inline function _phylo_pen_sd(rate::Float64, v::Real)
-    sd = exp(v)
-    return (rate * sd - v - log(rate), rate * sd - 1.0)
+@inline function _phylo_pen_sd(rate::Real, v::Real)
+    _phylo_scale(rate, :rate)
+    _phylo_parameter(v, :log_sd)
+    # Keep a constant rate scalar when differentiating v. Promoting it to
+    # a Dual before log can multiply a zero partial by an infinite reciprocal
+    # for a subnormal but valid rate. Widen ordinary low-precision inputs.
+    r = rate * 1.0
+    x = v * 1.0
+    if x isa BigFloat && !(r isa BigFloat)
+        r = r * one(x)
+    end
+    return _phylo_sd_term(r, x)
 end
 
-# COR term on the UNCONSTRAINED (Fisher-z) scale.
-#   value = 0.5*(z/s)^2 + log(s) + 0.5*log(2pi)
-#   dz    = z/s^2
-@inline function _phylo_pen_cor(s::Float64, z::Real)
-    q = z / s                      # standardise once: z / s^2 would underflow s^2 (W14D-02-F4)
-    return (0.5 * q^2 + log(s) + 0.5 * log(2π), q / s)
+# COR term on the unconstrained Fisher-z scale. Divide twice rather than
+# squaring s, and halve before multiplying to avoid overflowing q^2 when
+# q^2/2 is still representable.
+@inline function _phylo_cor_term(s, z)
+    q = z / s
+    return ((0.5 * q) * q + log(s) + 0.5 * log(2π), q / s)
+end
+
+@inline function _phylo_pen_cor(s::Real, z::Real)
+    _phylo_scale(s, :cor_sd)
+    _phylo_parameter(z, :z)
+    # Keep a constant scale scalar when z is a Dual. Promoting a constant
+    # to a Dual can introduce spurious 0/0 terms in quotient derivatives.
+    return _phylo_cor_term(s * 1.0, z * 1.0)
 end
 
 const _PHYLO_PEN_NO_COR_MSG =
@@ -160,17 +196,9 @@ const _PHYLO_PEN_NO_COR_MSG =
 
 _phylo_pen_refuse_cor() = throw(PhyloCorPenaltyNeedsTwoSD(_PHYLO_PEN_NO_COR_MSG))
 
-# ---------------------------------------------------------------------------
-# Route appliers. Each takes the route's parameter vector, adds the penalty to
-# the objective value, and adds the matching derivatives into the gradient.
-# `nothing` penalty is a hard no-op so a plain ML fit stays bit-identical --- the
-# same guarantee drmTMB gives by always emitting the DATA fields with
-# `penalize_phylo = 0L`.
-# ---------------------------------------------------------------------------
-
-# Single phylogenetic SD held at index `idx` on the log scale. Covers the
-# mean-only sparse route (v = [log sd_resid, log sd_phylo]) and the asymmetric
-# sigma-phylo block (theta = [beta_mu; beta_psi; logL22]).
+# Route appliers add to (rather than overwrite) the data gradient. Validate
+# all accessed coordinates before writing so an invalid later parameter or
+# a short gradient cannot leave a partially updated gradient.
 function _phylo_pen_apply_single!(g, pen::PhyloPenalty, v, idx::Int)
     pen.cor_sd === nothing || _phylo_pen_refuse_cor()
     val, dv = _phylo_pen_sd(pen.rate, v[idx])
@@ -178,63 +206,125 @@ function _phylo_pen_apply_single!(g, pen::PhyloPenalty, v, idx::Int)
     return val
 end
 
-# Two INDEPENDENT phylogenetic SDs (the separate block, theta = [...; logL11; logL22]).
-# There is no correlation parameter in this block --- it is constrained to zero ---
-# so `cor_sd` is refused rather than quietly ignored.
 function _phylo_pen_apply_separate!(g, pen::PhyloPenalty, θ, i1::Int, i2::Int)
     pen.cor_sd === nothing || _phylo_pen_refuse_cor()
     v1, d1 = _phylo_pen_sd(pen.rate, θ[i1])
     v2, d2 = _phylo_pen_sd(pen.rate, θ[i2])
     if g !== nothing
+        checkbounds(g, i1)
+        checkbounds(g, i2)
         g[i1] += d1
         g[i2] += d2
     end
     return v1 + v2
 end
 
-# The coupled block: lambda = theta[i0:i0+2] = [logL11, L21, logL22], and
-# Lambda = L*L' is a COVARIANCE, so
-#     sd_mu  = L11 = exp(logL11)
-#     sd_psi = sqrt(L21^2 + L22^2) =: r
-#     cor    = L21 / r
-# The SD penalty applies to log(sd_mu) and log(r); the correlation penalty to
-# z = atanh(cor). Both derivative chains are closed form:
-#     dr/dL21      = L21/r          dr/dlogL22   = L22^2/r
-#     dz/dL21      = 1/r            dz/dlogL22   = -L21/r
-function _phylo_pen_apply_coupled!(g, pen::PhyloPenalty, θ, i0::Int)
-    logL11 = θ[i0]
-    a      = θ[i0 + 1]              # L21
-    b      = exp(θ[i0 + 2])         # L22
-    r      = hypot(a, b)            # = sd_psi; hypot does not square a tiny b to zero (W14D-02-F3)
-
-    # --- SD on the mean axis (its own coordinate, no chain rule) ---
-    val, d11 = _phylo_pen_sd(pen.rate, logL11)
-    g === nothing || (g[i0] += d11)
-
-    # --- SD on the sigma axis: penalise log(r), then push through r ---
-    vr, dvr = _phylo_pen_sd(pen.rate, log(r))     # dvr = d(pen)/d(log r)
-    val += vr
-    if g !== nothing
-        g[i0 + 1] += dvr * (a / r) / r             # d(pen)/dr * dr/dL21, divided last so a tiny r cannot overflow
-        g[i0 + 2] += (dvr * (b / r)) * (b / r)     # d(pen)/dr * dr/dlogL22 = dvr * b^2/r^2, without squaring b/r first
-    end
-
-    # --- correlation, only when asked for ---
-    if pen.cor_sd !== nothing
-        z = asinh(a / b)       # = atanh(a / r), uncapped as in drmTMB, and exact as |cor| -> 1 (#1797)
-        vc, dz = _phylo_pen_cor(pen.cor_sd, z)
+# Sigma-axis SD and optional correlation, with a = L21, t = logL22.
+# In the ordinary range use the direct closed forms. Outside it the same
+# expressions are evaluated with a wider exponent range, then rounded only
+# after combining the score terms. This also avoids Inf - Inf when the SD
+# and correlation scores have opposite signs at a subnormal radius.
+@inline function _phylo_sigma_terms(rate, s, a, t)
+    b = exp(t)
+    r = hypot(a, b)
+    u = a / r
+    w = b / r
+    val, d = _phylo_sd_term(rate, log(r))
+    da = (d * u) / r
+    dt = (d * w) * w
+    if s !== nothing
+        vc, dz = _phylo_cor_term(s, asinh(a / b))
         val += vc
-        if g !== nothing
-            g[i0 + 1] += dz / r                    # dz/dL21; dz * (1 / r) is 0 * Inf at a subnormal r
-            g[i0 + 2] += dz * (-a / r)             # dz/dlogL22
-        end
+        da += dz / r
+        dt -= dz * u
     end
-    return val
+    return val, da, dt
 end
 
-# ---------------------------------------------------------------------------
-# The cor_sd sweep — drmTMB's `drm_phylo_penalty_sweep()`.
-# ---------------------------------------------------------------------------
+# Even MPFR's exponent range is finite. At these log scales the smaller
+# component is negligible for every representable Float64 scale. Keep the
+# log coordinate itself, including the uncapped Fisher z, in the calculation.
+function _phylo_sigma_extreme(rate, s, a, t)
+    if t > 1.0e7
+        val, dt = _phylo_sd_term(rate, t)
+        if s !== nothing
+            val += _phylo_cor_term(s, zero(a))[1]
+        end
+        return val, zero(a), dt
+    elseif t < -1.0e7
+        # A seeded Dual at zero need not satisfy iszero: its derivative
+        # component can be nonzero. Branch on the primal coordinate only.
+        if iszero(_phylo_primal(a))
+            val, dt = _phylo_sd_term(rate, t)
+            if s !== nothing
+                val += _phylo_cor_term(s, zero(a))[1]
+            end
+            return val, zero(a), dt
+        end
+        la = log(abs(a))
+        val, d = _phylo_sd_term(rate, la)
+        da = d / a
+        dt = zero(t)
+        if s !== nothing
+            z = sign(a) * (la + log(2.0) - t)
+            vc, dz = _phylo_cor_term(s, z)
+            val += vc
+            da += dz / abs(a)
+            dt = -sign(a) * dz
+        end
+        return val, da, dt
+    end
+    return _phylo_sigma_terms(rate, s, a, t)
+end
+
+@inline _phylo_primal(x) = x
+@inline _phylo_primal(x::ForwardDiff.Dual) = _phylo_primal(ForwardDiff.value(x))
+
+@noinline function _phylo_sigma_wide(rate, s, a, t)
+    # Arithmetic promotion (not BigFloat(a)) retains ForwardDiff tags and
+    # partials. No global precision changes, including on threaded fits.
+    unit = BigFloat(1)
+    aw, tw = a * unit, t * unit
+    sw = s === nothing ? nothing : BigFloat(s)
+    val, da, dt = _phylo_sigma_extreme(BigFloat(rate), sw, aw, tw)
+    T = promote_type(typeof(a), typeof(t), Float64)
+    return convert(T, val), convert(T, da), convert(T, dt)
+end
+
+# lambda = theta[i0:i0+2] = [logL11, L21, logL22]. Lambda = L*L' is a
+# covariance, hence sd_mu = L11 and sd_psi = hypot(L21, L22).
+# The Fisher-z derivatives are 1/r and -L21/r, respectively.
+function _phylo_pen_apply_coupled!(g, pen::PhyloPenalty, θ, i0::Int)
+    logL11 = _phylo_parameter(θ[i0], :logL11)
+    a = _phylo_parameter(θ[i0 + 1], :L21) * 1.0
+    t = _phylo_parameter(θ[i0 + 2], :logL22) * 1.0
+    a, t = promote(a, t)
+    val, d11 = _phylo_pen_sd(pen.rate, logL11)
+    s = pen.cor_sd
+    # Leave room for products, quotients and their AD intermediates. The
+    # wide path is exceptional, not part of an ordinary optimizer iteration.
+    # Use primal values for dispatch so seeding a zero coordinate never
+    # changes the arithmetic path taken by an otherwise ordinary fit.
+    ap = abs(_phylo_primal(a))
+    tp = abs(_phylo_primal(t))
+    if tp > 300 || ap > 1e130 || (0 < ap < 1e-130) ||
+       pen.rate > 1e130 || pen.rate < 1e-130 ||
+       (s !== nothing && (s < 1e-130 || s > 1e130)) ||
+       (s !== nothing && ap > 0 && log(ap) - _phylo_primal(t) > 350)
+        vr, da, dt = _phylo_sigma_wide(pen.rate, s, a, t)
+    else
+        vr, da, dt = _phylo_sigma_terms(pen.rate, s, a, t)
+    end
+    if g !== nothing
+        checkbounds(g, i0)
+        checkbounds(g, i0 + 1)
+        checkbounds(g, i0 + 2)
+        g[i0] += d11
+        g[i0 + 1] += da
+        g[i0 + 2] += dt
+    end
+    return val + vr
+end
 
 """
     drm_phylo_penalty_sweep(f, fam; data, cor_sd = [0.25, 0.5, 1.0],
@@ -274,14 +364,20 @@ function drm_phylo_penalty_sweep(f, fam; data,
                                  sd_u::Real = 1.0, sd_alpha::Real = 0.05,
                                  phylo_coupled::Bool = true,
                                  kwargs...)
-    cs = collect(cor_sd)
-    (!isempty(cs) && all(x -> isa(x, Real) && isfinite(x) && x > 0, cs)) ||
-        throw(ArgumentError("drm_phylo_penalty_sweep: `cor_sd` must be a non-empty vector of " *
-                            "positive finite numbers (got $cor_sd)"))
-
-    # Probe first. A sweep whose every row is identical is worse than an error: it
-    # reads as a passed sensitivity check. drmTMB probes for exactly this reason.
-    probe = drm_phylo_penalty(sd_u = sd_u, sd_alpha = sd_alpha, cor_sd = cs[1])
+    msg = "drm_phylo_penalty_sweep: `cor_sd` must be a non-empty vector of positive finite numbers (got $cor_sd)"
+    (cor_sd isa Number || !applicable(iterate, cor_sd) ||
+     (cor_sd isa AbstractArray && ndims(cor_sd) != 1)) && throw(ArgumentError(msg))
+    # Collect into a one-based vector without promoting heterogeneous values
+    # (notably Bool to an integer) before validation. Validate every row before
+    # starting the probe, even when an invalid scale occurs near the end.
+    cs = Any[]
+    for x in cor_sd
+        (x isa Real && !(x isa Bool) && isfinite(x) && x > 0) || throw(ArgumentError(msg))
+        _phylo_spec_number(x, :cor_sd)
+        push!(cs, x)
+    end
+    isempty(cs) && throw(ArgumentError(msg))
+    probe = drm_phylo_penalty(sd_u = sd_u, sd_alpha = sd_alpha, cor_sd = first(cs))
     try
         drm(f, fam; data = data, phylo_coupled = phylo_coupled, penalty = probe, kwargs...)
     catch e
@@ -294,10 +390,13 @@ function drm_phylo_penalty_sweep(f, fam; data,
 
     summary = NamedTuple[]
     fits = Dict{String,Any}()
-    for (i, s) in enumerate(cs)
+    counts = Dict{String,Int}()
+    for s in cs
         pen = drm_phylo_penalty(sd_u = sd_u, sd_alpha = sd_alpha, cor_sd = s)
-        k = count(==(s), view(cs, 1:i))            # one fit per entry, repeats included (#1797)
-        key = k == 1 ? "cor_sd=$(s)" : "cor_sd=$(s) ($(k))"
+        base = "cor_sd=$(s)"
+        k = get(counts, base, 0) + 1
+        counts[base] = k
+        key = k == 1 ? base : "$base ($(k))"
         try
             fit = drm(f, fam; data = data, phylo_coupled = phylo_coupled, penalty = pen, kwargs...)
             fits[key] = fit
@@ -308,6 +407,7 @@ function drm_phylo_penalty_sweep(f, fam; data,
                             loglik = loglik(fit), cor = ρ, error = nothing))
         catch e
             e isa InterruptException && rethrow()
+            e isa OutOfMemoryError && rethrow()
             fits[key] = e
             push!(summary, (cor_sd = Float64(s), converged = false, vcov_posdef = false,
                             loglik = NaN, cor = NaN, error = sprint(showerror, e)))
