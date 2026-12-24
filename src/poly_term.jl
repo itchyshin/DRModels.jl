@@ -48,7 +48,17 @@ struct PolyTerm <: AbstractTerm
     degree::Int
     alpha::Vector{Float64}
     norm2::Vector{Float64}          # length degree + 2; norm2[1] = 1 and norm2[2] = n as in R
+    # W7D-W04-F1: the recurrence runs in CENTRED coordinates, as R's QR construction does.
+    # `alpha` keeps R's absolute values (`alphac .+ center`); the columns are built from
+    # `x .- center` and `alphac`, so a large `x` (e.g. 1.7e9 time stamps) does not round
+    # away the centring correction when `center + alphac` is formed.
+    center::Float64
+    alphac::Vector{Float64}
 end
+# Uncentred form (absolute `alpha`), as before.
+PolyTerm(sym::Symbol, degree::Integer, alpha::AbstractVector{<:Real}, norm2::AbstractVector{<:Real}) =
+    PolyTerm(sym, Int(degree), Vector{Float64}(alpha), Vector{Float64}(norm2), 0.0,
+             Vector{Float64}(alpha))
 
 width(t::PolyTerm) = t.degree
 termvars(t::PolyTerm) = [t.sym]
@@ -86,15 +96,15 @@ function _poly_fit(x::AbstractVector{<:Real}, sym::Symbol, degree::Int)
         Zprev, Z = Z, Znew
         norm2[i + 2] = sum(abs2, Z)
     end
-    return PolyTerm(sym, degree, alpha .+ xbar, norm2)
+    return PolyTerm(sym, degree, alpha .+ xbar, norm2, xbar, alpha)
 end
 
 function modelcols(t::PolyTerm, d::NamedTuple)
-    x = Float64.(collect(getproperty(d, t.sym))); n = length(x)
+    x = Float64.(collect(getproperty(d, t.sym))) .- t.center; n = length(x)
     Z = ones(n, t.degree + 1)
-    Z[:, 2] .= x .- t.alpha[1]
+    Z[:, 2] .= x .- t.alphac[1]
     for i in 2:t.degree
-        Z[:, i + 1] .= (x .- t.alpha[i]) .* Z[:, i] .- (t.norm2[i + 1] / t.norm2[i]) .* Z[:, i - 1]
+        Z[:, i + 1] .= (x .- t.alphac[i]) .* Z[:, i] .- (t.norm2[i + 1] / t.norm2[i]) .* Z[:, i - 1]
     end
     return Z[:, 2:end] ./ transpose(sqrt.(t.norm2[3:end]))
 end

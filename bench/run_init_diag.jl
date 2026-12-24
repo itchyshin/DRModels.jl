@@ -13,7 +13,7 @@ y1=Vector{Float64}(df.y1)[perm];y2=Vector{Float64}(df.y2)[perm];x1=Vector{Float6
 X1=hcat(ones(n),x1);X2=hcat(ones(n),x1);Xs1=reshape(ones(n),n,1);Xs2=reshape(ones(n),n,1);Xr=reshape(ones(n),n,1)
 prob,Q_cond=make_problem(phy,y1,y2,X1,X2,Xs1,Xs2,Xr)
 β0=(mu1=X1\y1,mu2=X2\y2,s1=[log(std(y1.-X1*(X1\y1)))],s2=[log(std(y2.-X2*(X2\y2)))],rho=[0.0])
-fitit(Λ0)=fit_q4_sparse_tmb(prob,Q_cond;β0=β0,Λ0=Matrix(Symmetric(Λ0)),g_tol=1e-3,iterations=400,n_newton=40)
+fitit(Λ0)=fit_q4_sparse_tmb(prob,Q_cond;β0=β0,Λ0=Matrix(Symmetric(Λ0)),g_tol=1e-3,iterations=400,n_newton=40, check_status = false)
 
 Λnaive=Matrix(Symmetric([0.30 0.05 0.03 0.03;0.05 0.30 0.03 0.03;0.03 0.03 0.30 0.03;0.03 0.03 0.03 0.30]))
 fitit(Λnaive)                                  # warmup

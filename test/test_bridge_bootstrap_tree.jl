@@ -1,5 +1,7 @@
 # A non-unit-height tree makes accidental covariance rescaling visible.
-# B=2 is a deterministic integration check, not interval-coverage evidence.
+# B=2 is a deterministic integration check, not interval-coverage evidence. Limits need at least
+# 10 used refits, so both routes must return NaN limits here. Some refits of this model take many
+# minutes in the refinement step after a stalled trust-region solve, so B stays small.
 using DRModels, Test, Random, LinearAlgebra
 import Distributions
 
@@ -57,7 +59,8 @@ import Distributions
         write(joinpath(fixture_dir, "x.f64le"), htol.(reinterpret(UInt64, x)))
     end
     row = only(filter(r -> r.param == :mu && r.coef == "x", direct.summary))
-    @test all(isfinite, (row.estimate, row.lower, row.upper))
+    @test isfinite(row.estimate)
+    @test isnan(row.lower) && isnan(row.upper)
     if !isempty(fixture_dir)
         write(joinpath(fixture_dir, "reference.f64le"),
               htol.(reinterpret(UInt64, [row.estimate, row.lower, row.upper])))
@@ -75,7 +78,7 @@ import Distributions
         @test (bridged["attempted"], bridged["used"], bridged["failed"]) ==
               (direct.attempted, direct.used, direct.failed)
         @test bridged["threaded"] == (threaded && Threads.nthreads() > 1)
-        @test bridged["status"] == (direct.used >= 2 ? "bootstrap" : "bootstrap_unavailable")
+        @test bridged["status"] == DRModels._bootstrap_status(direct.used, direct.failed, false)
         for key in ("estimate", "lower", "upper")
             @test isequal(bridged[key], getproperty(row, Symbol(key)))
         end

@@ -278,6 +278,10 @@ function _drm_poisson_fit(f::DrmFormula, fam::Poisson; data, tree = nothing, K =
     # than ignoring the request.
     meth = _reject_method_as_marginal(fam, method; allow_reml = true)
     reml = meth === :REML
+    # #1219 / #1508: `maxit` / `start` / `multi_start` with a random intercept are honoured by
+    # the default `(1 | g)` ML fitter only.
+    _ctl_require_default_route(fam, marginal === :LA && nAGQ === nothing && !reml,
+                               "`marginal`, `nAGQ` or `method = :REML`")
     if !isempty(_sd_parts(f)) || !isempty(_sdphylo_parts(f))
         A = _resolve_relatedness_labels(f, data, A, ids; coords = coords)   # #957: match `A` by label (SD routes too)
         coords = _resolve_coords_labels(f, data, coords, ids)   # #957
@@ -1420,7 +1424,7 @@ function _fit_poisson_ranef(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol; rem
     θ0 = zeros(pμ + 1)
     θ0[1] = log(sum(y) / n + eps()) - sum(off) / n
     θ0[pμ+1] = log(0.5)
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    res = _ctl_optimize_nll(nll, θ0; g_tol = g_tol, cache = bcache)   # control: maxit / start / multi_start (#1219)
     θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂)
     conv = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :resd => (pμ+1):(pμ+1)]
@@ -1703,6 +1707,20 @@ function _q2_joint_precision(Q, rho::Real)
     return [c .* Q (-rho * c) .* Q; (-rho * c) .* Q c .* Q]
 end
 
+# l^2 * mu and l1 * l2 * mu with the loadings scaled by sqrt(mu) first, so a finite curvature is
+# not formed as Inf through an overflowing l^2 (W15D-06-F3). If the scaled form is not finite
+# (rounding at the very edge of the range), fall back to the plain product.
+@inline function _scaled_sq(l, mu)
+    s = l * sqrt(mu)
+    v = s * s
+    return isfinite(v) ? v : l^2 * mu
+end
+@inline function _scaled_prod(l1, l2, mu)
+    sm = sqrt(mu)
+    v = (l1 * sm) * (l2 * sm)
+    return isfinite(v) ? v : l1 * l2 * mu
+end
+
 function _poisson_animal_intercept_slope_mode(y, eta0, load0, load1, gidx, Q;
                                               b0 = nothing, maxiter::Int = 80,
                                               tol::Real = 1e-10, rho::Real = 0.0)
@@ -1729,9 +1747,9 @@ function _poisson_animal_intercept_slope_mode(y, eta0, load0, load1, gidx, Q;
             d1 = mu - y[i]
             grad[gi] += load0[i] * d1
             grad[G + gi] += load1[i] * d1
-            h00[gi] += load0[i]^2 * mu
-            h11[gi] += load1[i]^2 * mu
-            h01[gi] += load0[i] * load1[i] * mu
+            h00[gi] += _scaled_sq(load0[i], mu)
+            h11[gi] += _scaled_sq(load1[i], mu)
+            h01[gi] += _scaled_prod(load0[i], load1[i], mu)
         end
         hessian = Qjoint + [spdiagm(0 => h00) spdiagm(0 => h01);
                             spdiagm(0 => h01) spdiagm(0 => h11)]

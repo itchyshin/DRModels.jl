@@ -318,6 +318,7 @@ function drm_bridge_q2_phylo(; Y, X, species, tree, options = Dict{String,Any}()
         iterations = Int(get(opts, :iterations, 180)),
         g_tol = Float64(get(opts, :g_tol, 1e-4)),
         fd_h = Float64(get(opts, :fd_h, 1e-6)),
+        check_status = false,
     )
     return _bridge_q2_point_export(fit; family = "biv_gaussian",
                                    structured_type = "phylo")
@@ -363,6 +364,7 @@ function drm_bridge_q2_known_precision(; Y, X, group, Q,
         iterations = Int(get(opts, :iterations, 180)),
         g_tol = Float64(get(opts, :g_tol, 1e-4)),
         fd_h = Float64(get(opts, :fd_h, 1e-6)),
+        check_status = false,
     )
     out = _bridge_q2_point_export(
         fit;
@@ -452,6 +454,19 @@ function drm_bridge_inference(; formula, family::AbstractString, data,
     (!is_biv && (target === nothing || target.kind === :sd) && bridge_method == "profile" &&
      _bridge_has_sigma_phylo(bundle, fam)) &&
         (opts[:profile_ci] = true)
+    # Bivariate LogNormal with an ordinary `(1 | p | g)` is not fitted at all: say so, rather than
+    # the Gaussian route's "no single SD target" below.
+    is_biv && fam isa LogNormal && _refuse_biv_lognormal_ordinary_re(bundle)
+    # Bivariate ordinary `(1 | p | g)`: the group covariance is a 2x2 matrix, with no single SD row
+    # for the default target, and it has no SD block that `parm` could name. Refuse before the fit.
+    if is_biv && (target === nothing || target.kind !== :fixef) &&
+       _extract_ordinary_biv_re(Dict(bundle.forms))[2] !== nothing
+        throw(ArgumentError(
+            "drm_bridge_inference: a bivariate fit with an ordinary `(1 | p | g)` pair has no single SD " *
+            "target (its group covariance is 2x2: two SDs and a correlation). Name a fixed-effect " *
+            "coefficient with `parm`, or read the group SDs and correlation from `group_covariance` in " *
+            "the `drm_bridge` result. Intervals for the group SDs are not exported by the bridge yet."))
+    end
     tree_obj = tree === nothing ? nothing : _bridge_tree(tree)
     fit = _bridge_fit(bundle, fam, dat; tree = tree_obj, K = K,
                       A = A, coords = coords, options = opts)
@@ -470,8 +485,10 @@ function drm_bridge_inference(; formula, family::AbstractString, data,
     if bridge_method == "profile"
         # Preserve the implicit SD target set, but an explicit fixed-effect
         # request must profile only that coefficient, not its entire block.
-        profile_parm = target === nothing ? [:resd_sigma, :resd, :resd_mu] :
+        profile_parm = target === nothing ? _present_blocks(fit, [:resd_sigma, :resd, :resd_mu]) :
             target.kind === :fixef ? rawtarget.param => rawtarget.coef : target.param
+        profile_parm isa AbstractVector && isempty(profile_parm) &&
+            throw(ArgumentError("drm_bridge_inference: no SD row in the result"))
         result = profile_result(fit; level = level, threads = threads, parm = profile_parm)
         row = target === nothing ? _bridge_pick_sd_row(result.ci) :
             target.kind === :fixef ? _bridge_pick_fixef_row(result.ci, rawtarget) :
@@ -548,7 +565,7 @@ function drm_bridge_inference(; formula, family::AbstractString, data,
             worker_threads = result.worker_threads,
             julia_threads = result.julia_threads,
             blas_threads = result.blas_threads,
-            message = "$(result.used)/$(result.attempted) successful refits",
+            message = _bootstrap_refit_message(result.used, result.attempted),
         )
     end
     throw(ArgumentError("drm_bridge_inference: unsupported method `$method`; " *
@@ -2433,6 +2450,9 @@ end
 # `Base.eval` on user-supplied text, which would run arbitrary code.
 function _bridge_eval_I(expr, ctx::_BridgeXlateCtx)
     expr isa Symbol && return _bridge_lookup_column(ctx, expr)
+    # R numeric literals are doubles even without a decimal point; a Julia Int literal
+    # would use wrapping Int arithmetic (2^63 -> -2^63), W13D-11-F3.
+    expr isa Integer && return Float64(expr)
     expr isa Number && return expr
     if expr isa Expr && expr.head === :call && expr.args[1] isa Symbol
         op = expr.args[1]
@@ -3060,7 +3080,38 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
     if !isempty(q2_point_export)
         out["q2_point_export"] = q2_point_export
     end
+    group_covariance = _bridge_biv_ordinary_re_export(fit)
+    isempty(group_covariance) || (out["group_covariance"] = group_covariance)
     return out
+end
+
+# Bivariate Gaussian with an ordinary `(1 | p | g)` on mu1 and mu2: the 2x2 group covariance and the
+# fitted group effects. The coefficient vector carries this covariance only as three log-Cholesky
+# entries (`groupcov_Sigma_g:L11/L21/L22`), which are not drmTMB's two SDs and a correlation, and
+# `fitted` / `residuals` above are population level. This entry gives the R side the SDs, the
+# correlation and the per-row group effects (`eta_re`) it needs to report the pair as drmTMB does.
+function _bridge_biv_ordinary_re_export(fit)
+    (fit isa DrmFit && _is_biv_ordinary_re_fit(fit)) || return Dict{String,Any}()
+    re = fit.ranef
+    Σ = Matrix{Float64}(re.Sigma_g)
+    d = sqrt.(max.(diag(Σ), 0.0))
+    U = Matrix{Float64}(re.effects[Symbol(re.group)])
+    gi = Vector{Int}(re.group_index)
+    return Dict{String,Any}(
+        "kind" => "biv_ordinary_re_v1",
+        "group" => String(re.group),
+        "label" => String(re.tag),
+        "axes" => String["mu1", "mu2"],
+        "sigma_g" => Σ,
+        "sd" => Dict{String,Float64}("mu1" => d[1], "mu2" => d[2]),
+        # NaN when a group SD is zero: the correlation is then not defined
+        "correlation" => d[1] > 0 && d[2] > 0 ? Σ[1, 2] / (d[1] * d[2]) : NaN,
+        "estimator" => String(fit.estim_method),
+        "n_groups" => size(U, 2),
+        "group_index" => gi,                       # 1-based level of each fitted row, first-appearance order
+        "effects" => U,                            # 2 x n_groups: row 1 mu1, row 2 mu2
+        "eta_re" => Dict{String,Any}("mu1" => U[1, gi], "mu2" => U[2, gi]),
+    )
 end
 
 function _bridge_coef_vector(fit; labels::Union{Nothing,_BridgeFormulaLabels} = nothing,
@@ -4550,7 +4601,7 @@ function _bridge_bivariate_inference(fit, dat, method::AbstractString;
             status = _bridge_bootstrap_status(result),
             attempted = result.attempted, used = result.used, failed = result.failed,
             elapsed = result.elapsed,
-            message = "$(result.used)/$(result.attempted) successful refits")
+            message = _bootstrap_refit_message(result.used, result.attempted))
     elseif method == "profile"
         # PROFILE-likelihood CIs for the among-axis SDs — hessian-free, so valid exactly
         # where the boundary Hessian is singular (a collapsed axis returns lower = 0).
@@ -4558,15 +4609,19 @@ function _bridge_bivariate_inference(fit, dat, method::AbstractString;
         # from gaussian_bivariate.jl), so no re-fit is needed.
         elapsed = @elapsed result = profile_sigma_a(fit; level = level)
         rows = result.summary
+        unresolved = count(r -> isnan(r.lower) && isnan(r.upper), rows)
+        message = fit.estim_method === :REML ?
+            "profile_sigma_a (ML profile-likelihood CIs; the fit is REML)" :
+            "profile_sigma_a (hessian-free profile-likelihood CIs)"
+        unresolved > 0 && (message *= "; both limits unresolved for $unresolved axes " *
+            "(for example when the fit is not at the best optimum)")
         return _bridge_inference_flatten_multi_profile(
             rows;
             method = "profile",
             status = "profile",
-            attempted = length(rows), used = length(rows), failed = 0,
+            attempted = length(rows), used = length(rows) - unresolved, failed = unresolved,
             elapsed = elapsed,
-            message = fit.estim_method === :REML ?
-                "profile_sigma_a (ML profile-likelihood CIs; the fit is REML)" :
-                "profile_sigma_a (hessian-free profile-likelihood CIs)")
+            message = message)
     elseif method == "wald"
         throw(ArgumentError("drm_bridge_inference: `wald` CIs are not available for the " *
             "bivariate q=4 phylogenetic fit's among-axis SDs (boundary variance components — " *

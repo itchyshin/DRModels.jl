@@ -320,7 +320,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         θ0[pμ+1] = log(std(yv - Xμ * βμ0) + eps()) - log(2.0)
         θ0[pμ+pσ+1] = log(10.0)
     else
-        θ0[1:k0] .= _indep_fixed_start(kind, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol)[1:k0]
+        θ0[1:k0] .= _starting_fit(() -> _indep_fixed_start(kind, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol))[1:k0]
     end
     offset === nothing || (θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset))   # #938
     base = kind isa Val{:student} ? θ0[pμ+1] : log(0.3)

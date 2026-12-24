@@ -83,6 +83,7 @@ include("poly_term.jl")        # `poly(x, d)` in @formula: R's orthogonal basis 
 include("ci_args.jl")            # shared level / B checks and bootstrap completion status
 include("meta_vcov_bivariate.jl")  # A8: known bivariate sampling covariance (drmTMB meta_vcov_bivariate)
 include("gaussian_bivariate.jl")
+include("gaussian_bivariate_re.jl")  # ordinary (1 | p | g) on mu1 and mu2, dense per group
 include("gaussian_multi_re_sparse.jl")  # #977: sparse QR + selected inverse for (1|g)+(1|h)+…
 include("gaussian_ranef.jl")
 include("gaussian_rs_sigma_ranef.jl")  # #960: (1 + x | g) mean + sigma (1 | g), per-group 3-D Laplace
@@ -100,8 +101,8 @@ include("phylo_interaction.jl")  # bipartite two-tree interaction RE: V = σ²(C
 include("location_only.jl")      # #12: opt-in conjugate-EM for the Gaussian phylo-mean cell
 include("student.jl")
 include("rescale_response.jl")   # #936: fit simple Gaussian / Student on y / sd(y), map back (after both entries)
-include("skewnormal.jl")
 include("distribution_families.jl")
+include("skewnormal.jl")
 include("poisson.jl")
 include("sparse_laplace_glmm.jl")
 include("negbinomial.jl")
@@ -225,7 +226,7 @@ export @formula, poly, I, bf, drm_formula, drm, Gaussian, Student, SkewNormal, N
        reml_loglik, ml_loglik, estimation_method,
        drm_bridge, drm_bridge_inference, drm_bridge_objective_at,
        drm_listwise,
-       associate_pairs, latent_normal, association, PairAssociation,
+       associate_pairs, biv_associate, latent_normal, association, PairAssociation,
        integration_diagnostics,
        drm_phylo_penalty, drm_phylo_penalty_sweep, PhyloPenalty, PhyloCorPenaltyNeedsTwoSD,
        profile_targets, structured_effects, bridge_diagnostics, temporal_parameters,
@@ -239,7 +240,7 @@ export @formula, poly, I, bf, drm_formula, drm, Gaussian, Student, SkewNormal, N
 # (`fit_mixed_family`, currently reached as `DRModels.fit_mixed_family`).
 # #942 #948 #994 #971 #931 (owner decisions 8a / 9b): one control keyword + derivative accessors
 export DRMControl, DRMControlReport, control_info, gradient, hessian
-export mf_coef, mf_aic, mf_bic, mf_fitted, mf_summary
+export mf_coef, mf_aic, mf_bic, mf_fitted, mf_summary, rho_latent
 export r2_constant_sigma
 
 # Prepared joint missing-predictor API. This whole surface is Experimental: it

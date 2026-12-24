@@ -696,13 +696,33 @@ end
 # guard's job to flag as a boundary fit either way -- see its docstring -- not
 # a reason to crash on one representative of the tie and not the other). On a
 # near-tie, prefer whichever result sits closer to the interior.
+#
+# `maxit` / `start` / `multi_start` (#1219, #1508). The first start is this whole procedure
+# (from `start` when given, capped by `maxit` when given), so with neither it is the
+# default fit to the last bit. Starts 2..k are single runs from perturbed starts, and
+# `_ctl_optimize` keeps a converged start over one that did not converge (#1470), judged by
+# the unit-free check that sets `converged` on this route's fit.
 function _re_lbfgs_with_restart(nll, θ0::AbstractVector, θ0_restart::AbstractVector,
                                 g_tol::Real, lσb_idx::Int, scale_ref::Real)
     scope = _active_control_scope()
+    if scope !== nothing && _ctl_starts_requested(scope.control)
+        return _ctl_optimize_nll(nll, θ0; g_tol = g_tol,
+            first_run = (x0, opts, method) -> _re_lbfgs_restart_run(
+                nll, x0, θ0_restart, g_tol, lσb_idx, scale_ref, nothing, :default, method, opts))
+    end
     requested = scope === nothing ? :default : scope.control.optimizer
-    method_name = requested === :bfgs ? :bfgs : :lbfgs
     method = requested === :bfgs ? Optim.BFGS() : Optim.LBFGS()
     scope !== nothing && requested !== :default && (scope.used_optim = true)
+    return _re_lbfgs_restart_run(nll, θ0, θ0_restart, g_tol, lσb_idx, scale_ref, scope,
+                                 requested, method, Optim.Options(g_tol = g_tol))
+end
+
+# The primary run and its conditional restart. `scope` is where the runs are recorded
+# (`nothing` under `multi_start`, where `_ctl_optimize` records one entry per start).
+function _re_lbfgs_restart_run(nll, θ0::AbstractVector, θ0_restart::AbstractVector,
+                               g_tol::Real, lσb_idx::Int, scale_ref::Real, scope,
+                               requested::Symbol, method, opts)
+    method_name = method isa Optim.BFGS ? :bfgs : :lbfgs
     finish(res, stage) = begin
         scope !== nothing && (scope.selected_optimizer_stage = stage)
         res
@@ -730,7 +750,6 @@ function _re_lbfgs_with_restart(nll, θ0::AbstractVector, θ0_restart::AbstractV
         push!(scope.optimizer_runs, run)
         return run
     end
-    opts = Optim.Options(g_tol = g_tol)
     res = Optim.optimize(nll, θ0, method, opts; autodiff = :forward)
     record(:primary, θ0, res)
     θ̂ = Optim.minimizer(res)
@@ -961,6 +980,10 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
     # near n ~ 4e7. Far outside any dataset this route is built for, but if that
     # ever changes, normalise the objective by n the way fit_q4_sparse_tmb.jl and
     # reml_q4.jl do -- do NOT add a #491-style fallback, which only papers over it.
+    # A user `start` reaches this fitter on the original scale; tell the control scope where
+    # the mean block, the sigma intercept and the log SD sit (a no-op off the rescaled route).
+    j0σ = findfirst(==("(Intercept)"), nmσ)
+    _y_rescale_layout!(1:pμ, j0σ === nothing ? [pμ + pσ + 1] : [pμ + j0σ, pμ + pσ + 1])
     res = _re_lbfgs_with_restart(nll, θ0, θ0_restart, g_tol, pμ + pσ + 1, std(res0))
     θ̂ = Optim.minimizer(res)
     H = ForwardDiff.hessian(nll, θ̂)
@@ -1383,6 +1406,8 @@ function vc(fit::DrmFit)
     if split_logsd !== nothing
         d[Symbol(split_logsd[1])] = split_logsd[4]
     end
+    # Bivariate Gaussian ordinary `(1 | p | g)`: the 2x2 group covariance of the (mu1, mu2) pair.
+    _is_biv_ordinary_re_fit(fit) && (d[Symbol(fit.ranef.group)] = Matrix{Float64}(fit.ranef.Sigma_g))
     if corr_theta !== nothing
         for b in corr_theta.blocks
             d[Symbol(b.group)] = b.covariance

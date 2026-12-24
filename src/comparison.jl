@@ -672,7 +672,7 @@ end
 # fit's boundary variance components correctly (#639) — the per-parameter naming
 # gap only affected `_fixed_effect_structure` (:mu1/:mu2/… vs the univariate :mu).
 const _VARIANCE_COMPONENT_BLOCKS =
-    (:resd, :resid, :recov, :phylocov, :resd_mu, :resd_sigma, :sd, :sd_phylo)
+    (:resd, :resid, :recov, :phylocov, _BIV_RE_GROUP_BLOCK, :resd_mu, :resd_sigma, :sd, :sd_phylo)
 
 # Variance-component block symbols present in `fit` (with a non-empty range).
 function _variance_component_blocks(fit::DrmFit)
@@ -750,6 +750,33 @@ function _boundary_vc_warn(reduced::DrmFit, full::DrmFit, verb::AbstractString)
             "(conservative: too large, so the test loses power); the correct reference " *
             "is a chi-bar-square mixture. Use `lrt_boundary(full, reduced; q = <#components>)` " *
             "(or a parametric bootstrap) for a boundary-correct p-value.")
+        return nothing
+    end
+    # Same block set, but `full` adds SD parameter(s) inside a block `reduced`
+    # already has: `(1 | g)` against `(1 | g) + (1 | h)` (both `:resd`), or a
+    # second group in an `:sd` block. That is the same boundary null (audit
+    # D12-F2; drmTMB's anova detects the added SD by label).
+    added_sd = typeof(reduced.family) == typeof(full.family) ?
+        _sd_and_correlation_counts(full)[1] - _sd_and_correlation_counts(reduced)[1] : 0
+    if added_sd > 0
+        # Offer `mixture = true` only for a pair that it accepts.
+        mixture_ok = try
+            _single_variance_boundary_guard(reduced, full, dof(full) - dof(reduced)) === :variance
+        catch err
+            err isa ArgumentError || rethrow()
+            false
+        end
+        remedy = mixture_ok ?
+            "Use `lrtest(reduced, full; mixture = true)` (one added SD), " :
+            "Use "
+        @warn(
+            "$verb: `full` adds $(added_sd) standard-deviation parameter(s) inside " *
+            "variance-component block(s) that `reduced` already has, so this compares a " *
+            "variance component against 0 — a BOUNDARY null. The reported " *
+            "χ²($(dof(full) - dof(reduced))) p-value is INVALID there (conservative: too " *
+            "large, so the test loses power); the correct reference is a chi-bar-square " *
+            "mixture. $(remedy)`lrt_boundary(full, reduced; q = <#components>)`, or a " *
+            "parametric bootstrap for a boundary-correct p-value.")
         return nothing
     end
     nest = _family_boundary_nest(reduced, full)
@@ -1088,7 +1115,10 @@ estimation option the fit stores:
 
 - `method` — `:REML` when `fit.estim_method === :REML` (the default `:ML` is
   `drm`'s own default and is not repeated);
-- `marginal` — when it is not the default `:LA`;
+- `marginal` — when it is not the default `:LA`. It is dropped, with `nAGQ`, when the
+  new formula leaves no random effect for it to integrate: no random term at all, or, for
+  `Gaussian()`, none on `sigma` (every other Gaussian likelihood is exact). An explicit
+  `marginal =` is always passed on;
 - `penalty` — the stored [`drm_phylo_penalty`](@ref) specification of a `:MAP` fit;
 - `nAGQ` — when the fit stores the quadrature count on a route whose public
   method accepts that keyword (Poisson `(1 | g)` with `marginal = :AGHQ`, and
@@ -1174,6 +1204,9 @@ function update(fit::DrmFit, formula, args...; data = nothing, kwargs...)
         "Pass `control =` again, or `control = nothing` to refit with the default control. " *
         "A fit whose only non-default setting is `se = false` can repeat that with `se = false`."))
     stored = _update_stored_options(fit)
+    if _marginal_not_needed(formula, fit.family)
+        stored = Base.structdiff(stored, NamedTuple{(:marginal, :nAGQ)})
+    end
     # A caller who changes the estimator does not want the old MAP penalty.
     # Passing `penalty` explicitly still overrides that drop.
     caller_method = get(kwargs, :method, nothing)
@@ -1194,6 +1227,19 @@ function update(fit::DrmFit, formula, args...; data = nothing, kwargs...)
         return _with_prior_table_input(refit, fit.penalty.input_table)
     end
     return refit
+end
+
+# A formula with no random effect left to approximate: replaying the seed fit's
+# `marginal = :Laplace` / `:AGHQ` / `:VA` would only be refused by the family's route.
+# Gaussian has a closed-form likelihood unless `sigma` carries a random effect, and its
+# non-default marginals cover that shape only.
+function _marginal_not_needed(formula, family)
+    formula isa DrmFormula || return false
+    random(rhs) = any(t -> t isa FunctionTerm &&
+        (t.f === (|) || _is_structured_or_temporal_marker(t)), _rhs_terms(rhs))
+    forms = family isa Gaussian ? [p for p in formula.forms if first(p) === :sigma] : formula.forms
+    return !any(p -> random(last(p)), forms) &&
+        (family isa Gaussian || isempty(_sd_parts(formula)) && isempty(_sdphylo_parts(formula)))
 end
 
 # Estimation options `DrmFit` actually stores. `:ML` and `:LA` are `drm`

@@ -495,16 +495,31 @@ end
 """
     fit_q4_sparse_tmb(prob, Q_cond; θ0, β0, Λ0, g_tol = 1e-3, iterations = 200,
                       f_reltol = 1e-7, n_newton = 40, show_trace = false, lc_zero = Int[],
-                      linesearch = MoreThuente()) -> NamedTuple
+                      linesearch = MoreThuente(), check_status = true) -> NamedTuple
 
 Maximum-likelihood fit of the q=4 sparse Laplace engine by L-BFGS on the exact
 gradient. Supply `θ0` or `(β0, Λ0)`; `lc_zero` pins log-Cholesky indices (1..10)
 to zero for a constrained among-axis covariance. Returns `θ`, `β`, `Λ`, `nll`,
-`loglik`, `converged`, `iterations`, `g_residual`, `f_calls` and `g_calls`.
+`loglik`, `converged`, `status`, `iterations`, `g_residual`, `f_calls` and
+`g_calls`.
 `g_tol` is the tolerance on the gradient of the mean (per-observation) objective; `drm` passes its
 own default, `1e-4`. `f_reltol` is the relative objective change that stops L-BFGS (default `1e-7`).
 Either rule can stop the fit, so tight convergence needs both, e.g. `g_tol = 1e-5, f_reltol = 1e-12`.
 Public fitting goes through `drm`; this is the engine entry point.
+
+The field `status` applies the rules of `convergence_status(fit)` for a
+[`drm`](@ref) fit: `:converged`, `:not_converged`, `:boundary` or `:degenerate`. The field
+`converged` is the raw optimiser flag, which says only that a stopping rule was met; use
+`fit.status === :converged` where you would use [`is_converged`](@ref) on a
+`drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
+returns `:not_assessed`.
+`status === :converged` goes with `is_converged(fit)` of the `drm` fit of the same model
+at the same tolerances. A fit that is not converged can be named differently by the two,
+`:boundary` by one and `:degenerate` by the other, for example when a random-effect SD is
+near zero.
+With the default `g_tol = 1e-3` and `f_reltol = 1e-7` the optimiser often stops before the
+status rule is met, and `status` is then `:not_converged`. Tighter tolerances, for example
+`g_tol = 1e-6, f_reltol = 1e-13`, let it go on. The defaults are not changed.
 """
 function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;
                            θ0 = nothing, β0 = nothing, Λ0 = nothing,
@@ -521,7 +536,8 @@ function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;
                            # MoreThuente (Wolfe) converges in ~94 iters / 1.36 s at
                            # p=100 vs BackTracking's 120 / 2.55 s — 1.82× over drmTMB.
                            # The Inf barrier in fg! keeps it robust to bad trial steps.
-                           linesearch = Optim.LineSearches.MoreThuente())
+                           linesearch = Optim.LineSearches.MoreThuente(),
+                           check_status::Bool = true)
     if θ0 === nothing
         β0 === nothing && error("supply θ0 or (β0, Λ0)")
         Λ0 === nothing && (Λ0 = Matrix(0.3 * I(4)))
@@ -609,9 +625,40 @@ function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;
         nll = nll_mean * length(prob.leaf_node),   # un-normalise (mean obj)
         loglik = -nll_mean * length(prob.leaf_node),
         converged = Optim.converged(res),
+        status = check_status ?
+            _q4_fit_status(prob, Q_cond, θ_hat, -nll_mean * length(prob.leaf_node),
+                           Optim.converged(res); pinned = θ_zero, n_newton = n_newton) :
+            :not_assessed,
         iterations = Optim.iterations(res),
         g_residual = Optim.g_residual(res),
         f_calls = Optim.f_calls(res),
         g_calls = Optim.g_calls(res),
     )
+end
+
+# `_engine_fit_status` (convergence_status.jl) for the q=4 engine at θ = [β; log-Cholesky Λ],
+# the coordinates of a `drm` q=4 fit, with the exact gradient and its finite-difference
+# Hessian (step as in `_q4_fd_vcov`). `pinned` coordinates were held at 0 and are left out.
+function _q4_fit_status(prob::AugProblem, Q_cond::SparseMatrixCSC, θ_hat, loglik, optimizer_ok;
+                        pinned = Int[], n_newton::Int = 40)
+    θ = Vector{Float64}(θ_hat)
+    free = setdiff(eachindex(θ), pinned)
+    function gradient(t)
+        full = copy(θ)
+        full[free] = t
+        try
+            return marginal_and_exact_grad(prob, Q_cond, full; n_newton = n_newton)[2][free]
+        catch err
+            err isa InterruptException && rethrow()
+            return Float64[]
+        end
+    end
+    function hessian(t)
+        H, ok = _fd_hessian_from_grad(gradient, t; hstep = 1e-4, retry_step = 1e-4, scaled = false)
+        return ok ? H : nothing
+    end
+    all(isfinite, θ) || return :not_converged
+    β, lc = unpack_theta(prob, θ)
+    return _engine_fit_status(gradient, hessian, θ[free]; optimizer_ok, loglik, Λ = lc_to_Λ(lc),
+                              rho12 = RHO_GUARD .* tanh.(prob.Xr * β.rho))
 end

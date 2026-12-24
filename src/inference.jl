@@ -268,7 +268,9 @@ Confidence intervals for every coefficient, as a vector of
   refused before profiling, because nuisance refits cannot yet forward it.
 - `parm = :resd` or `parm = [:mu, :resd]` — restrict intervals to one or more
   parameter blocks. This is especially useful for profiling random-effect SDs
-  without also profiling fixed-effect coefficients.
+  without also profiling fixed-effect coefficients. `parm = :mu => "x"` selects one
+  coefficient. A name the fit does not have is an error that lists the available ones,
+  and so is an empty list.
   A random-effect SD (`:resd`) whose lower arm reaches the numerical floor
   without an LR crossing is reported on the SD scale as `[0, u]` (drmTMB
   `profile.boundary`), not as a thrown error and not as `(-Inf, Inf)`.
@@ -368,15 +370,45 @@ end
 
 # Build CI rows from the σ-phylo location-scale route's PRECOMPUTED boundary-aware profile CIs
 # (fit.scales[:profile_ci_sd_mu] / [:profile_ci_sd_sigma], reported on the SD scale — an honest
-# [0, x] at the variance boundary). Empty unless the fit was built with profile_ci=true. That
-# route attaches no re-optimisable objective, so the generic profiler cannot recompute them; we
-# surface the stored CIs instead. (Ayumi #2: σ-phylo SD boundary CI reachable from R.)
-function _glsp_stored_profile_rows(fit::DrmFit)
+# [0, x] at the variance boundary). Empty unless the fit was built with profile_ci=true.
+# (Ayumi #2: σ-phylo SD boundary CI reachable from R.)
+#
+# The stored bounds are always computed at the fit-time default level
+# (_GLSP_STORED_PROFILE_CI_LEVEL, i.e. _glsp_profile_ci's default 0.95). They are reused
+# only when the caller asks for that level; any other level is recomputed with the same
+# boundary-aware root-finder on the objective the fit retained (the penalized ML surface,
+# or the restricted surface under REML), so the endpoints solve the χ²₁(level) cutoff
+# the caller asked for. Before (CCE-18 D24-F1) the 95% bounds were returned, and labelled,
+# at every requested level.
+const _GLSP_STORED_PROFILE_CI_LEVEL = 0.95
+
+function _glsp_recompute_profile_ci(fit::DrmFit, param::Symbol, level::Real)
+    obj, grad! = if fit.nll isa _FitObjectiveGradient
+        fit.nll.objective, fit.nll.gradient!
+    else
+        fit.nll, fit.nllgrad
+    end
+    (obj === nothing || grad! === nothing) && throw(ArgumentError(
+        "profile intervals: this σ-phylo fit stores boundary-aware SD intervals at level " *
+        "$(_GLSP_STORED_PROFILE_CI_LEVEL) only, and carries no objective to recompute them at " *
+        "level = $(level). Use level = $(_GLSP_STORED_PROFILE_CI_LEVEL)."))
+    idx = only(last(only(filter(b -> first(b) === param, fit.blocks))))
+    grad(θ) = (g = zeros(length(θ)); grad!(g, θ); g)
+    ci = _glsp_profile_ci(obj, grad, fit.theta, idx; level = level)
+    return ci.sd_lo, ci.sd_hi
+end
+
+function _glsp_stored_profile_rows(fit::DrmFit; level::Real = _GLSP_STORED_PROFILE_CI_LEVEL,
+                                   parm = nothing)
     rows = _CIRow[]
     namemap = Dict(p => nms for (p, nms) in fit.coefnames)
+    stored_level = isapprox(level, _GLSP_STORED_PROFILE_CI_LEVEL; atol = 1e-12, rtol = 0)
     for (sdkey, param) in ((:profile_ci_sd_mu, :resd_mu), (:profile_ci_sd_sigma, :resd_sigma))
         (haskey(fit.scales, sdkey) && haskey(namemap, param)) || continue
-        lo, hi = fit.scales[sdkey]
+        # Rows the caller did not select keep the stored bounds (they are filtered out
+        # afterwards); only selected rows at another level re-run the profile.
+        recompute = !stored_level && _ci_coef_selected(param, namemap[param][1], parm)
+        lo, hi = recompute ? _glsp_recompute_profile_ci(fit, param, level) : fit.scales[sdkey]
         est = exp(coef(fit, param)[1])                 # SD-scale point estimate
         push!(rows, (param=param, coef=namemap[param][1], estimate=Float64(est),
                      lower=Float64(lo), upper=Float64(hi), scale=:sd))
@@ -420,6 +452,10 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
     threads && _binomial_sd_threaded_profile_unsupported(fit) &&
         throw(ArgumentError("profile_result: threaded profiling is not supported for structured Binomial random-effect SD fits; " *
                             "use `threads = false`."))
+    # Before any branch (and after the refusals that do not depend on `parm`): the stored-row
+    # branch below filters by `parm` itself, and returned an empty result for a name the fit
+    # does not have.
+    _ci_validate_parm(fit, parm)
     _wald_withheld(fit) && (parm = _homtoep_profile_parm(fit, parm))
     fit.nll isa LocScaleObjective && return _ls_profile_result(
         fit; level=level, threads=threads, parm=parm
@@ -431,10 +467,24 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
         end
     end
     # σ-phylo location-scale: surface the PRECOMPUTED boundary-aware SD-scale profile CIs
-    # (the route has no re-optimisable objective). Present only when profile_ci=true was set.
-    let stored = _glsp_stored_profile_rows(fit)
+    # (reused at their stored 0.95 level, recomputed at any other). Present only when profile_ci=true was set.
+    let stored = _glsp_stored_profile_rows(fit; level, parm)
         if !isempty(stored)
             sel = filter(r -> _ci_coef_selected(r.param, r.coef, parm), stored)
+            # A selector the fit has but that has no stored row (`:mu` here) is refused by
+            # name. A fit with stored rows answers from them only; the same model fitted
+            # without `profile_ci = true` profiles `:mu` and `:sigma`.
+            if parm !== nothing
+                missed = [s for s in (parm isa AbstractVector ? parm : [parm])
+                          if !any(r -> _ci_coef_selected(r.param, r.coef, s), stored)]
+                isempty(missed) || throw(ArgumentError(
+                    "profile_result: this fit has profile intervals only for " *
+                    "$(join(unique([repr(r.param) for r in stored]), ", ")) (stored when it was " *
+                    "fitted with `profile_ci = true`); none is available for " *
+                    "$(join(repr.(missed), ", ")). Use `confint(fit; parm = ...)` for Wald " *
+                    "intervals of the other parameters, or fit the model without " *
+                    "`profile_ci = true` to profile `:mu` and `:sigma`."))
+            end
             return (ci=sel, stats=_ProfileStatsRow[], attempted=length(sel), used=length(sel),
                     failed=0, threaded=false, worker_threads=1, julia_threads=Threads.nthreads(),
                     blas_threads=BLAS.get_num_threads(), blas_oversubscribed=false,
@@ -538,10 +588,7 @@ function _ci_param_selected(param::Symbol, parm)
     if parm isa AbstractVector
         return any(sel -> param === _ci_block_of(sel), parm)
     end
-    throw(ArgumentError(
-        "confint: parm must be nothing, a Symbol, a `:block => \"coef\"` Pair, " *
-        "or a Vector of those",
-    ))
+    throw(ArgumentError(_CI_PARM_TYPES))
 end
 
 # A `parm` that names a coefficient which does not exist must THROW, not quietly
@@ -551,6 +598,11 @@ end
 function _ci_validate_parm(fit::DrmFit, parm)
     parm === nothing && return nothing
     sels = parm isa AbstractVector ? collect(parm) : [parm]
+    # An empty list selects nothing and would return an empty result without a word.
+    isempty(sels) && throw(ArgumentError(
+        "confint: `parm` is an empty list, which selects nothing. Use `parm = nothing` for " *
+        "every parameter, or name the ones wanted: " *
+        "$(join(repr.(first.(fit.blocks)), ", "))."))
     known = Set{Tuple{Symbol,String}}()
     blocks = Set{Symbol}()
     for ((p, _), (_, nms)) in zip(fit.blocks, fit.coefnames)
@@ -559,19 +611,17 @@ function _ci_validate_parm(fit::DrmFit, parm)
             push!(known, (p, String(nm)))
         end
     end
-    # A bare block Symbol naming a block this fit does not have is NOT an error:
-    # callers legitimately pass a SUPERSET of block names covering several model
-    # shapes (e.g. [:mu, :sigma, :resd, :resd_sigma]) and expect absent blocks to
-    # be skipped. Rejecting that would break existing callers for no benefit.
-    #
-    # A Pair is different -- it names one specific coefficient -- but only when
-    # its block is actually present. Absent block => same superset logic, skip it.
-    # So the check fires exactly where a typo is the only plausible explanation:
-    # the block exists, and the coefficient in it does not.
+    # Every selector must name something this fit has, as in drmTMB (`confint(fit, parm =)`
+    # refuses an unknown target even beside known ones). A caller that covers several model
+    # shapes picks the blocks the fit has first (`_present_blocks`).
     for sel in sels
+        blk = _ci_block_of(sel)
+        blk isa Symbol || throw(ArgumentError(_CI_PARM_TYPES))
+        blk in blocks || throw(ArgumentError(
+            "confint: this fit has no parameter `:$(blk)`. Available parameters: " *
+            "$(join(repr.(first.(fit.blocks)), ", ")). To select one coefficient write, for " *
+            "example, `parm = $(_ci_parm_example(fit))`."))
         sel isa Pair || continue
-        blk = first(sel)
-        blk in blocks || continue
         if !((blk, String(last(sel))) in known)
             avail = sort([c for (b, c) in known if b === blk])
             throw(ArgumentError(
@@ -582,6 +632,17 @@ function _ci_validate_parm(fit::DrmFit, parm)
     end
     return nothing
 end
+
+const _CI_PARM_TYPES = "confint: parm must be nothing, a Symbol, a `:block => \"coef\"` Pair, " *
+    "or a Vector of those"
+
+function _ci_parm_example(fit::DrmFit)
+    p, nms = first(fit.coefnames)
+    return repr(p => String(last(nms)))
+end
+
+# The blocks of `candidates` this fit has, for a caller that covers several model shapes.
+_present_blocks(fit::DrmFit, candidates) = Symbol[b for b in candidates if any(p -> first(p) === b, fit.blocks)]
 
 # Full selection: block AND coefficient name. A bare block selector admits every
 # coefficient in it, so this reduces to `_ci_param_selected` unless a Pair names
@@ -597,10 +658,7 @@ function _ci_coef_selected(param::Symbol, coef::AbstractString, parm)
                 param === sel
         end
     end
-    throw(ArgumentError(
-        "confint: parm must be nothing, a Symbol, a `:block => \"coef\"` Pair, " *
-        "or a Vector of those",
-    ))
+    throw(ArgumentError(_CI_PARM_TYPES))
 end
 
 function _wald_ci(fit::DrmFit, level::Real, parm)
@@ -1774,7 +1832,8 @@ to [`drm`](@ref). Use `bootstrap_result` when you need attempted/used/failed
 counts and per-replicate failure messages. A thrown refit is recorded and
 dropped (default `failures = :skip`): the intervals use the completed draws and a
 warning names how many of the `B` draws failed. Pass `failures = :error` to abort
-instead.
+instead. When fewer than `max(10, B ÷ 2)` refits succeed the limits are `NaN` and a
+warning says why; with `B` below 10 there is never an interval.
 If you already have
 `fit = drm(...)`, pass the fit directly to avoid refitting the base model before
 the bootstrap replicates. A homogeneous Toeplitz `temporal()` fit returns the
@@ -2098,10 +2157,12 @@ Auditable parametric bootstrap. Returns a `NamedTuple` with:
   every summary);
 - `bootstrap_incomplete`: `true` when any replicate was dropped;
 - `status`: `"bootstrap"` when every replicate was kept, `"bootstrap_incomplete"`
-  when any replicate was dropped and at least two remain, `"bootstrap_at_boundary"`
-  when those retained draws pile up on a variance-component or correlation bound,
-  or `"bootstrap_unavailable"` when exactly one replicate remains. If none
-  remain, the call raises an error;
+  when some were dropped, `"bootstrap_at_boundary"` when the retained draws pile up
+  on a variance-component or correlation bound, or `"bootstrap_unavailable"` when
+  fewer than `max(10, attempted ÷ 2)` replicates remain. In that last case every
+  `lower` and `upper` is `NaN` and a warning gives the counts, as in drmTMB. A call
+  with `B` below 10 can therefore never return an interval, and says so before the
+  refits start. If no replicate remains, the call raises an error;
 - `boundary_params`: `"param:coef"` names that triggered the boundary status;
 - `estimate_outside_interval`: `"param:coef"` names of random-effect log SDs whose
   estimate lies outside its own interval, or whose SD is below 1e-4. A warning
@@ -4142,6 +4203,8 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     # temporal(): `simulate` already draws the full marginal model (a fresh chain
     # per series and a fresh `(1 | id)` intercept), so it IS the marginal simulator.
     _is_temporal_fit(fit) && return rng -> _temporal_simulate(fit, rng)
+    # Bivariate Gaussian with an ordinary `(1 | p | g)`: fresh 2-vector group effect per group.
+    _is_biv_ordinary_re_fit(fit) && return _biv_ordinary_re_simulator(fit, data)
     # sigma random effects with constant SDs (src/sigma_ranef_blocks_laplace.jl)
     let sim = _sigma_blocks_marginal_simulator(fit, data)
         sim === nothing || return sim
@@ -4662,6 +4725,7 @@ function _bootstrap_result(
     prior_fit && @warn "bootstrap: intervals describe the penalized estimator; coverage has not been validated"
     B = _validate_bootstrap_B(B)
     level = _validate_ci_level(level; what="bootstrap")
+    _inform_small_bootstrap(B)
     est = coef(fit0)
     p = length(est)
     draws = Matrix{Float64}(undef, B, p)
@@ -4753,7 +4817,7 @@ function _bootstrap_result(
         throw(ErrorException("all $B bootstrap replicates failed$extra"))
     end
     kept = draws[ok, :]
-    summary = _homtoep_bootstrap_rows(fit0, _bootstrap_summary_rows(fit0, kept, est, level))
+    summary = _homtoep_bootstrap_rows(fit0, _bootstrap_summary_rows(fit0, kept, est, level, B))
     prior_fit && (summary = [merge(row, (penalised=true,)) for row in summary])
     boundary_params = _bootstrap_boundary_params(fit0, kept)
     failed_n = length(failure_rows)
@@ -5002,8 +5066,9 @@ end
 # decision D18, #1689.
 _bootstrap_percentile(v, p::Real) = Statistics.quantile(v, p; alpha = 1 / 3, beta = 1 / 3)
 
-function _bootstrap_summary_rows(fit0, draws, est, level)
+function _bootstrap_summary_rows(fit0, draws, est, level, attempted = size(draws, 1))
     α = (1 - level) / 2
+    enough = size(draws, 1) >= _bootstrap_floor(attempted)
     rows = _BootstrapSummaryRow[]
     # Index by the stored UnitRange `r` of each block, NOT a private sequential
     # counter (issue #325.3): `coef`/`vcov`/`draws` columns are in θ order, so the
@@ -5020,8 +5085,8 @@ function _bootstrap_summary_rows(fit0, draws, est, level)
                     coef=nms[j],
                     estimate=est[col],
                     std_error=Statistics.std(v),
-                    lower=_bootstrap_percentile(v, α),
-                    upper=_bootstrap_percentile(v, 1 - α),
+                    lower=enough ? _bootstrap_percentile(v, α) : NaN,
+                    upper=enough ? _bootstrap_percentile(v, 1 - α) : NaN,
                 ),
             )
         end
@@ -5431,10 +5496,13 @@ Returns a `NamedTuple` and logs a short report:
   AR1 |φ̂| above 0.999. When the fit is stationary its [`convergence_status`](@ref) is
   `:boundary`, as in drmTMB, so `is_converged` and `ok` are `false`.
 - `skew_normal_nu_wald` — `nothing` unless the fit is [`SkewNormal`](@ref); then
-  `(near_zero, min_abs_nu, cut)`. `near_zero` is `true` when any fitted slant
-  |ν̂| < 0.5 (`cut`): the information matrix is singular at `ν = 0`, so the Wald SE
-  for `nu` is unreliable there (#1060), and a warning is emitted. The cutoff is an
-  uncalibrated heuristic of this package; no Wald test is run. Does not affect `ok`.
+  `(near_zero, all_below, wald_rejects, wald_stat, wald_df, wald_pvalue, level,
+  min_abs_nu, max_abs_nu, cut)`. `near_zero` is `true` when every fitted slant
+  |ν̂| < 0.5 (`cut`) OR a 95% (`level`) joint Wald χ² test that the `nu` block is 0
+  does not reject (a test that cannot be formed does not reject). The information
+  matrix is singular at `ν = 0`, so the Wald SE for `nu` is unreliable there (#1060),
+  and a warning is emitted. This is the shared drmTMB rule (drmTMB#1540); the 0.5
+  cutoff is an uncalibrated heuristic. Does not affect `ok`.
 - `fixed_effect_rank_deficiency` — `nothing` unless a fixed-effect design (`mu` or
   `sigma`) had an aliased column (`sigma ~ 1 + x + z` with `z = 2x + 1`, a duplicated
   column); then `(deficient = true, blocks)`, one `(param, rank, ncol, aliased)` per

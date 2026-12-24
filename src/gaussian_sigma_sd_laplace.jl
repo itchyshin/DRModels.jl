@@ -1186,7 +1186,12 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
     # end lower. No other start is tried.
     r = run_whitened(α0, w0)
     valid(x) = x.nllhat < 1e17 && isfinite(x.nllhat) && issuccess(x.Cĥ)
-    r2 = try _gmsc_reml_prior_route(y, Xμ, Xσ, gidx, G, w0, α0, g_tol, what) catch; nothing end
+    r2 = try
+        _gmsc_reml_prior_route(y, Xμ, Xσ, gidx, G, w0, α0, g_tol, what)
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        nothing
+    end
     if r2 !== nothing
         jt = joint_at(r2.α̂); η2 = r2.α̂[3]
         best2 = Inf; wbest2 = w0

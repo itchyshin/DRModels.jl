@@ -171,6 +171,9 @@ function _drm_negbinomial2_fit(f::DrmFormula, fam::NegBinomial2; data, tree = no
     end
     _drm_entry_guard(f, fam, data; tree = tree, K = K, A = A, Ainv = Ainv, coords = coords)   # #1027 #1022 #1010
     _reject_method_as_marginal(fam, method)
+    # #1219 / #1508: `maxit` / `start` / `multi_start` with a random intercept are honoured by
+    # the default `(1 | g)` fitter only.
+    _ctl_require_default_route(fam, marginal === :LA && nAGQ === nothing, "`marginal` or `nAGQ`")
     if ssq !== nothing        # NB2 structured sigma intercept + slope, fixed SDs (native drmTMB fits it)
         marginal === :LA || throw(ArgumentError(
             "NegBinomial2 structured sigma `$(ssq[1])(1 + $(ssq[2].slope) | $(ssq[2].group))` supports `marginal = :LA` only."))
@@ -1275,10 +1278,11 @@ end
 # dispersion coefficients in θ; `Xσ` is the dispersion design. Skipped when the user took
 # control of the optimiser (`maxit` / `start` / `multi_start` / `optimizer`), so a requested
 # cap or start is honoured.
-function _nb2_interior_refit(nll, res, θ0, iσ, Xσ, g_tol)
+function _nb2_interior_refit(nll, res, θ0, iσ, Xσ, g_tol; force::Bool = false)
     _nb2_at_poisson_limit(Xσ * Optim.minimizer(res)[iσ]) || return res
     s = _active_control_scope()
-    s !== nothing && _ctl_optim_requested(s.control) && return res
+    # `force`: the first start of `multi_start` on the `(1 | g)` route is the default fit (#1508)
+    !force && s !== nothing && _ctl_optim_requested(s.control) && return res
     θi = copy(θ0); θi[iσ] .= 0.0; θi[first(iσ)] = _NB2_INTERIOR_LOGSIGMA
     res2 = try
         Optim.optimize(nll, θi, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
@@ -1363,7 +1367,16 @@ function _fit_negbin2_ranef(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ,
     θ0[pμ+1] = -0.5 * log(max(m^2 / max(v - m, 0.1 * m + eps()), 0.5))
     θ0[pμ+pσ+1] = log(0.5)
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    # control: maxit / start / multi_start (#1219). With `multi_start` alone the first start
+    # is the default fit, interior refit included; a requested `start` or `maxit` skips that
+    # refit, as on the fixed-effect route.
+    res = _ctl_optimize_nll(nll, θ0; g_tol = g_tol, cache = bcache, converged = Optim.converged,
+        first_run = (x0, opts, method) -> begin
+            r = Optim.optimize(nll, x0, method, opts; autodiff = :forward)
+            c = _active_control_scope().control
+            (c.start === nothing && c.maxit === nothing) ?
+                _nb2_interior_refit(nll, r, θ0, (pμ+1):(pμ+pσ), Xσ, g_tol; force = true) : r
+        end)
     res = _nb2_interior_refit(nll, res, θ0, (pμ+1):(pμ+pσ), Xσ, g_tol)   # #1069
     θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]

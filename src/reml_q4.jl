@@ -788,7 +788,7 @@ function fit_q4_reml(prob::AugProblem, Q_cond::SparseMatrixCSC;
                                      β0=beta0, Λ0=Matrix(Lambda0),
                                      g_tol=max(g_tol*5, 1e-2),
                                      iterations=min(iterations, 100),
-                                     n_newton=n_newton, lc_zero=lc_zero_idx)
+                                     n_newton=n_newton, lc_zero=lc_zero_idx, check_status=false)
         phi0 = pack_phi(prob, r_ml_ws.β.rho, r_ml_ws.Λ)
         beta_ws = (mu1=r_ml_ws.β.mu1, mu2=r_ml_ws.β.mu2,
                    s1=r_ml_ws.β.s1, s2=r_ml_ws.β.s2)
@@ -915,7 +915,7 @@ function fit_q4_reml(prob::AugProblem, Q_cond::SparseMatrixCSC;
                                          β0=beta0, Λ0=Matrix(Lambda0),
                                          g_tol=max(g_tol_coarse*5, 1e-2),
                                          iterations=min(iterations, 100),
-                                         n_newton=n_newton, lc_zero=lc_zero_idx)
+                                         n_newton=n_newton, lc_zero=lc_zero_idx, check_status=false)
         phi0_coarse = pack_phi(prob, r_ml_coarse.β.rho, r_ml_coarse.Λ)
         phi0_coarse[phi_zero] .= 0.0
 

@@ -693,17 +693,36 @@ function _fit_student_ordinary_laplace(fam::Student, y, Xμ, Xσ, Xν, gidx, G, 
     θ0[pμ+1] = log(std(yc - Xμ * βμ0) + eps())
     θ0[pμ+pσ+1] = log(10.0)
     θ0[k+1] = log(0.5)
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol, iterations = 1000);
-                         autodiff = :forward)
-    # Restart from θ̂ while a run stops early (the fail-closed 1e18 region can end a
-    # line search); same discipline as the crossed Student route. `nll` is
-    # re-evaluated at each minimizer because Optim's `minimum` can report a rejected probe.
-    for _ in 1:8
-        Optim.converged(res) && break
-        res2 = Optim.optimize(nll, Optim.minimizer(res), Optim.LBFGS(),
-                              Optim.Options(g_tol = g_tol, iterations = 1000); autodiff = :forward)
-        nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
-        res = res2
+    opts = Optim.Options(g_tol = g_tol, iterations = 1000)
+    function run_from(start)
+        res = Optim.optimize(nll, start, Optim.LBFGS(), opts; autodiff = :forward)
+        # Restart from θ̂ while a run stops early (the fail-closed 1e18 region can end a
+        # line search); same discipline as the crossed Student route. `nll` is
+        # re-evaluated at each minimizer because Optim's `minimum` can report a rejected probe.
+        for _ in 1:8
+            Optim.converged(res) && break
+            res2 = Optim.optimize(nll, Optim.minimizer(res), Optim.LBFGS(), opts; autodiff = :forward)
+            nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
+            res = res2
+        end
+        return res
+    end
+    res = run_from(θ0)
+    # #937: as on the default route, one second start (ν = 4, σ_b at half the residual SD)
+    # when ν ran off to the Gaussian limit or the run did not converge; keep the better one.
+    iν = (pμ+pσ+1):k
+    if _student_nu_runoff(2 .+ exp.(Xν * Optim.minimizer(res)[iν])) || !Optim.converged(res)
+        θ1 = copy(θ0); θ1[iν] = _student_nu_second_start(Xν); θ1[k+1] = θ0[pμ+1] - log(2.0)
+        fill!(last_b, 0.0)
+        res2 = try
+            run_from(θ1)
+        catch err
+            err isa Union{ErrorException,AssertionError} || rethrow()
+            nothing
+        end
+        cold_nll(θ) = (fill!(last_b, 0.0); nll(θ))
+        res2 === nothing || (res = _better_restart(cold_nll, res, res2))
+        fill!(last_b, 0.0)
     end
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)

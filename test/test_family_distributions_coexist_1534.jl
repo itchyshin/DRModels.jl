@@ -1,5 +1,5 @@
 # Issue #1534: `using DRModels, Distributions` must allow unqualified family/distribution
-# names for Poisson, Gamma, Beta, LogNormal, and Binomial() → drm (default logit).
+# names for Poisson, Gamma, Beta, LogNormal, SkewNormal, and Binomial() → drm (default logit).
 #
 # The `using` stays inside this module. `runtests.jl` includes every shard file
 # into Main, and a top-level `using Distributions` makes `Binomial` ambiguous
@@ -29,6 +29,17 @@ using DRModels, Distributions, Random, Test
     @test fit.family isa Poisson
     @test is_converged(fit)
     @test coef(fit, :mu) isa AbstractVector
+  end
+
+  @testset "SkewNormal is the shared family marker too" begin
+    @test SkewNormal() isa SkewNormal
+    @test SkewNormal === Distributions.SkewNormal
+    Random.seed!(27)
+    ys = 0.3 .+ 0.5 .* x .+ rand(SkewNormal(0, 1, 3), n)
+    fit = drm(bf(@formula(ys ~ x)), SkewNormal(); data = (; ys, x))
+    @test fit.family isa SkewNormal
+    @test is_converged(fit)
+    @test_throws "carries its own parameter values" drm(bf(@formula(ys ~ x)), SkewNormal(0, 1, 3); data = (; ys, x))
   end
 
   @testset "Binomial: Distributions.Binomial() for drm (logit)" begin

@@ -21,7 +21,7 @@ const COLDΛ=Matrix(Symmetric(0.3*I(4)+0.03*(ones(4,4)-I(4))))
 
 # original fit -> the MLE we warm-start from
 prob0,Q0=make_problem(phy,y1o,y2o,X1,X2,Xs1,Xs2,Xr)
-r0=fit_q4_sparse_tmb(prob0,Q0;β0=coldβ(y1o,y2o),Λ0=COLDΛ,g_tol=1e-3,iterations=400,n_newton=40)
+r0=fit_q4_sparse_tmb(prob0,Q0;β0=coldβ(y1o,y2o),Λ0=COLDΛ,g_tol=1e-3,iterations=400,n_newton=40, check_status = false)
 βhat=r0.β; Λhat=r0.Λ
 println("original MLE: LL=$(round(r0.loglik;digits=3)), sd_phy=$(round.(sqrt.(diag(Λhat));digits=3))")
 
@@ -44,9 +44,9 @@ function run(B)
     for b in 1:B
         y1,y2=simulate(βhat,Λhat,1000+b); prob,Q=make_problem(phy,y1,y2,X1,X2,Xs1,Xs2,Xr)
         # COLD: generic init
-        t1=@elapsed rc=fit_q4_sparse_tmb(prob,Q;β0=coldβ(y1,y2),Λ0=COLDΛ,g_tol=1e-3,iterations=400,n_newton=40)
+        t1=@elapsed rc=fit_q4_sparse_tmb(prob,Q;β0=coldβ(y1,y2),Λ0=COLDΛ,g_tol=1e-3,iterations=400,n_newton=40, check_status = false)
         # WARM: start from the original MLE (continuation)
-        t2=@elapsed rw=fit_q4_sparse_tmb(prob,Q;β0=βhat,Λ0=Λhat,g_tol=1e-3,iterations=400,n_newton=40)
+        t2=@elapsed rw=fit_q4_sparse_tmb(prob,Q;β0=βhat,Λ0=Λhat,g_tol=1e-3,iterations=400,n_newton=40, check_status = false)
         push!(tc,t1);push!(tw,t2);push!(ic,rc.iterations);push!(iw,rw.iterations);push!(dll,abs(rc.loglik-rw.loglik))
     end
     tc,tw,ic,iw,dll

@@ -30,14 +30,24 @@ them, so the reported name is the later duplicate (`z`, not the intercept).
 function _design_rank(X::AbstractMatrix{<:Real}, names::AbstractVector{<:AbstractString})
     n, p = size(X)
     (p == 0 || n == 0 || !all(isfinite, X)) && return nothing
-    R = abs.(diag(qr(Matrix{Float64}(X), ColumnNorm()).R))
+    # W7D-W16-F1: rank of the column-normalised design, so rescaling a predictor
+    # (units) cannot make an orthogonal intercept look aliased. Zero columns stay zero.
+    # Divide by the largest entry first so the norm cannot overflow (1e308) or underflow.
+    Xn = Matrix{Float64}(X)
+    for j in 1:p
+        mj = maximum(abs, view(Xn, :, j))
+        mj > 0 || continue
+        Xn[:, j] ./= mj
+        Xn[:, j] ./= norm(view(Xn, :, j))
+    end
+    R = abs.(diag(qr(Xn, ColumnNorm()).R))
     rk = count(>(_DESIGN_RANK_RTOL * R[1]), R)
     rk >= p && return nothing
     # Aliased names: modified Gram-Schmidt in column order.
     Q = Vector{Vector{Float64}}()
     aliased = String[]
     for j in 1:p
-        v = Float64.(X[:, j]); nv = norm(v)
+        v = Xn[:, j]; nv = norm(v)
         for q in Q
             v .-= dot(q, v) .* q
         end
@@ -49,7 +59,7 @@ function _design_rank(X::AbstractMatrix{<:Real}, names::AbstractVector{<:Abstrac
     end
     # The two counts agree for any sane design; fall back to the pivot order if not.
     if length(aliased) != p - rk
-        piv = qr(Matrix{Float64}(X), ColumnNorm()).p
+        piv = qr(Xn, ColumnNorm()).p
         aliased = String.(names[sort(piv[rk+1:end])])
     end
     return (rank = rk, ncol = p, aliased = aliased)

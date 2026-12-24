@@ -1,0 +1,1 @@
+- **Dense structured Gaussian REML with a one-column scale model that is not an intercept (W12D-10-F1).** With `sigma ~ 0 + x`, the REML restriction used exp(βσ) on every row while the likelihood used exp(xᵢβσ). The restriction now uses the row-wise residual scale. Intercept-only scale models are bit-identical.

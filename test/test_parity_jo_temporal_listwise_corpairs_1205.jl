@@ -256,7 +256,7 @@ end
         case = "cp_" * string(k)
         fit = fits[k]
         cd = corpairs_data(fit)
-        @test keys(cd) == (:rho, :constant)
+        @test keys(cd) == (:rho, :constant, :modelled)
         @test _p1205_close(loglik(fit), _rv(case, "logLik"))
         ρ = cd.rho
         # R reports one residual row: parameter "rho12", level "residual"; est/min/max summarise rho
@@ -265,7 +265,8 @@ end
         @test _p1205_close(sum(ρ) / length(ρ), _rv(case, "estimate"))
         @test _p1205_close(minimum(ρ), _rv(case, "min"))
         @test _p1205_close(maximum(ρ), _rv(case, "max"))
-        @test cd.constant == (_rv(case, "modelled") == 0)
+        @test cd.modelled == (_rv(case, "modelled") != 0)
+        @test cd.constant == !cd.modelled   # in these two fits the modelled rho12 does vary
         # per-observation rho12 equals drmTMB predict(dpar = "rho12", type = "response")
         @test all(_p1205_close(ρ[i], _rv(case, "rho12[$i]")) for i in eachindex(ρ))
         # the table is the same vector the accessor corpairs() returns

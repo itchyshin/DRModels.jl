@@ -33,9 +33,16 @@ function _indep_ad_terms(v, η)
     return v(η), d1(η), w, max(w, zero(w))
 end
 
+# Zero-inflation / hurdle logit terms from the raw logit, as drmTMB's
+# -logspace_add(0, -eta) and -logspace_add(0, eta): stable for any finite logit,
+# with no +-30 clip that would flatten the likelihood (W7D-zi-re-F1).
+# Single-branch softplus, so ForwardDiff duals take one smooth branch at the tie.
+_zr_softplus(x) = x > 0 ? x + log1p(exp(-x)) : log1p(exp(x))
+_zr_log_logistic(η) = -_zr_softplus(-η)
+_zr_log1m_logistic(η) = -_zr_softplus(η)
+
 function _indep_obs_terms(::Val{:zip}, y, η, lσ, ηz)
-    ηzc = clamp(ηz, -30, 30)
-    lπ = _log_logistic(ηzc); l1mπ = _log1m_logistic(ηzc); lf = loggamma(y + 1)
+    lπ = _zr_log_logistic(ηz); l1mπ = _zr_log1m_logistic(ηz); lf = loggamma(y + 1)
     v = h -> begin
         hc = _indep_clampη(h); μ = exp(hc)
         y == 0 ? -_logaddexp(lπ, l1mπ - μ) : -(l1mπ + y * hc - μ - lf)
@@ -44,8 +51,7 @@ function _indep_obs_terms(::Val{:zip}, y, η, lσ, ηz)
 end
 
 function _indep_obs_terms(::Val{:zinb}, y, η, lσ, ηz)
-    ηzc = clamp(ηz, -30, 30)
-    lπ = _log_logistic(ηzc); l1mπ = _log1m_logistic(ηzc)
+    lπ = _zr_log_logistic(ηz); l1mπ = _zr_log1m_logistic(ηz)
     r = exp(-2 * clamp(lσ, -20, 20)); k = round(Int, y)
     v = h -> begin
         μ = exp(clamp(h, -20, 20)); nb = _nb2_logpmf(r, μ, k)
@@ -208,7 +214,37 @@ function _drm_zi_re_laplace(f::DrmFormula, fam; data, g_tol::Real = 1e-8, start 
     fit = run(start)
     start === nothing && kind isa Union{Val{:zip},Val{:zinb},Val{:tnb},Val{:hnb}} &&
         (fit = _zi_re_restarts(fit, run, run_sharp, kind, fitfam, y, Xμ, Xσ, Xν, nmμ, nmν, g_tol))
+    start === nothing && kind isa Val{:skew} && (fit = _skew_re_slant_restarts(fit, run, size(Xμ, 2) + size(Xσ, 2) + 1, pν))
     return _withformula(fit, f)
+end
+
+# Slant restarts of the skew-normal `(1 | g)` route, as on the fixed-effects route
+# (`_skewnormal_slant_restarts`). The score in the slant is zero at slant 0, so a fit whose path
+# lands there stops at the Gaussian fit; whether it does depended on the units of y. The fit is
+# rerun from its own estimates with the slant intercept at +2 and -2 (other slant terms 0). A
+# rerun is kept only if its log-likelihood is higher and `convergence_status` accepts it, so a
+# slant running to infinity is never preferred. What the Hessian guard flags in a rerun
+# that is not kept is dropped, as for a starting fit (`_starting_fit`, #936): nobody sees
+# that covariance.
+function _skew_re_slant_restarts(fit::DrmFit, run, iν, pν)
+    all(isfinite, fit.theta) || return fit
+    best = fit
+    for slant in (2.0, -2.0)
+        st = copy(fit.theta)
+        st[iν:iν+pν-1] .= 0.0
+        st[iν] = slant
+        recs = _GuardRecords()
+        cand = _with_own_guard_records(recs) do
+            c = try run(st) catch err; err isa InterruptException && rethrow(); nothing end
+            c === nothing && return nothing
+            isfinite(best.loglik) && !(c.loglik > best.loglik + _SKEWNORMAL_RESTART_GAIN) && return nothing
+            isfinite(c.loglik) && convergence_status(c) in (:converged, :boundary) ? c : nothing
+        end
+        cand === nothing && continue
+        best = cand
+        _keep_guard_records!(recs)
+    end
+    return best
 end
 
 # Interior restarts. The start of these kinds is the family's fixed-effects fit (random effect
@@ -325,7 +361,7 @@ function _zi_re_restarts(fit::DrmFit, run, run_sharp, kind::Val, fam, y, Xμ, X�
     needs = !valid(fit) || (pν >= 2 && kind isa Val{:zip} && _zi_re_zip2_plateau_suspect(fit, run, pμ, pσ, pν, βμ))
     needs || return fit
     yv = _indep_response(kind, y)
-    θ_fe = _indep_fixed_start(kind, fam, yv, Xμ, Xσ, Xν, nmμ, String[], nmν, g_tol)
+    θ_fe = _starting_fit(() -> _indep_fixed_start(kind, fam, yv, Xμ, Xσ, Xν, nmμ, String[], nmν, g_tol))
     μ_bases = (βμ, θ_fe[1:pμ])
     starts = Vector{Vector{Float64}}(); seen = Set{NTuple{length(fit.theta), Float64}}()
     for μ0 in μ_bases, (σ0, z0) in _ZI_RE_RESTART_STARTS

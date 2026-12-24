@@ -67,6 +67,7 @@ function _block_title(p::Symbol)
     p === :resid   && return "Residual scale (log σ)"
     p === :recov   && return "Random-effect covariance (Cholesky)"
     p === :phylocov && return "Group-level covariance Σ_a (log-Cholesky; Wald intervals uncalibrated)"
+    p === _BIV_RE_GROUP_BLOCK && return "Group-level covariance Σ_g (log-Cholesky)"
     return String(p)
 end
 
@@ -86,7 +87,7 @@ function _block_null_note(p::Symbol)
                                                 "intercept ⇔ σ = 1 (unit-dependent); slope ⇔ equal dispersion")
     p in (:resd, :resid)            && return ("H0: coefficient = 0 on log σ_b",
                                                 "NOT the σ_b = 0 boundary")
-    p in (:recov, :phylocov)        && return ("H0: Cholesky entry = 0 (no single interpretable null)",)
+    p in (:recov, :phylocov, _BIV_RE_GROUP_BLOCK) && return ("H0: Cholesky entry = 0 (no single interpretable null)",)
     p === :temporal_phi             && return ("H0: φ = 0 (atanh scale)",)
     p === :temporal_decay           && return ("H0: log λ = 0 ⇔ λ = 1 (depends on the time unit)",)
     p === :temporal_pac             && return ("H0: partial autocorrelation = 0 (atanh scale)",)
@@ -118,16 +119,52 @@ estimates.
 family(fit::DrmFit) = fit.family
 
 """
-    rho12(fit)
+    rho12(fit; type = :response)
+    rho12(fit, newdata; type = :response)
 
-Fitted **residual correlation** ρ12 for a bivariate model (`bf(mu1=…, mu2=…, rho12=…)`),
-on the response scale (ρ12 ∈ (-1, 1)), one value per observation. Mirrors drmTMB's
-`rho12`. Errors for univariate fits, which have no residual correlation.
+Fitted or predicted **residual correlation** ρ12 for a bivariate model
+(`bf(mu1=…, mu2=…, rho12=…)`), one value per observation. Mirrors drmTMB's
+`rho12(object, newdata = NULL, type = c("response", "link"))`.
+
+With `type = :response` (default), returns ρ12 ∈ (-1, 1) on the response scale;
+with `type = :link`, returns the guarded `atanh` linear predictor. When
+`newdata` is supplied, predicts via `predict_parameters(fit, newdata; type)[:rho12]`.
+Errors for univariate fits, which have no residual correlation.
 """
-function rho12(fit::DrmFit)
+function rho12(fit::DrmFit; type::Symbol = :response)
     haskey(fit.scales, :rho12) || throw(ArgumentError(
         "rho12 is defined only for bivariate models (bf(mu1=…, mu2=…, rho12=…)); this fit has no residual correlation"))
-    return fit.scales[:rho12]
+    type in (:response, :link) || throw(ArgumentError(
+        "rho12: `type` must be :response or :link (got $(repr(type)))"))
+    type === :response && return fit.scales[:rho12]
+    return _rho12_eta(fit)
+end
+
+# The guard in ρ12 = guard * tanh(η): RHO_GUARD, except under an LKJ prior on rho12.
+function _rho12_guard(fit::DrmFit)
+    meta = fit.penalty
+    meta isa NamedTuple && hasproperty(meta, :correlation_row) &&
+        meta.correlation_row !== nothing || return RHO_GUARD
+    return meta.correlation_row.guard
+end
+
+# The linear predictor of the fitted rows. Taken from the coefficients, not by
+# `atanh` of the stored ρ12, which is Inf once tanh(η) rounds to 1.
+function _rho12_eta(fit::DrmFit)
+    haskey(fit.scales, :eta_rho12) && return fit.scales[:eta_rho12]
+    ρ = fit.scales[:rho12]
+    block = Dict(fit.blocks)[:rho12]
+    Dict(fit.coefnames)[:rho12] == ["(Intercept)"] && return fill(fit.theta[first(block)], length(ρ))
+    return atanh.(ρ ./ _rho12_guard(fit))
+end
+
+function rho12(fit::DrmFit, newdata; type::Symbol = :response)
+    haskey(fit.scales, :rho12) || throw(ArgumentError(
+        "rho12 is defined only for bivariate models (bf(mu1=…, mu2=…, rho12=…)); this fit has no residual correlation"))
+    newdata === nothing && return rho12(fit; type = type)
+    type in (:response, :link) || throw(ArgumentError(
+        "rho12: `type` must be :response or :link (got $(repr(type)))"))
+    return predict_parameters(fit, newdata; type = type)[:rho12]
 end
 
 # `is_converged`, `converged` and `convergence_status` live in convergence_status.jl
