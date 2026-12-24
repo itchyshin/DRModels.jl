@@ -621,19 +621,23 @@ function _fit_betabinomial(fam::BetaBinomial, s, ntr, Xμ, Xσ, nmμ, nmσ, g_to
     H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
     # #1220: a non-finite Hessian (separated data) gives a NaN covariance with a warning, not an error.
     V = _ctl_se(() -> _vcov_or_nan(H), θ̂)
-    converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     # (quasi-)complete separation of the mean block (#1220): the MLE does not exist, so
     # the fit is flagged and the converged rule reports `:degenerate`.
     pos = findall(>(0), w)   # positive-weight rows only: zero-weight rows add nothing to the likelihood
     sep = try
         _detect_separation(Xμ[pos, :], s[pos], ntr[pos])
     catch err
+        err isa InterruptException && rethrow()
         _boundary_diagnostic_failed("BetaBinomial separation", err)
     end
     separated = sep !== nothing && sep.separated
-    # No minimum exists along a separating direction, so the Newton step in SE units cannot shrink:
-    # keep the optimiser's own flag there, and let the geometry label make the fit `:degenerate`.
-    separated && (converged = drm_optim_converged(res))
+    # No finite minimum exists along a separating direction. Use the relative
+    # gradient there and let the geometry label make the fit `:degenerate`.
+    converged = !capped && if separated
+        _scale_relative_stationary(ForwardDiff.gradient(nll, θ̂), θ̂, nll(θ̂))
+    else
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    end
     separated && !(get(task_local_storage(), :drm_quiet_boundary, false) === true) &&
         @warn "BetaBinomial fixed-effect fit shows (quasi-)complete separation: the maximum-likelihood estimate does not exist, the affected coefficients are an arbitrary stopping point, and standard errors are not meaningful. A separated fit is classified `:degenerate` unless the optimiser did not finish or the gradient check fails first." separation = :complete_or_quasi
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
