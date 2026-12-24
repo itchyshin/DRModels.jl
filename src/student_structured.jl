@@ -146,22 +146,10 @@ function _fit_student_structured_laplace(fam::Student, y, Xμ, Xσ, Xν, C, labe
         θ0[k0+k] = θ0[pμ+1] - log(sw)
     end
     opts = Optim.Options(g_tol = g_tol, iterations = 1000, f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
-    res = Optim.optimize(nll, θ0, Optim.BFGS(), opts; autodiff = :forward)
-    for k in 1:8                                       # bounded restarts (see student.jl #827)
-        (Optim.converged(res) && nll(Optim.minimizer(res)) < 1e17) && break
-        res2 = Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
-                              opts; autodiff = :forward)
-        nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
-        res = res2
-    end
+    res, nllhat, converged, V = _student_structured_optimize(nll, θ0, opts; se = se)
+    # Never expose a non-finite objective as a competitive log-likelihood.
+    nllhat = isfinite(nllhat) ? nllhat : 1e18
     θ̂ = Optim.minimizer(res)
-    nllhat = nll(θ̂)
-    gfinal = ForwardDiff.gradient(nll, θ̂)
-    converged = nllhat < 1e17 && all(isfinite, gfinal) &&
-                (Optim.converged(res) || _laplace_outer_converged(res, nllhat, gfinal, θ̂, n, g_tol))
-    V = se ? _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂);
-                                context = "Laplace Student (coordinate spatial effect)") :
-             fill(NaN, length(θ̂), length(θ̂))
     sdlabels = K == 1 ? [String(grp)] : [String(grp), "$(grp):$(slope_name)"]
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ, :sigma => (pμ+1):(pμ+1), :nu => (pμ+2):(pμ+2),
                                          :resd => (k0+1):(k0+K)]
@@ -171,4 +159,50 @@ function _fit_student_structured_laplace(fam::Student, y, Xμ, Xσ, Xν, C, labe
                                           :nu => fill(2 + exp(θ̂[pμ+2]), n))
     fit = DrmFit(fam, blocks, names, θ̂, V, -nllhat, n, converged, means, obs, scales)
     return _withiterations(_withmarginal(_withnll(fit, nll), :Laplace), Optim.iterations(res))
+end
+
+# Judge every accepted minimizer by the same stationarity rule, including the
+# last allowed restart. Keep its Hessian for covariance rather than recomputing it.
+function _student_structured_optimize(nll, θ0, opts; se::Bool)
+    res = Optim.optimize(nll, θ0, Optim.BFGS(), opts; autodiff = :forward)
+    nllhat = 1e18
+    converged = false
+    H = nothing
+    for k in 0:8                                       # initial fit plus bounded restarts (#827)
+        trial = if k == 0
+            res
+        else
+            Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
+                           opts; autodiff = :forward)
+        end
+        θ̂ = Optim.minimizer(trial)
+        all(isfinite, θ̂) || break
+        # A failed line search can leave Optim's cached minimum stale (#827).
+        value = nll(θ̂)
+        valid = isfinite(value) && value < 1e17
+        if k > 0 && (!valid || (isfinite(nllhat) && value >= nllhat))
+            break
+        end
+        res, nllhat = trial, value
+        capped = _optim_capped(res)
+        # A constant barrier has zero derivatives, not a stationary likelihood.
+        # se=false suppresses covariance, not the curvature test.
+        H = valid && (!capped || se) ? ForwardDiff.hessian(nll, θ̂) : nothing
+        if H !== nothing && !all(isfinite, H)
+            H = nothing
+        end
+        if H !== nothing && !capped
+            g = ForwardDiff.gradient(nll, θ̂)
+            if all(isfinite, g)
+                converged = _unitfree_converged(H, g)
+                converged && break
+            else
+                H = nothing
+            end
+        end
+    end
+    V = se && H !== nothing ?
+        _vcov_from_hessian(H; context = "Laplace Student (coordinate spatial effect)") :
+        fill(NaN, length(θ0), length(θ0))
+    return res, nllhat, converged, V
 end
