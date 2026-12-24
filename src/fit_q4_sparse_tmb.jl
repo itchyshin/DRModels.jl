@@ -509,8 +509,9 @@ Public fitting goes through `drm`; this is the engine entry point.
 
 The field `status` applies the rules of `convergence_status(fit)` for a
 [`drm`](@ref) fit: `:converged`, `:not_converged`, `:boundary` or `:degenerate`. The field
-`converged` is the raw optimiser flag, which says only that a stopping rule was met; use
-`fit.status === :converged` where you would use [`is_converged`](@ref) on a
+`converged` requires optimiser convergence and a finite, scale-relative stationary
+exact gradient on the unpinned coordinates. For the additional geometry and boundary
+checks, use `fit.status === :converged` where you would use [`is_converged`](@ref) on a
 `drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
 returns `:not_assessed`.
 `status === :converged` goes with `is_converged(fit)` of the `drm` fit of the same model
@@ -617,17 +618,26 @@ function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;
 
     θ_hat = Optim.minimizer(res)
     β_hat, lc_hat = unpack_theta(prob, θ_hat)
-    nll_mean = _objective_at_minimizer_fg(fg!, res)   # NOT Optim.minimum(res): see optim_minimum_guard.jl
+    # Reevaluate both quantities at the returned point, not a cached trial step.
+    # The Inf barrier can return without writing G, so initialise it defensively.
+    nobs = length(prob.leaf_node)
+    g_mean = fill(NaN, length(θ_hat))
+    nll_mean = fg!(true, g_mean, θ_hat)
+    active = setdiff(eachindex(θ_hat), θ_zero)
+    converged = !_optim_capped(res) && Optim.converged(res) &&
+                isfinite(nll_mean) && all(isfinite, g_mean) &&
+                _scale_relative_stationary(g_mean[active] .* nobs, θ_hat[active],
+                                           nll_mean * nobs)
     return (
         θ = θ_hat,
         β = β_hat,
         Λ = lc_to_Λ(lc_hat),
-        nll = nll_mean * length(prob.leaf_node),   # un-normalise (mean obj)
-        loglik = -nll_mean * length(prob.leaf_node),
-        converged = Optim.converged(res),
+        nll = nll_mean * nobs,
+        loglik = -nll_mean * nobs,
+        converged = converged,
         status = check_status ?
-            _q4_fit_status(prob, Q_cond, θ_hat, -nll_mean * length(prob.leaf_node),
-                           Optim.converged(res); pinned = θ_zero, n_newton = n_newton) :
+            _q4_fit_status(prob, Q_cond, θ_hat, -nll_mean * nobs,
+                           converged; pinned = θ_zero, n_newton = n_newton) :
             :not_assessed,
         iterations = Optim.iterations(res),
         g_residual = Optim.g_residual(res),

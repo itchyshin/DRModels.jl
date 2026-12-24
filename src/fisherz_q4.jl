@@ -246,22 +246,25 @@ among-axis correlations directly, alongside the usual fit diagnostics.
 
 The field `status` applies the rules of `convergence_status(fit)` for a
 [`drm`](@ref) fit: `:converged`, `:not_converged`, `:boundary` or `:degenerate`. The field
-`converged` is the raw optimiser flag, which says only that a stopping rule was met; use
-`fit.status === :converged` where you would use [`is_converged`](@ref) on a
+`converged` requires optimiser convergence and a finite, scale-relative stationary
+exact gradient in the outer `ψ` coordinates. For the additional geometry and boundary
+checks, use `fit.status === :converged` where you would use [`is_converged`](@ref) on a
 `drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
 returns `:not_assessed`.
 `status === :converged` goes with `is_converged(fit)` of the `drm` fit of the same model
 at the same tolerances. A fit that is not converged can be named differently by the two,
 `:boundary` by one and `:degenerate` by the other, for example when a random-effect SD is
 near zero.
-This fitter stops on a relative objective change of `1e-7` that is fixed and cannot be
-set, so it often stops before the status rule is met and `status` is then `:not_converged`.
-The rules are applied in the coordinates of a `drm` fit (log-Cholesky `Σ_a`).
+The relative objective stopping tolerance `f_reltol` defaults to `1e-7`. Tighten it
+and `g_tol` if the optimiser stops before the stationarity rule is met.
+The additional status rules are applied in the coordinates of a `drm` fit
+(log-Cholesky `Σ_a`).
 """
 function fit_q4_sparse_fisherz(prob::AugProblem, Q_cond::SparseMatrixCSC;
                                β0 = nothing, Λ0 = nothing, Σa0 = nothing,
                                ψ0 = nothing,
                                g_tol::Float64 = 1e-3, iterations::Int = 200,
+                               f_reltol::Float64 = 1e-7,
                                n_newton::Int = 40, show_trace::Bool = false,
                                time_limit::Float64 = 25.0,
                                linesearch = Optim.LineSearches.MoreThuente(),
@@ -305,7 +308,7 @@ function fit_q4_sparse_fisherz(prob::AugProblem, Q_cond::SparseMatrixCSC;
         od, ψ0,
         LBFGS(alphaguess = Optim.LineSearches.InitialStatic(scaled = true),
               linesearch = linesearch),
-        Optim.Options(g_tol = g_tol, f_reltol = 1e-7, successive_f_tol = 3,
+        Optim.Options(g_tol = g_tol, f_reltol = f_reltol, successive_f_tol = 3,
                       iterations = iterations, time_limit = time_limit,
                       show_trace = show_trace, show_every = 1),
     )
@@ -319,7 +322,13 @@ function fit_q4_sparse_fisherz(prob::AugProblem, Q_cond::SparseMatrixCSC;
              rho = collect(βblk[o5+1:o5+kr]))
     Σa_hat = fz_DRD(Vector{Float64}(φa_hat))
     cors = fz_correlations(Vector{Float64}(φa_hat))
-    nll_mean = _objective_at_minimizer_fg(fg!, res)   # NOT Optim.minimum(res): see optim_minimum_guard.jl
+    # Reevaluate the exact chain-rule gradient at the returned ψ. The Inf
+    # barrier can return without writing G; never accept an unwritten gradient.
+    g_mean = fill(NaN, length(ψ_hat))
+    nll_mean = fg!(true, g_mean, ψ_hat)
+    converged = !_optim_capped(res) && Optim.converged(res) &&
+                isfinite(nll_mean) && all(isfinite, g_mean) &&
+                _scale_relative_stationary(g_mean .* nobs, ψ_hat, nll_mean * nobs)
     return (
         ψ = ψ_hat,
         φa = Vector{Float64}(φa_hat),
@@ -330,10 +339,10 @@ function fit_q4_sparse_fisherz(prob::AugProblem, Q_cond::SparseMatrixCSC;
         sds = sqrt.(diag(Σa_hat)),
         nll = nll_mean * nobs,
         loglik = -nll_mean * nobs,
-        converged = Optim.converged(res),
-        status = check_status && all(isfinite, ψ_hat) ?
+        converged = converged,
+        status = check_status && all(isfinite, ψ_hat) && isfinite(nll_mean) ?
             _q4_fit_status(prob, Q_cond, fz_psi_to_theta(prob, ψ_hat), -nll_mean * nobs,
-                           Optim.converged(res); n_newton = n_newton) :
+                           converged; n_newton = n_newton) :
             check_status ? :not_converged : :not_assessed,
         iterations = Optim.iterations(res),
         g_residual = Optim.g_residual(res),
