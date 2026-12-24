@@ -312,7 +312,10 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
     z0 = θ̂[free]
     function nll_at_ratio(v)
         v >= 1 && return Inf
-        obj(z) = nll(build_θ(z, v))
+        function obj(z)
+            θ = build_θ(z, v)
+            return all(isfinite, θ) ? nll(θ) : Inf
+        end
         res = try
             Optim.optimize(obj, copy(z0), Optim.NelderMead(),
                            Optim.Options(iterations = 2000, g_tol = 1e-8))
@@ -320,15 +323,9 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
             err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
             return NaN                             # failed inner solve (NOT Inf)
         end
-        # Evaluate at the minimizer, not the possibly stale Optim.minimum, and flag
-        # a sentinel / non-finite value or a non-converged solve as FAILED (NaN).
-        val = try
-            _objective_at_minimizer(obj, res)
-        catch err
-            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
-            return NaN
-        end
-        (Optim.converged(res) && !_profile_eval_failed(val)) || return NaN
+        # A failed nuisance solve is not evidence of an LRT crossing.
+        val = _ratio_profile_value(obj, res)
+        isfinite(val) || return NaN
         # A random-effect SD solved down to the floor leaves a flat log-SD direction
         # (the objective moves with exp(2 log sd), so Nelder--Mead sees nothing), even
         # where an interior SD gives a lower objective at this ratio: the profiled
@@ -346,14 +343,9 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
                 err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
                 nothing
             end
-            if res2 !== nothing && Optim.converged(res2)
-                val2 = try
-                    _objective_at_minimizer(obj, res2)
-                catch err
-                    err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
-                    NaN
-                end
-                !_profile_eval_failed(val2) && val2 < val - 1e-10 && (val = val2)
+            if res2 !== nothing
+                val2 = _ratio_profile_value(obj, res2)
+                isfinite(val2) && val2 < val - 1e-10 && (val = val2)
             end
         end
         return val
@@ -372,6 +364,62 @@ end
 # A profile evaluation FAILED if it is NaN, -Inf, or a barrier sentinel (>= 1e16).
 # `+Inf` is deliberate (the ratio-1 edge) and is NOT a failure.
 _profile_eval_failed(f) = isnan(f) || f == -Inf || (isfinite(f) && f >= 1e16)
+
+# #1430: Nelder-Mead's simplex-spread stopping rule is not a stationarity
+# test. Check the constrained objective in nuisance coordinates at the actual
+# minimizer. The stored NLL need not accept dual numbers, so use central
+# differences, sharing the axial probes between the gradient and Hessian.
+function _ratio_profile_value(obj, res)
+    _optim_capped(res) && return NaN
+    z = Optim.minimizer(res)
+    all(isfinite, z) || return NaN
+
+    # Unlike the deliberate v == 1 endpoint, an inner solve or derivative
+    # probe returning +Inf is invalid. Never differentiate a barrier value.
+    function checked(x)
+        all(isfinite, x) || return NaN
+        f = obj(x)
+        return isfinite(f) && !_profile_eval_failed(f) ? f : NaN
+    end
+    function probe(i, di, j = i, dj = 0.0)
+        x = copy(z)
+        x[i] += di
+        x[j] += dj
+        return checked(x)
+    end
+
+    try
+        val = _objective_at_minimizer(checked, res)
+        isfinite(val) || return NaN
+        n = length(z)
+        # The fourth-root step balances truncation and roundoff for the
+        # second derivatives, including parameters near zero.
+        h = eps(Float64)^(1 / 4) .* max.(1.0, abs.(z))
+        g = Vector{Float64}(undef, n)
+        H = Matrix{Float64}(undef, n, n)
+        for i in eachindex(z)
+            hi = h[i]
+            fp = probe(i, hi)
+            fm = probe(i, -hi)
+            isfinite(fp) && isfinite(fm) || return NaN
+            g[i] = (fp - fm) / (2 * hi)
+            H[i, i] = ((fp - val) + (fm - val)) / hi^2
+            for j in 1:(i - 1)
+                hj = h[j]
+                fpp = probe(i, hi, j, hj)
+                fpm = probe(i, hi, j, -hj)
+                fmp = probe(i, -hi, j, hj)
+                fmm = probe(i, -hi, j, -hj)
+                all(isfinite, (fpp, fpm, fmp, fmm)) || return NaN
+                H[i, j] = H[j, i] = ((fpp - fpm) - (fmp - fmm)) / (4 * hi * hj)
+            end
+        end
+        return _unitfree_converged(H, g) ? val : NaN
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        return NaN
+    end
+end
 
 # Search one direction (dir = ±1) for the ratio v where the profile NLL crosses
 # `target`. Returns the boundary (clamped to [0,1] at the caller), or `NaN` when the
