@@ -75,38 +75,96 @@ function _poly_args(t::FunctionTerm{typeof(poly)})
         "numeric column and an integer degree, e.g. `poly(x1, 2)`. A transformed argument and several " *
         "variables are not supported; write the powers as function terms instead."))
     deg = t.args[2].n
-    (deg isa Integer || (deg isa AbstractFloat && isinteger(deg))) && deg >= 1 || throw(ArgumentError(
-        "poly(x, degree): the degree in `$(t.exorig)` must be a positive integer."))
+    valid = (deg isa Integer && !(deg isa Bool)) ||
+            (deg isa AbstractFloat && isfinite(deg) && isinteger(deg))
+    valid && 1 <= deg <= typemax(Int) || throw(ArgumentError(
+        "poly(x, degree): the degree in `$(t.exorig)` must be a positive integer representable as Int."))
     return t.args[1].sym, Int(deg)
 end
 
+# Keep fitting and prediction consistent, including columns whose declared type
+# permits missing values but whose actual rows are complete.
+function _poly_numeric_column(col, sym::Symbol, degree::Int)
+    col isa AbstractVector && nonmissingtype(eltype(col)) <: Real || throw(ArgumentError(
+        "poly($sym, $degree): `$sym` must be a numeric column."))
+    any(ismissing, col) && throw(ArgumentError(
+        "poly($sym, $degree): `$sym` contains `missing`; drop those rows first."))
+    return collect(Float64, col)
+end
+
+# A ratio of finite positive norms can still overflow or round to zero.
+function _poly_beta(norm2, i, sym, degree)
+    beta = norm2[i + 1] / norm2[i]
+    isfinite(beta) && beta > 0.0 || throw(ArgumentError(
+        "poly($sym, $degree): invalid recurrence ratio at degree $i; rescale `$sym` or refit the model."))
+    return beta
+end
+
 # R's recurrence on the fitting data -> stored basis.
-function _poly_fit(x::AbstractVector{<:Real}, sym::Symbol, degree::Int)
-    xs = Float64.(x)
+function _poly_fit(x, sym::Symbol, degree::Int)
+    degree >= 1 || throw(ArgumentError("poly($sym, $degree): `degree` must be a positive integer."))
+    xs = _poly_numeric_column(x, sym, degree)
     all(isfinite, xs) || throw(ArgumentError("poly($sym, $degree): `$sym` must be finite."))
-    length(unique(xs)) > degree || throw(ArgumentError(
+    # Signed zeros are distinct to `unique`, but identical in a polynomial basis.
+    nvalues = length(unique(v -> iszero(v) ? 0.0 : v, xs))
+    nvalues > degree || throw(ArgumentError(
         "poly($sym, $degree): `degree` must be less than the number of unique values of `$sym` " *
-        "($(length(unique(xs))))."))
-    n = length(xs); xbar = sum(xs) / n; xc = xs .- xbar
+        "($nvalues)."))
+    n = length(xs); xbar = sum(xs) / n
+    isfinite(xbar) || throw(ArgumentError(
+        "poly($sym, $degree): non-finite center; rescale `$sym` before fitting."))
+    xc = xs .- xbar
     alpha = zeros(degree); norm2 = ones(degree + 2); norm2[2] = n
     Zprev = zeros(n); Z = ones(n)
     for i in 1:degree
         alpha[i] = sum(xc .* Z .^ 2) / norm2[i + 1]
-        Znew = (xc .- alpha[i]) .* Z .- (i > 1 ? norm2[i + 1] / norm2[i] : 0.0) .* Zprev
+        isfinite(alpha[i]) && isfinite(alpha[i] + xbar) || throw(ArgumentError(
+            "poly($sym, $degree): non-finite recurrence coefficient at degree $i; rescale `$sym`."))
+        beta = i > 1 ? _poly_beta(norm2, i, sym, degree) : 0.0
+        Znew = (xc .- alpha[i]) .* Z .- beta .* Zprev
         Zprev, Z = Z, Znew
-        norm2[i + 2] = sum(abs2, Z)
+        n2 = sum(abs2, Z)
+        isfinite(n2) && n2 > 0.0 || throw(ArgumentError(
+            "poly($sym, $degree): the squared norm at degree $i must be finite and positive; " *
+            "rescale `$sym` or reduce the degree."))
+        # Rounded subnormal squares can leave a positive but inaccurate norm.
+        # Check the normalized column without squaring the tiny values again.
+        if n2 < floatmin(Float64)
+            scale = sqrt(n2)
+            isapprox(sum(z -> abs2(z / scale), Z), 1.0) || throw(ArgumentError(
+                "poly($sym, $degree): loss of precision in the squared norm at degree $i; " *
+                "rescale `$sym` or reduce the degree."))
+        end
+        norm2[i + 2] = n2
     end
     return PolyTerm(sym, degree, alpha .+ xbar, norm2, xbar, alpha)
 end
 
 function modelcols(t::PolyTerm, d::NamedTuple)
-    x = Float64.(collect(getproperty(d, t.sym))) .- t.center; n = length(x)
-    Z = ones(n, t.degree + 1)
+    sym, degree = t.sym, t.degree
+    hasproperty(d, sym) || throw(ArgumentError(
+        "poly($sym, $degree): column `$sym` is not in the data."))
+    x = _poly_numeric_column(getproperty(d, sym), sym, degree)
+    all(isfinite, x) || throw(ArgumentError("poly($sym, $degree): `$sym` must be finite."))
+    # Stored bases can also come from the uncentred compatibility constructor.
+    degree >= 1 && length(t.alpha) == degree && length(t.alphac) == degree &&
+        length(t.norm2) == degree + 2 && isfinite(t.center) &&
+        all(isfinite, t.alpha) && all(isfinite, t.alphac) &&
+        all(v -> isfinite(v) && v > 0.0, t.norm2) || throw(ArgumentError(
+            "poly($sym, $degree): invalid stored polynomial basis; refit the model."))
+    x .-= t.center
+    n = length(x)
+    Z = ones(n, degree + 1)
     Z[:, 2] .= x .- t.alphac[1]
-    for i in 2:t.degree
-        Z[:, i + 1] .= (x .- t.alphac[i]) .* Z[:, i] .- (t.norm2[i + 1] / t.norm2[i]) .* Z[:, i - 1]
+    for i in 2:degree
+        beta = _poly_beta(t.norm2, i, sym, degree)
+        Z[:, i + 1] .= (x .- t.alphac[i]) .* Z[:, i] .- beta .* Z[:, i - 1]
     end
-    return Z[:, 2:end] ./ transpose(sqrt.(t.norm2[3:end]))
+    out = Z[:, 2:end] ./ transpose(sqrt.(t.norm2[3:end]))
+    all(isfinite, out) || throw(ArgumentError(
+        "poly($sym, $degree): evaluating the stored basis produced non-finite values; " *
+        "check the scale of `$sym`."))
+    return out
 end
 
 # `@formula` leaves `poly(x, d)` as a FunctionTerm; the stored basis is looked up in the schema.
@@ -129,6 +187,7 @@ const _POLY_BASES_KEY = :__poly_bases__
 # Complete rows as R's model frame would keep them: every column the formulas and the response
 # name is present (and finite when numeric).
 function _poly_complete_rows(f, tbl)
+    isempty(tbl) && return falses(0)
     cols = Set{Symbol}()
     for (_, rhs) in f.forms
         c = _rhs_columns(rhs)
@@ -140,6 +199,8 @@ function _poly_complete_rows(f, tbl)
         haskey(tbl, c) || continue
         col = tbl[c]
         col isa AbstractVector || continue
+        length(col) == length(ok) || throw(ArgumentError(
+            "poly: column `$c` has a different number of rows from the other data columns."))
         for (i, v) in enumerate(col)
             (ismissing(v) || (v isa Real && !isfinite(v))) && (ok[i] = false)
         end
@@ -204,11 +265,7 @@ function _add_poly_schema!(sch::Schema, rhs, data, schema_cache, fitting::Bool)
                 _missing_column_lookup(e) || rethrow()
                 throw(ArgumentError("poly($sym, $degree): column `$sym` is not in the data."))
             end
-            col isa AbstractVector && nonmissingtype(eltype(col)) <: Real || throw(ArgumentError(
-                "poly($sym, $degree): `$sym` must be a numeric column."))
-            any(ismissing, col) && throw(ArgumentError(
-                "poly($sym, $degree): `$sym` contains `missing`; drop those rows first."))
-            b = _poly_fit(Float64.(col), sym, degree)
+            b = _poly_fit(col, sym, degree)
         end
         merge!(sch, Schema(key => b))
     end
