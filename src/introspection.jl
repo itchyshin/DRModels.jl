@@ -35,7 +35,9 @@ tg = profile_targets(fit)
 filter(r -> !r.profile_ready, tg)        # what will refuse, and why
 ```
 """
-function profile_targets(fit::DrmFit; ready_only::Bool = false)
+function profile_targets(fit::DrmFit; ready_only = false)
+    ready_only isa Bool || throw(ArgumentError(
+        "profile_targets: `ready_only` must be true or false (got $(repr(ready_only)))."))
     jobs = _profile_jobs(fit, nothing)
     stored = _glsp_stored_profile_rows(fit)
     stored_params = Set(r.param for r in stored)
@@ -59,6 +61,8 @@ function profile_targets(fit::DrmFit; ready_only::Bool = false)
 
     rows = NamedTuple[]
     for j in jobs
+        j.k isa Integer && !(j.k isa Bool) && checkbounds(Bool, fit.theta, j.k) ||
+            throw(ArgumentError("profile_targets: invalid coefficient index $(repr(j.k)) for `$(j.coef)` in a fit with $(length(fit.theta)) parameters."))
         ready, why = if route === :none
             (false, note)
         elseif route === :stored
@@ -71,6 +75,9 @@ function profile_targets(fit::DrmFit; ready_only::Bool = false)
         # lag-correlation (PAC) intervals are deferred, as in drmTMB.
         if _wald_withheld(fit) && j.param !== :mu
             ready, why = (false, "temporal_homtoep_nonmean_intervals_deferred")
+        end
+        if !isfinite(fit.theta[j.k])
+            ready, why = (false, "the fitted coefficient is not finite")
         end
         ready_only && !ready && continue
         push!(rows, (parm = j.coef, param = j.param, index = j.k,
@@ -132,6 +139,7 @@ function _structured_effects_forms(f)
     hasproperty(f, :forms) || return nothing
     fs = getproperty(f, :forms)
     fs isa AbstractVector || return nothing
+    all(entry -> entry isa Pair && first(entry) isa Symbol, fs) || return nothing
     return fs
 end
 
@@ -260,9 +268,13 @@ d.grad_source  # e.g. :stored
 ```
 """
 function bridge_diagnostics(fit::DrmFit)
+    V = fit.vcov
+    p = length(fit.theta)
+    p > 0 || throw(ArgumentError("bridge_diagnostics: the fitted parameter vector is empty."))
+    size(V) == (p, p) || throw(ArgumentError(
+        "bridge_diagnostics: expected a $p × $p covariance matrix, got $(size(V))."))
     grad = _check_max_abs_grad(fit)
     iters = niterations(fit)
-    V = fit.vcov
     vcov_complete = all(isfinite, V)
     vcov_posdef, min_eigval, cond_num = if vcov_complete
         S = Symmetric(V)
