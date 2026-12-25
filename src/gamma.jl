@@ -72,6 +72,9 @@ function _drm_gamma_fit(f::DrmFormula, fam::Gamma; data, tree = nothing, K = not
     A, ids = _ainv_as_labelled_A(f, data, A, Ainv, ids)   # `Ainv` (precision) -> labelled covariance `A`
     _drm_entry_guard(f, fam, data; tree = tree, K = K, A = A, coords = coords)   # #1027 #1022 #1010
     _reject_method_as_marginal(fam, method)
+    # #1219: `maxit` / `start` / `multi_start` with a random intercept are honoured by the default
+    # `(1 | g)` fitter only.
+    _ctl_require_default_route(fam, marginal === :LA, "`marginal`")
     if !isempty(_sd_parts(f)) || !isempty(_sdphylo_parts(f))
         A = _resolve_relatedness_labels(f, data, A, ids; coords = coords)   # #957: match `A` by label (SD routes too)
         coords = _resolve_coords_labels(f, data, coords, ids)   # #957
@@ -1178,7 +1181,7 @@ function _fit_gamma_ranef(fam::Gamma, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_t
     α0 = max(ȳ^2 / max(v, eps()), 0.5)
     θ0 = zeros(pμ + pσ + 1)
     θ0[1] = log(ȳ + eps()); θ0[pμ+1] = -0.5 * log(α0); θ0[pμ+pσ+1] = log(0.5)
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    res = _ctl_optimize_nll(nll, θ0; g_tol = g_tol, cache = bcache, converged = Optim.converged)   # control: maxit / start / multi_start (#1219)
     θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]

@@ -69,7 +69,8 @@ start, so the vectors of a `multi_start` fit can be replayed as explicit starts.
   of every univariate family. This includes the main Gaussian location-scale
   route. They are also honoured on a model with **one ordinary random intercept
   `(1 | g)` on the mean** and no other random term, for `Gaussian` (ML or REML),
-  `Poisson` (ML) and `NegBinomial2`, on the default fitting route (#1219). There
+  `Poisson` (ML), `NegBinomial2`, `Gamma`, `Beta`, `LogNormal`, `Student` and
+  `Binomial`, on the default fitting route (#1219). There
   the first start of `multi_start` is the default fit itself, and the other
   starts are compared with it. A Gaussian ML fit of a response whose SD is
   outside 0.01 to 100 runs on the rescaled response there, as the default fit
@@ -365,17 +366,19 @@ function _ctl_weights_latent_ok(f, fam)
 end
 
 # Latent-term shapes whose fitter honours `maxit` / `start` / `multi_start` (#1219, #1508):
-# ONE ordinary random intercept `(1 | g)` on the mean of a Gaussian, Poisson or NegBinomial2
-# model, with `mu` (and `sigma`) the only formulas and every other axis fixed-effect only.
+# ONE ordinary random intercept `(1 | g)` on the mean of a Gaussian, Poisson, NegBinomial2, Gamma,
+# Beta, LogNormal, Student or Binomial model, with `mu` (and `sigma`, and `nu` for Student) the only
+# formulas and every other axis fixed-effect only.
 # Each admitted fitter calls `_ctl_optimize`; a keyword that sends such a model to another
 # fitter is refused by `_ctl_require_default_route` in the family's entry, also before any
 # fitting, and `_ctl_finish` still refuses a fit that did not consume the fields.
 function _ctl_optim_latent_ok(f, fam)
-    f isa DrmFormula && (fam isa Gaussian || fam isa Poisson || fam isa NegBinomial2) || return false
+    f isa DrmFormula && fam isa Union{Gaussian,Poisson,NegBinomial2,Gamma,Beta,LogNormal,Student,
+                                      Binomial} || return false
     try
         isempty(_sd_parts(f)) && isempty(_sdphylo_parts(f)) || return false
         for (axis, rhs) in f.forms
-            axis === :mu || axis === :sigma || return false
+            axis === :mu || axis === :sigma || (axis === :nu && fam isa Student) || return false
             parts = _split_ranef(rhs; allow_phylo_slope = true, allow_temporal = true)
             re = parts[2]
             all(isnothing, parts[3:end]) || return false      # meta_V, structured, temporal
@@ -469,8 +472,8 @@ function _ctl_preflight(scope::_ControlScope, f, fam)
     end
     throw(ArgumentError("drm: " * join(what, " and ") * " is supported only on the " *
         "fixed-effect routes of univariate families (#948 and #994 closed on those routes), " *
-        "and, for `maxit`, `start` and `multi_start`, on a Gaussian, Poisson or NegBinomial2 " *
-        "model with one random intercept `(1 | g)` on the mean and no other random term " *
+        "and, for `maxit`, `start` and `multi_start`, on a Gaussian, Poisson, NegBinomial2, " *
+        "Gamma, Beta, LogNormal, Student or Binomial model with one random intercept `(1 | g)` on the mean and no other random term " *
         "(the rest of mixed-model support is #1219). This is " *
         kind * " ($(typeof(fam))), so the fit was refused before it started, not run " *
         "with the field ignored. drmTMB's `drm_control(multi_start =)` does accept these " *
@@ -812,12 +815,14 @@ end
 
 """
     _ctl_optimize_nll(nll, θ0; g_tol, cache = nothing, first_run = nothing,
-                      converged = nothing) -> Optim result
+                      converged = nothing, run = nothing) -> Optim result
 
 Outer optimiser of a random-effect route that minimises a plain `nll(θ)` with ForwardDiff
 (#1219, #1508). Without an active `maxit` / `start` / `multi_start` this is the route's
 original call, `Optim.optimize(nll, θ0, LBFGS(), Options(g_tol); autodiff = :forward)`, and
-nothing else. With them it runs `_ctl_optimize` on the same objective.
+nothing else. With them it runs `_ctl_optimize` on the same objective. `run(x0, options,
+method)`, when given, is the route's own single optimiser call and replaces that call in both
+cases.
 
 `cache` is the array the objective warm-starts from between evaluations (the per-group modes
 of an adaptive quadrature), if it keeps one. Every start then begins from a zeroed cache, as
@@ -825,8 +830,9 @@ a default fit does, and the cache is put back to what the kept start left, so th
 and everything computed after it do not depend on the other starts.
 """
 function _ctl_optimize_nll(nll, θ0::AbstractVector; g_tol::Real, cache = nothing,
-                           first_run = nothing, converged = nothing)
-    plain = (x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward)
+                           first_run = nothing, converged = nothing, run = nothing)
+    plain = run === nothing ?
+        ((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward)) : run
     s = _active_control_scope()
     (s === nothing || !_ctl_starts_requested(s.control)) &&
         return plain(θ0, Optim.Options(g_tol = g_tol), Optim.LBFGS())

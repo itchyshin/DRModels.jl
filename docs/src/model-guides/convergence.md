@@ -157,8 +157,9 @@ control_info(fit5).starts_agree      # false (and a warning) if they disagree
 
 `maxit`, `start` and `multi_start` work on the fixed-effect routes of the
 univariate families, and on a model with one random intercept `(1 | g)` on the
-mean and no other random term for `Gaussian` (ML or REML), `Poisson` (ML) and
-`NegBinomial2`, on the default fitting route. There the first start of
+mean and no other random term for `Gaussian` (ML or REML), `Poisson` (ML),
+`NegBinomial2`, `Gamma`, `Beta`, `LogNormal`, `Student` and `Binomial`, on the
+default fitting route. There the first start of
 `multi_start` is the default fit itself. This holds whatever the units of the
 response. A default Gaussian ML fit of a response whose SD is outside 0.01 to
 100 runs on a rescaled copy and is mapped back, and with these fields the

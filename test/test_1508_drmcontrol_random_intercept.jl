@@ -1,5 +1,6 @@
 # #1508 / #1219: `DRMControl(maxit, start, multi_start)` on a model with one ordinary random
-# intercept `(1 | g)` on the mean (Gaussian ML and REML, Poisson ML, NegBinomial2).
+# intercept `(1 | g)` on the mean (Gaussian ML and REML, Poisson ML, NegBinomial2, Gamma, Beta,
+# LogNormal, Student and Binomial).
 # The owner's conditions (22 Dec 2026): the first start of `multi_start` is exactly the default
 # fit, an unsupported route refuses before fitting, and a converged start is kept over one
 # that did not converge (#1669, #1470).
@@ -26,7 +27,13 @@ const _C1508 = let rng = MersenneTwister(20261031)
     eta = 0.2 .+ 0.25 .* x .+ lb .+ 0.6 .* u[g]
     yp = Float64.([rand(rng, _C1508_D.Poisson(exp(e))) for e in eta])
     yn = Float64.([rand(rng, _C1508_D.NegativeBinomial(2.0, 2.0 / (2.0 + exp(e + 0.3)))) for e in eta])
-    (; y, age, x, lb, yp, yn, Seed = string.(g), w = 0.5 .+ rand(rng, n))
+    w = 0.5 .+ rand(rng, n)
+    mu = exp.(eta); p = 1 ./ (1 .+ exp.(-(eta .- 0.5)))
+    ypos = [rand(rng, _C1508_D.Gamma(4.0, m / 4.0)) for m in mu]
+    yprop = clamp.([rand(rng, _C1508_D.Beta(8q, 8(1 - q))) for q in p], 1e-4, 1 - 1e-4)
+    ytail = 1.0 .+ 0.4 .* x .+ 0.7 .* u[g] .+ 0.5 .* rand(rng, _C1508_D.TDist(3.0), n)
+    succ = Float64.([rand(rng, _C1508_D.Binomial(6, q)) for q in p]); fail = 6 .- succ
+    (; y, age, x, lb, yp, yn, Seed = string.(g), w, ypos, yprop, ytail, succ, fail)
 end
 
 # (label, family, formula, extra keywords): the routes that honour the fields
@@ -39,6 +46,12 @@ _c1508_routes() = [
     ("NegBinomial2", NegBinomial2(), bf(@formula(yn ~ 1 + x + offset(lb) + (1 | Seed)), @formula(sigma ~ 1)), (;)),
     # no overdispersion: the default fit runs its interior refit (#1069), and so must start 1
     ("NegBinomial2 at the Poisson limit", NegBinomial2(), bf(@formula(yp ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1)), (;)),
+    ("Gamma", Gamma(), bf(@formula(ypos ~ 1 + x + (1 | Seed)), @formula(sigma ~ x)), (;)),
+    ("Beta", Beta(), bf(@formula(yprop ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1)), (;)),
+    ("LogNormal", LogNormal(), bf(@formula(ypos ~ 1 + x + offset(lb) + (1 | Seed)), @formula(sigma ~ 1)), (;)),
+    ("Student", Student(), bf(@formula(ytail ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1), @formula(nu ~ 1)), (;)),
+    ("Binomial", Binomial(), bf(@formula(cbind(succ, fail) ~ 1 + x + (1 | Seed))), (;)),
+    ("Binomial probit", Binomial(), bf(@formula(cbind(succ, fail) ~ 1 + x + (1 | Seed))), (; link = :probit)),
 ]
 
 @testset "#1508 DRMControl on one random intercept" begin
@@ -51,8 +64,8 @@ _c1508_routes() = [
         @test all(r -> r.stage === :start && r.method === :lbfgs, info.optimizer_runs)
         @test info.actual_optimizer === :lbfgs
         # The first start is the default fit, restart or refit included. On the Gaussian routes
-        # its recorded log-likelihood equals the default fit's to the last bit. On the Poisson
-        # and NegBinomial2 routes that score is evaluated once more at the minimiser, with the
+        # its recorded log-likelihood equals the default fit's to the last bit. On the other
+        # routes that score is evaluated once more at the minimiser, with the
         # quadrature's warm-start cache in another state, so the last digits can differ; the
         # exact checks for those routes are the `kept_start == 1` block below and the
         # `maxit = 5000` check in the next testset.
@@ -97,6 +110,31 @@ _c1508_routes() = [
         # a `start` of the wrong length is named
         @test occursin("`start` has 1 values", _c1508_msg(() ->
             drm(f, fam; data = _C1508, control = DRMControl(start = [1.0]), kw...)))
+    end
+
+    @testset "Student: start 1 includes the second start of the default fit (#937)" begin
+        # A response with normal errors: the degrees of freedom run off to the normal limit on the
+        # first run, so the default fit makes its second start.
+        f = bf(@formula(y ~ age + (1 | Seed)), @formula(sigma ~ age), @formula(nu ~ 1))
+        base = _c1508_quiet(() -> drm(f, Student(); data = _C1508))
+        ms = _c1508_quiet(() -> drm(f, Student(); data = _C1508, control = DRMControl(multi_start = 2)))
+        @test isapprox(control_info(ms).start_logliks[1], _c1508_ll(base); atol = 1e-9)
+        @test control_info(ms).kept_start != 1 || ms.theta == base.theta
+        # a requested cap is honoured: one run, no second start
+        capped = _c1508_quiet(() -> drm(f, Student(); data = _C1508, control = DRMControl(maxit = 2)))
+        @test only(control_info(capped).optimizer_runs).iterations <= 2
+        @test _c1508_ll(capped) < _c1508_ll(base)
+    end
+
+    @testset "rows with a missing response" begin
+        y = Vector{Union{Missing,Float64}}(_C1508.ypos); y[[4, 20]] .= missing
+        d = merge(_C1508, (; ypos = y))
+        f = bf(@formula(ypos ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1))
+        base = _c1508_quiet(() -> drm(f, Gamma(); data = d))
+        ms = _c1508_quiet(() -> drm(f, Gamma(); data = d, control = DRMControl(multi_start = 2)))
+        @test ms.nobs == base.nobs == length(y) - 2
+        @test length(control_info(ms).start_logliks) == 2
+        @test isapprox(control_info(ms).start_logliks[1], _c1508_ll(base); atol = 1e-9)
     end
 
     # The default Gaussian ML fit of a response with SD outside 0.01 to 100 runs on y / sd(y)
@@ -228,7 +266,9 @@ _c1508_routes() = [
         c2 = DRMControl(multi_start = 2)
         # a response no route can fit: reaching the fitter would raise another error
         n = length(_C1508.y)
-        bad = merge(_C1508, (; yp = fill(-1.5, n), yn = fill(-1.5, n), y = fill(NaN, n)))
+        bad = merge(_C1508, (; yp = fill(-1.5, n), yn = fill(-1.5, n), y = fill(NaN, n),
+                             ypos = fill(-1.5, n), yprop = fill(-1.5, n), ytail = fill(NaN, n),
+                             succ = fill(-1.5, n)))
         fg = bf(@formula(y ~ age + (1 | Seed)), @formula(sigma ~ 1))
         fp = bf(@formula(yp ~ 1 + x + (1 | Seed)))
         fn = bf(@formula(yn ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1))
@@ -241,8 +281,12 @@ _c1508_routes() = [
                     (Gaussian(), bf(@formula(y ~ age + meta_V(w)), @formula(sigma ~ 1))),
                     (Poisson(), bf(@formula(yp ~ 1 + x + (1 + x | Seed)))),
                     (NegBinomial2(), bf(@formula(yn ~ 1 + x + (1 | Seed) + (1 | age)), @formula(sigma ~ 1))),
-                    (Gamma(), bf(@formula(yn ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1))),
-                    (LogNormal(), bf(@formula(yn ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1))))
+                    (Gamma(), bf(@formula(ypos ~ 1 + x + (1 + x | Seed)), @formula(sigma ~ 1))),
+                    (LogNormal(), bf(@formula(ypos ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1 + (1 | Seed)))),
+                    (Student(), bf(@formula(ytail ~ 1 + x + (0 + x | Seed)), @formula(sigma ~ 1))),
+                    (Binomial(), bf(@formula(cbind(succ, fail) ~ 1 + x + (1 | Seed) + (1 | age)))),
+                    (BetaBinomial(), bf(@formula(cbind(succ, fail) ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1))),
+                    (Tweedie(), bf(@formula(ypos ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1), @formula(nu ~ 1))))
                 for ctl in (c2, DRMControl(maxit = 10), DRMControl(start = [0.0]))
                     m = _c1508_msg(() -> drm(f, fam; data = bad, control = ctl))
                     @test occursin("refused before it started", m)
@@ -257,6 +301,13 @@ _c1508_routes() = [
                     (Poisson(), fp, (; marginal = :Laplace)), (Poisson(), fp, (; nAGQ = 7)),
                     (Poisson(), fp, (; method = :REML)),
                     (NegBinomial2(), fn, (; marginal = :Laplace)), (NegBinomial2(), fn, (; marginal = :VA)),
+                    ((fam, f, (; marginal = m)) for (fam, f, ms) in (
+                        (Gamma(), bf(@formula(ypos ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1)), (:Laplace, :VA)),
+                        (Beta(), bf(@formula(yprop ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1)), (:Laplace, :VA)),
+                        (LogNormal(), bf(@formula(ypos ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1)), (:Laplace,)),
+                        (Student(), bf(@formula(ytail ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1)), (:Laplace,)),
+                        (Binomial(), bf(@formula(cbind(succ, fail) ~ 1 + x + (1 | Seed))), (:Laplace, :VA)))
+                        for m in ms)...,
                     (Gaussian(), fg, (; algorithm = :sparse)), (Gaussian(), fg, (; algorithm = :em)),
                     (Gaussian(), fg, (; sparse = true)))
                 for ctl in (c2, DRMControl(maxit = 10))
