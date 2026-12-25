@@ -416,6 +416,43 @@ end
 _loconly_reml_nll(prob::LocOnlyProblem, lσ::Real, lσ_phy::Real) =
     _loconly_reml_components(prob, lσ, lσ_phy).nll
 
+# Exact restricted score of the profiled REML objective on the sparse phylo-mean
+# spine. β is profiled by GLS, so the ML part is `_loconly_profile_fg`. The
+# Patterson–Thompson term is ½ logdet A with A = X′V⁻¹X. Differentiating in
+# v = (log σ, log σ_phy) uses dV/d log σ = 2σ² I and dV/d log σ_phy = 2 S P⁻¹ S′
+# (P = Q_cond / σ²_phy), which collapses to
+#     ∂/∂ log σ     ½ logdet A = −σ² tr(A⁻¹ W′W)
+#     ∂/∂ log σ_phy ½ logdet A = −tr(A⁻¹ (S′W)′ P⁻¹ (S′W))
+# with W = V⁻¹X. Returns `(nll, grad, penalty_grad)`; a failed inner solve
+# returns the sentinel objective and a zero gradient.
+function _loconly_reml_fg(prob::LocOnlyProblem, lσ::Real, lσ_phy::Real)
+    ml, g_ml, β, chM = _loconly_profile_fg(prob, lσ, lσ_phy)
+    if β === nothing || !isfinite(ml) || ml >= _LOCONLY_PENALTY
+        return _LOCONLY_PENALTY, zeros(2), zeros(2)
+    end
+    σ² = exp(2 * Float64(lσ))
+    σ²_phy = exp(2 * Float64(lσ_phy))
+    try
+        _, _, _, chP = build_M(prob, σ²_phy, σ²)
+        W = Vinv_mul(prob, chM, σ², prob.X)
+        info = Matrix(0.5 .* (prob.X' * W .+ W' * prob.X))
+        ch = cholesky(Symmetric(info); check = false)
+        issuccess(ch) || return _LOCONLY_PENALTY, zeros(2), zeros(2)
+        Ainv = Matrix(ch \ Matrix{Float64}(I, size(info, 1), size(info, 1)))
+        StW = prob.S' * W
+        gσ = -σ² * sum(Ainv .* (W' * W))
+        gphy = -sum(Ainv .* (StW' * (chP \ StW)))
+        pen = sum(log, diag(ch.U))
+        nll = ml + pen - _loconly_reml_constant_offset(prob)
+        ok = isfinite(nll) && nll < _LOCONLY_PENALTY && isfinite(gσ) && isfinite(gphy)
+        ok || return _LOCONLY_PENALTY, zeros(2), zeros(2)
+        return nll, g_ml .+ [gσ, gphy], [gσ, gphy]
+    catch err
+        err isa InterruptException && rethrow()
+        return _LOCONLY_PENALTY, zeros(2), zeros(2)
+    end
+end
+
 function _loconly_dense_reml_components(prob::LocOnlyProblem, lσ::Real, lσ_phy::Real)
     (isfinite(lσ) && isfinite(lσ_phy) && abs(lσ) < 50 && abs(lσ_phy) < 50) ||
         return (nll = _LOCONLY_PENALTY, ml_nll = _LOCONLY_PENALTY,
@@ -3706,15 +3743,29 @@ function _fit_structured_gaussian_sparse_lbfgs(
             end
             return val
         end
-        # ML: central differences of the EXACT profile gradient (envelope theorem: β is
-        # profiled exactly, so `_loconly_profile_fg`'s gradient is d(profiled nll)/dv).
-        # Value-based second differences at `_fd_hessian_step(n)` lose ~1e-3 relative on a
-        # small log σ_phylo (scorecard row ph_lognormal: phylo SD 0.028, SD SE 7e-4 off
-        # drmTMB's AD Hessian; the gradient path matches it to ~1e-6). REML keeps the
-        # value-based restricted-objective path; so does any stencil point where the
-        # profile fails, a non-finite gradient, or a gradient Hessian that is not PD.
+        # Central differences of the EXACT profile / restricted score (envelope
+        # theorem: β is profiled exactly). Value-based second differences at
+        # `_fd_hessian_step(n)` lose ~1e-3 relative on a small log σ_phylo, and on
+        # a taxonomic tree with near-zero branches (carnivora) the sparse
+        # restricted objective's value noise is amplified by 1/h² to ~1.8% in
+        # the variance-block covariance. Differencing the exact score has error
+        # ~ eps_g / h and matches the dense AD Hessian. The value-based path
+        # remains the fallback when a stencil point fails, the gradient is
+        # non-finite, or the gradient Hessian is not PD (#697).
         Hv = nothing
-        if !reml
+        if reml
+            reml_ok = Ref(true)
+            gv! = function (g, v)
+                val, gr, _ = _loconly_reml_fg(prob, v[1], v[2])
+                (isfinite(val) && val < _LOCONLY_PENALTY && all(isfinite, gr)) ||
+                    (reml_ok[] = false)
+                g .= gr
+                return g
+            end
+            Hg = _finite_hessian_from_gradient(gv!, vhat; require_pd = false,
+                                               context = "sparse phylo-mean REML variance block")
+            (reml_ok[] && all(isfinite, Hg) && isposdef(Symmetric(Hg))) && (Hv = Hg)
+        else
             prof_ok = Ref(true)
             gv! = function (g, v)
                 _, gr, βv, _ = _loconly_profile_fg(prob, v[1], v[2])
