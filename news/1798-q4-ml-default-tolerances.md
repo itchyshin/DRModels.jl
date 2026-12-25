@@ -5,9 +5,9 @@
   66 do on the new ones. 38 of these fits read `:converged` under the old status rule and defaults,
   and 20 do now; under the new status rule with the old defaults it would be 1. Log-likelihoods rose
   by at most 0.004.
-  Estimates moved by at most about 0.03 of their standard error in 75 of the data sets. In the other
-  15 this was not measured, because some or all coefficients have no standard error there. A fit
-  takes about 1.4 times as long (median).
+  Coefficients that have a standard error moved by at most about 0.03 of it, in the 75 data sets
+  where this was recorded. Coefficients without a standard error were not measured; 40 of the 90
+  data sets have some. A fit takes about 1.4 times as long (median).
   With few species or few rows per species the optimum often has a singular group covariance. The
   old defaults could stop before it; the fit now reaches it and reads `:degenerate`, `:boundary` or
   `:not_converged`, and some coefficients of that covariance then have no standard error. Other fits can still
