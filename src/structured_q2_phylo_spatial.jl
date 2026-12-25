@@ -17,37 +17,70 @@
 #           the group levels in first-seen order (after label resolution).
 # The mesh/SPDE spatial route is not covered here.
 
+# Validate both triangles before wrapping a covariance in Symmetric: otherwise
+# an invalid lower triangle would be silently discarded by factorization.
+function _q2_check_kernel(C, G, who)
+    G isa Integer && !(G isa Bool) && G > 0 && C isa AbstractMatrix && size(C) == (G, G) ||
+        throw(ArgumentError("$who: expected a nonempty $(G)×$(G) kernel."))
+    all(x -> x isa Real && isfinite(x), C) || throw(ArgumentError(
+        "$who: the kernel must contain only finite real values."))
+    all(i -> C[i, i] > 0, axes(C, 1)) || throw(ArgumentError(
+        "$who: kernel variances must be strictly positive."))
+    isapprox(C, transpose(C); rtol = sqrt(eps(Float64)), atol = 0.0) ||
+        throw(ArgumentError("$who: the kernel must be symmetric."))
+    return nothing
+end
+
 # Return `(C, gidx, G)` for the phylo or coordinate-spatial q2 kernel.
 function _structured_q2_kernel(kind::Symbol, grp::Symbol, labels; tree, K, A, coords,
                                who::AbstractString)
+    labels isa AbstractVector && !isempty(labels) || throw(ArgumentError(
+        "$who: grouping column `$grp` must be a nonempty vector."))
+    all(x -> !ismissing(x) && (!(x isa Number) || isfinite(x)), labels) || throw(ArgumentError(
+        "$who: grouping column `$grp` must not contain missing or non-finite labels."))
     if kind === :phylo
         (K === nothing && A === nothing && coords === nothing) || throw(ArgumentError(
             "$who uses `tree = …` only; do not also supply `K`, `A`, or `coords`."))
         tree === nothing && throw(ArgumentError("phylo(1 + x | $grp) needs `tree = …`"))
         phy = tree isa AbstractString ? augmented_phy(tree) : tree
         G = phy.n_leaves
+        G > 0 || throw(ArgumentError("$who requires a tree with at least one tip."))
         gidx = _phylo_mean_leaf_index(phy, labels)
+        _q2_check_groups(gidx, G, length(labels), who)
         length(unique(gidx)) == G || throw(ArgumentError(
             "$who needs at least one row for every tip of `tree`; prune unobserved tips first."))
         S = sigma_phy_dense(phy; σ²_phy = 1.0)
+        _q2_check_kernel(S, G, who)
         dS = diag(S)
         maximum(dS) - minimum(dS) <= 1e-8 * maximum(dS) || throw(ArgumentError(
             "$who uses the phylogenetic correlation scale, which requires an ultrametric " *
             "tree (as native drmTMB does); the root-to-tip depths here differ."))
-        return _phylo_correlation(phy), gidx, G
+        C = _phylo_correlation(phy)
+        _q2_check_kernel(C, G, who)
+        return C, gidx, G
     elseif kind === :spatial
         (K === nothing && A === nothing && tree === nothing) || throw(ArgumentError(
             "$who uses `coords = …` only; do not also supply `K`, `A`, or `tree`."))
         coords === nothing && throw(ArgumentError("spatial(1 + x | $grp) needs `coords = …`"))
         gidx, G = _group_index(labels)
-        return _gaussian_spatial_sd_kernel(coords, G, grp), gidx, G
+        _q2_check_groups(gidx, G, length(labels), who)
+        if coords isa AbstractMatrix
+            size(coords, 1) == G && size(coords, 2) > 0 || throw(ArgumentError(
+                "$who: coordinates must have one nonempty row per `$grp` level."))
+            all(x -> x isa Real && isfinite(x), coords) || throw(ArgumentError(
+                "$who: spatial coordinates must be finite numeric values."))
+        end
+        C = _gaussian_spatial_sd_kernel(coords, G, grp)
+        _q2_check_kernel(C, G, who)
+        return C, gidx, G
     end
     throw(ArgumentError("internal: unknown q2 kernel kind `$kind`"))
 end
 
 _q2_target_level(kind::Symbol) = kind === :phylo ? :phylogenetic : kind
 _q2_marker(kind::Symbol) = kind === :phylo ? phylo : kind === :spatial ? spatial :
-    kind === :animal ? animal : relmat
+    kind === :animal ? animal : kind === :relmat ? relmat :
+    throw(ArgumentError("internal: unknown q2 marker `$kind`"))
 
 # Detect a phylo/spatial `(1 + x | g)` block that carries a matching coefficient
 # SD target. Returns `(kind, block)` or `nothing`.
@@ -69,6 +102,8 @@ end
 function _drm_count_phylo_spatial_q2_sd(f::DrmFormula, fam::Union{Poisson,NegBinomial2},
         kind::Symbol, block; data, tree, K, A, Ainv, coords, g_tol, se, nAGQ = nothing)
     fname = fam isa Poisson ? "Poisson" : "NegBinomial2"
+    kind in (:phylo, :spatial) || throw(ArgumentError(
+        "internal: expected a phylo or spatial q2 block, got `$kind`."))
     level = _q2_target_level(kind)
     group, slope = block.group, block.slope
     correlated = block.label !== nothing
@@ -107,7 +142,8 @@ function _drm_count_phylo_spatial_q2_sd(f::DrmFormula, fam::Union{Poisson,NegBin
     all(_formula_response_observed_mask(f, data)) || throw(ArgumentError(
         "$who requires observed responses; remove incomplete rows before fitting."))
     y, Xmu, nmmu = _design(f.response, fixed_mu, data)
-    all(yi -> isfinite(yi) && yi >= 0 && isinteger(yi), y) || throw(ArgumentError(
+    _q2_check_count_design(y, Xmu, nmmu, who)
+    all(yi -> yi isa Real && isfinite(yi) && yi >= 0 && isinteger(yi), y) || throw(ArgumentError(
         "$fname() requires non-negative integer counts as the response"))
     sigma_rhs = get(rhs, :sigma, nothing)
     if fam isa NegBinomial2
@@ -119,11 +155,17 @@ function _drm_count_phylo_spatial_q2_sd(f::DrmFormula, fam::Union{Poisson,NegBin
         (sigma_rhs === nothing || (sigma_rhs isa ConstantTerm && sigma_rhs == ConstantTerm(1))) ||
             throw(ArgumentError("Poisson has no `sigma` parameter; remove the `sigma` formula."))
     end
-    C, gidx, G = _structured_q2_kernel(kind, group, getproperty(data, group);
-                                       tree, K, A, coords, who)
+    hasproperty(data, group) || throw(ArgumentError("$who: grouping column `$group` is absent from data."))
+    labels = getproperty(data, group)
+    length(labels) == length(y) || throw(ArgumentError(
+        "$who: grouping column `$group` must have one entry per response."))
+    C, gidx, G = _structured_q2_kernel(kind, group, labels; tree, K, A, coords, who)
+    _q2_check_groups(gidx, G, length(y), who)
     Cchol = cholesky(Symmetric(C); check = false)
     issuccess(Cchol) || throw(ArgumentError("$who: the $kind kernel is not positive definite."))
     Q = sparse(Symmetric(inv(Cchol)))
+    all(isfinite, nonzeros(Q)) || throw(ArgumentError(
+        "$who: the $kind kernel has a non-finite precision matrix."))
     ordered = map((:intercept, slope)) do member
         only(filter(item -> item.target.member === member, targets))
     end
@@ -132,12 +174,15 @@ function _drm_count_phylo_spatial_q2_sd(f::DrmFormula, fam::Union{Poisson,NegBin
     for item in ordered
         Zg, names = _sd_group_design(f.response, item.rhs, data, gidx, G, group;
             schema_cache = f.schema_cache, schema_key = item.key)
+        _q2_check_sd_design(Zg, names, G, who)
         size(Zg, 2) <= G && rank(Zg) == size(Zg, 2) || throw(ArgumentError(
             "$who: SD target `coef($(item.target.member))` has a rank-deficient group-level design."))
         push!(Zgs, Matrix{Float64}(Zg))
         push!(nmsds, names)
     end
     x = _poisson_animal_slope_loading(data, slope, length(y); label = "$fname $kind")
+    length(x) == length(y) && all(isfinite, x) || throw(ArgumentError(
+        "$who: slope `$slope` must have one finite loading per response."))
     if all(==(first(x)), x) && isequal(Zgs[1], Zgs[2])
         throw(ArgumentError("$who cannot separate the intercept and slope variances when " *
             "`$slope` is constant and both SD formulas have identical group-level designs."))
@@ -267,8 +312,9 @@ function _default_structured_q1_sd(f::DrmFormula, fam; method = nothing, K = not
     # with `K` (or without `coords`) keeps its own route and message.
     kind === :spatial && (coords === nothing || K !== nothing) && return f
     # `(1 | g)` only: a slope or a label belongs to the q2 completion.
+    length(term.args) == 1 || return f
     bar = term.args[1]
-    (bar isa FunctionTerm && length(bar.args) == 2 && bar.args[1] isa ConstantTerm &&
+    (bar isa FunctionTerm && bar.f === (|) && length(bar.args) == 2 && bar.args[1] isa ConstantTerm &&
         bar.args[1].n == 1 && bar.args[2] isa Term) || return f
     group = bar.args[2].sym
     rest = [t for t in terms if t !== term]
