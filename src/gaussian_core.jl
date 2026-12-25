@@ -4825,7 +4825,10 @@ ys = simulate(fit; newdata = (x = [0.0, 1.0],))  # one row per `newdata` row
 (random / structured effects set to zero per `re`), one row per `newdata` row,
 using [`predict_parameters`](@ref). Omit `newdata` to use the training design
 (or `re = :zero` without `data` when random effects should be set to zero).
-Temporal fits refuse `newdata`.
+Temporal fits refuse `newdata`. Unlike [`predict`](@ref), `simulate` does not
+accept `data`, `newdata`, or `nsim` as positional arguments; pass them by
+keyword so a random-effects fit cannot confuse marginal training-row draws
+(`data =`) with population-level draws (`newdata =`).
 """
 function simulate(fit::DrmFit; nsim::Integer = 1, rng = default_rng(), newdata = nothing,
                   kwargs...)
@@ -4835,8 +4838,37 @@ function simulate(fit::DrmFit; nsim::Integer = 1, rng = default_rng(), newdata =
 end
 
 # `predict` takes `newdata` as its second argument and `simulate` does not (#1600), so name
-# the keyword form instead of leaving a bare MethodError.
-function simulate(fit::DrmFit, newdata; kwargs...)
+# the keyword form instead of leaving a bare MethodError. On a random-effects fit, positional
+# `simulate(fit, data)` is also ambiguous between `data =` (fresh random effects, `re = :marginal`)
+# and `newdata =` (population level, `re = :zero`), so name both rather than steering the caller
+# into `re = :zero` silently.
+function simulate(fit::DrmFit, newdata, extra...; kwargs...)
+    if newdata isa Integer && !(newdata isa Bool)
+        rng_hint = isempty(extra) ? "" : ", rng = MersenneTwister(...)"
+        if _simulate_needs_marginal(fit)
+            throw(ArgumentError(
+                "simulate(fit, nsim) is not supported; call " *
+                "simulate(fit; nsim = $(newdata), data = data$(rng_hint)) for marginal draws " *
+                "with fresh random effects, or " *
+                "simulate(fit; nsim = $(newdata), re = :zero$(rng_hint)) for " *
+                "population-level draws."))
+        end
+        throw(ArgumentError(
+            "simulate(fit, nsim) is not supported; call " *
+            "simulate(fit; nsim = $(newdata)$(rng_hint)) instead."))
+    end
+    if _is_temporal_fit(fit)
+        throw(ArgumentError(
+            "simulate(fit, newdata) is not supported, and temporal() fits do not accept " *
+            "`newdata`; call simulate(fit) directly for marginal draws."))
+    end
+    if _simulate_needs_marginal(fit)
+        throw(ArgumentError(
+            "simulate(fit, newdata) is not supported; for a random-effects fit, call " *
+            "simulate(fit; data = data) for marginal draws with fresh random effects on the " *
+            "training rows (add `tree` / `K` / `A` / `coords` for a structured term), or " *
+            "simulate(fit; newdata = newdata) for population-level (re = :zero) draws."))
+    end
     throw(ArgumentError(
         "simulate(fit, newdata) is not supported; call simulate(fit; newdata = newdata) instead."))
 end
@@ -4885,6 +4917,9 @@ function _simulate_all_rows(fit::DrmFit; nsim::Integer = 1, rng = default_rng(),
     re in (:marginal, :zero) || throw(ArgumentError(
         "simulate: `re` must be :marginal (fresh random effects, the default) or " *
         ":zero (random effects set to zero), got :$re"))
+    newdata !== nothing && data !== nothing && throw(ArgumentError(
+        "simulate: pass either `data` (fitting rows, fresh random effects) or " *
+        "`newdata` (new rows, population level with random effects set to zero), not both"))
     src = newdata === nothing ? (re === :zero ? _fit_random_effects_zero(fit) : fit) :
           _fit_for_simulate_newdata(fit, newdata)
     draw = if newdata === nothing && re === :marginal && _simulate_needs_marginal(fit)
