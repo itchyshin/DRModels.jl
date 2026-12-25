@@ -51,7 +51,7 @@ _c1508_routes() = [
     ("LogNormal", LogNormal(), bf(@formula(ypos ~ 1 + x + offset(lb) + (1 | Seed)), @formula(sigma ~ 1)), (;)),
     ("Student", Student(), bf(@formula(ytail ~ 1 + x + (1 | Seed)), @formula(sigma ~ 1), @formula(nu ~ 1)), (;)),
     ("Binomial", Binomial(), bf(@formula(cbind(succ, fail) ~ 1 + x + (1 | Seed))), (;)),
-    ("Binomial probit", Binomial(), bf(@formula(cbind(succ, fail) ~ 1 + x + (1 | Seed))), (; link = :probit)),
+    ("Binomial probit", Binomial(link = :probit), bf(@formula(cbind(succ, fail) ~ 1 + x + (1 | Seed))), (;)),
 ]
 
 @testset "#1508 DRMControl on one random intercept" begin
