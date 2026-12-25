@@ -71,7 +71,58 @@ end
 const _ASSOC_ETA_GUARD = 0.999999
 const _ASSOC_BOUND = 8.0
 
-_assoc_eta(alpha) = _ASSOC_ETA_GUARD * tanh(alpha)
+function _assoc_eta(alpha)
+    alpha isa Real && isfinite(alpha) ||
+        throw(ArgumentError("associate_pairs: alpha must be a finite real number."))
+    return _ASSOC_ETA_GUARD * tanh(alpha)
+end
+
+# Check the complete row contract before entering any @inbounds pair loop.
+function _assoc_check_rows(context, xs...)
+    all(x -> x isa AbstractVector, xs) ||
+        throw(ArgumentError("associate_pairs: $context requires vectors."))
+    n = length(first(xs))
+    n > 0 || throw(ArgumentError("associate_pairs: $context requires at least one row."))
+    all(x -> axes(x, 1) == Base.OneTo(n), xs) ||
+        throw(ArgumentError("associate_pairs: $context requires equal-length, one-based vectors."))
+    return n
+end
+
+function _assoc_check_gaussian(y, mu, sigma)
+    _assoc_check_rows("Gaussian margin", y, mu, sigma)
+    all(v -> v isa Real && isfinite(v), y) &&
+        all(v -> v isa Real && isfinite(v), mu) ||
+        throw(ArgumentError("associate_pairs: Gaussian responses and means must be finite."))
+    all(v -> v isa Real && isfinite(v) && v > 0, sigma) ||
+        throw(ArgumentError("associate_pairs: Gaussian sigma must be finite and strictly positive."))
+    return nothing
+end
+
+function _assoc_check_bernoulli(y, p)
+    _assoc_check_rows("Bernoulli margin", y, p)
+    all(v -> v isa Real && (v == 0 || v == 1), y) ||
+        throw(ArgumentError("associate_pairs: Bernoulli responses must be literal 0/1 values."))
+    all(v -> v isa Real && isfinite(v) && 0 <= v <= 1, p) ||
+        throw(ArgumentError("associate_pairs: Bernoulli probabilities must be finite and in [0, 1]."))
+    return nothing
+end
+
+function _assoc_check_nb2(y, mu, sigma)
+    _assoc_check_rows("NB2 margin", y, mu, sigma)
+    all(v -> v isa Real && isfinite(v) && v >= 0 && isinteger(v), y) ||
+        throw(ArgumentError("associate_pairs: NB2 responses must be finite non-negative integer counts."))
+    all(v -> v isa Real && isfinite(v) && v > 0, mu) ||
+        throw(ArgumentError("associate_pairs: NB2 means must be finite and strictly positive."))
+    all(v -> v isa Real && isfinite(v) && v > 0, sigma) ||
+        throw(ArgumentError("associate_pairs: NB2 sigma must be finite and strictly positive."))
+    return nothing
+end
+
+function _assoc_check_interval(lo, hi)
+    lo isa Real && hi isa Real && lo <= hi ||
+        throw(ArgumentError("associate_pairs: latent interval endpoints must be ordered and not NaN."))
+    return nothing
+end
 
 """
     associate_pairs(fit_1, fit_2; kernel, association = nothing, marginal = :LA)
@@ -111,6 +162,8 @@ function associate_pairs(fit_1::DrmFit, fit_2::DrmFit; kernel = nothing,
             "Staged association uses a closed form or QuadGK rectangle integration — " *
             "neither is 1-D Liu–Pierce AGHQ. Omit `marginal` or pass `:LA`."))
     end
+    uppercase(String(marginal)) == "LA" ||
+        throw(ArgumentError("associate_pairs: unsupported marginal method `$marginal`; use :LA."))
     kernel isa LatentNormal ||
         throw(ArgumentError("associate_pairs: supply an explicit " *
             "`kernel = latent_normal()` declaration — there is no implicit " *
@@ -181,6 +234,8 @@ end
 # is one bounded coordinate, so this needs no gradient and cannot leave the box
 # (mirroring drmTMB's `nlminb` bounds).
 function _assoc_optimise_scalar(objective, start::Float64)
+    isfinite(start) && abs(start) <= _ASSOC_BOUND ||
+        throw(ArgumentError("associate_pairs: scalar start must be finite and inside the association bounds."))
     # Bracket around the start so a multistart actually explores different basins.
     width = 4.0
     lo = max(-_ASSOC_BOUND, start - width)
@@ -201,6 +256,8 @@ end
 
 # Golden-section minimisation of `objective` on [lo, hi].
 function _assoc_golden(objective, lo::Float64, hi::Float64)
+    isfinite(lo) && isfinite(hi) && lo <= hi ||
+        throw(ArgumentError("associate_pairs: golden-section bounds must be finite and ordered."))
     invphi = (sqrt(5.0) - 1) / 2
     c = hi - invphi * (hi - lo)
     d = lo + invphi * (hi - lo)
@@ -224,7 +281,8 @@ end
 # pair class only (literal-Bernoulli × ordinary-NB2), which is not implemented
 # here — so reject rather than silently fit an intercept.
 function _assoc_intercept_only(association)
-    ok = association isa FormulaTerm && association.rhs isa ConstantTerm
+    ok = association isa FormulaTerm && association.rhs isa ConstantTerm &&
+         association.rhs.n == 1
     ok || throw(ArgumentError("associate_pairs: only an intercept-only " *
         "`association = @formula(association ~ 1)` is implemented. drmTMB admits a " *
         "varying association formula for literal-Bernoulli × ordinary-NB2 only; " *
@@ -260,13 +318,18 @@ end
 # drmTMB's convention, shared with DRModels.jl: size = 1/sigma^2.
 function _assoc_nb2_endpoints(y::AbstractVector, mu::AbstractVector,
                               sigma::AbstractVector)
+    _assoc_check_nb2(y, mu, sigma)
     n = length(y)
     lower = Vector{Float64}(undef, n)
     upper = Vector{Float64}(undef, n)
     Z = Normal()
     @inbounds for i in 1:n
-        r = 1 / (sigma[i]^2)                       # NB2 size = 1/sigma^2
+        r = 1 / (float(sigma[i])^2)                # NB2 size = 1/sigma^2
+        isfinite(r) && r > 0 ||
+            throw(ArgumentError("associate_pairs: NB2 sigma gives an invalid size at row $i."))
         p = r / (r + mu[i])                        # Distributions' success prob
+        isfinite(p) && 0 < p <= 1 ||
+            throw(ArgumentError("associate_pairs: invalid NB2 success probability at row $i."))
         d = Distributions.NegativeBinomial(r, p)
         yi = y[i]
         upper[i] = quantile(Z, clamp(cdf(d, yi), 0.0, 1.0))
@@ -278,6 +341,7 @@ end
 # Latent interval endpoints for a literal Bernoulli margin: y = 1 ⇒ z above the
 # threshold, y = 0 ⇒ below it.
 function _assoc_bernoulli_endpoints(y::AbstractVector, p::AbstractVector)
+    _assoc_check_bernoulli(y, p)
     n = length(y)
     lower = Vector{Float64}(undef, n)
     upper = Vector{Float64}(undef, n)
@@ -298,6 +362,9 @@ end
 # with the tail chosen to avoid catastrophic cancellation (drmTMB's branch rule).
 function _assoc_cond_interval_logprob(lo::Float64, hi::Float64, z1::Float64,
                                       η::Float64, s::Float64)
+    _assoc_check_interval(lo, hi)
+    isfinite(z1) && isfinite(η) && abs(η) < 1 && isfinite(s) && s > 0 ||
+        throw(ArgumentError("associate_pairs: conditional probability requires finite z1, |eta| < 1 and finite positive scale."))
     a = (lo - η * z1) / s
     b = (hi - η * z1) / s
     Z = Normal()
@@ -319,8 +386,13 @@ end
 # quality is reportable rather than assumed.
 function _assoc_rectangle_prob(lo1::Float64, hi1::Float64, lo2::Float64,
                                hi2::Float64, η::Float64)
+    _assoc_check_interval(lo1, hi1)
+    _assoc_check_interval(lo2, hi2)
+    isfinite(η) && abs(η) <= 1 ||
+        throw(ArgumentError("associate_pairs: rectangle correlation must be finite and in [-1, 1]."))
     s = sqrt(1 - η * η)
     s > 0 || return (value = 0.0, abs_error = Inf)
+    (lo1 == hi1 || lo2 == hi2) && return (value = 0.0, abs_error = 0.0)
     Z = Normal()
     f = z1 -> pdf(Z, z1) * exp(_assoc_cond_interval_logprob(lo2, hi2, z1, η, s))
     val, err = QuadGK.quadgk(f, lo1, hi1; rtol = 1e-10, maxevals = 10^5)
@@ -388,12 +460,10 @@ function _assoc_components(fit_1::DrmFit, fit_2::DrmFit)
     gfit = g_idx == 1 ? fit_1 : fit_2
     bfit = b_idx == 1 ? fit_1 : fit_2
 
-    gy = gfit.obs[:mu]
-    gmu = gfit.means[:mu]
-    gsd = gfit.scales[:sigma]
-    gsd = length(gsd) == 1 ? fill(gsd[1], length(gy)) : gsd
+    gy, gmu, gsd = _assoc_gaussian_parts(gfit)
     bp = bfit.means[:mu]                    # fitted success probability
     by = bfit.obs[:mu]                      # observed proportion; Bernoulli ⇒ 0/1
+    _assoc_check_rows("Bernoulli margin", by, bp)
 
     length(gy) == length(bp) ||
         throw(ArgumentError("associate_pairs: the two fits must share the same rows " *
@@ -403,6 +473,7 @@ function _assoc_components(fit_1::DrmFit, fit_2::DrmFit)
             "Bernoulli (0/1 responses, one trial per row) for the " *
             "`gaussian_bernoulli` class."))
 
+    _assoc_check_bernoulli(by, bp)
     return :gaussian_bernoulli,
            (gaussian_y = Vector{Float64}(gy), gaussian_mu = Vector{Float64}(gmu),
             gaussian_sigma = Vector{Float64}(gsd), binary_y = Vector{Float64}(by),
@@ -435,7 +506,12 @@ end
 # loglik `-floatmax`. Refuse the margin instead.
 function _assoc_guard_margin(f::DrmFit, name::AbstractString)
     _assoc_require_converged(f, name)
-    haskey(f.obs, :mu) || return nothing
+    haskey(f.obs, :mu) && haskey(f.means, :mu) ||
+        throw(ArgumentError("associate_pairs: `$name` must be a univariate fit with stored response and mean vectors."))
+    if f.family isa Gaussian || f.family isa NegBinomial2
+        haskey(f.scales, :sigma) ||
+            throw(ArgumentError("associate_pairs: `$name` requires a stored sigma vector."))
+    end
     y = f.obs[:mu]
     nobs(f) == length(y) || throw(ArgumentError(
         "associate_pairs: `$name` dropped rows (nobs = $(nobs(f)), stored response " *
@@ -444,11 +520,14 @@ function _assoc_guard_margin(f::DrmFit, name::AbstractString)
         "incomplete rows from every margin before fitting (`drm_listwise`)."))
     _require_finite_inputs(; response=(y, "$name response"),
                            response_allow_missing=false, context="associate_pairs")
+    _assoc_check_rows("$name response and mean", y, f.means[:mu])
     if haskey(f.means, :mu)
         _require_finite_inputs(; predictors=(f.means[:mu], "$name mu"),
                                context="associate_pairs")
     end
     if haskey(f.scales, :sigma)
+        length(f.scales[:sigma]) in (1, length(y)) ||
+            throw(ArgumentError("associate_pairs: `$name` sigma must have length one or one value per row."))
         _require_finite_inputs(; predictors=(f.scales[:sigma], "$name sigma"),
                                context="associate_pairs")
     end
@@ -458,6 +537,7 @@ end
 # ── shared margin extractors ─────────────────────────────────────────────────
 
 function _assoc_same_rows(n1::Int, n2::Int)
+    n1 > 0 && n2 > 0 || throw(ArgumentError("associate_pairs: both margins must contain observations."))
     n1 == n2 || throw(ArgumentError("associate_pairs: the two fits must share the " *
         "same rows (got $n1 and $n2)."))
     return nothing
@@ -468,6 +548,7 @@ function _assoc_gaussian_parts(f::DrmFit)
     mu = Vector{Float64}(f.means[:mu])
     sd = f.scales[:sigma]
     sd = length(sd) == 1 ? fill(Float64(sd[1]), length(y)) : Vector{Float64}(sd)
+    _assoc_check_gaussian(y, mu, sd)
     return y, mu, sd
 end
 
@@ -477,6 +558,7 @@ function _assoc_bernoulli_parts(f::DrmFit)
     all(v -> v == 0 || v == 1, y) ||
         throw(ArgumentError("associate_pairs: a binomial margin must be literal " *
             "Bernoulli (0/1 responses, one trial per row) for the staged classes."))
+    _assoc_check_bernoulli(y, p)
     return y, p
 end
 
@@ -488,6 +570,7 @@ function _assoc_nb2_parts(f::DrmFit)
     all(v -> v >= 0 && v == floor(v), y) ||
         throw(ArgumentError("associate_pairs: an nbinom2 margin must be ordinary " *
             "non-negative integer counts."))
+    _assoc_check_nb2(y, mu, sg)
     return y, mu, sg
 end
 
@@ -497,6 +580,9 @@ end
 # contribution is the conditional normal CDF at the shifted threshold — no
 # bivariate CDF and no quadrature is required for this pair class.
 function _assoc_loglik_gaussian_bernoulli(alpha, c)
+    _assoc_check_gaussian(c.gaussian_y, c.gaussian_mu, c.gaussian_sigma)
+    _assoc_check_bernoulli(c.binary_y, c.binary_p)
+    _assoc_same_rows(length(c.gaussian_y), length(c.binary_y))
     η = _assoc_eta(alpha)
     s = sqrt(1 - η * η)
     s > 0 || return -Inf
@@ -517,6 +603,9 @@ end
 # the count's censored latent contributes a conditional INTERVAL probability: a
 # difference of conditional normal CDFs, tail chosen per row.
 function _assoc_loglik_gaussian_nbinom2(alpha, c)
+    _assoc_check_gaussian(c.gaussian_y, c.gaussian_mu, c.gaussian_sigma)
+    _assoc_check_rows("Gaussian and NB2 endpoints", c.gaussian_y,
+                      c.nb_endpoints.lower, c.nb_endpoints.upper)
     η = _assoc_eta(alpha)
     s = sqrt(1 - η * η)
     s > 0 || return -Inf
@@ -541,6 +630,7 @@ function _assoc_loglik_rectangle(alpha, c)
     total = 0.0
     l1, u1 = c.e1.lower, c.e1.upper
     l2, u2 = c.e2.lower, c.e2.upper
+    _assoc_check_rows("rectangle endpoints", l1, u1, l2, u2)
     @inbounds for i in eachindex(l1)
         r = _assoc_rectangle_prob(l1[i], u1[i], l2[i], u2[i], η)
         (isfinite(r.value) && r.value > 0) || return -Inf
@@ -565,7 +655,9 @@ function integration_diagnostics(a::PairAssociation)
     c = a.components
     (haskey(c, :e1) && haskey(c, :e2)) || return nothing
     η = a.eta
-    n = length(c.e1.lower)
+    n = _assoc_check_rows("diagnostic endpoints", c.e1.lower, c.e1.upper,
+                          c.e2.lower, c.e2.upper)
+    _assoc_same_rows(n, a.nobs)
     val = Vector{Float64}(undef, n)
     err = Vector{Float64}(undef, n)
     @inbounds for i in 1:n
@@ -592,6 +684,8 @@ estimation error, so it is not a joint standard error. Matching drmTMB, no
 simultaneous `eta` bands or profile intervals are offered.
 """
 function association(a::PairAssociation)
+    length(a.coefficients) == length(a.score) == length(a.curvature) == 1 ||
+        throw(ArgumentError("association: expected one coefficient, score and curvature for an intercept-only fit."))
     return (pair_class = a.pair_class, eta = a.eta, alpha = a.coefficients[1],
             score = a.score[1], curvature = a.curvature[1],
             near_boundary = a.near_boundary,
