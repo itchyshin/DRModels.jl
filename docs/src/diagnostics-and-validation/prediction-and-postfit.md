@@ -184,7 +184,7 @@ rq = residuals(fit; type = :quantile)
     |---|---|---|
     | marginal | `(y − Xβ̂) / √(σ̂² + σ̂_b² C_ii)` | DRModels.jl (default Gaussian `phylo(1 \| g)` route) |
     | conditional | `(y − Xβ̂ − û) / σ̂` | drmTMB's `residuals(type = "quantile")` code |
-    | fixed-effect only | `(y − Xβ̂) / σ̂` | what drmTMB's residual help text describes |
+    | fixed-effect only | `(y − Xβ̂) / σ̂` | neither package for these fits (drmTMB's help described this form until October 2026) |
 
     On that model the two engines agree to within 3.5e-9 under either
     convention, so the gap is the convention, not the fit. Marginal residuals
