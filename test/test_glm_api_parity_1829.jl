@@ -3,7 +3,7 @@ module TestGLMAPIParity1829
 using Test
 using LinearAlgebra: diag
 using DRModels
-using DRModels: coef, loglik, predict, stderror
+using DRModels: coef, coefnames, loglik, predict, stderror
 using CategoricalArrays: categorical
 
 # Issue #1829: DRModels.jl ba1fceb85 / drmTMB 0.9.0 (5adfdaf9b).
@@ -159,6 +159,30 @@ using CategoricalArrays: categorical
         plain = drm(poisson_formula, Poisson(); data = d)
         ordered = drm(poisson_formula, Poisson(); data = merge(d, (; f = categorical(f; ordered = true))))
         check_equivalent(plain, ordered)
+    end
+
+    # Text levels are ordered by character code here and by the locale in R, where English gives
+    # apple, Banana, cherry. The reference level differs, so the coefficients do.
+    @testset "Reference level of a text predictor with mixed-case labels" begin
+        label = Dict("a" => "apple", "b" => "Banana", "c" => "cherry")
+        text = merge(d, (; f = [label[v] for v in f]))
+        nd_text = merge(nd, (; f = [label[v] for v in nd.f]))
+        stated = merge(text, (; f = categorical(text.f; levels = ["apple", "Banana", "cherry"])))
+        by_code = drm(poisson_formula, Poisson(); data = text)
+        as_in_r = drm(poisson_formula, Poisson(); data = stated)
+        @test coefnames(by_code)[1:4] == ["(Intercept)", "x", "f: apple", "f: cherry"]
+        @test coefnames(as_in_r)[1:4] == ["(Intercept)", "x", "f: Banana", "f: cherry"]
+        beta = [log(2), log(2), -log(2), log(1.5)]       # reference apple
+        @test coef(as_in_r)[1:4] ≈ beta atol = 2e-5
+        @test coef(by_code)[1:4] ≈ [beta[1] + beta[3], beta[2], -beta[3], beta[4] - beta[3]] atol = 2e-5
+        @test loglik(by_code) ≈ loglik(as_in_r) atol = 2e-6
+        @test predict(by_code, nd_text; type = :link) ≈ predict(as_in_r, nd_text; type = :link) atol = 4e-5
+    end
+
+    # R names these x, fb, fc, x:fb, x:fc.
+    @testset "Coefficient names" begin
+        fit = drm(bf(@formula(y ~ x * f)), Gaussian(); data = d)
+        @test coefnames(fit)[1:6] == ["(Intercept)", "x", "f: b", "f: c", "x & f: b", "x & f: c"]
     end
 end
 

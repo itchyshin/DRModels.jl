@@ -101,6 +101,28 @@ stopifnot(identical(names(coef(fit_ord)$mu), c("(Intercept)", "x", "f.L", "f.Q")
 near(logLik(fit_ord), logLik(fit_trt), tolerance = 1e-7)
 near(predict(fit_ord, nd_ord), predict(fit_trt, nd))
 
+# The levels of a text predictor follow the locale here and the character codes in DRModels.jl,
+# so with mixed-case labels the reference level can differ. The "C" locale sorts as Julia does.
+mean_names <- function(formula, data) {
+  names(coef(drmTMB(bf(formula), family = gaussian(), data = data))$mu)
+}
+d_text <- transform(d, f = c(a = "apple", b = "Banana", c = "cherry")[as.character(f)])
+from_apple <- c("(Intercept)", "x", "fBanana", "fcherry")
+collate <- Sys.getlocale("LC_COLLATE")
+if (nzchar(suppressWarnings(Sys.setlocale("LC_COLLATE", "en_US.UTF-8")))) {
+  stopifnot(identical(mean_names(y ~ x + f, d_text), from_apple))
+} else {
+  message("NOT CHECKED: level order in an English locale (en_US.UTF-8 is not installed)")
+}
+Sys.setlocale("LC_COLLATE", "C")
+stopifnot(identical(mean_names(y ~ x + f, d_text), c("(Intercept)", "x", "fapple", "fcherry")))
+d_text$f <- factor(d_text$f, levels = c("apple", "Banana", "cherry"))
+stopifnot(identical(mean_names(y ~ x + f, d_text), from_apple))
+invisible(Sys.setlocale("LC_COLLATE", collate))
+
+# DRModels.jl names the last four "f: b", "f: c", "x & f: b", "x & f: c".
+stopifnot(identical(mean_names(y ~ x * f, d), c("(Intercept)", "x", "fb", "fc", "x:fb", "x:fc")))
+
 # Both packages stop on these two calls.
 fails <- function(expr) inherits(try(expr, silent = TRUE), "try-error")
 stopifnot(

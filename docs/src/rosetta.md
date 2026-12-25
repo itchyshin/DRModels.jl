@@ -457,12 +457,25 @@ observations `d`, prediction rows `nd`, and treatment contrasts for `f` (levels 
   observations, not the residual degrees of freedom, so its standard errors are smaller
   than those of R's `lm()`.
 
-Two things differ:
+Three things differ:
 
 | What | drmTMB (R) | DRModels.jl (Julia) | Effect |
 | --- | --- | --- | --- |
 | Predictor that is an *ordered* factor | Polynomial contrasts (`f.L`, `f.Q`), R's default for ordered factors | Treatment contrasts, as for any other factor | Same likelihood and predictions, different coefficients. To compare them, use `factor(f, ordered = FALSE)` in R. |
+| Level order of a *text* predictor, and so its reference level | The sorting rules of the computer's language setting. In English, `apple`, `Banana`, `cherry`: the reference is `apple`. | Character codes: capital letters come before small ones, and accented letters after both. `Banana`, `apple`, `cherry`: the reference is `Banana`. | Same likelihood and predictions, but the coefficients can differ in value and sign. It matters when the labels mix capital and small letters or have accents. Set the order yourself, as shown below. |
 | Coefficient names | `fb`, `x:fb` | `f: b`, `x & f: b` | Labels only |
+
+To give a text predictor the same reference level in both languages, state the level order.
+The first level is the reference:
+
+```r
+dat$f <- factor(dat$f, levels = c("apple", "Banana", "cherry"))
+```
+
+```julia
+using CategoricalArrays: categorical
+dat = merge(dat, (; f = categorical(dat.f; levels = ["apple", "Banana", "cherry"])))   # dat is a named tuple
+```
 
 ### Worked example: the same data in both languages
 
@@ -515,10 +528,11 @@ same pair for [Poisson counts with an offset](tutorials/count-nbinom2.md) and fo
 ### How this was checked
 
 `test/test_glm_api_parity_1829.jl` compares the Julia calls of the first table with
-closed-form likelihoods and information matrices on a fixed 180-row design, and the
-Julia code of the three worked examples with the R output printed beside it.
+closed-form likelihoods and information matrices on a fixed 180-row design, checks the
+Julia side of the three differences above, and compares the Julia code of the three
+worked examples with the R output printed beside it.
 `test/glm_api_parity_1829.R` compares the native R fits of the same design with
-`stats::glm`, checks the two differences above, and runs the R code of the worked
+`stats::glm`, checks the R side of the three differences, and runs the R code of the worked
 examples again to confirm the output printed here. The test suite does not run the R
 file; from a checkout of DRModels.jl, with drmTMB installed:
 

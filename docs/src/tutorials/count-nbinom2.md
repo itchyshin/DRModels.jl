@@ -97,9 +97,9 @@ new_plots = (; depth = [0.5, 1.0], habitat = ["fen", "marsh"], hours = [1, 1])
    response = predict(fit_plots, new_plots; type = :response))
 ```
 
-The estimates are in the same order: intercept, depth, fen, marsh. In both packages the
-first habitat in alphabetical order, bog, is the reference, and `hours` must be in the
-prediction data because the offset is part of the mean. The predictions are the expected
+The estimates are in the same order: intercept, depth, fen, marsh. Here both packages take
+bog as the reference habitat. With labels that mix capital and small letters they can choose
+different ones. `hours` must be in the prediction data because the offset is part of the mean. The predictions are the expected
 counts for one hour of search. The [Rosetta guide](../rosetta.md#GLM-quick-parity) lists the
 other calls, with the few differences to know about.
 
