@@ -31,8 +31,9 @@ import Statistics
               sigma1 = @formula(sigma1 ~ 1 + phylo(1 | species)),
               sigma2 = @formula(sigma2 ~ 1 + phylo(1 | species)),
               rho12 = @formula(rho12 ~ 1))
-    # Tighten q4's stopping rules so this boundary fixture still meets the
-    # all-fit Newton-step gate (0.001 standard errors; the defaults stop at 0.005).
+    # Name q4's stopping rules, so that this boundary fixture meets the all-fit
+    # Newton-step gate (0.001 standard errors) whatever the defaults are. The looser
+    # pair 1e-4 and 1e-7 stops at 0.005.
     # Its among-axis correlation reaches the boundary, so it must not be described
     # as an interior converged fit.
     fit = drm(form, Gaussian(); data = dat, tree = phy, q4_g_tol = 1e-5, q4_f_reltol = 1e-12)
