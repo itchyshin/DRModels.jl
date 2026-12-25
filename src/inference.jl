@@ -2227,17 +2227,19 @@ penalty. `algorithm` and `g_tol` are Gaussian-overload controls. A joint
 `bootstrap_result` method for `JointDrmFit`, and the call raises a `MethodError`
 rather than refitting with default settings.
 
-!!! warning "Silent conditional fallback (#997)"
-    When the marginal simulator cannot be built, `bootstrap_result` draws replicates
-    from the CONDITIONAL `simulate(fit)` (random effects held at `b = 0`), which
-    collapses variance-component intervals (#459), and it does so **without a
-    warning**. Known cases, kept as `@test_broken` in
-    `test/test_marginal_simulator_fallback_997.jl`: a mean grouping column missing
-    from `data`, a correlated slope `(1 + x | g)`, and several ordinary bars that
-    repeat a group or mix intercepts with slopes. (Crossed ordinary intercepts on
-    distinct groups, `(1 | g1) + (1 | g2)`, now get a proper marginal draw.) Only a `meta_V(...)` + random-effect fit
-    throws. Pass the same `data` (and `tree` / `K` / `A`) used to fit, and treat
-    variance-component intervals from these fits as unreliable.
+!!! warning "Conditional fallback (#997)"
+    When no fresh draw of the random effects can be built, `bootstrap_result` warns and draws
+    replicates from the CONDITIONAL `simulate(fit)` (random effects held at `b = 0`), which
+    collapses variance-component intervals (#459). Known case: the grouping column of a mean
+    `(1 | g)` is missing from `data` (`test/test_marginal_simulator_fallback_997.jl`). Pass the
+    same `data` (and `tree` / `K` / `A`) used to fit, and treat variance-component intervals from
+    a bootstrap that gave this warning as unreliable.
+
+    Ordinary random slopes on the mean do not fall back for `Gaussian`, `Student`, `Poisson`,
+    `NegBinomial2`, `Gamma`, `LogNormal`, `Beta` and `Binomial`. `(1 + x | g)` and
+    `(1 | g) + (0 + x | g)` get a fresh draw, except for `Binomial` (#1496); the other slope
+    shapes that have no fresh draw stop with an error that names them. A `meta_V(...)` fit
+    with a random effect also stops with an error when its draw cannot be built.
 """
 function bootstrap_result(
     formula::DrmFormula,
