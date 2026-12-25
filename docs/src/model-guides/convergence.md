@@ -227,6 +227,26 @@ g' * (H \ g)                        # scaled Newton decrement: a stationarity au
 `gradient` and `hessian` are of the negative log-likelihood the
 optimiser minimised, in the same order and on the same scale as `coef(fit)`.
 
+### Parameter values the optimiser refuses
+
+Two groups of fits treat some valid parameter values as out of range, because the
+calculation loses accuracy there. This is a numerical limit, not a statistical one, so an
+estimate that belongs in such a region cannot be reached.
+
+- **Gaussian and LogNormal `phylo(1 | species)` on the mean with a constant `sigma`, sparse route (the default).** The
+  objective returns a penalty (`1e18`) when `sigma` is less than about 1.2e-4 times the
+  phylogenetic SD, or when the log of either SD is 50 or more in absolute value. Below that ratio
+  the log-likelihood is a small difference of large numbers and can even change sign. Data with
+  almost no residual variation around the tree are affected.
+- **Coupled location-scale fits of NegBinomial2 and Gamma, `(1 | p | g)` on both the mean and
+  `sigma`.** Every row must have a mean predictor strictly inside ±30, and a `sigma` predictor
+  strictly inside ±15 for NegBinomial2 (log `sigma`) or ±30 for Gamma (the log shape). A set of
+  parameters that puts one row outside is refused. That includes a row on which the random effects
+  have no influence, although its likelihood could be computed.
+
+If a fit stops near one of these limits, rescale the response or a predictor that takes extreme
+values, or use a simpler model for `sigma`.
+
 ## Step 3 — scale and standardise
 
 Check conditioning first. Two cheap fixes:

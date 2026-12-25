@@ -4484,7 +4484,8 @@ Student, or Tweedie random-effect SD fits with `sd(group) ~ …`, it also contai
 `:sd`: the random-effect SD evaluated for
 each row's group, repeated for rows in the same group.
 
-`type = :response` (default) applies each parameter's inverse link. Student
+`type = :response` (default) applies each parameter's inverse link. For `LogNormal`, `:mu` is
+`exp(mu)` (the median), not the log-scale `mu` that [`predict`](@ref) returns. Student
 `nu` returns the full degrees of freedom `2 + exp(η)`; SkewNormal `nu` returns
 the slant on its identity link; Tweedie `nu` returns `1 + logistic(η)`.
 ZeroOneBeta `mu` uses the logistic link and returns the interior beta-component
