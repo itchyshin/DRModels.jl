@@ -4455,9 +4455,23 @@ p[:sigma] ≈ fit.scales[:sigma]
 
 predict_parameters(fit, data; type = :link)[:mu]   # == Xβ̂ (predict link scale)
 ```
+
+Use `format = :table` for a long, Tables-compatible column table of point
+predictions. `dpar` can be a parameter name or a nonempty tuple or vector of
+names (symbols or strings); rows are grouped by parameter in fitted block
+order. Supplied data columns are appended unless `include_newdata = false`.
+The default `format = :dict` does not accept `dpar`, and `format = :table`
+does not support `se = true`.
 """
 function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
-                            se::Bool = false)
+                            se::Bool = false, format::Symbol = :dict,
+                            dpar = nothing, include_newdata::Bool = true)
+    if _predict_parameters_use_table(format, se, dpar)
+        predictions = invoke(predict_parameters, Tuple{DrmFit,Any}, fit,
+                             newdata; type, se = false, format = :dict)
+        return _predict_parameters_table(fit, newdata, predictions, type, dpar,
+                                         include_newdata)
+    end
     se && _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("predict_parameters: standard errors are not qualified for $(_prior_kind_label(fit)) fits"))
     f = fit.formula
     f === nothing && error("predict_parameters: this fit did not retain its formula")
@@ -4628,6 +4642,86 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
         end
     end
     return out
+end
+
+function _predict_parameters_use_table(format, se, dpar)
+    if format === :dict
+        dpar === nothing || throw(ArgumentError(
+            "predict_parameters: `dpar` requires `format = :table`"))
+        return false
+    end
+    format === :table || throw(ArgumentError(
+        "predict_parameters: `format` must be :dict or :table"))
+    se && throw(ArgumentError(
+        "predict_parameters: `format = :table` does not support `se = true`"))
+    return true
+end
+
+function _predict_parameters_component(p)
+    p in (:mu, :mu1, :mu2) && return "location"
+    p in (:sigma, :sigma1, :sigma2) && return "distributional-scale"
+    p === :rho12 && return "residual-correlation"
+    p === :nu && return "shape"
+    p in (:zi, :hu, :zoi, :coi) && return "probability"
+    (p in (:sd, :sd_phylo) || startswith(String(p), "sdtarget_")) &&
+        return "random-effect-sd-model"
+    return "distributional-parameter"
+end
+
+function _predict_parameters_table(fit, newdata, predictions, type, dpar, include_newdata)
+    selected = Symbol[p for (p, _) in fit.blocks if haskey(predictions, p)]
+    append!(selected, sort!(setdiff(collect(keys(predictions)), selected)))
+    if dpar !== nothing
+        requested = dpar isa Union{Symbol,AbstractString} ? (dpar,) : dpar
+        requested isa Union{Tuple,AbstractVector} && !isempty(requested) ||
+            throw(ArgumentError(
+                "predict_parameters: `dpar` must be a parameter name or a nonempty tuple or vector of names"))
+        names = Set{Symbol}()
+        for p in requested
+            p isa Union{Symbol,AbstractString} && haskey(predictions, Symbol(p)) ||
+                throw(ArgumentError("predict_parameters: unknown `dpar` $(repr(p))"))
+            push!(names, Symbol(p))
+        end
+        filter!(in(names), selected)
+    end
+
+    npars = length(selected)
+    nrows = isempty(selected) ? 0 : length(predictions[first(selected)])
+    row = repeat(collect(1:nrows), npars)
+    components = String[_predict_parameters_component(p) for p in selected]
+    table = (; row, row_label = string.(row),
+             dpar = repeat(selected; inner = nrows),
+             component = repeat(components; inner = nrows),
+             type = fill(type, length(row)),
+             estimate = Float64[v for p in selected for v in predictions[p]],
+             conf_status = fill("not_requested", length(row)),
+             interval_source = fill("not_available", length(row)))
+    include_newdata || return table
+    return _predict_parameters_append_newdata(table, newdata, npars)
+end
+
+function _predict_parameters_append_newdata(table, newdata, npars)
+    columns = Tables.columntable(newdata)
+    reserved = (keys(table)..., :std_error, :conf_low, :conf_high, :conf_level)
+    names = Symbol[name in reserved ? Symbol("newdata_", name) : name
+                   for name in keys(columns)]
+    # Keep existing suffixes available to their original columns.
+    taken = Set(names)
+    seen = Set{Symbol}()
+    for i in eachindex(names)
+        name = names[i]
+        if name in seen
+            suffix = 1
+            while Symbol(name, "_", suffix) in taken
+                suffix += 1
+            end
+            names[i] = Symbol(name, "_", suffix)
+            push!(taken, names[i])
+        end
+        push!(seen, names[i])
+    end
+    repeated = map(col -> repeat(collect(col), npars), values(columns))
+    return merge(table, NamedTuple{Tuple(names)}(repeated))
 end
 
 """
