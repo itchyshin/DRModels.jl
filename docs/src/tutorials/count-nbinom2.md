@@ -49,6 +49,60 @@ extrema(fitted(fit))        # fitted means λ̂ = exp(Xβ̂)
     (variance > mean). The negative-binomial family `NegBinomial2()` relaxes that
     — read on. (For **extra zeros**, see the `zi` and `hu` modifiers below.)
 
+## The same Poisson model in drmTMB
+
+The two packages take the same formula. Here are 12 plots with a count, the water
+`depth`, a three-level `habitat`, and the `hours` of search effort, which enters as a
+known offset on the log scale.
+
+In R:
+
+```r
+library(drmTMB)
+plots <- data.frame(
+  count   = c(3, 5, 2, 8, 6, 9, 4, 11, 7, 12, 10, 21),
+  depth   = c(0.2, 0.9, 0.1, 1.4, 0.3, 1.1, 0.0, 1.6, 0.2, 0.8, 0.5, 1.7),
+  habitat = rep(c("bog", "fen", "marsh"), each = 4),
+  hours   = c(1, 1, 2, 2, 1, 2, 1, 2, 1, 1, 2, 2)
+)
+fit <- drmTMB(bf(count ~ depth + habitat + offset(log(hours))), family = poisson(), data = plots)
+summary(fit)$coefficients
+logLik(fit)
+new_plots <- data.frame(depth = c(0.5, 1), habitat = c("fen", "marsh"), hours = 1)
+predict(fit, new_plots, type = "response")
+```
+
+```text
+                 estimate std_error
+mu:(Intercept)  0.8484424 0.2721092
+mu:depth        0.3381604 0.1707377
+mu:habitatfen   0.4193448 0.3017361
+mu:habitatmarsh 0.9469798 0.2775678
+'log Lik.' -26.60607 (df=4)
+[1] 4.207495 8.445067
+```
+
+In Julia:
+
+```@example count
+plots = (;
+    count = [3, 5, 2, 8, 6, 9, 4, 11, 7, 12, 10, 21],
+    depth = [0.2, 0.9, 0.1, 1.4, 0.3, 1.1, 0.0, 1.6, 0.2, 0.8, 0.5, 1.7],
+    habitat = repeat(["bog", "fen", "marsh"], inner = 4),
+    hours = [1, 1, 2, 2, 1, 2, 1, 2, 1, 1, 2, 2],
+)
+fit_plots = drm(bf(@formula(count ~ depth + habitat + offset(log(hours)))), Poisson(); data = plots)
+new_plots = (; depth = [0.5, 1.0], habitat = ["fen", "marsh"], hours = [1, 1])
+(; estimate = coef(fit_plots), std_error = stderror(fit_plots), loglik = loglik(fit_plots),
+   response = predict(fit_plots, new_plots; type = :response))
+```
+
+The estimates are in the same order: intercept, depth, fen, marsh. In both packages the
+first habitat in alphabetical order, bog, is the reference, and `hours` must be in the
+prediction data because the offset is part of the mean. The predictions are the expected
+counts for one hour of search. The [Rosetta guide](../rosetta.md#GLM-quick-parity) lists the
+other calls, with the few differences to know about.
+
 ## Overdispersion: the negative-binomial (NB2) family
 
 `NegBinomial2()` adds a dispersion (size) parameter `θ` carried on the log-`σ`
