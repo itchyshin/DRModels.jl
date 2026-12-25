@@ -71,8 +71,102 @@ end
 # 1/2 Ga log(1 - rho^2) the old coordinates added, so the caller adds NO log(1 - rho^2) term.
 # The caller maps z back to (va, vb) before reporting modes.
 @inline _gsl_sech(x) = (e = exp(-abs(x)); 2 * e / (1 + e * e))
+
+# Validate public/internal entry points before any @inbounds access. The fitting
+# closures use the kernels directly after validating their invariant data once;
+# non-finite trial iterates must remain recoverable by the optimizer.
+function _gsl_check_vector(x, n, name)
+    x isa AbstractVector && length(x) == n || throw(ArgumentError(
+        "drm: `$name` must be a vector of length $n."))
+    Base.require_one_based_indexing(x)
+    all(t -> t isa Real && isfinite(t), x) || throw(ArgumentError(
+        "drm: `$name` must contain only finite real values."))
+    return nothing
+end
+
+function _gsl_check_design(X, n, name)
+    X isa AbstractMatrix && size(X, 1) == n || throw(ArgumentError(
+        "drm: `$name` must be a matrix with $n rows."))
+    Base.require_one_based_indexing(X)
+    all(t -> t isa Real && isfinite(t), X) || throw(ArgumentError(
+        "drm: `$name` must contain only finite real values."))
+    return nothing
+end
+
+function _gsl_check_groups(g, G, n, name)
+    G isa Int && G > 0 || throw(ArgumentError(
+        "drm: the group count for `$name` must be a positive Int."))
+    g isa AbstractVector && length(g) == n || throw(ArgumentError(
+        "drm: `$name` must contain one group index per observation ($n)."))
+    Base.require_one_based_indexing(g)
+    all(k -> k isa Integer && !(k isa Bool) && 1 <= k <= G, g) ||
+        throw(ArgumentError("drm: `$name` must contain integer group indices in 1:$G."))
+    return nothing
+end
+
+function _gsl_check_square(P, G, name)
+    P === nothing && return nothing
+    P isa AbstractMatrix && size(P) == (G, G) || throw(ArgumentError(
+        "drm: `$name` must be a $G×$G matrix."))
+    _gsl_check_design(P, G, name)
+    isapprox(P, transpose(P); rtol = 1e-8, atol = 0.0) || throw(ArgumentError(
+        "drm: `$name` must be symmetric."))
+    return nothing
+end
+
+function _gsl_check_response(fam, y)
+    y isa AbstractVector && !isempty(y) || throw(ArgumentError(
+        "drm: `y` must be a nonempty response vector."))
+    _gsl_check_vector(y, length(y), "y")
+    fam isa Gamma && !all(>(0), y) && throw(ArgumentError(
+        "drm: Gamma `y` must contain strictly positive responses."))
+    fam isa NegBinomial2 && !all(t -> t >= 0 && isinteger(t), y) && throw(ArgumentError(
+        "drm: NegBinomial2 `y` must contain non-negative integer counts."))
+    return length(y)
+end
+
+function _gsl_check_reml_data(fam, y, Xμ, Xσ, g, G, name)
+    n = _gsl_check_response(fam, y)
+    _gsl_check_design(Xμ, n, "Xμ")
+    _gsl_check_design(Xσ, n, "Xσ")
+    _gsl_check_groups(g, G, n, name)
+    return n
+end
+
 function _gsl_joint(fam, y, mu0, eta0, ga, c, gb, d, Pb, va, vb, Ga::Int, Gb::Int; deriv::Bool,
                     rho = nothing, cor_eta = nothing)
+    n = _gsl_check_response(fam, y)
+    Ga >= 0 || throw(ArgumentError("drm: `Ga` must be non-negative."))
+    _gsl_check_vector(mu0, n, "mu0")
+    _gsl_check_vector(eta0, n, "eta0")
+    _gsl_check_groups(gb, Gb, n, "gb")
+    _gsl_check_vector(d, n, "d")
+    _gsl_check_vector(va, Ga, "va")
+    _gsl_check_vector(vb, Gb, "vb")
+    if Ga > 0
+        _gsl_check_groups(ga, Ga, n, "ga")
+        _gsl_check_vector(c, n, "c")
+    end
+    _gsl_check_square(Pb, Gb, "Pb")
+    if rho !== nothing || cor_eta !== nothing
+        rho === nothing || cor_eta === nothing || throw(ArgumentError(
+            "drm: specify only one of `rho` and `cor_eta`."))
+        Ga == Gb && ga == gb && Pb === nothing || throw(ArgumentError(
+            "drm: `rho` or `cor_eta` needs matching ga/gb groups, Ga == Gb and no Pb."))
+        if rho !== nothing
+            rho isa Real && isfinite(rho) && -1 < rho < 1 || throw(ArgumentError(
+                "drm: `rho` must be finite and strictly between -1 and 1."))
+        else
+            cor_eta isa Real && isfinite(cor_eta) || throw(ArgumentError(
+                "drm: `cor_eta` must be finite."))
+        end
+    end
+    return _gsl_joint_kernel(fam, y, mu0, eta0, ga, c, gb, d, Pb, va, vb, Ga, Gb;
+                             deriv = deriv, rho = rho, cor_eta = cor_eta)
+end
+
+function _gsl_joint_kernel(fam, y, mu0, eta0, ga, c, gb, d, Pb, va, vb, Ga::Int, Gb::Int; deriv::Bool,
+                           rho = nothing, cor_eta = nothing)
     T = promote_type(eltype(mu0), eltype(eta0), eltype(c), eltype(d), eltype(va), eltype(vb),
                      rho === nothing ? Float64 : typeof(rho),
                      cor_eta === nothing ? Float64 : typeof(cor_eta))
@@ -172,9 +266,27 @@ end
 # Damped Newton for the inner mode (Float64). The joint density is not convex in
 # (A, eta), so a non-PD Hessian is regularised and every step is backtracked.
 function _gsl_mode(joint, v0::Vector{Float64}; tol::Float64 = 1e-10, maxit::Int = 80)
+    !isempty(v0) && all(isfinite, v0) || throw(ArgumentError(
+        "drm: `v0` must be a nonempty finite starting vector."))
+    isfinite(tol) && tol > 0 || throw(ArgumentError(
+        "drm: `tol` must be finite and positive."))
+    maxit >= 1 || throw(ArgumentError("drm: `maxit` must be at least 1."))
     v = copy(v0)
-    F, g, H = joint(v, true)
+    function evaluate(v)
+        F, g, H = joint(v, true)
+        g isa AbstractVector && length(g) == length(v) || throw(ArgumentError(
+            "drm: joint gradient `g` must have the same length as `v0`."))
+        H isa AbstractMatrix && size(H) == (length(v), length(v)) || throw(ArgumentError(
+            "drm: joint Hessian `H` must be square with dimension length(v0)."))
+        F isa Real && all(x -> x isa Real, g) && all(x -> x isa Real, H) ||
+            throw(ArgumentError("drm: joint objective, gradient and Hessian must contain real values."))
+        return F, g, H
+    end
+    F, g, H = evaluate(v)
     for _ in 1:maxit
+        # A failed numerical trial is not an invalid caller argument. Preserve
+        # the false status so the outer fit can retry from its cold start.
+        isfinite(F) && all(isfinite, g) && all(isfinite, H) || return v, false
         maximum(abs, g) < tol && return v, true
         C = cholesky(Symmetric(H); check = false)
         step = if issuccess(C)
@@ -197,8 +309,10 @@ function _gsl_mode(joint, v0::Vector{Float64}; tol::Float64 = 1e-10, maxit::Int 
         # Newton step: the objective decrease there is below F's roundoff, so an
         # Armijo test on F would reject good steps and stall near 1e-8.
         if issuccess(C) && maximum(abs, g) < 1e-4
-            v = v .- step
-            F, g, H = joint(v, true)
+            vn = v .- step
+            all(isfinite, vn) || return v, false
+            v = vn
+            F, g, H = evaluate(v)
             continue
         end
         slope = dot(g, step)
@@ -206,7 +320,12 @@ function _gsl_mode(joint, v0::Vector{Float64}; tol::Float64 = 1e-10, maxit::Int 
         accepted = false
         while t > 1e-12
             vn = v .- t .* step
+            if !all(isfinite, vn)
+                t *= 0.5
+                continue
+            end
             Fn, _, _ = joint(vn, false)
+            Fn isa Real || throw(ArgumentError("drm: joint objective must be a real value."))
             if isfinite(Fn) && Fn <= F - 1e-4 * t * slope
                 v = vn
                 accepted = true
@@ -215,15 +334,54 @@ function _gsl_mode(joint, v0::Vector{Float64}; tol::Float64 = 1e-10, maxit::Int 
             t *= 0.5
         end
         accepted || return v, maximum(abs, g) < 1e-8
-        F, g, H = joint(v, true)
+        F, g, H = evaluate(v)
     end
-    return v, maximum(abs, g) < 1e-9
+    return v, isfinite(F) && all(isfinite, g) && all(isfinite, H) && maximum(abs, g) < 1e-9
+end
+
+function _gsl_check_names(names, p, name)
+    (names isa AbstractVector || names isa Tuple) && length(names) == p ||
+        throw(ArgumentError("drm: `$name` must contain one name per design column ($p)."))
+    return nothing
+end
+
+function _gsl_check_fit_inputs(fam, y, Xμ, Xσ, mean_re, sigma_re, nmμ, nmσ, g_tol)
+    g_tol isa Real && isfinite(g_tol) && g_tol > 0 || throw(ArgumentError(
+        "drm: `g_tol` must be finite and positive."))
+    n = _gsl_check_response(fam, y)
+    fam isa Gaussian && n < 2 && throw(ArgumentError(
+        "drm: Gaussian `y` needs at least two observations for the initial residual SD."))
+    _gsl_check_design(Xμ, n, "Xμ")
+    _gsl_check_design(Xσ, n, "Xσ")
+    size(Xσ, 2) > 0 || throw(ArgumentError("drm: `Xσ` must have at least one column."))
+    _gsl_check_names(nmμ, size(Xμ, 2), "nmμ")
+    _gsl_check_names(nmσ, size(Xσ, 2), "nmσ")
+    (sigma_re isa Tuple || sigma_re isa NamedTuple) && length(sigma_re) == 9 ||
+        throw(ArgumentError("drm: `sigma_re` must be a nine-entry random-effect specification."))
+    gb, Gb, Zb, nmb, _, loading, Kmat, _, _ = sigma_re
+    _gsl_check_groups(gb, Gb, n, "gb")
+    _gsl_check_design(Zb, Gb, "Zb")
+    size(Zb, 2) > 0 || throw(ArgumentError("drm: `Zb` must have at least one SD column."))
+    _gsl_check_names(nmb, size(Zb, 2), "nmb")
+    _gsl_check_vector(loading, n, "loading")
+    _gsl_check_square(Kmat, Gb, "Kmat")
+    if mean_re !== nothing
+        (mean_re isa Tuple || mean_re isa NamedTuple) && length(mean_re) == 6 ||
+            throw(ArgumentError("drm: `mean_re` must be nothing or a six-entry random-effect specification."))
+        ga, Ga, Za, nma, _, _ = mean_re
+        _gsl_check_groups(ga, Ga, n, "ga")
+        _gsl_check_design(Za, Ga, "Za")
+        size(Za, 2) > 0 || throw(ArgumentError("drm: `Za` must have at least one SD column."))
+        _gsl_check_names(nma, size(Za, 2), "nma")
+    end
+    return nothing
 end
 
 # `mean_re` is `nothing` or (gidx, G, Zg, nmsd, grp, block); `sigma_re` is
 # (gidx, G, Zg, nmsd, grp, loading, Kmat-or-nothing, block, kind).
 function _fit_gaussian_sigma_sd_laplace(fam::Union{Gaussian,NegBinomial2,Gamma}, y, Xμ, Xσ, mean_re, sigma_re,
                                         nmμ, nmσ, g_tol; se::Bool = true, corr::Bool = false, sdreg::Bool = false)
+    _gsl_check_fit_inputs(fam, y, Xμ, Xσ, mean_re, sigma_re, nmμ, nmσ, g_tol)
     n = length(y)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     has_a = mean_re !== nothing
@@ -265,8 +423,8 @@ function _fit_gaussian_sigma_sd_laplace(fam::Union{Gaussian,NegBinomial2,Gamma},
         mu0, eta0, c, d = pieces(θ)
         (vv, deriv) -> begin
             vaa = @view vv[1:Ga]; vbb = @view vv[(Ga+1):m]
-            _gsl_joint(fam, y, mu0, eta0, ga, c, gb, d, Pb, vaa, vbb, Ga, Gb; deriv = deriv,
-                       cor_eta = corr ? θ[ic] : nothing)
+            _gsl_joint_kernel(fam, y, mu0, eta0, ga, c, gb, d, Pb, vaa, vbb, Ga, Gb; deriv = deriv,
+                              cor_eta = corr ? θ[ic] : nothing)
         end
     end
 
@@ -429,6 +587,14 @@ end
 # (implicit-function Jacobian, exact at the mode via one Newton step under ForwardDiff).
 # ---------------------------------------------------------------------------------------------
 function _gsl_joint_reml(fam, y, Xμ, Xσ, gb, d, Pb, w, Gb::Int; deriv::Bool)
+    n = _gsl_check_reml_data(fam, y, Xμ, Xσ, gb, Gb, "gb")
+    _gsl_check_vector(d, n, "d")
+    _gsl_check_square(Pb, Gb, "Pb")
+    _gsl_check_vector(w, Gb + size(Xμ, 2) + size(Xσ, 2), "w")
+    return _gsl_joint_reml_kernel(fam, y, Xμ, Xσ, gb, d, Pb, w, Gb; deriv = deriv)
+end
+
+function _gsl_joint_reml_kernel(fam, y, Xμ, Xσ, gb, d, Pb, w, Gb::Int; deriv::Bool)
     n = length(y); pμ = size(Xμ, 2); pσ = size(Xσ, 2)
     T = promote_type(eltype(d), eltype(w))
     v = w[1:Gb]
@@ -480,6 +646,7 @@ end
 
 function _fit_gaussian_sigma_sd_laplace_reml(fam::Gaussian, y, Xμ, Xσ, sigma_re, nmμ, nmσ, g_tol;
                                              se::Bool = true)
+    _gsl_check_fit_inputs(fam, y, Xμ, Xσ, nothing, sigma_re, nmμ, nmσ, g_tol)
     n = length(y)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     p = pμ + pσ
@@ -499,7 +666,7 @@ function _fit_gaussian_sigma_sd_laplace_reml(fam::Gaussian, y, Xμ, Xσ, sigma_r
 
     joint_at(α) = begin
         d = loading .* exp.(Zb * α)[gb]
-        (w, deriv) -> _gsl_joint_reml(fam, y, Xμ, Xσ, gb, d, Pb, w, Gb; deriv = deriv)
+        (w, deriv) -> _gsl_joint_reml_kernel(fam, y, Xμ, Xσ, gb, d, Pb, w, Gb; deriv = deriv)
     end
     # Warm start of the inner mode: v = 0, beta_mu = OLS, beta_sigma = (log 0.7 sd, 0, ...).
     w0 = zeros(q)
@@ -924,7 +1091,24 @@ end
 # stalled the mode solve when rho neared 1). 1/2 log det of the z-Hessian already holds the
 # (G/2) log(1 - rho^2) term, so the caller does not add it.
 # ---------------------------------------------------------------------------------------------
+function _gmsc_check_joint(y, Xμ, Xσ, g, G, c, d, w)
+    _gsl_check_reml_data(Gaussian(), y, Xμ, Xσ, g, G, "g")
+    _gsl_check_vector(w, 2G + size(Xμ, 2) + size(Xσ, 2), "w")
+    c isa Real && isfinite(c) && c >= 0 || throw(ArgumentError(
+        "drm: mean SD `c` must be finite and non-negative."))
+    d isa Real && isfinite(d) && d >= 0 || throw(ArgumentError(
+        "drm: sigma SD `d` must be finite and non-negative."))
+    return nothing
+end
+
 function _gmsc_joint_reml(y, Xμ, Xσ, g, G::Int, c, d, cor_eta, w; deriv::Bool)
+    _gmsc_check_joint(y, Xμ, Xσ, g, G, c, d, w)
+    cor_eta isa Real && isfinite(cor_eta) || throw(ArgumentError(
+        "drm: `cor_eta` must be finite."))
+    return _gmsc_joint_reml_kernel(y, Xμ, Xσ, g, G, c, d, cor_eta, w; deriv = deriv)
+end
+
+function _gmsc_joint_reml_kernel(y, Xμ, Xσ, g, G::Int, c, d, cor_eta, w; deriv::Bool)
     n = length(y); pμ = size(Xμ, 2); pσ = size(Xσ, 2)
     T = promote_type(typeof(c), typeof(d), typeof(cor_eta), eltype(w))
     va = @view w[1:G]; vb = @view w[(G+1):(2G)]
@@ -980,6 +1164,13 @@ end
 # a 256-bit Newton step leaves the positive-definite region, and the restricted value moves by 0.7 between inner stops
 # with a gradient below 1e-10. No mode solve reproduces either value (#1366).
 function _gmsc_joint_reml_prior(y, Xμ, Xσ, g, G::Int, c, d, ρ, w; deriv::Bool)
+    _gmsc_check_joint(y, Xμ, Xσ, g, G, c, d, w)
+    ρ isa Real && isfinite(ρ) && -1 < ρ < 1 || throw(ArgumentError(
+        "drm: prior correlation `ρ` must be finite and strictly between -1 and 1."))
+    return _gmsc_joint_reml_prior_kernel(y, Xμ, Xσ, g, G, c, d, ρ, w; deriv = deriv)
+end
+
+function _gmsc_joint_reml_prior_kernel(y, Xμ, Xσ, g, G::Int, c, d, ρ, w; deriv::Bool)
     n = length(y); pμ = size(Xμ, 2); pσ = size(Xσ, 2)
     T = promote_type(typeof(c), typeof(d), typeof(ρ), eltype(w))
     va = @view w[1:G]; vb = @view w[(G+1):(2G)]
@@ -1030,8 +1221,8 @@ end
 # coordinates, or `nothing` when it fails.
 function _gmsc_reml_prior_route(y, Xμ, Xσ, gidx, G, w0, α0, g_tol, what)
     n = length(y); pμ, pσ = size(Xμ, 2), size(Xσ, 2); p = pμ + pσ; q = 2G + p
-    joint_at(α) = (w, deriv) -> _gmsc_joint_reml_prior(y, Xμ, Xσ, gidx, G, exp(α[1]), exp(α[2]), tanh(α[3]), w;
-                                                       deriv = deriv)
+    joint_at(α) = (w, deriv) -> _gmsc_joint_reml_prior_kernel(y, Xμ, Xσ, gidx, G, exp(α[1]), exp(α[2]), tanh(α[3]), w;
+                                                              deriv = deriv)
     function laplace(α::AbstractVector{T}, what::Vector{Float64}) where {T}
         joint = joint_at(α)
         w = convert(Vector{T}, what)
@@ -1080,6 +1271,13 @@ const _GMSC_START_MARGIN = 1e-6
 
 function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol;
                                          se::Bool = true)
+    _gsl_check_reml_data(fam, y, Xμ, Xσ, gidx, G, "gidx")
+    length(y) >= 2 || throw(ArgumentError("drm: Gaussian `y` needs at least two observations."))
+    size(Xσ, 2) > 0 || throw(ArgumentError("drm: `Xσ` must have at least one column."))
+    _gsl_check_names(nmμ, size(Xμ, 2), "nmμ")
+    _gsl_check_names(nmσ, size(Xσ, 2), "nmσ")
+    g_tol isa Real && isfinite(g_tol) && g_tol > 0 || throw(ArgumentError(
+        "drm: `g_tol` must be finite and positive."))
     n = length(y); pμ, pσ = size(Xμ, 2), size(Xσ, 2); p = pμ + pσ
     q = 2G + p
     q <= _GSL_MAX_LATENT || throw(ArgumentError(
@@ -1087,8 +1285,8 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
         "engine limited to $(_GSL_MAX_LATENT) latent coordinates (got $q under REML)."))
     rank(Xμ) == pμ || throw(ArgumentError("drm: method = :REML requires a full-rank `mu` fixed-effect design."))
     rμ = (2G+1):(2G+pμ); rσ = (2G+pμ+1):q
-    joint_at(α) = (w, deriv) -> _gmsc_joint_reml(y, Xμ, Xσ, gidx, G, exp(α[1]), exp(α[2]), α[3], w;
-                                                 deriv = deriv)
+    joint_at(α) = (w, deriv) -> _gmsc_joint_reml_kernel(y, Xμ, Xσ, gidx, G, exp(α[1]), exp(α[2]), α[3], w;
+                                                        deriv = deriv)
     β0 = Xμ \ y
     sd0 = std(y - Xμ * β0) + eps()
     w0 = zeros(q); w0[rμ] .= β0; w0[2G+pμ+1] = log(0.7 * sd0)

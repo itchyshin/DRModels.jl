@@ -22,6 +22,8 @@ struct JointMissingControl
 end
 
 function _joint_control_value(value, name::AbstractString, allowed::Tuple)
+    !isempty(allowed) && all(x -> x isa Symbol, allowed) || throw(ArgumentError(
+        "miss_control: `allowed` for `$name` must be a nonempty tuple of symbols"))
     value isa Symbol || value isa AbstractString ||
         throw(ArgumentError("miss_control: `$name` must be one of $(join(string.(allowed), ", "))"))
     result = Symbol(value)
@@ -88,9 +90,16 @@ function impute_model(formula::FormulaTerm; family = Gaussian(), levels = nothin
     (family isa Gaussian || family isa Binomial) && levels !== nothing &&
         throw(ArgumentError("impute_model: `levels` applies only to CumulativeLogit() or CategoricalLogit() predictor models"))
     if levels !== nothing
-        labels = string.(collect(levels))
+        !(levels isa AbstractString) && applicable(iterate, levels) || throw(ArgumentError(
+            "impute_model: `levels` must be a collection of labels, not a scalar string or number"))
+        raw = collect(levels)
+        raw isa AbstractVector || throw(ArgumentError(
+            "impute_model: `levels` must be a one-dimensional collection"))
+        all(x -> x !== nothing && !ismissing(x) && (!(x isa Number) || isfinite(x)), raw) ||
+            throw(ArgumentError("impute_model: `levels` cannot contain missing, nothing, or non-finite numeric labels"))
+        labels = string.(raw)
         length(labels) >= 3 || throw(ArgumentError("impute_model: finite-state predictors require at least three declared levels"))
-        all(!isempty, labels) && length(unique(labels)) == length(labels) ||
+        all(x -> !isempty(strip(x)), labels) && length(unique(labels)) == length(labels) ||
             throw(ArgumentError("impute_model: `levels` must be distinct nonempty labels"))
         return JointImputeModel(formula, family, labels)
     end
@@ -201,15 +210,25 @@ end
 _joint_frontend_missing(value) = ismissing(value) || (value isa AbstractFloat && isnan(value))
 
 function _joint_require_complete_rhs(rhs, data, label::AbstractString)
+    n = nothing
     for name in unique(reduce(vcat, (_joint_term_symbols(t) for t in _joint_frontend_terms(rhs)); init = Symbol[]))
         values = _table_column(data, name)
+        values isa AbstractVector && !isempty(values) || throw(ArgumentError(
+            "joint missing-predictor frontend: `$name` in $label must be a nonempty column"))
+        n === nothing && (n = length(values))
+        length(values) == n || throw(ArgumentError(
+            "joint missing-predictor frontend: `$name` in $label must have $n rows"))
         any(_joint_frontend_missing, values) &&
             throw(ArgumentError("joint missing-predictor frontend: `$name` has missing values in $label; only the marked predictor and response may be incomplete"))
+        any(v -> v === nothing || (v isa Number && !isfinite(v)), values) &&
+            throw(ArgumentError("joint missing-predictor frontend: `$name` in $label must contain complete values and finite numeric covariates"))
     end
     return nothing
 end
 
 function _joint_require_exogenous(rhs, response::Symbol, predictor::Symbol, label::AbstractString)
+    response !== predictor || throw(ArgumentError(
+        "joint missing-predictor frontend: response and predictor must be distinct in $label"))
     for term in _joint_frontend_terms(rhs), name in _joint_term_symbols(term)
         name in (response, predictor) && throw(ArgumentError(
             "joint missing-predictor frontend: $label must use exogenous covariates; `$name` is a modelled response or predictor"))
@@ -218,6 +237,8 @@ function _joint_require_exogenous(rhs, response::Symbol, predictor::Symbol, labe
 end
 
 function _joint_require_exogenous(rhs, response::Symbol, predictors::NTuple{2,Symbol}, label::AbstractString)
+    predictors[1] !== predictors[2] && !(response in predictors) || throw(ArgumentError(
+        "joint missing-predictor frontend: response and both predictors must be distinct in $label"))
     for term in _joint_frontend_terms(rhs), name in _joint_term_symbols(term)
         (name === response || name in predictors) && throw(ArgumentError(
             "joint missing-predictor frontend: $label must use exogenous covariates; `$name` is a modelled response or predictor"))
@@ -226,7 +247,10 @@ function _joint_require_exogenous(rhs, response::Symbol, predictors::NTuple{2,Sy
 end
 
 function _joint_validate_fixed_term(term, label::AbstractString)
-    if term isa FunctionTerm
+    if term isa ConstantTerm
+        term.n isa Real && isfinite(term.n) || throw(ArgumentError(
+            "joint missing-predictor frontend: $label contains a non-finite or non-real constant"))
+    elseif term isa FunctionTerm
         forbidden = term.f === mi || term.f === (|) || term.f === meta_V ||
             _is_structured_or_temporal_marker(term) || nameof(term.f) === :offset
         forbidden && throw(ArgumentError("joint missing-predictor frontend: $label cannot contain mi(), offset(), random effects, structured effects, or meta_V()"))
@@ -306,10 +330,17 @@ function _joint_impute_spec(impute, variable::Symbol)
         throw(ArgumentError("joint missing-predictor frontend: `$variable` must map to `@formula($variable ~ ...)` or `impute_model(...)`"))
     spec.formula.lhs isa Term && spec.formula.lhs.sym === variable ||
         throw(ArgumentError("joint missing-predictor frontend: imputation formula lhs must be `$variable`"))
+    # The compatibility constructor can bypass impute_model's family and level
+    # checks. Validate such wrappers as well, without changing their identity.
+    spec.family isa Gaussian || spec.family isa Binomial || _joint_finite_family(spec.family) ||
+        throw(ArgumentError("joint missing-predictor frontend: unsupported imputation family for `$variable`"))
+    spec.levels === nothing || impute_model(spec.formula; family = spec.family, levels = spec.levels)
     return spec
 end
 
 function _joint_two_impute_specs(impute, variables::NTuple{2,Symbol})
+    variables[1] !== variables[2] || throw(ArgumentError(
+        "joint missing-predictor frontend: `variables` must name two distinct predictors"))
     impute isa NamedTuple ||
         throw(ArgumentError("joint missing-predictor frontend: `impute` must be a two-entry named tuple for the marked predictors"))
     names = Tuple(keys(impute))
@@ -325,6 +356,8 @@ function _joint_two_impute_specs(impute, variables::NTuple{2,Symbol})
             throw(ArgumentError("joint missing-predictor frontend: imputation formula lhs must be `$variable`"))
         spec.family isa Gaussian ||
             throw(ArgumentError("joint missing-predictor frontend: two-predictor admission requires Gaussian() for both predictor models"))
+        spec.levels === nothing || throw(ArgumentError(
+            "joint missing-predictor frontend: Gaussian predictor `$variable` cannot declare `levels`"))
         spec
     end
     return specs
@@ -337,6 +370,8 @@ end
 function _joint_refuse_nondefault(method, algorithm, K, A, tree, coords, profile_ci, phylo_coupled, penalty, sparse)
     method === :ML || throw(ArgumentError("joint missing-predictor frontend: only `method = :ML` is implemented; REML is not available"))
     algorithm === :auto || throw(ArgumentError("joint missing-predictor frontend: `algorithm` is not forwarded; the verified prepared route uses LBFGS"))
+    profile_ci isa Bool && phylo_coupled isa Bool || throw(ArgumentError(
+        "joint missing-predictor frontend: `profile_ci` and `phylo_coupled` must be Bool"))
     K === nothing && A === nothing && tree === nothing && coords === nothing &&
         !profile_ci && !phylo_coupled && penalty === nothing && sparse === nothing ||
         throw(ArgumentError("joint missing-predictor frontend: random/structured, profile, penalty, and sparse options are not implemented for this formula admission"))
