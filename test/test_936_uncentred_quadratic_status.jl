@@ -53,6 +53,39 @@ import Distributions
         end
     end
 
+    @testset "a square held in a column beside an interaction" begin
+        # `tr & (year - m)^2` is not in the columns of `tr + year + year2 + tr & year2`, and `dom` is the
+        # square of `dose` with `dom & x` but no `dose & x`. Neither may cost the centring of the rest:
+        # the covariance stays the ordinary inverse, without the singular-Hessian warning.
+        r = StableRNG(1)
+        n2 = 300
+        year = 2000.0 .+ rand(r, -8:8, n2)
+        u = year .- 2000
+        dose = Float64.(rand(r, -1:1, n2))
+        dom = abs.(dose)
+        x, tr = randn(r, n2), Float64.(rand(r, 0:1, n2))
+        z = 1 .+ 0.1 .* u .- 0.01 .* u .^ 2 .+ 0.3 .* dose .+ 0.2 .* dom .* (1 .+ x) .+ 0.3 .* x .+ 0.5 .* tr .+
+            randn(r, n2)
+        e = (; z, year, year2 = year .^ 2, u, u2 = u .^ 2, dose, dom, x, tr, grp = ifelse.(tr .== 1, "b", "a"))
+        o = ones(n2)
+        X1 = [o tr year e.year2 tr .* e.year2]
+        models = (
+            (bf(@formula(z ~ tr + year + year2 + tr & year2)), X1),
+            (bf(@formula(z ~ grp + year + year2 + grp & year2)), X1),
+            (bf(@formula(z ~ year + year2 + x + dose + dom + dom & x)), [o year e.year2 x dose dom dom .* x]))
+        for (f, X) in models
+            fit = @test_logs min_level = Logging.Warn drm(f, G; data = e)
+            exact = Float64.(big(sigma(fit)[1])^2 .* inv(big.(X)' * big.(X)))
+            s = sqrt.(diag(exact))
+            p = size(X, 2)
+            @test maximum(abs.(vcov(fit)[1:p, 1:p] .- exact) ./ (s .* s')) < 1e-3
+        end
+        fit = quietly(() -> drm(last(models)[1], G; data = e))
+        ref = quietly(() -> drm(bf(@formula(z ~ u + u2 + x + dose + dom + dom & x)), G; data = e))
+        @test loglik(fit) ≈ loglik(ref) atol = 1e-6
+        @test convergence_status(fit) === convergence_status(ref) === :converged
+    end
+
     @testset "what is really wrong is still reported" begin
         # Two predictors that are nearly the same: large errors for any origin. The large error
         # of the uncentred intercept does not hide them.
@@ -62,6 +95,13 @@ import Distributions
         end
         fit = quietly(() -> drm(bf(@formula(y ~ year + year^2 + copy)), G; data = d))
         @test convergence_status(fit) !== :converged
+        # Three years: rounding in `year^2` leaves no digits for the covariance (the reported standard
+        # errors are wrong by any factor, with a warning), so the fit does not read converged.
+        t = 2000.0 .+ repeat(-1.0:1.0, 50)
+        for seed in 1:4
+            e = (; t, z = 1 .+ 0.1 .* (t .- 2000) .+ randn(StableRNG(seed), 150))
+            @test convergence_status(quietly(() -> drm(bf(@formula(z ~ t + t^2)), G; data = e))) !== :converged
+        end
         # A point that is not the optimum is not converged, whatever its curvature.
         fit = quietly(() -> drm(bf(@formula(y ~ year + year^2)), G; data = d))
         θ = copy(fit.theta)

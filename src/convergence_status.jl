@@ -14,7 +14,8 @@
 #
 # The gradient of step 2 and the covariance of step 5 are read in the coordinates of the model
 # with centred predictors when a standard error is above the inflated-SE floor or the covariance
-# is not positive definite (`_note_status_centring`, #936). drmTMB does not do this yet.
+# is not positive definite (`_note_status_centring`, #936), but not when a variance is withheld
+# (NaN) or the covariance is not usable (`_centred_vcov_usable`). drmTMB does not do this yet.
 
 const _TWIN_INFLATED_SE_FLOOR = 50.0
 const _TWIN_INFLATED_SE_RATIO = 1000.0
@@ -339,7 +340,9 @@ the penalized objective for MAP fits and the data objective otherwise.
    by `sd(y)` first. When a standard error exceeds 50, or the covariance is not
    positive definite, this step and the gradient of step 2 are read for the same
    model with every numeric predictor centred, so an uncentred `year + year^2` has the
-   status of the centred fit (#936; DRModels.jl only, drmTMB reads them as they are).
+   status of the centred fit at the same optimum (#936; DRModels.jl only, drmTMB reads them
+   as they are). They are read as they are when a standard error is withheld (`NaN`) or
+   rounding leaves no usable covariance (`year^2` over three years near 2000).
 6. `:converged` otherwise.
 
 A q=2 structured REML fit whose final finite-difference gradient replaced a

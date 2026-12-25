@@ -683,7 +683,7 @@ function _drm_run_controlled(body::Function, f, fam, control, weights)
             tls[_SPATIAL_RANGE_KEY] = seen === nothing ? old : seen
         end
     end
-    return _note_status_centring(_reconcile_guard_flags(fit, recs), recs)
+    return _note_status_centring(_reconcile_guard_flags(fit, recs), recs, fit isa DrmFit ? fit.vcov : nothing)
 end
 
 function _ctl_finish(fit, scope::_ControlScope, fam)
