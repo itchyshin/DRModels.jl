@@ -76,6 +76,10 @@ written with largest gradient 2.2e-9; the seven #609 leaves passed.
 
 - The first conversion replaced one generator too many (`test_binomial_sd_regression.jl`, see 3a); the test showed it.
 - The first run took about twice the estimated 40 minutes, on a busy server.
+- The review found a third difference between the packages that the Rosetta page did not list: the level order of text
+  predictors, which changes the reference level when labels mix capital and small letters. The page, both test files
+  and one sentence of the Poisson tutorial were corrected. It also found two evidence files hidden by `.gitignore`
+  (`*.log`); they are committed as `.txt` now.
 - The first run of the #609 scripts failed: current drmTMB loads the Julia package under another name.
 
 ## 8. Known Limits
@@ -83,7 +87,10 @@ written with largest gradient 2.2e-9; the seven #609 leaves passed.
 - Pearson residuals: random-effect, temporal and bivariate fits, and rows with zero weight (drmTMB returns `NA` for them;
   Julia fits do not keep the weights).
 - #609: drmTMB's `tools/run-julia-joint-public.R` needs `pathof(drmTMB_backend)` in place of `pathof(DRM)`. The run used
-  a changed copy; drmTMB itself is not changed here.
+  a changed copy; drmTMB itself is not changed here. Twelve scripts in drmTMB's `tools/` contain `pathof(DRM)`
+  (text search at `5adfdaf9b`; only this one was run).
+- A univariate Gaussian model with a dense known sampling covariance: drmTMB fits it and returns Pearson residuals;
+  `drm` does not fit it.
 - The documentation site was not built. The Julia code in the new page sections is run by
   `test/test_glm_api_parity_1829.jl`, and the R code by `test/glm_api_parity_1829.R`.
 - The full test suite was not run.
@@ -95,7 +102,8 @@ searched for the old module name (three used it). `capabilities.md` and the `res
 
 ## 10. Next Actions
 
-Fix the one line in drmTMB's runner. Decide whether `:pearson` should cover random-effect fits.
+In drmTMB, replace `pathof(DRM)` in all twelve `tools/` scripts. Before or together with this branch, the branch
+`claude/dr-repairs` must draw from `StableRNG` in `test_simulate_slope_fresh_draw_1496.jl`, or the guard fails on it. Decide whether `:pearson` should cover random-effect fits.
 
 ## 11. Memory Receipt
 
