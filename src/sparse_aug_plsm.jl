@@ -68,6 +68,51 @@ leaf_hess(u, a...) = ForwardDiff.hessian(z -> leaf_nll(z, a...), u)
 # all three Newton loops share one evidenced radius.
 const BETA_NEWTON_TRUST = 5.0
 
+# Shared argument checks. Inspect stored sparse values only: implicit zeros are finite.
+_q4_values(A::SparseMatrixCSC) = nonzeros(A)
+_q4_values(A) = A
+
+function _q4_square(A, name)
+    A isa AbstractMatrix && size(A, 1) > 0 && size(A, 1) == size(A, 2) ||
+        throw(ArgumentError("$name must be a nonempty square matrix"))
+    return size(A, 1)
+end
+
+function _q4_finite(A, name)
+    all(x -> x isa Real && isfinite(x), _q4_values(A)) ||
+        throw(ArgumentError("$name must contain only finite real values"))
+    return nothing
+end
+
+function _q4_positive(x, name)
+    x isa Real && isfinite(x) && x > 0 ||
+        throw(ArgumentError("$name must be finite and strictly positive"))
+    return nothing
+end
+
+function _q4_iterations(x, name)
+    x isa Integer && !(x isa Bool) && x >= 1 ||
+        throw(ArgumentError("$name must be an integer >= 1"))
+    return nothing
+end
+
+function _q4_vector(x, n, name)
+    x isa AbstractVector && length(x) == n ||
+        throw(ArgumentError("$name must be a vector of length $n"))
+    Base.require_one_based_indexing(x)
+    _q4_finite(x, name)
+    return nothing
+end
+
+function _q4_designs(n, X1, X2, Xs1, Xs2, Xr)
+    for (name, X) in ((:X1, X1), (:X2, X2), (:Xs1, Xs1), (:Xs2, Xs2), (:Xr, Xr))
+        X isa AbstractMatrix && size(X, 1) == n ||
+            throw(ArgumentError("$name must be a design matrix with $n rows"))
+        _q4_finite(X, name)
+    end
+    return nothing
+end
+
 """
     cap_newton_step(step, trust = BETA_NEWTON_TRUST) -> scaled_step
 
@@ -77,6 +122,9 @@ regardless of how ill-conditioned the Hessian is. A well-conditioned step
 that is already inside the trust radius is returned unchanged (bit-for-bit).
 """
 function cap_newton_step(step::AbstractVector, trust::Real = BETA_NEWTON_TRUST)
+    _q4_positive(trust, :trust)
+    isempty(step) && throw(ArgumentError("step must be nonempty"))
+    _q4_finite(step, :step)
     m = maximum(abs, step)
     return (m > trust) ? step .* (trust / m) : step
 end
@@ -147,15 +195,66 @@ Sparse prior precision `kron(Q, Λinv)` of the stacked latent effects, with the
 conditioned tree-topology precision and `Λinv` the inverse among-axis covariance.
 """
 function prior_precision(Q::SparseMatrixCSC, Λinv::AbstractMatrix)
-    q = LinearAlgebra.checksquare(Λinv)
+    _q4_square(Q, :Q)
+    q = _q4_square(Λinv, :Λinv)
+    _q4_finite(Q, :Q)
+    _q4_finite(Λinv, :Λinv)
     rows = [a for _ in 1:q for a in 1:q]
     cols = [b for b in 1:q for _ in 1:q]
     vals = [Λinv[a, b] for b in 1:q for a in 1:q]
     return kron(Q, sparse(rows, cols, vals, q, q))
 end
 
+# AugProblem contains mutable arrays and can also be constructed directly. Check
+# row and node invariants before any of the @inbounds leaf loops.
+function _q4_problem(prob::AugProblem)
+    N = prob.n_total
+    N > 0 || throw(ArgumentError("prob.n_total must be positive"))
+    1 <= prob.p <= N || throw(ArgumentError("prob.p must be in 1:prob.n_total"))
+    n = length(prob.y1)
+    n > 0 || throw(ArgumentError("y1 must be nonempty"))
+    length(prob.y2) == n || throw(ArgumentError("y2 must have the same length as y1"))
+    length(prob.obs1) == n && length(prob.obs2) == n ||
+        throw(ArgumentError("obs1 and obs2 must have the same length as y1"))
+    length(prob.leaf_node) == n || throw(ArgumentError("leaf_node must have one entry per response row"))
+    for i in 1:n
+        1 <= prob.leaf_node[i] <= N || throw(ArgumentError("leaf_node[$i] must be in 1:$N"))
+        (!prob.obs1[i] || isfinite(prob.y1[i])) || throw(ArgumentError("observed y1[$i] must be finite"))
+        (!prob.obs2[i] || isfinite(prob.y2[i])) || throw(ArgumentError("observed y2[$i] must be finite"))
+    end
+    _q4_designs(n, prob.X1, prob.X2, prob.Xs1, prob.Xs2, prob.Xr)
+    return nothing
+end
+
+function _q4_beta(prob::AugProblem, β)
+    for (key, X) in ((:mu1, prob.X1), (:mu2, prob.X2), (:s1, prob.Xs1),
+                     (:s2, prob.Xs2), (:rho, prob.Xr))
+        hasproperty(β, key) || throw(ArgumentError("β must provide a $key coefficient vector"))
+        b = getproperty(β, key)
+        b isa AbstractVector && length(b) == size(X, 2) ||
+            throw(ArgumentError("β.$key must be a vector of length $(size(X, 2))"))
+        _q4_finite(b, "β.$key")
+    end
+    return nothing
+end
+
+function _q4_precision(P::SparseMatrixCSC, n, name)
+    n > 0 && size(P) == (n, n) || throw(ArgumentError("$name must be a nonempty $n × $n matrix"))
+    _q4_finite(P, name)
+    return nothing
+end
+
+function _q4_joint_inputs(prob::AugProblem, P::SparseMatrixCSC, u)
+    nu = 4 * prob.n_total
+    _q4_precision(P, nu, :P)
+    _q4_vector(u, nu, :u)
+    return nothing
+end
+
 # η's from β (Float64) for the p leaves.
 function leaf_etas(prob::AugProblem, β)
+    _q4_problem(prob)
+    _q4_beta(prob, β)
     (prob.X1 * β.mu1, prob.X2 * β.mu2, prob.Xs1 * β.s1, prob.Xs2 * β.s2, prob.Xr * β.rho)
 end
 
@@ -168,6 +267,7 @@ precision `P` plus the 4×4 leaf data Hessian added at each data row's node.
 `β` is the named coefficient tuple (`mu1`, `mu2`, `s1`, `s2`, `rho`).
 """
 function build_Huu(prob::AugProblem, P::SparseMatrixCSC, u::Vector{Float64}, β)
+    _q4_joint_inputs(prob, P, u)
     η1, η2, ηs1, ηs2, ηr = leaf_etas(prob, β)
     H = copy(P)
     @inbounds for i in eachindex(prob.leaf_node)   # over DATA ROWS (≥1 per leaf)
@@ -207,6 +307,7 @@ Gradient of the joint negative log-density with respect to the latent effects
 `u`: `P * u` plus the leaf data gradients, matching [`joint_nll`](@ref).
 """
 function joint_grad(prob::AugProblem, P::SparseMatrixCSC, u::Vector{Float64}, β)
+    _q4_joint_inputs(prob, P, u)
     η1, η2, ηs1, ηs2, ηr = leaf_etas(prob, β)
     g = similar(u)
     aug_prior_grad!(g, P, u)                        # g .= P*u (zero-alloc matvec)
@@ -231,6 +332,7 @@ leaf data negative log-likelihood. This is the objective the inner mode-finder
 minimises over `u`.
 """
 function joint_nll(prob::AugProblem, P::SparseMatrixCSC, u::Vector{Float64}, β)
+    _q4_joint_inputs(prob, P, u)
     η1, η2, ηs1, ηs2, ηr = leaf_etas(prob, β)
     val = 0.5 * dot(u, P * u)
     @inbounds for i in eachindex(prob.leaf_node)   # over DATA ROWS (≥1 per leaf)
@@ -256,10 +358,41 @@ end
 # invariant, so the mode (û = (I ⊗ L)v̂) is the same point; only rounding moves.
 # `Pw = prior_precision(Q, I)` keeps the structurally full axis block (#577), so
 # H̃ has EXACTLY H_uu's sparsity pattern (the CholPatternCache reuse holds).
+function _q4_lower_factor(L)
+    L isa AbstractMatrix && size(L) == (4, 4) || throw(ArgumentError("L must be a 4 × 4 matrix"))
+    _q4_finite(L, :L)
+    istril(L) || throw(ArgumentError("L must be lower triangular"))
+    all(i -> L[i, i] > 0, 1:4) || throw(ArgumentError("L must have a strictly positive diagonal"))
+    return nothing
+end
+
 struct WhitenedPrior
     Pw::SparseMatrixCSC{Float64,Int}   # Q ⊗ I, full axis blocks (θ-free)
     L::Matrix{Float64}                 # lower Cholesky factor of Λ (4×4)
     Q::SparseMatrixCSC{Float64,Int}    # Q_cond (for the retained logdet-P ridge)
+
+    function WhitenedPrior(Pw::SparseMatrixCSC{Float64,Int}, L::Matrix{Float64},
+                           Q::SparseMatrixCSC{Float64,Int})
+        N = _q4_square(Q, :Q)
+        _q4_finite(Q, :Q)
+        _q4_precision(Pw, 4 * N, :Pw)
+        _q4_lower_factor(L)
+        return new(Pw, L, Q)
+    end
+end
+
+# Retain the converting constructor supplied by Julia for the original struct.
+WhitenedPrior(Pw, L, Q) = WhitenedPrior(convert(SparseMatrixCSC{Float64,Int}, Pw),
+                                         convert(Matrix{Float64}, L),
+                                         convert(SparseMatrixCSC{Float64,Int}, Q))
+
+function _q4_joint_inputs(prob::AugProblem, W::WhitenedPrior, v)
+    N = prob.n_total
+    _q4_precision(W.Q, N, :Q)
+    _q4_precision(W.Pw, 4 * N, :Pw)
+    _q4_lower_factor(W.L)
+    _q4_vector(v, 4 * N, :v)
+    return nothing
 end
 
 """
@@ -283,6 +416,8 @@ end
 
 "Map whitened `v` to `u = (I ⊗ L) v` (node-major, 4 axes)."
 function whitened_to_u(W::WhitenedPrior, v::AbstractVector)
+    _q4_lower_factor(W.L)
+    _q4_vector(v, 4 * size(W.Q, 1), :v)
     u = similar(v, Float64)
     @inbounds for base in 0:4:(length(v) - 4)
         ub = _wu(W.L, v, base)
@@ -293,6 +428,8 @@ end
 
 "Map `u` to whitened `v = (I ⊗ L⁻¹) u` by 4×4 forward substitution per node."
 function u_to_whitened(W::WhitenedPrior, u::AbstractVector)
+    _q4_lower_factor(W.L)
+    _q4_vector(u, 4 * size(W.Q, 1), :u)
     L = W.L; v = similar(u, Float64)
     @inbounds for base in 0:4:(length(u) - 4)
         v1 = u[base+1] / L[1,1]
@@ -306,6 +443,7 @@ end
 
 # H̃ = Pw + blockdiag(Lᵀ Hb L) at a given v.
 function build_Huu(prob::AugProblem, W::WhitenedPrior, v::Vector{Float64}, β)
+    _q4_joint_inputs(prob, W, v)
     η1, η2, ηs1, ηs2, ηr = leaf_etas(prob, β)
     H = copy(W.Pw); L = W.L
     @inbounds for i in eachindex(prob.leaf_node)
@@ -322,6 +460,7 @@ end
 
 # ∇_v J̃ = Pw v + Σ Lᵀ leaf_grad(L v_t).
 function joint_grad(prob::AugProblem, W::WhitenedPrior, v::Vector{Float64}, β)
+    _q4_joint_inputs(prob, W, v)
     η1, η2, ηs1, ηs2, ηr = leaf_etas(prob, β)
     g = similar(v); L = W.L
     aug_prior_grad!(g, W.Pw, v)
@@ -340,6 +479,7 @@ end
 
 # J̃(v) = ½ vᵀ(Q ⊗ I)v + Σ leaf_nll(L v_t).
 function joint_nll(prob::AugProblem, W::WhitenedPrior, v::Vector{Float64}, β)
+    _q4_joint_inputs(prob, W, v)
     η1, η2, ηs1, ηs2, ηr = leaf_etas(prob, β)
     val = 0.5 * dot(v, W.Pw * v)
     @inbounds for i in eachindex(prob.leaf_node)
@@ -459,6 +599,9 @@ sparse `H + ridge*I` (which would allocate a fresh union-of-patterns result).
 full-axis-block comment), so this never changes `H`'s sparsity pattern; `H`
 itself is never mutated."
 function _add_diag(H::SparseMatrixCSC, ridge::Real)
+    _q4_square(H, :H)
+    _q4_finite(H, :H)
+    isfinite(ridge) && ridge >= 0 || throw(ArgumentError("ridge must be finite and nonnegative"))
     Hr = SparseMatrixCSC(H.m, H.n, copy(H.colptr), copy(H.rowval), copy(H.nzval))
     @inbounds for j in 1:Hr.n
         found = false
@@ -469,7 +612,7 @@ function _add_diag(H::SparseMatrixCSC, ridge::Real)
                 break
             end
         end
-        found || error("sparse_pd_chol: diagonal entry ($j,$j) not structurally present in H -- the cholesky!-reuse pattern assumption is violated")
+        found || throw(ArgumentError("H must contain a structurally stored diagonal entry at ($j,$j) for pattern-preserving ridge addition"))
     end
     return Hr
 end
@@ -549,6 +692,7 @@ end
 # phylo fit) is completely unaffected by S5 change (b). Passing a
 # `CholPatternCache` opts a caller into the reuse path.
 function sparse_pd_chol(H::SparseMatrixCSC; chol_ref::Union{Nothing,CholPatternCache} = nothing)
+    _q4_square(H, :H)
     # Non-finite guard. `cholesky(...; check=false)` suppresses the *not-PD*
     # exception but STILL throws `ArgumentError("matrix contains Infs or NaNs")`
     # on non-finite input. During optimisation a trial θ (e.g. the line search
@@ -596,6 +740,7 @@ end
 # everywhere, used to STEER far from the mode. Fixed point unchanged (the step
 # uses the TRUE gradient ∇J, so ∇J=0 at any solution — the same mode).
 function build_Huu_expected(prob::AugProblem, P::SparseMatrixCSC, u::Vector{Float64}, β)
+    _q4_joint_inputs(prob, P, u)
     η1, η2, ηs1, ηs2, ηr = leaf_etas(prob, β)
     H = copy(P)
     @inbounds for i in eachindex(prob.leaf_node)   # over DATA ROWS (≥1 per leaf)
@@ -609,6 +754,7 @@ end
 
 # Whitened expected-information Hessian: Pw + blockdiag(Lᵀ F_t L).
 function build_Huu_expected(prob::AugProblem, W::WhitenedPrior, v::Vector{Float64}, β)
+    _q4_joint_inputs(prob, W, v)
     η1, η2, ηs1, ηs2, ηr = leaf_etas(prob, β)
     H = copy(W.Pw); L = W.L
     @inbounds for i in eachindex(prob.leaf_node)
@@ -696,12 +842,17 @@ function _estep_robust(prob::AugProblem, P::Union{SparseMatrixCSC,WhitenedPrior}
     # `chol_ref === nothing` (every caller other than fit_q4_sparse_tmb's ML
     # loop) is untouched -- `H + λ * I` there is pre-existing S5 behaviour,
     # unaffected by this fix.
-    _ridged(Hm) = chol_ref === nothing ? Hm + λ * I : _add_diag(Hm, λ)
+    # Preserve sparse_pd_chol's non-finite trial sentinel even on the cached path.
+    _ridged(Hm) = chol_ref === nothing ? Hm + λ * I :
+                  (all(isfinite, nonzeros(Hm)) ? _add_diag(Hm, λ) : Hm)
     for _ in 1:nit
         ng < tol && break
         ch_try, extra = sparse_pd_chol(_ridged(H); chol_ref = chol_ref)
         if extra > 0; λ = min(λmax, max(λ, λ + extra)); ch_try, _ = sparse_pd_chol(_ridged(H); chol_ref = chol_ref); end
         step = ch_try \ g
+        # A non-finite trial derivative cannot produce a usable LM step. Keep
+        # the last finite iterate for the caller's marginal rejection guard.
+        all(isfinite, step) || break
         sc = min(1.0, trust / max(maximum(abs, step), eps())); α = sc
         unew = u .- α .* step; fnew = joint_nll(prob, P, unew, β); nbt = 0
         while !(isfinite(fnew) && fnew < f) && nbt < 60
@@ -727,6 +878,7 @@ function _estep_robust(prob::AugProblem, P::Union{SparseMatrixCSC,WhitenedPrior}
         ch_n, extra = sparse_pd_chol(build_Huu(prob, P, u, β); chol_ref = chol_ref)
         extra == 0 || break
         unew = u .- (ch_n \ g)
+        all(isfinite, unew) || break
         gnew = joint_grad(prob, P, unew, β); ngnew = norm(gnew)
         (isfinite(ngnew) && ngnew < ng) || break
         u, g, ng = unew, gnew, ngnew
@@ -758,7 +910,14 @@ CHOLMOD factor of the observed Hessian at `û`, and that Hessian `H`.
 function estep_mode(prob::AugProblem, P::Union{SparseMatrixCSC,WhitenedPrior}, β;
                     u0=nothing, n_newton=40, tol=1e-8, trust=5.0, gswitch=1.0,
                     chol_ref::Union{Nothing,CholPatternCache} = nothing)
+    _q4_iterations(n_newton, :n_newton)
+    _q4_positive(tol, :tol)
+    _q4_positive(trust, :trust)
+    _q4_positive(gswitch, :gswitch)
+    _q4_problem(prob)
+    _q4_beta(prob, β)
     if u0 !== nothing
+        _q4_vector(u0, 4 * prob.n_total, :u0)
         u, ok = _estep_fast(prob, P, β, Vector{Float64}(u0); n_newton=n_newton, chol_ref = chol_ref)
         if ok
             Hobs = build_Huu(prob, P, u, β)
@@ -778,6 +937,8 @@ end
 # a fit, so a trial whose P is not finite or not positive definite is rejected with
 # -Inf instead of being repaired by a ridge.
 function laplace_ll(prob::AugProblem, P::SparseMatrixCSC, β, u, ch_H)
+    # Reject overflowing optimiser trials before the checked joint kernels.
+    (all(isfinite, nonzeros(P)) && all(isfinite, u)) || return -Inf
     jn = joint_nll(prob, P, u, β)
     # Non-finite guard: at an extreme trial θ (huge/near-singular Λ ⇒ non-finite
     # prior precision, or an overflowing mode) `jn` is non-finite and the
@@ -804,6 +965,7 @@ end
 # `sparse_pd_chol` returns the factor of the identity, so logdet H̃ would read as 0,
 # a false gain (the NaN of the former ridge used to hide this case).
 function laplace_ll(prob::AugProblem, W::WhitenedPrior, β, v, ch_H)
+    (all(isfinite, v) && all(isfinite, W.L) && all(>(0), diag(W.L))) || return -Inf
     jn = joint_nll(prob, W, v, β)
     (isfinite(jn) && all(>(0), diag(W.L)) &&
      all(x -> abs(x) < sqrt(floatmax(Float64)), W.L * W.L')) || return -Inf

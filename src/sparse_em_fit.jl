@@ -12,6 +12,50 @@
 using LinearAlgebra, SparseArrays, ForwardDiff, Random, Statistics, Printf
 include(joinpath(@__DIR__, "sparse_aug_plsm.jl"))
 
+# NaN is the documented missing-response sentinel; infinities are never data.
+function _q4_data_rows(y1, y2, X1, X2, Xs1, Xs2, Xr)
+    y1 isa AbstractVector && !isempty(y1) || throw(ArgumentError("y1 must be a nonempty vector"))
+    n = length(y1)
+    y2 isa AbstractVector && length(y2) == n ||
+        throw(ArgumentError("y2 must be a vector of length $n matching y1"))
+    for (name, y) in ((:y1, y1), (:y2, y2))
+        all(x -> x isa Real && (isfinite(x) || isnan(x)), y) ||
+            throw(ArgumentError("$name must contain finite responses or NaN for missing values"))
+    end
+    _q4_designs(n, X1, X2, Xs1, Xs2, Xr)
+    return n
+end
+
+function _q4_indices(idx, n, G, name)
+    (idx isa AbstractVector || idx isa Tuple) && length(idx) == n ||
+        throw(ArgumentError("$name must have one index per row of y1 ($n entries)"))
+    all(i -> i isa Real && isfinite(i) && isinteger(i) && 1 <= i <= G, idx) ||
+        throw(ArgumentError("$name indices must be integers in 1:$G"))
+    return Int.(collect(idx))
+end
+
+function _q4_fit_inputs(prob, Q_cond, β)
+    _q4_problem(prob)
+    _q4_beta(prob, β)
+    _q4_precision(Q_cond, prob.n_total, :Q_cond)
+    return nothing
+end
+
+function _q4_covariance_shape(Λ, name)
+    Λ isa AbstractMatrix && size(Λ) == (4, 4) ||
+        throw(ArgumentError("$name must be a 4 × 4 covariance matrix"))
+    return nothing
+end
+
+function _q4_covariance(Λ, name)
+    _q4_covariance_shape(Λ, name)
+    _q4_finite(Λ, name)
+    isapprox(Λ, transpose(Λ)) || throw(ArgumentError("$name must be symmetric"))
+    C = cholesky(Symmetric(Matrix(Λ)); check=false)
+    issuccess(C) || throw(ArgumentError("$name must be positive definite"))
+    return C
+end
+
 # Build a root-conditioned problem + sparse prior Q from a phylogeny and data.
 # Returns (prob, Q_cond). leaf_node maps data row k -> position in the
 # root-removed node set.
@@ -24,7 +68,17 @@ from a phylogeny and data. `species[i]` is the leaf of data row `i`, so repeated
 leaves give replicate observations. `NaN` responses are masked as unobserved.
 """
 function make_problem(phy, y1, y2, X1, X2, Xs1, Xs2, Xr; species = 1:phy.n_leaves)
+    n = _q4_data_rows(y1, y2, X1, X2, Xs1, Xs2, Xr)
     n_total = phy.n_total
+    n_total >= 2 && 1 <= phy.n_leaves < n_total ||
+        throw(ArgumentError("phy must have at least one leaf and a distinct root"))
+    1 <= phy.root_index <= n_total || throw(ArgumentError("phy.root_index must be in 1:$n_total"))
+    _q4_precision(phy.Q_topology, n_total, :Q_topology)
+    length(phy.leaf_indices) == phy.n_leaves &&
+        all(t -> 1 <= t <= n_total && t != phy.root_index, phy.leaf_indices) &&
+        allunique(phy.leaf_indices) ||
+        throw(ArgumentError("phy.leaf_indices must identify distinct non-root nodes, one per leaf"))
+    species = _q4_indices(species, n, phy.n_leaves, :species)
     keep = setdiff(1:n_total, [phy.root_index])
     Q_cond = phy.Q_topology[keep, keep]
     pos = Dict(node => i for (i, node) in enumerate(keep))
@@ -64,19 +118,15 @@ This is the #189 level-indexed entry point; the phylo path keeps [`make_problem`
 """
 function make_problem_from_Q(Q_cond::AbstractMatrix, y1, y2, X1, X2, Xs1, Xs2, Xr;
                              group)
-    G = LinearAlgebra.checksquare(Q_cond)
-    n = length(y1)
-    length(y2) == n || error("y1/y2 length mismatch in make_problem_from_Q")
-    length(group) == n || error("group has $(length(group)) entries but y1 has $n rows")
-    size(X1, 1) == n && size(X2, 1) == n && size(Xs1, 1) == n &&
-        size(Xs2, 1) == n && size(Xr, 1) == n ||
-        error("design matrices must have $n rows")
-    leaf_node = Int.(collect(group))
-    all(1 .<= leaf_node .<= G) ||
-        error("group indices must be 1-based integers in 1:$G")
+    G = _q4_square(Q_cond, :Q_cond)
+    _q4_finite(Q_cond, :Q_cond)
+    n = _q4_data_rows(y1, y2, X1, X2, Xs1, Xs2, Xr)
+    leaf_node = _q4_indices(group, n, G, :group)
     Qdense = Matrix{Float64}(Q_cond)
+    _q4_finite(Qdense, :Q_cond)
+    isapprox(Qdense, transpose(Qdense)) || throw(ArgumentError("Q_cond must be symmetric"))
     isposdef(Symmetric(Qdense)) ||
-        error("known structured precision Q_cond must be positive definite")
+        throw(ArgumentError("known structured precision Q_cond must be positive definite"))
     Q = sparse(Symmetric(Qdense))
     y1f = Vector{Float64}(y1); y2f = Vector{Float64}(y2)
     obs1 = .!isnan.(y1f); obs2 = .!isnan.(y2f)
@@ -115,7 +165,16 @@ end
 # pure-noise responses it still descends (~52 nats) after the repair, and that is
 # unexplained. #472 stays OPEN, re-scoped: measure before re-wiring anything.
 function mstep_Lambda(prob::AugProblem, Q_cond::SparseMatrixCSC, u::Vector{Float64}, ch_H)
+    _q4_problem(prob)
     N = prob.n_total                       # n_keep
+    _q4_precision(Q_cond, N, :Q_cond)
+    _q4_vector(u, 4 * N, :u)
+    ch_H isa SparseArrays.CHOLMOD.Factor ||
+        throw(ArgumentError("ch_H must be a sparse CHOLMOD factorization"))
+    size(ch_H) == (4 * N, 4 * N) ||
+        throw(ArgumentError("ch_H must factor a $(4 * N) × $(4 * N) Hessian"))
+    issuccess(ch_H) ||
+        throw(ArgumentError("ch_H must be a successful Cholesky factorization"))
     Û = reshape(u, 4, N)                    # 4 × n_keep
     base = Û * Q_cond * Û'                  # 4×4
     V = takahashi_selinv(ch_H)              # selected inverse at H's pattern
@@ -141,6 +200,11 @@ end
 
 # --- M-step (b): conditional Newton on β (7 params) at fixed û leaves --------
 function mstep_beta(prob::AugProblem, u::Vector{Float64}, β; n_newton=25, tol=1e-10)
+    _q4_iterations(n_newton, :n_newton)
+    _q4_positive(tol, :tol)
+    _q4_problem(prob)
+    _q4_beta(prob, β)
+    _q4_vector(u, 4 * prob.n_total, :u)
     # Every data row, not 1:prob.p (the level count): replicates of a level are rows too
     # (W13D-04-F4; the joint likelihood and cond_newton_beta already loop over all rows).
     p = length(prob.leaf_node)
@@ -196,6 +260,10 @@ end
 # that property is unchanged and is why the fence is safe to leave as-is.
 function fit_em_aug(prob::AugProblem, Q_cond::SparseMatrixCSC, β0, Λ0;
                     max_em=200, tol=1e-6, verbose=true)
+    _q4_iterations(max_em, :max_em)
+    _q4_positive(tol, :tol)
+    _q4_fit_inputs(prob, Q_cond, β0)
+    _q4_covariance(Λ0, :Λ0)
     β = β0; Λ = Matrix(Λ0)
     function marg(βx, Λx, u0)
         P = prior_precision(Q_cond, inv(Λx))
