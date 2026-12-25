@@ -75,9 +75,9 @@ r1091_profiled(v, y, X, C) = r1091_full(vcat(r1091_gls(v, y, X, C), v), y, X, C)
 relcov(A, B) = maximum(abs.(A .- B) ./ sqrt.(diag(B) * diag(B)'))
 
 # `tol`: DRModels' covariance against drmTMB's and against the dense reference. Four
-# cases agree to 1e-4 or better. On carnivora (a taxonomic tree with near-zero branches)
-# the variance block, a second difference of the sparse restricted objective, is itself
-# 0.4% from drmTMB; that part is older than this change and is not what is tested here.
+# cases agree to 1e-4 or better. Carnivora (a taxonomic tree with near-zero branches)
+# uses a looser 1e-2 band; the variance block is the inverse of a Hessian of the
+# restricted objective, differenced from the exact restricted score.
 const R1091_CASES = [("rep3", 1e-4), ("single2x", 1e-4), ("unbalanced", 5e-4),
                      ("missing", 1e-4), ("carnivora", 1e-2)]
 
