@@ -291,7 +291,10 @@ function _fit_twofield_sd_laplace(fam::Union{Gamma,NegBinomial2,Beta}, y, Xmu, X
         length(y), g_tol),
         Dict(:mu => fam isa Beta ? _logistic.(Xmu * theta[1:pmu]) : exp.(Xmu * theta[1:pmu])),
         Dict(:mu => Vector{Float64}(y)), scales)
-    isgamma && _warn_sd_route_clamp(context, theta[pmu + 1])   # #959: NB2 has no clamp here
+    # #959: Gamma and Beta are held in the box [-4, 4]; the NB2 size is clamped to the same
+    # range inside `_nb2_laplace_setup`, so its search can end at or beyond the limit.
+    isgamma ? _warn_sd_route_clamp(context, theta[pmu + 1]) :
+              _warn_laplace_clamp(fit; logsigma = theta[pmu+1:pmu+1])
     return _withiterations(_withnll(fit, _nll_pinned(nll, theta, nll_hat)),
                            Optim.iterations(result))
 end
