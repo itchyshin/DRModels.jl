@@ -14,8 +14,11 @@ _check_family_object(fam) = nothing
 _check_family_object(fams::Tuple) = foreach(_check_family_object, fams)
 function _check_family_object(fam::Union{Poisson,Gamma,Beta,LogNormal,SkewNormal,Distributions.Binomial})
     default = typeof(fam).name.wrapper()
-    Distributions.params(fam) == Distributions.params(default) && return nothing
     name = nameof(typeof(fam))
+    pars = Distributions.params(fam)
+    all(x -> x isa Real && isfinite(x), pars) ||
+        throw(ArgumentError("drm: the family object `$name$pars` has non-finite parameters. Pass `$name()` instead."))
+    pars == Distributions.params(default) && return nothing
     throw(ArgumentError("drm: the family object `$name$(Distributions.params(fam))` carries its own " *
         "parameter values, and `drm` would ignore them: it estimates the parameters from the " *
         "data. Pass `$name()` instead" *

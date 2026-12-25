@@ -38,18 +38,75 @@
 #   • BetaBinomial BetaBinomial(n, μφ, (1−μ)φ),  φ = σ⁻², n = scales[:trials]
 # ZeroOneBeta and CumulativeLogit are mixtures / need cut intervals and are handled
 # by the atomic / ordinal drivers below rather than returning a single Distribution.
+# Validate only the parameters consumed by a family. In particular, unrelated
+# scale entries can contain metadata rather than one value per observation.
+function _qr_finite(x, name)
+    x isa Real && isfinite(x) || throw(ArgumentError("quantile residuals: `$name` must be a finite real value"))
+    return x
+end
+
+function _qr_positive(x, name)
+    _qr_finite(x, name)
+    x > 0 || throw(DomainError(x, "quantile residuals: `$name` must be positive"))
+    return x
+end
+
+function _qr_probability(x, name)
+    _qr_finite(x, name)
+    0 <= x <= 1 || throw(DomainError(x, "quantile residuals: `$name` must be in [0, 1]"))
+    return x
+end
+
+function _qr_row(v, i, name)
+    (v isa AbstractVector || v isa Tuple) || throw(ArgumentError(
+        "quantile residuals: `$name` must be a vector or tuple"))
+    v isa AbstractVector && Base.require_one_based_indexing(v)
+    i isa Integer && !(i isa Bool) && 1 <= i <= length(v) || throw(ArgumentError(
+        "quantile residuals: invalid row $i for `$name` of length $(length(v))"))
+    return _qr_finite(v[i], name)
+end
+
+function _qr_scale(scales, key, i, n)
+    haskey(scales, key) || throw(ArgumentError("quantile residuals: missing scale `$key`"))
+    v = scales[key]
+    (v isa AbstractVector || v isa Tuple) && length(v) == n || throw(ArgumentError(
+        "quantile residuals: `$key` must have one value per observation (expected $n)"))
+    return _qr_positive(_qr_row(v, i, key), key)
+end
+
+function _qr_trials(scales, i, n)
+    t = _qr_scale(scales, :trials, i, n)
+    isinteger(t) && t <= typemax(Int) || throw(DomainError(t,
+        "quantile residuals: `trials` must be a positive integer representable as Int"))
+    return round(Int, t)
+end
+
+function _qr_precision(scales, i, n)
+    σ = _qr_scale(scales, :sigma, i, n)
+    return _qr_positive(1 / (float(σ)^2), :precision)
+end
+
 function _conditional_dist(fam::Gaussian, i; μ, scales, obs, kwargs...)
-    return Distributions.Normal(μ[i], scales[:sigma][i])
+    m = _qr_row(μ, i, :mu)
+    return Distributions.Normal(m, _qr_scale(scales, :sigma, i, length(μ)))
 end
 function _conditional_dist(fam::Student, i; μ, scales, obs, kwargs...)
-    return μ[i] + scales[:sigma][i] * Distributions.TDist(scales[:nu][i])
+    m = _qr_row(μ, i, :mu)
+    σ = _qr_scale(scales, :sigma, i, length(μ))
+    ν = _qr_scale(scales, :nu, i, length(μ))
+    return m + σ * Distributions.TDist(ν)
 end
 # The stored LogNormal location is the response-scale median exp(η). Recover η as log(median),
 # flooring only at floatmin so a median that underflowed to 0 stays finite. An eps() floor
 # (about 2.2e-16) recentred every valid median below that, i.e. η < -36, at log(eps()).
-_lognormal_meanlog(μ) = log(max(μ, floatmin(Float64)))
+function _lognormal_meanlog(μ)
+    _qr_finite(μ, :mu)
+    μ >= 0 || throw(DomainError(μ, "LogNormal median must be nonnegative"))
+    return log(max(μ, floatmin(Float64)))
+end
 function _conditional_dist(fam::LogNormal, i; μ, scales, obs, kwargs...)
-    return Distributions.LogNormal(_lognormal_meanlog(μ[i]), scales[:sigma][i])
+    m = _qr_row(μ, i, :mu)
+    return Distributions.LogNormal(_lognormal_meanlog(m), _qr_scale(scales, :sigma, i, length(μ)))
 end
 # Gamma sigma-slot convention differs by fit route (see `_gamma_sigma_is_shape`):
 # the plain / ranef fits store scales[:sigma] = σ (shape α = σ⁻²); the coupled
@@ -57,46 +114,69 @@ end
 # caller passes `gamma_sigma_is_shape` so the same Gamma(α, μ/α) is rebuilt either
 # way. Getting this wrong makes the PIT use α = σ⁻² = 1/α², inverting the shape.
 function _conditional_dist(fam::Gamma, i; μ, scales, obs, gamma_sigma_is_shape::Bool = false, kwargs...)
-    α = gamma_sigma_is_shape ? scales[:sigma][i] : 1 / (scales[:sigma][i]^2)
-    return Distributions.Gamma(α, μ[i] / α)
+    m = _qr_positive(_qr_row(μ, i, :mu), :mu)
+    α = gamma_sigma_is_shape ? _qr_scale(scales, :sigma, i, length(μ)) : _qr_precision(scales, i, length(μ))
+    return Distributions.Gamma(α, _qr_positive(m / α, :gamma_scale))
 end
 function _conditional_dist(fam::Beta, i; μ, scales, obs, kwargs...)
-    φ = 1 / (scales[:sigma][i]^2)
-    m = clamp(μ[i], eps(), 1 - eps())
-    return Distributions.Beta(m * φ, (1 - m) * φ)
+    m = clamp(_qr_probability(_qr_row(μ, i, :mu), :mu), eps(), 1 - eps())
+    φ = _qr_precision(scales, i, length(μ))
+    return Distributions.Beta(_qr_positive(m * φ, :alpha), _qr_positive((1 - m) * φ, :beta))
+end
+function _qr_count_mean(μ)
+    _qr_finite(μ, :mu)
+    μ >= 0 || throw(DomainError(μ, "quantile residuals: count mean must be nonnegative"))
+    return μ
 end
 function _conditional_dist(fam::Poisson, i; μ, scales, obs, kwargs...)
-    return Distributions.Poisson(max(μ[i], 0.0))
+    return Distributions.Poisson(max(_qr_count_mean(_qr_row(μ, i, :mu)), 0.0))
 end
 function _conditional_dist(fam::TruncatedPoisson, i; μ, scales, obs, kwargs...)
-    return Distributions.Poisson(max(μ[i], 0.0))
+    return Distributions.Poisson(max(_qr_count_mean(_qr_row(μ, i, :mu)), 0.0))
 end
 # NB2 with size φ and mean μ. Past φ > 1e10·max(μ, 1) the NB2 and Poisson CDFs
 # differ by less than ~μ/φ < 1e-10, while p = φ/(φ+μ) has begun to quantise in
 # float64 (at φ ~ 1e17, μ ~ 150 the implied mean is off by ~5%, #998): use the
 # Poisson limit there instead of the quantised NB2.
-_nb2_conditional(φ, μ) = φ > 1e10 * max(μ, 1.0) ? Distributions.Poisson(max(μ, 0.0)) :
-    Distributions.NegativeBinomial(φ, φ / (φ + μ))
+function _nb2_conditional(φ, μ)
+    _qr_positive(φ, :size)
+    _qr_count_mean(μ)
+    φ > 1e10 * max(μ, 1.0) && return Distributions.Poisson(max(μ, 0.0))
+    size_f, mean_f = promote(float(φ), float(μ))
+    total = size_f + mean_f
+    p = isfinite(total) ? size_f / total : inv(1 + mean_f / size_f)
+    return Distributions.NegativeBinomial(φ, _qr_positive(p, :nb_probability))
+end
+function _qr_nb2_dist(scales, i, n, m)
+    _qr_count_mean(m)
+    σ = _qr_scale(scales, :sigma, i, n)
+    φ = inv(float(σ)^2)
+    # A finite positive dispersion can imply an unrepresentably large size.
+    # Preserve the existing NB2 Poisson limit rather than rejecting that fit.
+    isinf(φ) && return Distributions.Poisson(max(m, 0.0))
+    return _nb2_conditional(φ, m)
+end
 function _conditional_dist(fam::NegBinomial2, i; μ, scales, obs, kwargs...)
-    φ = 1 / (scales[:sigma][i]^2)               # scales[:sigma] = σ now; NB2 size = 1/σ²
-    return _nb2_conditional(φ, μ[i])
+    m = _qr_row(μ, i, :mu)
+    return _qr_nb2_dist(scales, i, length(μ), m)
 end
 # TruncatedNegBinomial2 returns the *base* (untruncated) NB2; the zero-truncation
 # F(k) = (NB.cdf(k) − NB.cdf(0)) / (1 − NB.cdf(0)) for k ≥ 1 is applied in the
 # discrete driver (avoids the `truncated` discrete-lower-bound convention).
 function _conditional_dist(fam::TruncatedNegBinomial2, i; μ, scales, obs, kwargs...)
-    φ = 1 / (scales[:sigma][i]^2)               # scales[:sigma] = σ now; NB2 size = 1/σ²
-    return _nb2_conditional(φ, μ[i])
+    m = _qr_row(μ, i, :mu)
+    return _qr_nb2_dist(scales, i, length(μ), m)
 end
 function _conditional_dist(fam::Binomial, i; μ, scales, obs, kwargs...)
-    n = round(Int, scales[:trials][i])
-    return Distributions.Binomial(n, clamp(μ[i], eps(), 1 - eps()))
+    m = _qr_probability(_qr_row(μ, i, :mu), :mu)
+    n = _qr_trials(scales, i, length(μ))
+    return Distributions.Binomial(n, clamp(m, eps(), 1 - eps()))
 end
 function _conditional_dist(fam::BetaBinomial, i; μ, scales, obs, kwargs...)
-    φ = 1 / (scales[:sigma][i]^2)
-    m = clamp(μ[i], eps(), 1 - eps())
-    n = round(Int, scales[:trials][i])
-    return Distributions.BetaBinomial(n, m * φ, (1 - m) * φ)
+    m = clamp(_qr_probability(_qr_row(μ, i, :mu), :mu), eps(), 1 - eps())
+    φ = _qr_precision(scales, i, length(μ))
+    n = _qr_trials(scales, i, length(μ))
+    return Distributions.BetaBinomial(n, _qr_positive(m * φ, :alpha), _qr_positive((1 - m) * φ, :beta))
 end
 
 # Does this fit store the Gamma SHAPE (α) in the sigma slot instead of σ? True only
@@ -128,16 +208,23 @@ _is_continuous_family(::BetaBinomial) = false
 
 # The observed value the PIT is evaluated at. Binomial/BetaBinomial store the
 # observed proportion in obs[:mu]; the count is proportion × trials.
-_pit_obs(::Binomial, i; obs, scales)     = round(Int, obs[:mu][i] * scales[:trials][i])
-_pit_obs(::BetaBinomial, i; obs, scales) = round(Int, obs[:mu][i] * scales[:trials][i])
+function _pit_obs(::Union{Binomial,BetaBinomial}, i; obs, scales)
+    haskey(obs, :mu) || throw(ArgumentError("quantile residuals: missing observed `mu`"))
+    y = obs[:mu]
+    p = _qr_probability(_qr_row(y, i, :mu), :mu)
+    n = _qr_trials(scales, i, length(y))
+    return p == 1 ? n : round(Int, p * n)
+end
 _pit_obs(::Any, i; obs, scales)          = obs[:mu][i]
 
 # Probit / cloglog link of a fitted probability, with the same eps() clip as the logit
 # branch. `_binomial_start` clips at 1e-6, which is only good enough for a starting value.
 function _binomial_exact_link(fam::Binomial, p)
-    m = clamp(p, eps(), 1 - eps())
+    m = clamp(_qr_probability(p, :probability), eps(), 1 - eps())
     fam.link === :probit && return Distributions.quantile(Distributions.Normal(), m)
-    return log(-log1p(-m))
+    fam.link === :cloglog && return log(-log1p(-m))
+    fam.link === :logit && return log(m / (1 - m))
+    throw(ArgumentError("quantile residuals: unsupported Binomial link `$(fam.link)`"))
 end
 
 # ---- marginalising an ordinary random intercept `(1 | g)` on the mean (#760) ----
@@ -419,7 +506,16 @@ end
 # F_t(k) = P(1 ≤ Y ≤ k) / (1 − P(0)), in log space (running `_logaddexp` of the
 # pmf terms; `_log1mexp(-λ)` for the divisor) so a tiny λ cannot make it 0/0.
 # Used by `TruncatedPoisson()`.
+function _qr_positive_count(yi)
+    _qr_positive(yi, :count)
+    isinteger(yi) && yi <= typemax(Int) || throw(DomainError(yi,
+        "zero-truncated PIT requires a positive integer count representable as Int"))
+    return Int(yi)
+end
+
 function _ztpois_pit_interval(λ, yi)
+    _qr_positive(λ, :lambda)
+    yi = _qr_positive_count(yi)
     log1mF0 = _log1mexp(-λ)
     lpmf(j) = j * log(λ) - λ - _logfactorial(j)
     loga = -Inf
@@ -445,6 +541,10 @@ end
 # any r as long as μ > 0. Shared by `TruncatedNegBinomial2()` and the positive
 # part of a hurdle NB2 fit.
 function _ztnb2_pit_interval(r, μi, yi)
+    _qr_positive(r, :size)
+    _qr_count_mean(μi)
+    yi = _qr_positive_count(yi)
+    μi == 0 && return yi == 1 ? (0.0, 1.0) : (1.0, 1.0)
     log1mF0 = _log1mexp(_nb2_logpmf(r, μi, 0))
     if isinf(log1mF0)
         # μ underflowed to ~0 in float64: the untruncated model puts
@@ -538,7 +638,12 @@ const _PIT_UNDERFLOW = floatmin(Float64)
 # 1 - 1e-20 is not rounded into the (eps, 1 - eps) band and capped at about
 # +-8.13. The residual is clipped only when that tail probability underflows.
 function _pit_normal_quantile(F::Real, S::Real)
+    # Missing responses deliberately propagate NaN. Quadrature can put the
+    # larger tail a few ulps above one; never clip a representable small tail.
     (isnan(F) || isnan(S)) && return NaN
+    tol = 64 * eps(Float64)
+    (isfinite(F) && isfinite(S) && -tol <= F <= 1 + tol && -tol <= S <= 1 + tol) ||
+        throw(DomainError((F, S), "PIT tail probabilities must be finite and in [0, 1]"))
     N = Distributions.Normal()
     return F <= S ?
         Distributions.quantile(N, max(F, _PIT_UNDERFLOW)) :
@@ -560,7 +665,35 @@ end
 # plug-in Gaussian fit returns the exact z-score too, and every other continuous
 # family inverts its smaller tail probability (_pit_normal_quantile), clipping
 # only when that probability underflows (W16D-02-F4).
+function _qr_reference_rng(reference, rng)
+    (reference === :marginal || reference === :plugin) || throw(ArgumentError(
+        "residuals(type=:quantile): quantile_reference must be :marginal or :plugin"))
+    rng isa Random.AbstractRNG || throw(ArgumentError(
+        "residuals(type=:quantile): rng must be an AbstractRNG"))
+    return nothing
+end
+
+function _qr_row_lengths(y, μ, scales, keys)
+    y isa AbstractVector && μ isa AbstractVector || throw(ArgumentError(
+        "quantile residuals: observations and fitted means must be vectors"))
+    Base.require_one_based_indexing(y, μ)
+    n = length(y)
+    length(μ) == n || throw(ArgumentError(
+        "quantile residuals: $(length(μ)) fitted means for $n observations"))
+    all(x -> x isa Real, y) || throw(ArgumentError(
+        "quantile residuals: observations must be real values or NaN"))
+    for key in keys
+        haskey(scales, key) || throw(ArgumentError("quantile residuals: missing scale `$key`"))
+        v = scales[key]
+        (v isa AbstractVector || v isa Tuple) && length(v) == n || throw(ArgumentError(
+            "quantile residuals: `$key` must have one value per observation (expected $n)"))
+        v isa AbstractVector && Base.require_one_based_indexing(v)
+    end
+    return n
+end
+
 function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
+    _qr_reference_rng(reference, rng)
     plugin = reference === :plugin
     _refuse_multi_re_laplace(fit, "residuals(type = :quantile)")
     haskey(fit.means, :mu) ||
@@ -568,9 +701,10 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
     fam = fit.family
     (fam isa Gaussian && haskey(fit.scales, :sigma1)) &&
         throw(ArgumentError("residuals(type=:quantile) is univariate-only"))
+    haskey(fit.obs, :mu) || throw(ArgumentError("quantile residuals: missing observed `mu`"))
     y = fit.obs[:mu]
     μ = fit.means[:mu]
-    n = length(y)
+    n = _qr_row_lengths(y, μ, fit.scales, ())
     lo = eps(); hi = 1 - eps()
     std_normal = Distributions.Normal()
 
@@ -595,6 +729,23 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
     # The Gamma sigma slot is σ (plain/ranef) or the shape α (location–scale); the
     # flag routes `_conditional_dist(::Gamma)` accordingly (non-Gamma ignores it).
     gsis = _gamma_sigma_is_shape(fit)
+    required = fam isa Student ? (:sigma, :nu) :
+        fam isa BetaBinomial ? (:sigma, :trials) :
+        fam isa Binomial ? (:trials,) :
+        fam isa Union{Poisson,TruncatedPoisson} ? () : (:sigma,)
+    _qr_row_lengths(y, μ, fit.scales, required)
+    for key in (:zi, :hu)
+        haskey(fit.scales, key) || continue
+        _qr_row_lengths(y, μ, fit.scales, (key,))
+        for i in eachindex(y)
+            isnan(y[i]) || _qr_probability(fit.scales[key][i], key)
+        end
+    end
+    if fam isa Union{Gaussian,LogNormal,TruncatedNegBinomial2}
+        for i in eachindex(y)
+            isnan(y[i]) || _qr_positive(fit.scales[:sigma][i], :sigma)
+        end
+    end
     # `mix` marginalises a single ordinary random intercept on the mean (#760)
     # or, Gaussian only, on log σ (#923) over its fitted SD; `nothing` for a
     # fixed-effects-only fit (unchanged behaviour) or a random-effect
@@ -615,6 +766,16 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
     # `predict()`'s fitted-row parameters, which include the modes). The σ_b-marginal
     # `mix` above has priority and is unchanged for fits that have one.
     plugin || (μ = _conditional_mean_at_modes(fit, fam, μ, mix))
+    _qr_row_lengths(y, μ, fit.scales, ())
+    for i in eachindex(y)
+        isnan(y[i]) && continue
+        _qr_finite(y[i], :response)
+        _qr_finite(μ[i], :mu)
+        if fam isa Union{TruncatedPoisson,TruncatedNegBinomial2}
+            _qr_count_mean(μ[i])
+            _qr_positive_count(y[i])
+        end
+    end
     u = Vector{Float64}(undef, n)
     # #1103: N(η, σ² + v_b) is closed form. Returning z = (y − η) / √(σ² + v_b)
     # (or the log-y form for LogNormal) avoids Φ⁻¹(clamp(Φ(z), eps, 1−eps)).
@@ -639,6 +800,10 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
         r = Vector{Float64}(undef, n)
         exact_gaussian = fam isa Gaussian && mix === nothing
         @inbounds for i in 1:n
+            if isnan(y[i])
+                r[i] = NaN
+                continue
+            end
             if exact_gaussian
                 r[i] = (y[i] - μ[i]) / fit.scales[:sigma][i]
             else
@@ -652,11 +817,19 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
         return r
     elseif fam isa TruncatedPoisson
         @inbounds for i in 1:n
+            if isnan(y[i])
+                rand(rng); u[i] = NaN
+                continue
+            end
             a, b = _ztpois_pit_interval(max(μ[i], eps()), round(Int, y[i]))
             u[i] = clamp(a + (b - a) * rand(rng), lo, hi)
         end
     elseif fam isa TruncatedNegBinomial2
         @inbounds for i in 1:n
+            if isnan(y[i])
+                rand(rng); u[i] = NaN
+                continue
+            end
             if mix === nothing
                 # Fixed-effect reference: the log-space zero-truncated NB2
                 # CDF (#876), finite at extreme dispersion.
@@ -675,6 +848,10 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
     elseif haskey(fit.scales, :zi) || haskey(fit.scales, :hu)
         # Zero-inflated Poisson / NB2 or hurdle NB2: the full mixture CDF (#922).
         @inbounds for i in 1:n
+            if isnan(y[i])
+                rand(rng); u[i] = NaN
+                continue
+            end
             a, b = _zi_hurdle_pit_interval(fit, fam, i, round(Int, y[i]); μ = μ, gsis = gsis, mix = mix)
             u[i] = clamp(a + (b - a) * rand(rng), lo, hi)
         end
@@ -758,13 +935,26 @@ end
 # route added by #723) — same 32-node Gauss–Hermite mixture, logit link on
 # `beta_mu`, via `_ranef_marginal_mix`/`_cdf_value`.
 function _quantile_residuals_zeroonebeta(fit::DrmFit, rng, lo, hi)
-    y = fit.obs[:mu]; n = length(y)
+    y = fit.obs[:mu]
+    n = _qr_row_lengths(y, fit.means[:mu], fit.scales, (:beta_mu, :sigma, :zoi, :coi))
     μb = fit.scales[:beta_mu]; σ = fit.scales[:sigma]
     zoi = fit.scales[:zoi]; coi = fit.scales[:coi]
+    for i in eachindex(y)
+        isnan(y[i]) && continue
+        _qr_probability(y[i], :response)
+        _qr_probability(μb[i], :beta_mu)
+        _qr_probability(zoi[i], :zoi)
+        _qr_probability(coi[i], :coi)
+        _qr_positive(σ[i], :sigma)
+    end
     mix = _ranef_marginal_mix(fit, fit.family, μb)
     std_normal = Distributions.Normal()
     u = Vector{Float64}(undef, n)
     @inbounds for i in 1:n
+        if isnan(y[i])
+            u[i] = NaN
+            continue
+        end
         p0 = zoi[i] * (1 - coi[i])              # mass at 0
         if y[i] == 0
             u[i] = clamp((0.0) + (p0 - 0.0) * rand(rng), lo, hi)
@@ -772,7 +962,7 @@ function _quantile_residuals_zeroonebeta(fit::DrmFit, rng, lo, hi)
             a = p0 + (1 - zoi[i])               # F(1⁻)
             u[i] = clamp(a + (1.0 - a) * rand(rng), lo, hi)
         else
-            φ = 1 / (σ[i]^2)
+            φ = _qr_precision(fit.scales, i, n)
             if mix === nothing
                 m = clamp(μb[i], eps(), 1 - eps())
                 Fc = Distributions.cdf(Distributions.Beta(m * φ, (1 - m) * φ), y[i])
@@ -792,17 +982,56 @@ end
 # CumulativeLogit ordinal driver. For category k ∈ {1,…,K}, F(k) = logistic(cuts[k] − η)
 # (F(K)=1, F(0)=0); the observed category gets a randomized PIT within its probability
 # interval [F(k−1), F(k)] — the discrete driver applied to the cumulative cutpoints.
-function _quantile_residuals_cumulative(fit::DrmFit, rng, lo, hi)
-    y = round.(Int, fit.obs[:mu]); n = length(y)
-    η = fit.scales[:ordinal_eta]; cuts = fit.scales[:ordinal_cuts]
+function _qr_cumulative_inputs(y, η, cuts)
+    y isa AbstractVector && η isa AbstractVector && cuts isa AbstractVector ||
+        throw(ArgumentError("cumulative PIT: response, ordinal_eta and ordinal_cuts must be vectors"))
+    Base.require_one_based_indexing(y, η, cuts)
+    length(y) == length(η) || throw(ArgumentError(
+        "cumulative PIT: $(length(η)) predictors for $(length(y)) observations"))
+    isempty(cuts) && throw(ArgumentError("cumulative PIT: at least one cutpoint is required"))
+    for j in eachindex(cuts)
+        _qr_finite(cuts[j], :ordinal_cuts)
+        j == firstindex(cuts) || cuts[j - 1] < cuts[j] ||
+            throw(ArgumentError("cumulative PIT: cutpoints must be strictly increasing"))
+    end
     K = length(cuts) + 1
+    for i in eachindex(y)
+        yi = y[i]
+        yi isa Real && isnan(yi) && continue
+        _qr_finite(yi, :category)
+        isinteger(yi) && 1 <= yi <= K || throw(DomainError(yi,
+            "cumulative PIT: category must be an integer in 1:$K"))
+        _qr_finite(η[i], :ordinal_eta)
+    end
+    return K
+end
+
+function _qr_cumulative_draws(y, η, cuts, rng, lo, hi)
+    _qr_reference_rng(:marginal, rng)
+    _qr_probability(lo, :lo); _qr_probability(hi, :hi)
+    0 < lo < hi < 1 || throw(ArgumentError("cumulative PIT: require 0 < lo < hi < 1"))
+    K = _qr_cumulative_inputs(y, η, cuts)
+    n = length(y)
     std_normal = Distributions.Normal()
     Fcum(k, i) = k <= 0 ? 0.0 : k >= K ? 1.0 : _logistic(cuts[k] - η[i])
     u = Vector{Float64}(undef, n)
     @inbounds for i in 1:n
-        k = y[i]
+        draw = rand(rng)
+        if isnan(y[i])
+            u[i] = NaN
+            continue
+        end
+        k = Int(y[i])
         a = Fcum(k - 1, i); b = Fcum(k, i)
-        u[i] = clamp(a + (b - a) * rand(rng), lo, hi)
+        u[i] = clamp(a + (b - a) * draw, lo, hi)
     end
     return Distributions.quantile.(std_normal, u)
+end
+
+function _quantile_residuals_cumulative(fit::DrmFit, rng, lo, hi)
+    for key in (:ordinal_eta, :ordinal_cuts)
+        haskey(fit.scales, key) || throw(ArgumentError("cumulative PIT: missing `$key`"))
+    end
+    return _qr_cumulative_draws(fit.obs[:mu], fit.scales[:ordinal_eta],
+        fit.scales[:ordinal_cuts], rng, lo, hi)
 end
