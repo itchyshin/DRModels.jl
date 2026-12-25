@@ -218,7 +218,7 @@ function _warn_nb2_poisson_limit(fit; logsigma = nothing, clamp::Union{Nothing,R
               "caps the size at exp($(round(-2 * clamp; sigdigits = 4))) through a clamp at log sigma = " *
               "$(clamp) inside the likelihood, and the dispersion ran to that clamp on every row " *
               "(fitted log sigma $(fitted)): this route's Poisson limit. Past the clamp the objective " *
-              "is flat but its dispersion gradient is not, so the reported sigma is wherever the " *
+              "is flat but its dispersion gradient is not, so the log sigma coefficient is wherever the " *
               "optimiser stopped at or beyond the clamp, not an estimate; the other estimates and the " *
               "logLik approximate those of NB2 at the capped size (not those of a `Poisson()` fit) and " *
               "can stop short of them (`converged` may be false); and Wald standard errors can be NaN " *
