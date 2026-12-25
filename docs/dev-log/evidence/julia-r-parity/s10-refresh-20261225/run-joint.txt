@@ -1,0 +1,27 @@
+1
+== direct
+public=gaussian converged=true gradient=6.739073743489143e-10 native_theta_max_abs=3.8127279111677126e-12
+public=bernoulli converged=true gradient=2.3506085966573664e-11 native_theta_max_abs=1.0875744749228033e-11
+JOINT_FRONTEND_FITS_EXECUTED cases=2 rows=320
+rc=0 49s
+== public
+└ @ Base loading.jl:1650
+Warning message:
+In system2(file.path(.julia$bin_dir, "julia"), shQuote(command),  :
+  running command ''/home/snakagaw/.julia/juliaup/julia-1.13.1+0.x64.linux.gnu/bin/julia' '--startup-file=no' '/home/snakagaw/R/lib/JuliaCall/julia/install_dependency.jl' '/usr/lib/R' 2>&1' had status 1
+ℹ `engine = "julia"` is experimental: it fits only the families and routes
+  listed in `vignette("julia-engine", package = "drmTMB")`, and it is not a
+  drop-in replacement for the default `engine = "tmb"`.
+ℹ This notice is shown once per R session.
+gaussian PASS 
+bernoulli PASS 
+JOINT_PUBLIC_ADAPTER_PASS; NATIVE_PARITY_PASS
+Julia exit.
+rc=0 63s
+== check
+JOINT_PUBLIC_ORACLE_PASS cases=2 rows=320 native_checked=true
+rc=0 0s
+== damage
+JOINT_PUBLIC_NEGATIVE_CONTROLS_PASS mutations=24
+rc=0 0s
+S10JDONE

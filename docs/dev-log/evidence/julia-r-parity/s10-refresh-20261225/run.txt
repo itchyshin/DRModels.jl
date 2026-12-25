@@ -1,0 +1,66 @@
+== prediction
+In system2(file.path(.julia$bin_dir, "julia"), shQuote(command),  :
+  running command ''/home/snakagaw/.julia/juliaup/julia-1.13.1+0.x64.linux.gnu/bin/julia' '--startup-file=no' '/home/snakagaw/R/lib/JuliaCall/julia/install_dependency.jl' '/usr/lib/R' 2>&1' had status 1
+ℹ `engine = "julia"` is experimental: it fits only the families and routes
+  listed in `vignette("julia-engine", package = "drmTMB")`, and it is not a
+  drop-in replacement for the default `engine = "tmb"`.
+ℹ This notice is shown once per R session.
+numeric PASS 
+factors PASS 
+default_scale PASS 
+known_variance PASS 
+PREDICTION_CONTRACT_PASS cases=4 predictions=32
+Julia exit.
+rc=0 114s
+== stopping
+numeric PASS 
+factors PASS 
+default_scale PASS 
+known_variance PASS 
+STOPPING_ORACLE_PASS
+rc=0 7s
+== negative
+numeric FAIL 
+factors FAIL 
+default_scale FAIL 
+known_variance FAIL 
+STOPPING_ORACLE_FAIL
+DAMAGED_GRADIENT_REJECTED=8
+rc=0 8s
+== conditional
+  drop-in replacement for the default `engine = "tmb"`.
+ℹ This notice is shown once per R session.
+`newdata` predictions omit fitted random effects and return population-level
+values.
+ℹ Use `newdata = NULL` for conditional predictions on the fitted rows.
+This message is displayed once per session.
+constant_scale PASS 
+varying_scale PASS 
+numeric_group PASS 
+CONDITIONAL_ADAPTER_PASS predictions=24
+CONDITIONAL_FIT_PARITY_PASS
+Julia exit.
+rc=0 101s
+== condcheck
+CONDITIONAL_ADAPTER_RECOMPUTED=24; DAMAGED_REJECTED=6; MISSING_ROW_REJECTED=1
+Independent-fit parity is a separate gate; this checker does not close it.
+rc=0 0s
+== components
+  drop-in replacement for the default `engine = "tmb"`.
+ℹ This notice is shown once per R session.
+`newdata` predictions omit fitted random effects and return population-level
+values.
+ℹ Use `newdata = NULL` for conditional predictions on the fitted rows.
+This message is displayed once per session.
+independent_slope PASS 
+correlated_slope PASS 
+crossed_slope PASS 
+crossed_intercepts PASS 
+COMPONENT_ADAPTER_PASS; LIKELIHOOD_PASS; FIT_PARITY_PASS
+Julia exit.
+rc=0 121s
+== compcheck
+COMPONENT_ORACLES_RECOMPUTED=32; SHIFTED_REJECTED=8; LIKELIHOOD_REJECTED=1; MISSING_ROW_REJECTED=1
+Independent-fit failures: 0 []
+rc=0 0s
+S10DONE

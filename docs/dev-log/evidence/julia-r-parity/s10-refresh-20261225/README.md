@@ -41,5 +41,6 @@ now 8.2e-9. No tolerance and no DRModels.jl fitting code was changed for this.
 - drmTMB's `tools/run-julia-joint-public.R` has the same problem (`pathof(DRM)`). It was changed in the
   test copy only, so the runner hash in `joint-public-20261225.json` is that of the changed copy, and
   `check_joint_bridge_public_receipt.py` accepts this receipt against drmTMB only after the same
-  one-word change is made there.
-- `run.log` and `run-joint.log` hold the last lines of each command's output.
+  one-word change is made there. Eleven other scripts in drmTMB's `tools/` contain `pathof(DRM)` too (found by
+  text search at `5adfdaf9b`, not run).
+- `run.txt` and `run-joint.txt` hold the last lines of each command's output.
