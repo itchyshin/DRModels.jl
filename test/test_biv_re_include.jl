@@ -382,7 +382,9 @@ end
 # with V the covariance of the N observed cells (group covariance plus the 2 x 2 residual block of each row,
 # restricted to the observed coordinates), X_o their stacked design (p columns, full rank) and b the GLS value.
 # Three columns in mu1 (a 0/1 covariate), rows missing one response, and rows missing both.
-@testset "bivariate (1 | p | g): REML with include on generated data, dense restricted likelihood (p = 5)" begin
+@testset "bivariate (1 | p | g): REML with include on generated data, dense restricted likelihood (p = 5), sigma1 ~ $s1rhs, rho12 ~ $rrhs" for
+        (s1rhs, rrhs, fs1, fr) in (("1", "1", @formula(sigma1 ~ 1), @formula(rho12 ~ 1)),
+                                   ("x1", "x2", @formula(sigma1 ~ x1), @formula(rho12 ~ x2)))
     rng = StableRNG(20263)
     n, G = 150, 20
     g = sort!(rand(rng, 1:G, n)); x1 = randn(rng, n); x2 = randn(rng, n); xb = Float64.(rand(rng, n) .< 0.4)
@@ -396,34 +398,47 @@ end
     @test any(m1 .& m2) && any(xor.(m1, m2))                       # rows missing both, rows missing one
     d = (; g = string.(g), x1, x2, xb, y1m, y2m)
     f = bf(mu1 = @formula(y1m ~ x1 + xb + (1 | p | g)), mu2 = @formula(y2m ~ x2 + (1 | p | g)),
-           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
+           sigma1 = fs1, sigma2 = @formula(sigma2 ~ 1), rho12 = fr)
     fit = drm(f, Gaussian(); data = d, missing = miss_control(response = "include"), method = :REML)
     @test fit.converged
-    s1 = exp(only(coef(fit, :sigma1))); s2 = exp(only(coef(fit, :sigma2)))
-    rho = DRModels.RHO_GUARD * tanh(only(coef(fit, :rho12)))
-    Lam = Matrix(fit.ranef.Sigma_g)
     X1 = hcat(ones(n), x1, xb); X2 = hcat(ones(n), x2); p = 5
-    XtViX = zeros(p, p); XtViy = zeros(p); yViy = 0.0; ldV = 0.0; N = 0
-    for gg in unique(g)
-        idx = Tuple{Int,Int}[]
-        for i in findall(==(gg), g)
-            ismissing(y1m[i]) || push!(idx, (i, 1))
-            ismissing(y2m[i]) || push!(idx, (i, 2))
+    Lam = Matrix(fit.ranef.Sigma_g)
+    bs1, bs2, br = coef(fit, :sigma1), only(coef(fit, :sigma2)), coef(fit, :rho12)
+    # The restricted likelihood of the observed cells and its generalised least-squares mean
+    # coefficients; `sigma1` and `rho12` change over rows when they have a covariate.
+    function dense(bs1, br)
+        s1 = exp.(hcat(ones(n), x1)[:, 1:length(bs1)] * bs1); s2 = exp(bs2)
+        rho = DRModels.RHO_GUARD .* tanh.(hcat(ones(n), x2)[:, 1:length(br)] * br)
+        XtViX = zeros(p, p); XtViy = zeros(p); yViy = 0.0; ldV = 0.0; N = 0
+        for gg in unique(g)
+            idx = Tuple{Int,Int}[]
+            for i in findall(==(gg), g)
+                ismissing(y1m[i]) || push!(idx, (i, 1))
+                ismissing(y2m[i]) || push!(idx, (i, 2))
+            end
+            isempty(idx) && continue
+            y = [k == 1 ? y1m[i] : y2m[i] for (i, k) in idx]
+            X = [k == 1 ? (c <= 3 ? X1[i, c] : 0.0) : (c > 3 ? X2[i, c-3] : 0.0) for (i, k) in idx, c in 1:p]
+            V = zeros(length(idx), length(idx))
+            for (a, (i, k)) in enumerate(idx), (b, (j, l)) in enumerate(idx)
+                V[a, b] = Lam[k, l] + (i == j ? (k == l ? (k == 1 ? s1[i]^2 : s2^2) : rho[i] * s1[i] * s2) : 0.0)
+            end
+            Vs = Symmetric(V)
+            XtViX .+= X' * (Vs \ X); XtViy .+= X' * (Vs \ y); yViy += dot(y, Vs \ y); ldV += logdet(Vs); N += length(y)
         end
-        isempty(idx) && continue
-        y = [k == 1 ? y1m[i] : y2m[i] for (i, k) in idx]
-        X = [k == 1 ? (c <= 3 ? X1[i, c] : 0.0) : (c > 3 ? X2[i, c-3] : 0.0) for (i, k) in idx, c in 1:p]
-        V = zeros(length(idx), length(idx))
-        for (a, (i, k)) in enumerate(idx), (b, (j, l)) in enumerate(idx)
-            V[a, b] = Lam[k, l] + (i == j ? (k == l ? (k == 1 ? s1^2 : s2^2) : rho * s1 * s2) : 0.0)
-        end
-        Vs = Symmetric(V)
-        XtViX .+= X' * (Vs \ X); XtViy .+= X' * (Vs \ y); yViy += dot(y, Vs \ y); ldV += logdet(Vs); N += length(y)
+        b = XtViX \ XtViy
+        return -0.5 * ((N - p) * log(2π) + ldV + logdet(Symmetric(XtViX)) + (yViy - dot(XtViy, b))), b
     end
-    b = XtViX \ XtViy
-    ll = -0.5 * ((N - p) * log(2π) + ldV + logdet(Symmetric(XtViX)) + (yViy - dot(XtViy, b)))
+    ll, b = dense(bs1, br)
     @test abs(ll - loglikelihood(fit)) < 1e-8
     @test maximum(abs.(vcat(coef(fit, :mu1), coef(fit, :mu2)) .- b)) < 1e-6
+    # The estimates maximise that likelihood: a step either way in any of these coefficients lowers it.
+    for k in eachindex(bs1), h in (-0.02, 0.02)
+        @test first(dense(setindex!(copy(bs1), bs1[k] + h, k), br)) < ll
+    end
+    for k in eachindex(br), h in (-0.02, 0.02)
+        @test first(dense(bs1, setindex!(copy(br), br[k] + h, k))) < ll
+    end
 end
 
 # A response seen at most once per group while the other has repeats: its group and residual variances
