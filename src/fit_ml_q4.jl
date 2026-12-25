@@ -16,7 +16,8 @@ Map a length-10 log-Cholesky vector to the 4×4 positive-definite covariance
 diagonal. Inverse of [`Λ_to_lc`](@ref).
 """
 function lc_to_Λ(v)
-    C=zeros(eltype(v),4,4);k=0
+    _q4_vector(v, 10, :v)
+    C=zeros(float(eltype(v)),4,4);k=0
     for j in 1:4,i in j:4; k+=1; C[i,j]= i==j ? exp(v[k]) : v[k]; end
     return C*C'
 end
@@ -28,21 +29,34 @@ Map a 4×4 positive-definite covariance to its length-10 log-Cholesky vector
 Inverse of [`lc_to_Λ`](@ref).
 """
 function Λ_to_lc(Λ)
-    C=cholesky(Symmetric(Λ)).L;v=Float64[]
-    for j in 1:4,i in j:4; push!(v, i==j ? log(C[i,j]) : C[i,j]); end; return v
+    C = _q4_covariance(Λ, :Λ).L
+    # Preserve the historical Float64 output for ordinary inputs, but never
+    # strip the partials of a ForwardDiff (including nested Dual) factor.
+    T = eltype(C) <: ForwardDiff.Dual ? eltype(C) : Float64
+    v = Vector{T}(undef, 10)
+    k = 0
+    for j in 1:4, i in j:4
+        k += 1
+        v[k] = i == j ? log(C[i,j]) : C[i,j]
+    end
+    return v
 end
 
 # Marginal as a function of Λ (β fixed), fully-converged E-step.
 # Whitened prior (#857 site q4): Λ⁻¹ is never formed; the latent is v = (I⊗L⁻¹)u.
 # Lower Cholesky factor of Λ, or `nothing` if Λ is non-finite / not numerically PD.
 function _lg_chol_L(Λ)
-    all(isfinite,Λ) || return nothing
-    C=cholesky(Symmetric(Λ);check=false)
+    _q4_covariance_shape(Λ, :Λ)
+    all(x -> x isa Real && isfinite(x), Λ) || return nothing
+    isapprox(Λ, transpose(Λ)) || return nothing
+    C=cholesky(Symmetric(Matrix(Λ));check=false)
     return issuccess(C) ? C.L : nothing
 end
 # Objective of the Λ line search (a log-likelihood to MAXIMISE): a trial Λ that is not
 # numerically PD scores -Inf, so the search rejects it rather than throwing PosDefException.
 function L_given_Λ(prob,Q_cond,β,Λ; nit=60)
+    _q4_iterations(nit, :nit)
+    _q4_fit_inputs(prob, Q_cond, β)
     Lc=_lg_chol_L(Λ); Lc===nothing && return -Inf
     W=whitened_prior(Q_cond,Lc); v,ch,_=estep_mode(prob,W,β;n_newton=nit)
     return laplace_ll(prob,W,β,v,ch)
@@ -50,6 +64,8 @@ end
 
 # Λ block: line-searched gradient ascent on the ML marginal (log-chol params).
 function lambda_ml_step(prob,Q_cond,β,Λ; h=1e-5)
+    _q4_positive(h, :h)
+    _q4_fit_inputs(prob, Q_cond, β)
     v=Λ_to_lc(Λ); L0=L_given_Λ(prob,Q_cond,β,lc_to_Λ(v))
     g=similar(v)
     for k in eachindex(v)
@@ -66,6 +82,11 @@ function lambda_ml_step(prob,Q_cond,β,Λ; h=1e-5)
 end
 
 function fit_ml(prob,Q_cond,β0,Λ0; max_em=100, tol=1e-5, n_lam=3, verbose=true)
+    _q4_iterations(max_em, :max_em)
+    _q4_iterations(n_lam, :n_lam)
+    _q4_positive(tol, :tol)
+    _q4_fit_inputs(prob, Q_cond, β0)
+    _q4_covariance_shape(Λ0, :Λ0)
     β=β0; Λ=Matrix(Λ0)
     _lg_chol_L(Λ)===nothing && throw(ArgumentError("fit_ml: starting Λ0 must be positive definite"))
     ll=L_given_Λ(prob,Q_cond,β,Λ); hist=[ll]
