@@ -29,6 +29,7 @@ using LinearAlgebra
     munames = ["(Intercept)", "x"]
 
     fit = fit_phylo_interaction(y, X, C_A, C_B; munames)
+    @test fit.converged
     @test is_converged(fit)
     @test isfinite(loglik(fit))
     @test coef(fit, :mu) ≈ [0.7, 1.2] atol = 1e-6
@@ -54,6 +55,7 @@ using LinearAlgebra
         # interior optimum. Optim's gradient flag alone must not accept it.
         premature = fit_phylo_interaction(y, X, C_A, C_B;
                                             munames, g_tol = 1e6)
+        @test !premature.converged            # the fitter's own flag, which `is_converged` does not show
         @test !is_converged(premature)
         @test loglik(premature) < loglik(fit) - 1e-3
     end
