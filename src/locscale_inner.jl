@@ -25,7 +25,24 @@ using SparseArrays: sparse, SparseMatrixCSC, nonzeros
 
 # 2×2 log-Cholesky parameterisation of the group-level covariance Λ.
 # v = [log L₁₁, L₂₁, log L₂₂];  Λ = L Lᵀ  with L lower-triangular, +ve diagonal.
+function _ls_check_lc(v)
+    ((v isa AbstractVector || v isa Tuple) && length(v) == 3) ||
+        throw(ArgumentError("v must contain exactly 3 log-Cholesky entries"))
+    all(x -> x isa Real && isfinite(x), v) ||
+        throw(ArgumentError("v must contain only finite real log-Cholesky entries"))
+    return nothing
+end
+
+function _ls_check_2x2(M, name)
+    (M isa AbstractMatrix && size(M) == (2, 2)) ||
+        throw(ArgumentError("$name must be a 2 by 2 matrix"))
+    all(x -> x isa Real && isfinite(x), M) ||
+        throw(ArgumentError("$name must contain only finite real values"))
+    return nothing
+end
+
 function _ls_lc_to_Λ(v)
+    _ls_check_lc(v)
     L11 = exp(v[1]); L21 = v[2]; L22 = exp(v[3])
     a = L11^2
     b = L11 * L21
@@ -34,7 +51,11 @@ function _ls_lc_to_Λ(v)
 end
 
 function _ls_Λ_to_lc(Λ)
-    L = cholesky(Symmetric(Λ)).L
+    _ls_check_2x2(Λ, "Λ")
+    isapprox(Λ, transpose(Λ)) || throw(ArgumentError("Λ must be symmetric"))
+    C = cholesky(Symmetric(Λ); check=false)
+    issuccess(C) || throw(ArgumentError("Λ must be positive definite"))
+    L = C.L
     return [log(L[1, 1]), L[2, 1], log(L[2, 2])]
 end
 
@@ -54,6 +75,8 @@ end
 # `_ls_inv2x2(_ls_lc_to_Λ(v))`. This function stays exact (no cancellation
 # possible) when `M` is diagonal, e.g. the fixed-ε / separate-axis callers.
 function _ls_inv2x2(M)
+    _ls_check_2x2(M, "M")
+    # A finite singular trial still produces the optimizer's Inf/NaN barrier.
     a = M[1, 1]; b = M[1, 2]; c = M[2, 1]; d = M[2, 2]
     det = a * d - b * c
     return [d -b; -c a] ./ det
@@ -68,6 +91,7 @@ end
 #   L⁻¹ = [1/l11 0; -l21/(l11 l22) 1/l22],   Λ⁻¹ = L⁻ᵀ L⁻¹,
 #   log det Λ = 2 log(det L) = 2(log l11 + log l22).
 function _ls_lc_inv2x2(v)
+    _ls_check_lc(v)
     l11 = exp(v[1]); l21 = v[2]; l22 = exp(v[3])
     inv11 = 1 / l11
     inv22 = 1 / l22
@@ -78,7 +102,10 @@ function _ls_lc_inv2x2(v)
     return [a11 off; off a22]
 end
 
-_ls_lc_logdetΛ(v) = 2 * (v[1] + v[3])  # v[1] = log L11, v[3] = log L22 already
+function _ls_lc_logdetΛ(v)
+    _ls_check_lc(v)
+    return 2 * (v[1] + v[3])  # v[1] = log L11, v[3] = log L22 already
+end
 
 # ---------------------------------------------------------------------------
 # Latent loadings (Z_lat generalisation, cluster 1 / #202).
@@ -102,8 +129,62 @@ _ls_lc_logdetΛ(v) = 2 * (v[1] + v[3])  # v[1] = log L11, v[3] = log L22 already
 _ls_canonical_Zeta(n) = (z = zeros(n, 2); @views z[:, 1] .= 1.0; z)   # [1 0]
 _ls_canonical_Zpsi(n) = (z = zeros(n, 2); @views z[:, 2] .= 1.0; z)   # [0 1]
 
+function _ls_check_vector(x, n, name)
+    (x isa AbstractVector && length(x) == n) ||
+        throw(ArgumentError("$name must be a vector of length $n"))
+    all(t -> t isa Real && isfinite(t), x) ||
+        throw(ArgumentError("$name must contain only finite real values"))
+    return nothing
+end
+
+function _ls_check_tol(tol)
+    (tol isa Real && isfinite(tol) && tol > 0) ||
+        throw(ArgumentError("tol must be finite and positive"))
+    return nothing
+end
+
+function _ls_check_finite_matrix(M, name)
+    entries = M isa SparseMatrixCSC ? nonzeros(M) : M
+    all(x -> x isa Real && isfinite(x), entries) ||
+        throw(ArgumentError("$name must contain only finite real values"))
+    return nothing
+end
+
+function _ls_check_inputs(y, η0, ψ0, gidx, G, a, P, Zη, Zψ)
+    (G isa Integer && G >= 1 && G <= typemax(Int) ÷ 2) ||
+        throw(ArgumentError("G must be a positive integer with representable latent length 2G"))
+    (y isa AbstractVector && !isempty(y)) ||
+        throw(ArgumentError("y must be a nonempty observation vector"))
+    n = length(y)
+    _ls_check_vector(y, n, "y")
+    _ls_check_vector(η0, n, "η0")
+    _ls_check_vector(ψ0, n, "ψ0")
+    (gidx isa AbstractVector && length(gidx) == n) ||
+        throw(ArgumentError("gidx must have the same length as y ($n)"))
+    all(g -> g isa Integer && !(g isa Bool) && 1 <= g <= G, gidx) ||
+        throw(ArgumentError("gidx must contain integer group indices in 1:G"))
+    _ls_check_vector(a, 2G, "a")
+    (P isa AbstractMatrix && size(P) == (2G, 2G)) ||
+        throw(ArgumentError("P must be a 2G by 2G precision matrix"))
+    _ls_check_finite_matrix(P, "P")
+    for (name, Z) in ((:Zη, Zη), (:Zψ, Zψ))
+        (Z isa AbstractMatrix && size(Z) == (n, 2)) ||
+            throw(ArgumentError("$name must have $n rows and 2 columns"))
+        _ls_check_finite_matrix(Z, name)
+    end
+    Base.require_one_based_indexing(y, η0, ψ0, gidx, a, P, Zη, Zψ)
+    return nothing
+end
+
+function _ls_check_joint(y, η0, ψ0, gidx, a, P, Zη, Zψ)
+    (a isa AbstractVector && !isempty(a) && iseven(length(a))) ||
+        throw(ArgumentError("a must be a nonempty vector of even length 2G"))
+    _ls_check_inputs(y, η0, ψ0, gidx, length(a) ÷ 2, a, P, Zη, Zψ)
+end
+
 # Joint negative log-likelihood at latent a (general loadings Zη, Zψ).
 function _ls_joint(kind, y, η0, ψ0, gidx, a, P, Zη, Zψ)
+    _ls_check_joint(y, η0, ψ0, gidx, a, P, Zη, Zψ)
     s = zero(eltype(a))
     @inbounds for i in eachindex(y)
         g = gidx[i]
@@ -117,6 +198,7 @@ end
 
 # Gradient of the joint in a (length 2G), general loadings.
 function _ls_joint_grad(kind, y, η0, ψ0, gidx, a, P, Zη, Zψ)
+    _ls_check_joint(y, η0, ψ0, gidx, a, P, Zη, Zψ)
     grad = Vector{eltype(a)}(undef, length(a))
     Pa = P * a
     @inbounds for k in eachindex(grad)
@@ -145,6 +227,7 @@ function _ls_joint_grad(kind,
                             gidx::Vector{Int}, a::Vector{Float64},
                             P::SparseMatrixCSC{Float64,Int},
                             Zeta::Matrix{Float64}, Zpsi::Matrix{Float64})
+    _ls_check_joint(y, eta0, psi0, gidx, a, P, Zeta, Zpsi)
     hi = zeros(Float64, length(a)); lo = zeros(Float64, length(a)); bound = zeros(Float64, length(a))
     @inbounds for col in axes(P, 2), ptr in nzrange(P, col)
         row = P.rowval[ptr]
@@ -186,6 +269,7 @@ function _ls_joint(kind,
                        gidx::Vector{Int}, a::Vector{Float64},
                        P::SparseMatrixCSC{Float64,Int},
                        Zeta::Matrix{Float64}, Zpsi::Matrix{Float64})
+    _ls_check_joint(y, eta0, psi0, gidx, a, P, Zeta, Zpsi)
     # A single accumulator deliberately retains every low part through the
     # data/prior combination and only then performs the final rounding.
     hi = lo = bound = 0.0
@@ -220,6 +304,7 @@ end
 # general loadings. Per obs the block accrues hηη·zη zηᵀ + hηψ·(zη zψᵀ+zψ zηᵀ)
 # + hψψ·zψ zψᵀ; the canonical loadings recover the (ηη, ηψ, ψψ) layout.
 function _ls_joint_hess(kind, y, η0, ψ0, gidx, G, a, P, Zη, Zψ)
+    _ls_check_inputs(y, η0, ψ0, gidx, G, a, P, Zη, Zψ)
     rows = Int[]; cols = Int[]; vals = Float64[]
     b11 = zeros(G); b12 = zeros(G); b22 = zeros(G)
     @inbounds for i in eachindex(y)
@@ -286,7 +371,8 @@ _ls_inner_repr_floor(P, a) = 4 * eps(Float64) * norm(abs.(P) * abs.(a))
 
 function _ls_inner_certificate(kind, y, η0, ψ0, gidx, G, P, Zη, Zψ, a, tol;
                                relaxed::Bool = false)
-    all(isfinite, a) || return nothing, false
+    _ls_check_tol(tol)
+    _ls_check_inputs(y, η0, ψ0, gidx, G, a, P, Zη, Zψ)
     H = _ls_joint_hess(kind, y, η0, ψ0, gidx, G, a, P, Zη, Zψ)
     _ls_allfinite(H) || return nothing, false
     ch = cholesky(Symmetric(H); check = false)
@@ -308,7 +394,17 @@ end
 # whose fresh gradient already satisfies the ordinary certificate.
 function _ls_inner_rounding_polish(kind, y, η0, ψ0, gidx, G, P, Zη, Zψ,
                                    a, grad, step, f0, trial, ft, tol)
-    all(isfinite, trial) && isfinite(f0) && isfinite(ft) || return nothing, false
+    _ls_check_tol(tol)
+    _ls_check_inputs(y, η0, ψ0, gidx, G, a, P, Zη, Zψ)
+    for (name, x) in ((:grad, grad), (:step, step), (:trial, trial))
+        (x isa AbstractVector && length(x) == length(a)) ||
+            throw(ArgumentError("$name must have the same length as a (2G)"))
+    end
+    # Non-finite line-search arithmetic is a rejected trial, not a certificate.
+    all(x -> x isa Real && isfinite(x), grad) &&
+        all(x -> x isa Real && isfinite(x), step) &&
+        all(x -> x isa Real && isfinite(x), trial) &&
+        f0 isa Real && isfinite(f0) && ft isa Real && isfinite(ft) || return nothing, false
     any(trial .!= a) || return nothing, false
     anorm = norm(a)
     displacement = norm(trial .- a)
@@ -678,7 +774,15 @@ function _ls_inner_mode(kind, y, η0, ψ0, gidx, G, P,
                         Zη = _ls_canonical_Zeta(length(y)),
                         Zψ = _ls_canonical_Zpsi(length(y)); a0 = nothing,
                         maxiter::Int = 200, tol::Real = 1e-9, relaxed::Bool = false)
+    maxiter >= 1 || throw(ArgumentError("maxiter must be at least 1"))
+    _ls_check_tol(tol)
+    (G isa Integer && G >= 1 && G <= typemax(Int) ÷ 2) ||
+        throw(ArgumentError("G must be a positive integer with representable latent length 2G"))
+    (P isa AbstractMatrix && size(P) == (2G, 2G)) ||
+        throw(ArgumentError("P must be a 2G by 2G precision matrix"))
+    a0 === nothing || _ls_check_vector(a0, 2G, "a0")
     a = a0 === nothing ? zeros(2G) : copy(a0)
+    _ls_check_inputs(y, η0, ψ0, gidx, G, a, P, Zη, Zψ)
     in_band = 0            # iterations spent between the strict and relaxed bounds
     flat_g = Float64[]     # gradient norms over consecutive flat steps
     for it in 1:maxiter
@@ -720,6 +824,10 @@ function _ls_inner_mode(kind, y, η0, ψ0, gidx, G, P,
                 α = 1.0
                 while α >= 1e-10
                     trial = a .- α .* step
+                    if !all(isfinite, trial)
+                        α *= 0.5
+                        continue
+                    end
                     ft = _ls_joint(kind, y, η0, ψ0, gidx, trial, P, Zη, Zψ)
                     if all(trial .== a)
                         stagnated = true

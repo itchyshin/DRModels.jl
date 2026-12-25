@@ -68,6 +68,7 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
     data === nothing && throw(ArgumentError(
         "bootstrap_sigma_a: pass `data =` with the table used to fit the model. " *
         "The fit object does not retain observations."))
+    _q4_boot_controls(q4_g_tol, q4_iterations)
     B = _validate_bootstrap_B(B)
     _inform_small_bootstrap(B)
     (failures === :warn || failures === :error) ||
@@ -76,7 +77,7 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
     re = fit.ranef
     (re isa NamedTuple && haskey(re, :Sigma_a) && haskey(re, :Q_cond) &&
      haskey(re, :phy) && re.phy isa AugmentedPhy && haskey(re, :species) &&
-     !isempty(re.species)) || throw(ArgumentError(
+     re.species isa AbstractVector && !isempty(re.species)) || throw(ArgumentError(
         "bootstrap_sigma_a currently supports only tree-driven q=4 phylo fits " *
         "(fit.ranef with Sigma_a / Q_cond / AugmentedPhy phy / species). " *
         "Non-tree structured providers (spatial / relmat / animal; issue #189) " *
@@ -84,21 +85,27 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
     fit.formula isa BivariateDrmFormula || throw(ArgumentError(
         "bootstrap_sigma_a requires a BivariateDrmFormula fit created by drm"))
 
+    _q4_boot_covariance(re.Sigma_a)
     Σa = Matrix{Float64}(re.Sigma_a)
     Q_cond = re.Q_cond
     phy = re.phy
+    _q4_boot_tree(Q_cond, phy.n_total, phy.root_index, phy.n_leaves, phy.leaf_indices)
+    _q4_boot_species(re.species, phy.n_leaves)
     species = collect(Int, re.species)
     form = fit.formula
     fam = fit.family
 
     # Fixed (RE-free) parts per observation. fit.means/scales hold Xβ only (no
     # BLUP); log σ axes are recovered as log of the reported σ.
+    n = length(species)
+    _q4_boot_predictors(fit.means, fit.scales, n)
     μ1f = Vector{Float64}(fit.means[:mu1])
     μ2f = Vector{Float64}(fit.means[:mu2])
     logσ1f = log.(Vector{Float64}(fit.scales[:sigma1]))
     logσ2f = log.(Vector{Float64}(fit.scales[:sigma2]))
     ρ = Vector{Float64}(fit.scales[:rho12])
-    n = length(μ1f)
+    cols0 = Tables.columntable(data)
+    _q4_boot_table(cols0, n)
 
     # leaf → augmented-node position, EXACTLY as the fit extracted its BLUPs
     # (gaussian_bivariate.jl) — guarantees consistency with this re.Q_cond.
@@ -113,7 +120,6 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
         "(an axis has collapsed), so the replicate random effects are drawn from " *
         "Σ_a + $(prior_ridge)·I. The added ridge is absolute, not relative to the " *
         "scale of the data; it is returned as `prior_ridge`."
-    cols0 = Tables.columntable(data)
 
     axes = (:sd_mu1, :sd_mu2, :sd_sigma1, :sd_sigma2)
     # the 6 unique among-axis correlations (axis order mu1=1, mu2=2, σ1=3, σ2=4)
@@ -154,6 +160,7 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
                 return nothing
             end
             Σb = Matrix{Float64}(fitb.ranef.Sigma_a)
+            _q4_boot_covariance(Σb)
             sd_draws[b, :] = sqrt.(max.(diag(Σb), 0.0))
             cor_draws[b, :] = _q4_cor_offdiag(Σb, cor_pairs)
             ok[b] = true
@@ -232,12 +239,96 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
             prior_ridge = prior_ridge)
 end
 
+function _q4_boot_controls(q4_g_tol, q4_iterations)
+    (q4_g_tol isa Real && isfinite(q4_g_tol) && q4_g_tol > 0) ||
+        throw(ArgumentError("q4_g_tol must be finite and positive"))
+    (q4_iterations isa Real && isfinite(q4_iterations) && isinteger(q4_iterations) &&
+     1 <= q4_iterations <= typemax(Int)) ||
+        throw(ArgumentError("q4_iterations must be a positive integer representable as Int"))
+    return nothing
+end
+
+function _q4_boot_covariance(Σ)
+    (Σ isa AbstractMatrix && size(Σ) == (4, 4)) ||
+        throw(ArgumentError("Sigma_a must be a 4 by 4 covariance matrix"))
+    all(x -> x isa Real && isfinite(x), Σ) ||
+        throw(ArgumentError("Sigma_a must contain only finite real values"))
+    isapprox(Σ, transpose(Σ)) || throw(ArgumentError("Sigma_a must be symmetric"))
+    all(i -> Σ[i, i] >= 0, 1:4) ||
+        throw(ArgumentError("Sigma_a diagonal variances must be nonnegative"))
+    return nothing
+end
+
+function _q4_boot_precision(Q_cond)
+    (Q_cond isa AbstractMatrix && size(Q_cond, 1) > 0 &&
+     size(Q_cond, 1) == size(Q_cond, 2)) ||
+        throw(ArgumentError("Q_cond must be a nonempty square precision matrix"))
+    entries = Q_cond isa SparseMatrixCSC ? nonzeros(Q_cond) : Q_cond
+    all(x -> x isa Real && isfinite(x), entries) ||
+        throw(ArgumentError("Q_cond must contain only finite real values"))
+    return nothing
+end
+
+function _q4_boot_tree(Q_cond, n_total, root_index, n_leaves, leaf_indices)
+    _q4_boot_precision(Q_cond)
+    (n_total >= 2 && size(Q_cond, 1) == n_total - 1) ||
+        throw(ArgumentError("Q_cond must have n_total - 1 rows after conditioning on the root"))
+    1 <= root_index <= n_total || throw(ArgumentError("root_index must be in 1:n_total"))
+    (n_leaves > 0 && length(leaf_indices) == n_leaves) ||
+        throw(ArgumentError("leaf_indices must have positive length n_leaves"))
+    all(i -> i isa Integer && 1 <= i <= n_total && i != root_index, leaf_indices) ||
+        throw(ArgumentError("leaf_indices must refer to non-root nodes in 1:n_total"))
+    allunique(leaf_indices) || throw(ArgumentError("leaf_indices must be unique"))
+    return nothing
+end
+
+function _q4_boot_species(species, n_leaves)
+    (species isa AbstractVector && !isempty(species) &&
+     all(i -> i isa Integer && 1 <= i <= n_leaves, species)) ||
+        throw(ArgumentError("species must be a nonempty vector of integer indices in 1:n_leaves"))
+    return nothing
+end
+
+function _q4_boot_predictors(means, scales, n)
+    n > 0 || throw(ArgumentError("species must contain at least one observation"))
+    for (source, key) in ((means, :mu1), (means, :mu2), (scales, :sigma1),
+                          (scales, :sigma2), (scales, :rho12))
+        haskey(source, key) || throw(ArgumentError("fit must contain $key"))
+        x = source[key]
+        (x isa AbstractVector && length(x) == n) ||
+            throw(ArgumentError("$key must have the same length as species ($n)"))
+        all(t -> t isa Real && isfinite(t), x) ||
+            throw(ArgumentError("$key must contain only finite real values"))
+        if key === :sigma1 || key === :sigma2
+            all(>(0), x) || throw(ArgumentError("$key must be strictly positive"))
+        elseif key === :rho12
+            all(t -> abs(t) <= 1, x) || throw(ArgumentError("rho12 must lie in [-1, 1]"))
+        end
+    end
+    return nothing
+end
+
+function _q4_boot_table(cols, n)
+    (!isempty(cols) && all(col -> length(col) == n, values(cols))) ||
+        throw(ArgumentError("data must contain columns with exactly $n fitted observation rows"))
+    return nothing
+end
+
 # One percentile row over the finite draws of a column. A correlation draw is
 # NaN when an axis SD is exactly 0 in that replicate (#1004); those draws are
 # left out of the interval instead of entering as fake zeros. Fewer finite draws
 # than `_bootstrap_floor(attempted)` give NaN limits, whatever the run's own status.
 function _q4_boot_row(param::Symbol, estimate::Real, col::AbstractVector, α::Real,
                       attempted::Integer = length(col))
+    (isfinite(α) && 0 < α < 0.5) ||
+        throw(ArgumentError("α must be finite and strictly between 0 and 0.5"))
+    attempted >= 1 || throw(ArgumentError("attempted must be at least 1"))
+    length(col) <= attempted || throw(ArgumentError("col cannot contain more draws than attempted"))
+    # Undefined correlations are intentional NaNs, not infinite estimates.
+    (isfinite(estimate) || (isnan(estimate) && !startswith(String(param), "sd_"))) ||
+        throw(ArgumentError("estimate must be finite except for an unidentified correlation"))
+    all(x -> x isa Real && !isinf(x), col) ||
+        throw(ArgumentError("col must contain real draws without infinite values"))
     v = filter(isfinite, col)
     ok = length(v) >= _bootstrap_floor(attempted)
     return (param = param, coef = String(param), estimate = Float64(estimate),
@@ -254,10 +345,20 @@ end
 # substituted 0.0 entered the percentile interval as a real draw and pulled an
 # unidentified correlation toward "estimated near 0" (#1004).
 function _q4_cor_offdiag(Σ::AbstractMatrix, pairs)
+    _q4_boot_covariance(Σ)
     sd = sqrt.(max.(diag(Σ), 0.0))
-    return Float64[(sd[i] > 0 && sd[j] > 0) ?
-                   clamp(Σ[i, j] / (sd[i] * sd[j]), -1.0, 1.0) : NaN
-                   for (i, j) in pairs]
+    result = Float64[]
+    for pair in pairs
+        ((pair isa Tuple || pair isa AbstractVector || pair isa Pair) && length(pair) == 2) ||
+            throw(ArgumentError("pairs must contain two axis indices per entry"))
+        i, j = pair
+        (i isa Integer && !(i isa Bool) && j isa Integer && !(j isa Bool) &&
+         1 <= i <= 4 && 1 <= j <= 4 && i != j) ||
+            throw(ArgumentError("pairs must contain distinct integer axis indices in 1:4"))
+        push!(result, (sd[i] > 0 && sd[j] > 0) ?
+              clamp(Σ[i, j] / (sd[i] * sd[j]), -1.0, 1.0) : NaN)
+    end
+    return result
 end
 
 # Cholesky of the tip-RE prior precision kron(Q_cond, Σ_a⁻¹). Σ_a may be near
@@ -265,7 +366,10 @@ end
 # so the common path is byte-identical to the engine's own prior_precision draw.
 # Returns `(chol, ridge)`; the caller reports a nonzero ridge (#1004).
 function _q4_re_prior_chol(Q_cond, Σa::AbstractMatrix)
+    _q4_boot_precision(Q_cond)
+    _q4_boot_covariance(Σa)
     Σ = Matrix{Float64}(Σa)
+    all(isfinite, Σ) || throw(ArgumentError("Sigma_a must be representable by finite Float64 values"))
     for ridge in (0.0, 1e-10, 1e-8, 1e-6)
         Σr = ridge == 0.0 ? Σ : Σ + ridge * I
         try
@@ -276,6 +380,6 @@ function _q4_re_prior_chol(Q_cond, Σa::AbstractMatrix)
             continue
         end
     end
-    error("bootstrap_sigma_a: could not form a positive-definite tip-RE prior " *
-          "precision from Σ_a (an axis is fully collapsed); try fewer axes")
+    throw(ArgumentError("bootstrap_sigma_a: Q_cond and Sigma_a must yield a positive-definite " *
+                        "tip-RE prior precision after the permitted covariance ridges"))
 end

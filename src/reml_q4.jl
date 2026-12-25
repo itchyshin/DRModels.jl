@@ -66,7 +66,93 @@ function phi_len(prob::AugProblem)
     return size(prob.Xr, 2) + 10
 end
 
+function _reml_check_vector(x, n, name)
+    (x isa AbstractVector && length(x) == n) ||
+        throw(ArgumentError("$name must be a vector of length $n"))
+    all(t -> t isa Real && isfinite(t), x) ||
+        throw(ArgumentError("$name must contain only finite real values"))
+    return nothing
+end
+
+function _reml_check_problem(prob::AugProblem)
+    n = length(prob.leaf_node)
+    n > 0 || throw(ArgumentError("leaf_node must contain at least one observation"))
+    prob.n_total > 0 || throw(ArgumentError("n_total must be positive"))
+    all(t -> 1 <= t <= prob.n_total, prob.leaf_node) ||
+        throw(ArgumentError("leaf_node indices must be in 1:n_total"))
+    for (name, X) in ((:X1, prob.X1), (:X2, prob.X2), (:Xs1, prob.Xs1),
+                      (:Xs2, prob.Xs2), (:Xr, prob.Xr))
+        size(X, 1) == n || throw(ArgumentError("$name must have $n observation rows"))
+        all(isfinite, X) || throw(ArgumentError("$name must contain only finite values"))
+    end
+    for (name, y, obs) in ((:y1, prob.y1, prob.obs1), (:y2, prob.y2, prob.obs2))
+        length(y) == n || throw(ArgumentError("$name must have length $n"))
+        length(obs) == n || throw(ArgumentError("the observation mask for $name must have length $n"))
+        all(i -> !obs[i] || isfinite(y[i]), eachindex(y)) ||
+            throw(ArgumentError("observed entries of $name must be finite"))
+    end
+    return nothing
+end
+
+function _reml_check_beta(prob::AugProblem, b; require_rho=true, name="beta_full")
+    for (axis, X) in ((:mu1, prob.X1), (:mu2, prob.X2), (:s1, prob.Xs1), (:s2, prob.Xs2))
+        hasproperty(b, axis) || throw(ArgumentError("$name must contain $axis"))
+        _reml_check_vector(getproperty(b, axis), size(X, 2), "$name.$axis")
+    end
+    if require_rho || hasproperty(b, :rho)
+        hasproperty(b, :rho) || throw(ArgumentError("$name must contain rho"))
+        _reml_check_vector(b.rho, size(prob.Xr, 2), "$name.rho")
+    end
+    return nothing
+end
+
+function _reml_check_precision(P::SparseMatrixCSC, n, name)
+    size(P) == (n, n) || throw(ArgumentError("$name must be a $n by $n matrix"))
+    all(x -> x isa Real && isfinite(x), nonzeros(P)) ||
+        throw(ArgumentError("$name must contain only finite real values"))
+    return nothing
+end
+
+function _reml_check_prior(prob::AugProblem, P::SparseMatrixCSC)
+    _reml_check_precision(P, 4 * prob.n_total, "P")
+end
+
+function _reml_check_prior(prob::AugProblem, W::WhitenedPrior)
+    size(W.L) == (4, 4) || throw(ArgumentError("WhitenedPrior.L must be 4 by 4"))
+    all(isfinite, W.L) || throw(ArgumentError("WhitenedPrior.L must be finite"))
+    all(i -> W.L[i, i] > 0, 1:4) ||
+        throw(ArgumentError("WhitenedPrior.L must have a positive diagonal"))
+    return nothing
+end
+
+function _reml_check_state(prob::AugProblem, u, b, name)
+    _reml_check_problem(prob)
+    _reml_check_vector(u, 4 * prob.n_total, name)
+    _reml_check_beta(prob, b)
+    return nothing
+end
+
+function _reml_check_covariance(Lam, name)
+    (Lam isa AbstractMatrix && size(Lam) == (4, 4)) ||
+        throw(ArgumentError("$name must be a 4 by 4 covariance matrix"))
+    all(x -> x isa Real && isfinite(x), Lam) ||
+        throw(ArgumentError("$name must contain only finite real values"))
+    isapprox(Lam, transpose(Lam)) || throw(ArgumentError("$name must be symmetric"))
+    isposdef(Symmetric(Lam)) || throw(ArgumentError("$name must be positive definite"))
+    return nothing
+end
+
+function _reml_check_start(prob::AugProblem, Q_cond, n_newton, u0, beta0)
+    n_newton >= 1 || throw(ArgumentError("n_newton must be at least 1"))
+    _reml_check_problem(prob)
+    _reml_check_precision(Q_cond, prob.n_total, "Q_cond")
+    u0 === nothing || _reml_check_vector(u0, 4 * prob.n_total, "u0")
+    beta0 === nothing || _reml_check_beta(prob, beta0; require_rho=false, name="beta0")
+    return nothing
+end
+
 function unpack_phi(prob::AugProblem, phi::AbstractVector{T}) where {T}
+    _reml_check_vector(phi, phi_len(prob), "phi")
     kr  = size(prob.Xr, 2)
     rho = phi[1:kr]
     lc  = phi[kr+1:kr+10]
@@ -74,6 +160,8 @@ function unpack_phi(prob::AugProblem, phi::AbstractVector{T}) where {T}
 end
 
 function pack_phi(prob::AugProblem, rho, Lam)
+    _reml_check_vector(rho, size(prob.Xr, 2), "rho")
+    _reml_check_covariance(Lam, "Lam")
     vcat(rho, Λ_to_lc(Lam))
 end
 
@@ -108,6 +196,9 @@ end
 # ---------------------------------------------------------------------------
 function cond_newton_beta(prob::AugProblem, u_hat::Vector{Float64},
                           beta_full; n_newton::Int=20, tol::Float64=1e-10)
+    n_newton >= 1 || throw(ArgumentError("n_newton must be at least 1"))
+    (isfinite(tol) && tol > 0) || throw(ArgumentError("tol must be finite and positive"))
+    _reml_check_state(prob, u_hat, beta_full, "u_hat")
     k1 = size(prob.X1, 2); k2 = size(prob.X2, 2)
     ks1 = size(prob.Xs1, 2); ks2 = size(prob.Xs2, 2)
     o1 = 0; o2 = k1; o3 = k1+k2; o4 = k1+k2+ks1
@@ -169,7 +260,9 @@ end
 _reml_beta_vec(prob::AugProblem, b) = vcat(b.mu1, b.mu2, b.s1, b.s2)
 
 function _reml_beta_nt(prob::AugProblem, bv::AbstractVector, rho)
-    _, wax, off, _ = _reml_axis_layout(prob)
+    _, wax, off, nbeta = _reml_axis_layout(prob)
+    _reml_check_vector(bv, nbeta, "bv")
+    _reml_check_vector(rho, size(prob.Xr, 2), "rho")
     return (mu1 = bv[off[1]+1:off[1]+wax[1]], mu2 = bv[off[2]+1:off[2]+wax[2]],
             s1  = bv[off[3]+1:off[3]+wax[3]], s2  = bv[off[4]+1:off[4]+wax[4]],
             rho = rho)
@@ -183,6 +276,7 @@ end
 # Extracted from reml_ll_and_mode so the exact gradient reuses the SAME build.
 # ---------------------------------------------------------------------------
 function _reml_border_blocks(prob::AugProblem, u_hat::Vector{Float64}, beta_full)
+    _reml_check_state(prob, u_hat, beta_full, "u_hat")
     nu = 4 * prob.n_total
     Xax, wax, off, nbeta = _reml_axis_layout(prob)
     e1, e2, es1, es2, er = leaf_etas(prob, beta_full)
@@ -214,9 +308,13 @@ end
 # latent is v = (I ⊗ L⁻¹)u, so H_vβ = (I ⊗ Lᵀ) H_uβ (row blocks times Lᵀ) and
 # H_ββ is unchanged. Then S = H_ββ − H_vβᵀ H̃⁻¹ H_vβ is the SAME Schur
 # complement as in u coordinates, with Λ⁻¹ never formed.
-_reml_border_blocks(prob::AugProblem, ::SparseMatrixCSC, z::Vector{Float64}, beta_full) =
-    _reml_border_blocks(prob, z, beta_full)
+function _reml_border_blocks(prob::AugProblem, P::SparseMatrixCSC, z::Vector{Float64}, beta_full)
+    _reml_check_prior(prob, P)
+    return _reml_border_blocks(prob, z, beta_full)
+end
 function _reml_border_blocks(prob::AugProblem, W::WhitenedPrior, v::Vector{Float64}, beta_full)
+    _reml_check_prior(prob, W)
+    _reml_check_vector(v, 4 * prob.n_total, "v")
     B, D = _reml_border_blocks(prob, whitened_to_u(W, v), beta_full)
     L = W.L
     @inbounds for base in 0:4:(size(B, 1) - 4), m in 1:size(B, 2)
@@ -233,6 +331,8 @@ end
 # same leaf gradient chained through each axis's design (R_i' again).
 function _reml_grad_z(prob::AugProblem, P::Union{SparseMatrixCSC,WhitenedPrior},
                       z::Vector{Float64}, beta_full)
+    _reml_check_state(prob, z, beta_full, "z")
+    _reml_check_prior(prob, P)
     Xax, wax, off, nbeta = _reml_axis_layout(prob)
     g_u = joint_grad(prob, P, z, beta_full)
     # whitened latent z = v: the leaf data see u = (I ⊗ L) v
@@ -269,6 +369,10 @@ end
 function _reml_joint_newton(prob::AugProblem, P::Union{SparseMatrixCSC,WhitenedPrior},
                             u0::Vector{Float64}, beta_full;
                             max_iter::Int = 25, tol::Float64 = 1e-10)
+    max_iter >= 1 || throw(ArgumentError("max_iter must be at least 1"))
+    (isfinite(tol) && tol > 0) || throw(ArgumentError("tol must be finite and positive"))
+    _reml_check_state(prob, u0, beta_full, "u0")
+    _reml_check_prior(prob, P)
     u  = copy(u0)
     bv = _reml_beta_vec(prob, beta_full)
     rho = beta_full.rho
@@ -292,7 +396,12 @@ function _reml_joint_newton(prob::AugProblem, P::Union{SparseMatrixCSC,WhitenedP
         α = 1.0; accepted = false
         for _ in 1:30
             un = u .- α .* d_u
-            bn = _reml_beta_nt(prob, bv .- α .* d_b, rho)
+            btrial = bv .- α .* d_b
+            if !all(isfinite, un) || !all(isfinite, btrial)
+                α *= 0.5
+                continue
+            end
+            bn = _reml_beta_nt(prob, btrial, rho)
             fn = joint_nll(prob, P, un, bn)
             if isfinite(fn) && fn <= f + 1e-12 * abs(f)
                 u = un; bv = bv .- α .* d_b; b = bn; f = fn; accepted = true
@@ -326,6 +435,7 @@ end
 function reml_ll_and_mode(prob::AugProblem, Q_cond::SparseMatrixCSC,
                           phi::Vector{Float64};
                           u0=nothing, beta0=nothing, n_newton::Int=40)
+    _reml_check_start(prob, Q_cond, n_newton, u0, beta0)
     rho_coef, lc = unpack_phi(prob, phi)
     # Whitened prior (#857 site q4): the latent below is v = (I ⊗ L⁻¹)u, Λ = LLᵀ,
     # so Λ⁻¹ is never formed. `u0` and the returned `u_hat` stay in u coordinates.
@@ -456,6 +566,10 @@ function _reml_exact_state(prob::AugProblem, Q_cond::SparseMatrixCSC,
                            phi::AbstractVector{<:Real};
                            u0 = nothing, beta0 = nothing, n_newton::Int = 40,
                            joint_iter::Int = 25, joint_tol::Float64 = 1e-10)
+    joint_iter >= 1 || throw(ArgumentError("joint_iter must be at least 1"))
+    (isfinite(joint_tol) && joint_tol > 0) ||
+        throw(ArgumentError("joint_tol must be finite and positive"))
+    _reml_check_start(prob, Q_cond, n_newton, u0, beta0)
     phiv = Vector{Float64}(phi)
     rho_coef, lc = unpack_phi(prob, phiv)
     Lam = lc_to_Λ(lc)
@@ -712,6 +826,7 @@ inner alternation's own convergence flag (`inner_converged` from
 """
 function reml_objective_at(prob::AugProblem, Q_cond::SparseMatrixCSC, phi::AbstractVector;
                             beta0=nothing, u0=nothing, n_newton::Int=60)
+    _reml_check_vector(phi, phi_len(prob), "phi")
     n_beta = size(prob.X1, 2) + size(prob.X2, 2) + size(prob.Xs1, 2) + size(prob.Xs2, 2)
     raw, u_hat, _, beta_hat, _, inner_converged = reml_ll_and_mode(
         prob, Q_cond, Vector{Float64}(phi); u0 = u0, beta0 = beta0, n_newton = n_newton)
@@ -770,15 +885,24 @@ function fit_q4_reml(prob::AugProblem, Q_cond::SparseMatrixCSC;
                      # the phi vector (β_μ AND β_σ profiled out), at offset kr.
                      lc_zero::AbstractVector{<:Integer} = Int[],
                      verbose::Bool=false)
+    (isfinite(g_tol) && g_tol > 0) || throw(ArgumentError("g_tol must be finite and positive"))
+    (isfinite(h_fd) && h_fd > 0) || throw(ArgumentError("h_fd must be finite and positive"))
+    iterations >= 1 || throw(ArgumentError("iterations must be at least 1"))
+    _reml_check_start(prob, Q_cond, n_newton, nothing, beta0)
+    phi0 === nothing || _reml_check_vector(phi0, phi_len(prob), "phi0")
+    Lambda0 === nothing || _reml_check_covariance(Lambda0, "Lambda0")
+    if beta0 !== nothing && phi0 === nothing
+        _reml_check_beta(prob, beta0; name="beta0")
+    end
     kr   = size(prob.Xr, 2)
     o_lc = kr                            # lc block starts here in phi = (β_ρ, lc)
+    all(i -> 1 <= i <= 10, lc_zero) ||
+        throw(ArgumentError("lc_zero indices must be in 1:10 (got $lc_zero)"))
     lc_zero_idx = sort(unique(Int.(lc_zero)))
-    all(1 .<= lc_zero_idx .<= 10) ||
-        error("lc_zero indices must be in 1:10 (got $lc_zero_idx)")
     phi_zero = o_lc .+ lc_zero_idx       # absolute phi positions pinned to 0
     beta_ws = nothing                    # ML warm-start β to seed the profiled cache
     if phi0 === nothing
-        beta0   === nothing && error("supply phi0 or (beta0, Lambda0)")
+        beta0   === nothing && throw(ArgumentError("supply phi0 or beta0 with an optional Lambda0"))
         Lambda0 === nothing && (Lambda0 = Matrix(0.3I(4)))
         # Warm-start from the ML optimum: at phi_ML the Schur complement S is
         # PD (the joint mode is well-defined), which stabilises the FD gradient.
