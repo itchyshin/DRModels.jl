@@ -4711,6 +4711,159 @@ _reference_scalar(v::AbstractArray) = first(v)
 _reference_scalar(v) = v
 
 """
+    prediction_grid(fit::DrmFit, data; focal = nothing, at = (;), condition = (;),
+                    margin = :mean_reference, n = 50, weights = :equal)
+
+Build a column table for [`predict`](@ref) or [`predict_parameters`](@ref)
+using caller-supplied fitted rows. `focal` names predictors to sweep, and `at`
+overrides the automatic sweep values for those predictors. `n` limits the
+number of automatically generated values for a numeric predictor.
+
+With `margin = :mean_reference`, hold the remaining predictors at their
+reference scalars. With `margin = :empirical`, repeat the supplied rows for
+each focal combination. In either case, `condition` overrides fixed values
+for non-focal predictors. `weights` accepts `:equal` or `:proportional` but
+does not change the rows or add a weight column.
+"""
+function prediction_grid(fit::DrmFit, data; focal = nothing, at = (;), condition = (;),
+                         margin::Symbol = :mean_reference, n::Int = 50, weights::Symbol = :equal)
+    margin in (:mean_reference, :empirical) ||
+        throw(ArgumentError("margin must be :mean_reference or :empirical"))
+    weights in (:equal, :proportional) ||
+        throw(ArgumentError("weights must be :equal or :proportional"))
+    n >= 1 || throw(ArgumentError("n must be at least 1"))
+
+    columns = try
+        Tables.columntable(data)
+    catch err
+        err isa InterruptException && rethrow()
+        throw(ArgumentError("data must be convertible to a column table"))
+    end
+    ndata = isempty(columns) ? 0 : length(first(columns))
+    ndata >= 1 || throw(ArgumentError("data must have at least one row"))
+    all(col -> length(col) == ndata, columns) ||
+        throw(ArgumentError("data columns must have equal lengths"))
+
+    predictors = _prediction_grid_predictors(fit.formula, columns)
+    terms = if focal === nothing
+        Symbol[]
+    else
+        names = focal isa Union{Symbol,AbstractString} ? (focal,) : focal
+        applicable(iterate, names) ||
+            throw(ArgumentError("focal must name predictor columns"))
+        unique!(Symbol[_prediction_grid_name(k, "focal") for k in names])
+    end
+    for k in terms
+        k in predictors || throw(ArgumentError("unknown focal predictor: $k"))
+    end
+    overrides = _prediction_grid_named_values(at, "at")
+    fixed = _prediction_grid_named_values(condition, "condition")
+    for k in keys(overrides)
+        k in terms ||
+            throw(ArgumentError("at can only name focal predictors; put non-focal values in condition (got $k)"))
+    end
+    for (k, value) in fixed
+        k in predictors || throw(ArgumentError("unknown condition predictor: $k"))
+        k in terms && throw(ArgumentError("predictor $k cannot be both focal and conditioned"))
+        if value isa AbstractVector && length(value) == 1
+            value = only(value)
+        end
+        _prediction_grid_iscollection(value) &&
+            throw(ArgumentError("condition value for $k must be a scalar or a length-1 vector"))
+        fixed[k] = value
+    end
+
+    choices = [_prediction_grid_values(columns[k], overrides, k, n) for k in terms]
+    combos = isempty(choices) ? [()] : vec(collect(Iterators.product(choices...)))
+    block = margin === :empirical ? ndata : 1
+    nrows = length(combos) * block
+    out = Pair{Symbol,Vector}[]
+    for k in predictors
+        i = findfirst(==(k), terms)
+        column = if i !== nothing
+            T = eltype(choices[i])
+            repeat(T[combo[i] for combo in combos]; inner = block)
+        elseif haskey(fixed, k)
+            fill(fixed[k], nrows)
+        elseif margin === :empirical
+            repeat(collect(columns[k]), length(combos))
+        else
+            fill(_reference_scalar(collect(skipmissing(columns[k]))), nrows)
+        end
+        push!(out, k => column)
+    end
+    return (; out...)
+end
+
+function _prediction_grid_predictors(formula, columns)
+    responses = Set{Symbol}()
+    # Responses may be stored separately or together.
+    for field in (:response, :response1, :response2, :responses)
+        hasproperty(formula, field) || continue
+        response = getproperty(formula, field)
+        if response isa Symbol
+            push!(responses, response)
+        elseif response isa Union{Tuple,NamedTuple,AbstractVector}
+            union!(responses, (k for k in response if k isa Symbol))
+        end
+    end
+    if isempty(responses)
+        for (_, form) in formula.forms
+            form isa StatsModels.FormulaTerm && union!(responses, StatsModels.termvars(form.lhs))
+        end
+    end
+    predictors = Symbol[]
+    for (_, form) in formula.forms
+        rhs = form isa StatsModels.FormulaTerm ? form.rhs : form
+        for k in StatsModels.termvars(rhs)
+            haskey(columns, k) && !(k in responses) && push!(predictors, k)
+        end
+    end
+    return unique!(predictors)
+end
+
+function _prediction_grid_name(k, argument)
+    k isa Union{Symbol,AbstractString} && !isempty(string(k)) ||
+        throw(ArgumentError("$argument names must be non-empty symbols or strings"))
+    return Symbol(k)
+end
+
+function _prediction_grid_named_values(x, argument)
+    x isa Union{NamedTuple,AbstractDict} ||
+        throw(ArgumentError("$argument must be a NamedTuple or an AbstractDict"))
+    return Dict{Symbol,Any}(_prediction_grid_name(k, argument) => v for (k, v) in pairs(x))
+end
+
+_prediction_grid_iscollection(x) =
+    !(x isa Union{AbstractString,Symbol,Number,Char}) && applicable(iterate, x)
+
+function _prediction_grid_values(column, overrides, k, n)
+    observed = collect(skipmissing(column))
+    T = eltype(observed)
+    logical = T <: Bool || (!isempty(observed) && all(v -> v isa Bool, observed))
+    numeric = !logical && (T <: Real || (!isempty(observed) && all(v -> v isa Real, observed)))
+    if haskey(overrides, k)
+        value = overrides[k]
+        values = _prediction_grid_iscollection(value) ? vec(collect(value)) : [value]
+        (isempty(values) || any(ismissing, values)) &&
+            throw(ArgumentError("at values for $k must be non-empty and non-missing"))
+        for v in values
+            (numeric && v isa Real) || any(x -> isequal(v, x), observed) ||
+                throw(ArgumentError("unknown level $(repr(v)) in at for $k"))
+        end
+        return values
+    elseif numeric
+        values = sort!(unique(filter(isfinite, observed)))
+        length(values) <= n && return values
+        n == 1 && return values[1:1]
+        return collect(range(first(values), last(values); length = n))
+    elseif logical
+        return sort!(unique(observed))
+    end
+    return unique(observed)
+end
+
+"""
     marginal_parameters(fit) -> Dict{Symbol,Vector{Float64}}
 
 In-sample fitted per-observation distributional parameters, read straight from
