@@ -16,7 +16,83 @@
 # `test/test_locscale_marginal.jl` checks it against a 2-D Gauss–Hermite integral
 # (Laplace → exact as obs-per-group grows).
 
-using LinearAlgebra: logdet, cholesky, Symmetric, issuccess
+using LinearAlgebra: logdet, cholesky, Symmetric, issuccess, issymmetric
+using SparseArrays: SparseMatrixCSC, nonzeros, sparse
+
+_ls_finite_real(x) = x isa Real && isfinite(x)
+_ls_finite_matrix(A) = all(_ls_finite_real, A)
+_ls_finite_matrix(A::SparseMatrixCSC) = all(_ls_finite_real, nonzeros(A))
+
+# Both the objective and its gradient require a valid Gaussian prior.
+function _ls_prior_logdet(P)
+    _ls_finite_matrix(P) || return nothing
+    if !issymmetric(P) && !isapprox(P, transpose(P); rtol = 32eps(Float64), atol = 0)
+        return nothing
+    end
+    chP = cholesky(Symmetric(P); check = false)
+    issuccess(chP) || return nothing
+    value = logdet(chP)
+    return isfinite(value) ? value : nothing
+end
+
+# The scalar kernel and both Laplace entry points share the same response
+# convention. In particular BetaBinomial uses (successes, trials), not failures.
+function _ls_check_response(kind, y)
+    if (kind isa Val{:gaussian} || kind isa Val{:normal} || kind isa Val{:gauss}) &&
+       applicable(_ls_hess, kind, 0.0, 0.0, 0.0)
+        _ls_finite_real(y) ||
+            throw(DomainError(y, "Gaussian responses must be finite real numbers"))
+    elseif kind isa Val{:nb2}
+        _ls_finite_real(y) && y >= 0 && isinteger(y) ||
+            throw(DomainError(y, "NB2 responses must be finite non-negative integer counts"))
+    elseif kind isa Val{:gamma}
+        _ls_finite_real(y) && y > 0 ||
+            throw(DomainError(y, "Gamma responses must be finite and strictly positive"))
+    elseif kind isa Val{:beta}
+        _ls_finite_real(y) && 0 < y < 1 ||
+            throw(DomainError(y, "Beta responses must be strictly between zero and one"))
+    elseif kind isa Val{:betabinomial}
+        y isa Tuple && length(y) == 2 ||
+            throw(ArgumentError("BetaBinomial responses must be (successes, trials) tuples"))
+        s, n = y
+        _ls_finite_real(s) && _ls_finite_real(n) && isinteger(s) && isinteger(n) &&
+            n > 0 && 0 <= s <= n ||
+            throw(DomainError(y, "BetaBinomial requires integer 0 ≤ successes ≤ trials and positive trials"))
+    else
+        throw(ArgumentError("unsupported location–scale family kind: $kind"))
+    end
+    return nothing
+end
+
+# Check all dimensions and indices used by the inner solver and the gradient's
+# @inbounds loops. Unobserved groups are allowed: structured precisions can
+# contain additional latent nodes.
+function _ls_check_layout(kind, y, gidx, G, Zη, Zψ, a0, tol)
+    G isa Integer && !(G isa Bool) && 0 < G <= typemax(Int) ÷ 2 ||
+        throw(ArgumentError("location–scale G must be a positive representable group count"))
+    isfinite(tol) && tol > 0 ||
+        throw(ArgumentError("location–scale tolerance must be finite and positive"))
+    y isa AbstractVector && !isempty(y) ||
+        throw(ArgumentError("location–scale responses must be a non-empty vector"))
+    n = length(y)
+    gidx isa AbstractVector && length(gidx) == n ||
+        throw(DimensionMismatch("location–scale group indices must have one entry per response"))
+    Zη isa AbstractMatrix && Zψ isa AbstractMatrix &&
+        size(Zη) == (n, 2) && size(Zψ) == (n, 2) ||
+        throw(DimensionMismatch("location–scale loading matrices must both be n × 2"))
+    Base.require_one_based_indexing(y, gidx, Zη, Zψ)
+    if a0 !== nothing
+        a0 isa AbstractVector && length(a0) == 2G ||
+            throw(DimensionMismatch("location–scale initial mode must have length 2G"))
+        Base.require_one_based_indexing(a0)
+    end
+    all(g -> g isa Integer && !(g isa Bool) && 1 <= g <= G, gidx) ||
+        throw(ArgumentError("location–scale group indices must be integers in 1:G"))
+    for yi in y
+        _ls_check_response(kind, yi)
+    end
+    return nothing
+end
 
 """
     _ls_marginal_nll(kind, y, η0, ψ0, gidx, G, P; a0=nothing, tol=1e-9)
@@ -31,17 +107,31 @@ function _ls_marginal_nll(kind, y, η0, ψ0, gidx, G, P,
                           Zη = _ls_canonical_Zeta(length(y)),
                           Zψ = _ls_canonical_Zpsi(length(y)); a0 = nothing,
                           tol::Real = 1e-9, relaxed::Bool = false)
+    _ls_check_layout(kind, y, gidx, G, Zη, Zψ, a0, tol)
+    η0 isa AbstractVector && ψ0 isa AbstractVector &&
+        length(η0) == length(y) == length(ψ0) ||
+        throw(DimensionMismatch("location–scale predictors must have one entry per response"))
+    P isa AbstractMatrix && size(P) == (2G, 2G) ||
+        throw(DimensionMismatch("location–scale prior precision must be 2G × 2G"))
+    Base.require_one_based_indexing(η0, ψ0, P)
+    # Invalid numerical trial points are infeasible, not input-shape errors.
+    # Check the prior before the inner solve: the likelihood can otherwise mask
+    # an indefinite prior, and Symmetric(P) alone silently discards one triangle.
+    if !(all(_ls_finite_real, η0) && all(_ls_finite_real, ψ0) &&
+         _ls_finite_matrix(Zη) && _ls_finite_matrix(Zψ) &&
+         (a0 === nothing || all(_ls_finite_real, a0)))
+        return Inf, zeros(2G), false
+    end
+    # Profiling toward a covariance boundary can make the prior numerically
+    # singular. Keep the established infeasibility sentinel in that case.
+    logdetP = _ls_prior_logdet(P)
+    logdetP === nothing && return Inf, zeros(2G), false
     a, ch, ok = _ls_inner_mode(kind, y, η0, ψ0, gidx, G, P, Zη, Zψ; a0 = a0, tol = tol,
                                relaxed = relaxed)
-    ok || return Inf, a, false
+    ok && all(isfinite, a) || return Inf, a, false
     jn = _ls_joint(kind, y, η0, ψ0, gidx, a, P, Zη, Zψ)
     logdetH = logdet(ch)
-    # The prior precision P = kron(Q, Λ⁻¹) is PD in exact arithmetic, but profiling
-    # a variance/covariance parameter toward its boundary drives Λ near-singular,
-    # so Λ⁻¹ can overflow and the factorisation fail numerically. Treat that as an
-    # infeasible point (the documented `ok = false` path) instead of throwing.
-    chP = cholesky(Symmetric(P); check = false)
-    issuccess(chP) || return Inf, a, false
-    logdetP = logdet(chP)
-    return jn + 0.5 * logdetH - 0.5 * logdetP, a, true
+    nll = jn + 0.5 * logdetH - 0.5 * logdetP
+    isfinite(nll) || return Inf, a, false
+    return nll, a, true
 end

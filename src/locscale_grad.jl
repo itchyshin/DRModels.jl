@@ -21,32 +21,88 @@ using SparseArrays: rowvals, nonzeros, nzrange
 # ForwardDiff of the analytic second-derivative kernel. Returns
 # (tηηη, tηηψ, tηψψ, tψψψ); the two mixed paths agree by symmetry.
 function _ls_third(kind, y, η, ψ)
+    _ls_check_response(kind, y)
+    η isa Real && ψ isa Real && isfinite(η) && isfinite(ψ) ||
+        throw(DomainError((η, ψ), "location–scale predictors must be finite real numbers"))
+    result = _ls_third_values(kind, y, η, ψ)
+    result === nothing &&
+        throw(DomainError((η, ψ), "location–scale scale or third derivatives are not representable"))
+    return result
+end
+
+# Numerical failure is an infeasible optimizer step, not a stationary point.
+# The gradient validates the response vector once before entering its hot loops.
+function _ls_third_values(kind, y, η, ψ)
+    isfinite(η) && isfinite(ψ) || return nothing
+    scale = exp(ψ)
+    isfinite(scale) && scale > 0 || return nothing
     dη = derivative(t -> collect(_ls_hess(kind, y, t, ψ)), η)   # d/dη (hηη,hηψ,hψψ)
     dψ = derivative(t -> collect(_ls_hess(kind, y, η, t)), ψ)   # d/dψ (hηη,hηψ,hψψ)
+    all(isfinite, dη) && all(isfinite, dψ) || return nothing
     return dη[1], dη[2], dη[3], dψ[3]
 end
 
+# Whitened optimizer paths also need numerical failure to propagate as NaN,
+# while malformed responses remain input errors.
+function _ls_third_optimizer(kind, y, η, ψ)
+    _ls_check_response(kind, y)
+    result = _ls_third_values(kind, y, η, ψ)
+    return result === nothing ? (NaN, NaN, NaN, NaN) : result
+end
+
 # ∂Λ/∂λ_k (2×2) by ForwardDiff of the log-Cholesky map.
+function _ls_check_lambda(λ)
+    (λ isa AbstractVector || λ isa Tuple) && length(λ) == 3 ||
+        throw(DimensionMismatch("location–scale log-Cholesky coordinates must have length three"))
+    λ isa AbstractVector && Base.require_one_based_indexing(λ)
+    all(x -> x isa Real && isfinite(x), λ) ||
+        throw(DomainError(λ, "log-Cholesky coordinates must be finite real numbers"))
+    return nothing
+end
+
 function _dΛ_dλ(λ, k::Int)
-    return derivative(t -> _ls_lc_to_Λ([i == k ? t : λ[i] for i in 1:3]), λ[k])
+    _ls_check_lambda(λ)
+    1 <= k <= 3 || throw(BoundsError(λ, k))
+    for j in (1, 3)
+        diagonal = exp(float(λ[j]))
+        variance = diagonal * diagonal
+        isfinite(variance) && variance > 0 ||
+            throw(DomainError(λ, "log-Cholesky diagonal variance overflowed or underflowed"))
+    end
+    isfinite(float(λ[2])^2) ||
+        throw(DomainError(λ, "log-Cholesky off-diagonal square overflowed"))
+    result = derivative(t -> _ls_lc_to_Λ([i == k ? t : λ[i] for i in 1:3]), λ[k])
+    all(isfinite, result) || throw(DomainError(λ, "non-finite covariance derivative"))
+    return result
 end
 
 # Derivatives of L^{-T}L^{-1} in log-Cholesky coordinates. Construct them
 # directly: -Λinv*dΛ*Λinv subtracts large nearly equal products when L22 is
 # small, losing enough precision to reverse a profile nuisance gradient.
 function _ls_precision_derivatives(λ)
-    u, c, v = λ
+    _ls_check_lambda(λ)
+    result = _ls_precision_values(λ)
+    result === nothing &&
+        throw(DomainError(λ, "precision derivative overflowed or underflowed"))
+    return result
+end
+
+function _ls_precision_values(λ)
+    u, c, v = float.(λ)
     e1 = exp(-2 * u)
     e2 = exp(-2 * v)
     inv_diag_product = exp(-(u + v))
     scaled_c = c * inv_diag_product
     cross = exp(-u - 2 * v)
+    all(x -> isfinite(x) && x > 0, (e1, e2, inv_diag_product, cross)) || return nothing
     A = e1 + scaled_c * scaled_c
     B = -c * cross
     z = zero(A)
-    return ([-2 * A -B; -B z],
-            [2 * scaled_c * inv_diag_product -cross; -cross z],
-            [-2 * scaled_c * scaled_c -2 * B; -2 * B -2 * e2])
+    result = ([-2 * A -B; -B z],
+              [2 * scaled_c * inv_diag_product -cross; -cross z],
+              [-2 * scaled_c * scaled_c -2 * B; -2 * B -2 * e2])
+    all(M -> all(isfinite, M), result) || return nothing
+    return result
 end
 
 """
@@ -63,13 +119,32 @@ function _ls_marginal_grad(kind, y, Xμ, Xψ, gidx, G, Q, θ,
                            Zη = _ls_canonical_Zeta(length(y)),
                            Zψ = _ls_canonical_Zpsi(length(y)); a0 = nothing,
                            tol::Real = 1e-9, relaxed::Bool = false)
+    _ls_check_layout(kind, y, gidx, G, Zη, Zψ, a0, tol)
+    Xμ isa AbstractMatrix && Xψ isa AbstractMatrix &&
+        size(Xμ, 1) == length(y) == size(Xψ, 1) ||
+        throw(DimensionMismatch("location–scale design matrices must have one row per response"))
+    Q isa AbstractMatrix && size(Q) == (G, G) ||
+        throw(DimensionMismatch("location–scale group precision must be G × G"))
     pμ = size(Xμ, 2); pψ = size(Xψ, 2)
+    θ isa AbstractVector && length(θ) == pμ + pψ + 3 ||
+        throw(DimensionMismatch("location–scale parameter vector must contain both coefficient blocks and three covariance coordinates"))
+    Base.require_one_based_indexing(Xμ, Xψ, Q, θ)
+    all(_ls_finite_real, θ) && _ls_finite_matrix(Xμ) && _ls_finite_matrix(Xψ) &&
+        _ls_finite_matrix(Q) && _ls_finite_matrix(Zη) && _ls_finite_matrix(Zψ) &&
+        (a0 === nothing || all(_ls_finite_real, a0)) || return fill(NaN, length(θ))
     βμ = @view θ[1:pμ]
     βψ = @view θ[pμ+1:pμ+pψ]
     λ  = θ[pμ+pψ+1:pμ+pψ+3]
+    precision_derivatives = _ls_precision_values(λ)
+    precision_derivatives === nothing && return fill(NaN, length(θ))
     Λinv = _ls_lc_inv2x2(λ)   # stable: never forms Λ (see locscale_inner.jl)
+    all(isfinite, Λinv) || return fill(NaN, length(θ))
+    # The trace loop below uses the CSC storage interface, not just indexing.
+    Q = Q isa SparseMatrixCSC ? Q : sparse(Q)
     P = prior_precision(Q, Λinv)
+    _ls_prior_logdet(P) === nothing && return fill(NaN, length(θ))
     η0 = Xμ * βμ; ψ0 = Xψ * βψ
+    all(isfinite, η0) && all(isfinite, ψ0) || return fill(NaN, length(θ))
 
     a, ch, ok = _ls_inner_mode(kind, y, η0, ψ0, gidx, G, P, Zη, Zψ; a0 = a0, tol = tol,
                                relaxed = relaxed)
@@ -101,7 +176,9 @@ function _ls_marginal_grad(kind, y, Xμ, Xψ, gidx, G, Q, θ,
         z1 = Zη[i, 1]; z2 = Zη[i, 2]; w1 = Zψ[i, 1]; w2 = Zψ[i, 2]
         ηi = η0[i] + z1 * a1 + z2 * a2
         ψi = ψ0[i] + w1 * a1 + w2 * a2
-        t1, t2, t3, t4 = _ls_third(kind, y[i], ηi, ψi)   # tηηη,tηηψ,tηψψ,tψψψ
+        third = _ls_third_values(kind, y[i], ηi, ψi)
+        third === nothing && return fill(NaN, length(θ))
+        t1, t2, t3, t4 = third   # tηηη,tηηψ,tηψψ,tψψψ
         αg = α[g]; βg = β[g]; δg = δ[g]
         qηη = αg * z1 * z1 + 2βg * z1 * z2 + δg * z2 * z2   # zηᵀ M zη
         qηψ = αg * z1 * w1 + βg * (z1 * w2 + z2 * w1) + δg * z2 * w2   # zηᵀ M zψ
@@ -126,7 +203,9 @@ function _ls_marginal_grad(kind, y, Xμ, Xψ, gidx, G, Q, θ,
         ψi = ψ0[i] + w1 * a[2g-1] + w2 * a[2g]
         gη, gψ = _ls_grad(kind, y[i], ηi, ψi)
         hηη, hηψ, hψψ = _ls_hess(kind, y[i], ηi, ψi)
-        t1, t2, t3, t4 = _ls_third(kind, y[i], ηi, ψi)
+        third = _ls_third_values(kind, y[i], ηi, ψi)
+        third === nothing && return fill(NaN, length(θ))
+        t1, t2, t3, t4 = third
         αg = α[g]; βg = β[g]; δg = δ[g]
         qηη = αg * z1 * z1 + 2βg * z1 * z2 + δg * z2 * z2
         qηψ = αg * z1 * w1 + βg * (z1 * w2 + z2 * w1) + δg * z2 * w2
@@ -149,7 +228,6 @@ function _ls_marginal_grad(kind, y, Xμ, Xψ, gidx, G, Q, θ,
 
     # λ components: only P depends on λ, so ∂H/∂λ = ∂P/∂λ = kron(Q, Mk).
     qrows = rowvals(Q); qvals = nonzeros(Q)
-    precision_derivatives = _ls_precision_derivatives(λ)
     @inbounds for k in 1:3
         Mk = precision_derivatives[k]         # ∂Λ⁻¹/∂λ_k
         t_quad = 0.0; t_adj = 0.0; t_tr = 0.0
@@ -174,5 +252,6 @@ function _ls_marginal_grad(kind, y, Xμ, Xψ, gidx, G, Q, θ,
         grad[pμ+pψ+k] = 0.5 * t_quad + 0.5 * t_tr - t_adj + normalization
     end
 
+    all(isfinite, grad) || fill!(grad, NaN)
     return grad
 end

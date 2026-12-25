@@ -20,11 +20,26 @@ using LinearAlgebra: I
 # `animal(g)` / `spatial(g)` (→ `(:phylo, g)` etc.). The structured form routes
 # the group-level covariance through `_locscale_relmat_setup` / the phylo path
 # instead of the i.i.d. `Q = I`.
+function _ls_slot_symbol(slot, role)
+    slot isa Term || error("location–scale coupled $role must be a bare variable")
+    sym = slot.sym
+    sym isa Symbol && !isempty(strip(String(sym))) ||
+        error("location–scale coupled $role must be a non-empty variable name")
+    return sym
+end
+
 function _ls_group_slot(slot)
-    if slot isa FunctionTerm && _is_structured_marker(slot)
-        return (_structured_marker_kind_symbol(slot), slot.args[1].sym)
+    if slot isa FunctionTerm
+        length(slot.args) == 1 ||
+            error("location–scale structured group must contain exactly one grouping variable")
+        _is_structured_marker(slot) ||
+            error("location–scale coupled group must use a phylo/relmat/animal/spatial marker")
+        kind = _structured_marker_kind_symbol(slot)
+        kind in (:phylo, :relmat, :animal, :spatial) ||
+            error("unsupported location–scale group structure: $kind")
+        return (kind, _ls_slot_symbol(slot.args[1], "group"))
     elseif slot isa Term
-        return (:iid, slot.sym)
+        return (:iid, _ls_slot_symbol(slot, "group"))
     else
         error("location–scale coupled group must be a grouping variable or a " *
               "phylo/relmat/animal/spatial marker (got `$slot`)")
@@ -44,16 +59,28 @@ function _ls_parse_coupled(rhs)
     fixed = Any[]
     coupled = nothing
     for t in terms
-        if t isa FunctionTerm && t.f === (|) &&
-           t.args[1] isa FunctionTerm && t.args[1].f === (|)
-            coef = t.args[1].args[1]
+        if t isa FunctionTerm && t.f === (|)
+            length(t.args) == 2 ||
+                error("malformed location–scale random-effect term: `|` needs two arguments")
+            lhs, group = t.args
+            if !(lhs isa FunctionTerm && lhs.f === (|))
+                group isa FunctionTerm && group.f === (|) &&
+                    error("location–scale coupled term must be left-associated: `(1 | tag | group)`")
+                # An ordinary two-slot random effect is not a coupled term.
+                push!(fixed, t)
+                continue
+            end
+            length(lhs.args) == 2 ||
+                error("malformed location–scale coupled term: expected `(1 | tag | group)`")
+            coef = lhs.args[1]
             (coef isa ConstantTerm && coef.n == 1) ||
                 error("location–scale coupled random effect must be intercept-only: " *
                       "`(1 | tag | group)` (got `($coef | … | …)`)")
             coupled === nothing ||
                 error("only one coupled `(1 | tag | group)` term per formula is supported")
-            struct_kind, grp = _ls_group_slot(t.args[2])
-            coupled = (t.args[1].args[2].sym, grp, struct_kind)   # (tag, group, struct)
+            tag = _ls_slot_symbol(lhs.args[2], "tag")
+            struct_kind, grp = _ls_group_slot(group)
+            coupled = (tag, grp, struct_kind)   # (tag, group, struct)
         else
             push!(fixed, t)
         end
@@ -129,7 +156,11 @@ function _ls_frontend_design(kind, f, lc, data)
         fl = Float64.(_response_column(data, f.response2))
         (all(si -> si ≥ 0 && isinteger(si), s) && all(fi -> fi ≥ 0 && isinteger(fi), fl)) ||
             error("BetaBinomial() requires non-negative integer successes and failures")
+        length(s) == length(fl) ||
+            throw(DimensionMismatch("BetaBinomial() successes and failures must have equal lengths"))
         ntr = s .+ fl
+        all(t -> isfinite(t) && t > 0, ntr) ||
+            error("BetaBinomial() requires a finite, positive trial total for every observation")
         _, Xμ, nmμ = _design(f.response, lc.fixed_mu, data)
         _, Xψ, nmσ = _design(f.response, lc.fixed_sigma, data)
         yeng = [(s[i], ntr[i]) for i in eachindex(s)]
@@ -141,8 +172,8 @@ function _ls_frontend_design(kind, f, lc, data)
         all(yi -> yi ≥ 0 && isinteger(yi), y) ||
             error("NegBinomial2() requires non-negative integer counts as the response")
     elseif kind isa Val{:gamma}
-        all(yi -> yi > 0, y) ||
-            error("Gamma() requires strictly positive responses")
+        all(yi -> isfinite(yi) && yi > 0, y) ||
+            error("Gamma() requires finite, strictly positive responses")
     elseif kind isa Val{:beta}
         all(yi -> 0 < yi < 1, y) ||
             error("Beta() requires responses strictly in the open interval (0, 1)")
@@ -157,7 +188,19 @@ end
 # through the same structured-covariance setup the mean-only Laplace routes use
 # (tree precision, or `C⁻¹` for a user-supplied PD covariance).
 function _ls_frontend_grouping(lc, data, tree, K, A, coords)
+    lc.group isa Symbol && !isempty(strip(String(lc.group))) ||
+        error("location–scale grouping variable must be a non-empty Symbol")
+    lc.structkind in (:iid, :phylo, :relmat, :animal, :spatial) ||
+        error("unsupported location–scale group structure: $(lc.structkind)")
+    hasproperty(data, lc.group) ||
+        error("location–scale grouping variable `$(lc.group)` was not found in the data")
     labels = getproperty(data, lc.group)
+    labels isa AbstractVector && !isempty(labels) ||
+        error("location–scale grouping column must be a non-empty vector")
+    all(x -> !ismissing(x) && x !== nothing &&
+             (!(x isa Number) || isfinite(x)) &&
+             (!(x isa AbstractString) || !isempty(strip(x))), labels) ||
+        error("location–scale group labels must be non-missing, non-empty and finite")
     if lc.structkind === :iid
         gidx, G = _group_index(labels)
         return sparse(1.0 * I, G, G), gidx, G
@@ -181,6 +224,8 @@ function _fit_locscale_frontend(kind, fam, f, rhs, lc, data; g_tol, se,
                                 tree = nothing, K = nothing, A = nothing, coords = nothing)
     y, Xμ, Xψ, nmμ, nmσ, obs_prop, trials = _ls_frontend_design(kind, f, lc, data)
     Q, gidx, G = _ls_frontend_grouping(lc, data, tree, K, A, coords)
+    length(y) == length(gidx) == size(Xμ, 1) == size(Xψ, 1) ||
+        throw(DimensionMismatch("location–scale response, designs and grouping must have equal row counts"))
     # A public LSS fit is the baseline for profile and bootstrap inference.  The
     # default 1,000 outer iterations can leave a small Gamma fixture
     # uncertified on some BLAS/runner combinations. A 2,000-iteration budget
