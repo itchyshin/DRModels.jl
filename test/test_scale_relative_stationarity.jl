@@ -2,8 +2,8 @@
 # The retired absolute rule `max |g| <= 1e-6` and
 # `maximum(|g| .* max(1, |θ|)) / max(1, |objective|) <= 1e-4` disagree when
 # `max |g| = 1e-5`, every `|θ_i| <= 1` and `|NLL| = 100` (relative gradient
-# `1e-7`). REML and bivariate Student-t classification already call this rule
-# through `convergence_status`; the SD-prior MAP gate now calls it too.
+# `1e-7`). The SD-prior MAP gate calls this rule. `convergence_status` uses the Newton step
+# in standard errors (#1798), and this rule only where there is no standard error.
 using DRModels
 using Test
 using ForwardDiff
@@ -38,14 +38,12 @@ using ForwardDiff
     # The log-SD clamp is separate from the gradient rule.
     @test !DRModels._multi_sd_prior_converged(true, g, [0.25, -30.0], rows, nll)
 
-    classify(; relative_gradient) = DRModels._fit_convergence_status(;
-        optimizer_ok=true, objective_ok=true, relative_gradient,
-        geometry_ok=true, at_boundary=false, hessian_pd=true,
-        standard_errors_ok=true, inflated_se=false)
-    @test classify(relative_gradient=relative) === :converged
-    @test classify(relative_gradient=1e-4) === :converged
-    @test classify(relative_gradient=nextfloat(1e-4)) === :not_converged
-    @test classify(relative_gradient=2e-4) === :not_converged
+    # `convergence_status` applies it to coordinates without a standard error (#1798).
+    stationary(v) = DRModels._twin_stationary([0.0, 1.0], fill(NaN, 2, 2), Int[], _ -> v).stationary
+    @test stationary(relative)
+    @test stationary(1e-4)
+    @test !stationary(nextfloat(1e-4))
+    @test !stationary(NaN)
 end
 
 @testset "SD-prior MAP fit uses the shared scale-relative rule" begin

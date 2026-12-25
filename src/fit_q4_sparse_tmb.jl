@@ -503,7 +503,8 @@ to zero for a constrained among-axis covariance. Returns `θ`, `β`, `Λ`, `nll`
 `loglik`, `converged`, `status`, `iterations`, `g_residual`, `f_calls` and
 `g_calls`.
 `g_tol` is the tolerance on the gradient of the mean (per-observation) objective; `drm` passes its
-own default, `1e-4`. `f_reltol` is the relative objective change that stops L-BFGS (default `1e-7`).
+own defaults, `1e-5` and `f_reltol = 1e-12`. `f_reltol` is the relative objective change that stops
+L-BFGS (default here `1e-7`).
 Either rule can stop the fit, so tight convergence needs both, e.g. `g_tol = 1e-5, f_reltol = 1e-12`.
 Public fitting goes through `drm`; this is the engine entry point.
 

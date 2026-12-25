@@ -41,10 +41,16 @@ _threw(f) = try; f(); false catch e; e isa ArgumentError; end
         @test sd(f2, data) === nothing
     end
 
-    @testset "correlated slope (1 + x | g): no simulator, now refused by name (#1387)" begin
+    @testset "correlated slope (1 + x | g): a simulator is built (#1496)" begin
         f = drm(bf(@formula(y ~ x + (1 + x | g1)), @formula(sigma ~ 1)), Gaussian(); data)
-        @test sd(f, data) === nothing
-        @test _threw(() -> ms(f, data))
+        @test sd(f, data) isa Function
+        @test ms(f, data) isa Function
+        # Data without the grouping column: no simulator, and a refusal that says what to pass.
+        @test sd(f, (; y, x)) === nothing
+        err = try; ms(f, (; y, x)); nothing; catch e; e; end
+        @test err isa ArgumentError
+        @test occursin("could not build the fresh random-effect draw", sprint(showerror, err))
+        @test occursin("grouping column `g1`", sprint(showerror, err))
     end
 
     @testset "meta_V-only fit: no warning (the conditional draw is the marginal)" begin

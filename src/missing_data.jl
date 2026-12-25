@@ -139,10 +139,16 @@ end
 # Prior `weights` (#931) give one value per row of `data`, so the rows dropped
 # here take their weights with them (as in R, where `na.omit` subsets the
 # model frame, weights included). A wrong-length vector is left for
-# `_ctl_weights` to refuse.
+# `_ctl_weights` or `_ctl_refuse_cut_weights` to refuse.
 function _drop_scope_weight_rows!(keep)
     s = _active_control_scope()
-    (s === nothing || s.weights === nothing || length(s.weights) != length(keep)) && return nothing
+    (s === nothing || s.weights === nothing) && return nothing
+    if length(s.weights) != length(keep)
+        # Remember the row count of `data` for `_ctl_refuse_cut_weights`. The first value is kept: a
+        # later drop sees a table that is already shorter.
+        s.weights_rows == 0 && (s.weights_rows = length(keep))
+        return nothing
+    end
     s.weights = s.weights[keep]
     return nothing
 end
