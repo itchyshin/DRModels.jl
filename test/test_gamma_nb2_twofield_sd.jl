@@ -20,7 +20,10 @@ using SpecialFunctions: loggamma
 # |loglik(fit) - oracle| < 1e-5. Emulated bugs (reversed SD vector of either
 # field, kernel rows/columns permuted) must move the oracle by more than 0.1.
 
-const TF_RNG_SEED = 20261107
+# The first seed from 20261107 on whose StableRNG data can tell every emulated bug from the right
+# answer (refs #1378). Of the eight seeds 20261107 to 20261114 three do; each other one misses the
+# 0.1 for one NB2 shape.
+const TF_RNG_SEED = 20261109
 
 tf_logdens(fam::Symbol, y, eta, sigma) = fam === :gamma ?
     Distributions.logpdf(Distributions.Gamma(1 / sigma^2, exp(eta) * sigma^2), y) :
