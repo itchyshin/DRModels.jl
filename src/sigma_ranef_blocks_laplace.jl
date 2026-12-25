@@ -21,13 +21,23 @@
 
 # LogNormal: log y is Gaussian with mean `lin` and sd exp(eta); add the Jacobian log y.
 @inline function _gsl_kernel(::LogNormal, y, lin, eta)
+    y isa Real && isfinite(y) && y > 0 || throw(ArgumentError("LogNormal requires finite positive responses."))
     f, fl, fe, fll, fle, fee = _gsl_kernel(Gaussian(), log(y), lin, eta)
     return (f + log(y), fl, fe, fll, fle, fee)
 end
 
 # BetaBinomial: y = (successes k, trials n); mean p = logistic(lin), precision phi = exp(-2 eta),
 # alpha = phi p, beta = phi (1 - p) (drmTMB / DRModels `sigma` = 1 / sqrt(phi)).
-@inline function _gsl_kernel(::BetaBinomial, yt::Tuple, lin, eta)
+@inline function _gsl_check_trials(yt)
+    yt isa Tuple && length(yt) == 2 || throw(ArgumentError("BetaBinomial requires (successes, trials) pairs."))
+    k, n = yt
+    k isa Real && n isa Real && isfinite(k) && isfinite(n) && isinteger(k) && isinteger(n) &&
+        n > 0 && 0 <= k <= n || throw(ArgumentError("BetaBinomial requires integer 0 <= successes <= trials and positive trials."))
+    return nothing
+end
+
+@inline function _gsl_kernel(::BetaBinomial, yt, lin, eta)
+    _gsl_check_trials(yt)
     k, n = yt
     phi = exp(-2 * eta)
     p = _logistic(lin)
@@ -61,6 +71,34 @@ _gsl_means(::Union{NegBinomial2,Gamma,LogNormal}, lin) = exp.(lin)
 # IDX[i, s] is the latent index of field s for row i, LD[i, s] its loading, TG[s] its target
 # (1 = mean linear predictor, 2 = log sigma).
 function _gsl_blocks_joint(fam, y, mu0, eta0, IDX, LD, TG, v, m::Int; deriv::Bool)
+    n = length(y)
+    IDX isa AbstractMatrix && LD isa AbstractMatrix || throw(DimensionMismatch("sigma-block indices and loadings must be matrices"))
+    all(a -> a isa AbstractVector || a isa Tuple, (y, mu0, eta0, TG, v)) || throw(DimensionMismatch("sigma-block responses, predictors, targets and latent coordinates must be vectors"))
+    Base.require_one_based_indexing(IDX, LD)
+    for a in (y, mu0, eta0, TG, v)
+        a isa AbstractArray && Base.require_one_based_indexing(a)
+    end
+    n > 0 && m > 0 && size(IDX, 2) > 0 || throw(ArgumentError("sigma-block joint requires observations, fields and latent coordinates."))
+    length(mu0) == length(eta0) == size(IDX, 1) == n || throw(DimensionMismatch("sigma-block predictors and indices must match responses"))
+    size(IDX) == size(LD) && length(TG) == size(IDX, 2) || throw(DimensionMismatch("sigma-block loading or target dimensions disagree"))
+    length(v) == m || throw(DimensionMismatch("sigma-block latent vector has the wrong length"))
+    all(t -> t isa Integer && !(t isa Bool) && t in (1, 2), TG) || throw(ArgumentError("sigma-block targets must be 1 (mean) or 2 (log sigma)."))
+    all(i -> i isa Integer && !(i isa Bool) && 1 <= i <= m, IDX) || throw(ArgumentError("sigma-block latent index outside 1:$m."))
+    all(a -> all(x -> x isa Real && isfinite(x), a), (mu0, eta0, LD, v)) ||
+        throw(ArgumentError("sigma-block predictors, loadings and latent coordinates must be finite."))
+    if fam isa BetaBinomial
+        foreach(_gsl_check_trials, y)
+    else
+        all(x -> x isa Real && isfinite(x), y) || throw(ArgumentError("sigma-block responses must be finite."))
+        fam isa Union{Gamma,LogNormal} && !all(>(0), y) && throw(ArgumentError("sigma-block responses must be positive."))
+        fam isa NegBinomial2 && !all(x -> x >= 0 && isinteger(x), y) &&
+            throw(ArgumentError("sigma-block responses must be non-negative integer counts."))
+    end
+    return _gsl_blocks_joint_core(fam, y, mu0, eta0, IDX, LD, TG, v, m; deriv)
+end
+
+# The fitter validates the immutable layout once, outside the Newton/AD loops.
+function _gsl_blocks_joint_core(fam, y, mu0, eta0, IDX, LD, TG, v, m::Int; deriv::Bool)
     T = promote_type(eltype(mu0), eltype(eta0), eltype(LD), eltype(v))
     n = length(y)
     nf = size(IDX, 2)
@@ -103,12 +141,38 @@ function _fit_sigma_blocks_laplace(fam, y, Xμ, Xσ, blocks, nmμ, nmσ, g_tol, 
     n = length(y)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     nb = length(blocks)
+    n > 0 && nb > 0 || throw(ArgumentError("drm: $what requires observations and random-effect blocks."))
+    size(Xμ, 1) == size(Xσ, 1) == n || throw(DimensionMismatch("$what: design rows must match responses"))
+    all(isfinite, Xμ) && all(isfinite, Xσ) || throw(ArgumentError("$what: fixed-effect designs must be finite."))
+    length(nmμ) == length(start.βμ) == pμ && length(nmσ) == length(start.βσ) == pσ ||
+        throw(DimensionMismatch("$what: coefficient names or starts do not match designs"))
+    length(start.obs) == n || throw(DimensionMismatch("$what: stored observations must match responses"))
+    all(isfinite, start.βμ) && all(isfinite, start.βσ) && all(isfinite, start.obs) ||
+        throw(ArgumentError("$what: non-finite starting coefficients or observations."))
+    if fam isa BetaBinomial
+        foreach(_gsl_check_trials, y)
+    else
+        all(v -> v isa Real && isfinite(v), y) || throw(ArgumentError("$what: responses must be finite."))
+        fam isa Union{Gamma,LogNormal} && !all(>(0), y) && throw(ArgumentError("$what: responses must be positive."))
+        fam isa NegBinomial2 && !all(v -> v >= 0 && isinteger(v), y) &&
+            throw(ArgumentError("$what: responses must be non-negative integer counts."))
+    end
     # latent layout
     offs = Int[]; nfld = Int[]
     m = 0
     for b in blocks
+        all(k -> hasproperty(b, k), (:kind, :target, :G, :gidx, :x, :grp, :xname)) ||
+            throw(ArgumentError("$what: incomplete random-effect block."))
+        b.kind isa Symbol && b.kind in (:ind, :corr) && b.target isa Integer && !(b.target isa Bool) && b.target in (1, 2) || throw(ArgumentError("$what: invalid block kind or target."))
+        b.kind === :corr && b.xname === nothing && throw(ArgumentError("$what: correlated blocks require a slope."))
+        b.G isa Integer && !(b.G isa Bool) && 0 < b.G <= _GSL_MAX_LATENT || throw(ArgumentError("$what: invalid or excessive group count."))
+        b.gidx isa AbstractVector && b.x isa AbstractVector || throw(DimensionMismatch("$what: block indices and loadings must be vectors"))
+        Base.require_one_based_indexing(b.gidx, b.x)
+        length(b.gidx) == length(b.x) == n || throw(DimensionMismatch("$what: block indices and loadings must match responses"))
+        all(i -> i isa Integer && !(i isa Bool) && 1 <= i <= b.G, b.gidx) || throw(ArgumentError("$what: group index outside 1:$(b.G)."))
+        all(x -> x isa Real && isfinite(x), b.x) || throw(ArgumentError("$what: block loadings must be finite."))
         push!(offs, m); push!(nfld, b.kind === :corr ? 2 : 1)
-        m += nfld[end] * b.G
+        m += nfld[end] * Int(b.G)
     end
     m <= _GSL_MAX_LATENT || throw(ArgumentError(
         "drm: $what uses a dense Laplace engine limited to $(_GSL_MAX_LATENT) latent coordinates (got $m)."))
@@ -158,7 +222,7 @@ function _fit_sigma_blocks_laplace(fam, y, Xμ, Xσ, blocks, nmμ, nmσ, g_tol, 
         mu0 = Xμ * θ[1:pμ]
         eta0 = Xσ * θ[(pμ+1):(pμ+pσ)]
         LD = loadings(θ)
-        (vv, deriv) -> _gsl_blocks_joint(fam, y, mu0, eta0, IDX, LD, TG, vv, m; deriv = deriv)
+        (vv, deriv) -> _gsl_blocks_joint_core(fam, y, mu0, eta0, IDX, LD, TG, vv, m; deriv = deriv)
     end
 
     function laplace(θ::AbstractVector{T}, vhat::Vector{Float64}) where {T}
@@ -171,21 +235,27 @@ function _fit_sigma_blocks_laplace(fam, y, Xμ, Xσ, blocks, nmμ, nmσ, g_tol, 
             v = vhat .- (Cn \ g)
         end
         F, _, H = joint(v, true)
+        isfinite(F) && all(isfinite, H) || return T(REML_NONPD_PENALTY)
         C = cholesky(Symmetric(H); check = false)
         issuccess(C) || return T(REML_NONPD_PENALTY)
-        return F + 0.5 * logdet(C)
+        marginal = F + 0.5 * logdet(C)
+        return isfinite(marginal) ? marginal : T(REML_NONPD_PENALTY)
     end
 
     fg = function (θ, b0, grad)
         θf = Vector{Float64}(θ)
+        length(θf) == ntheta && length(b0) == m || throw(DimensionMismatch("$what: parameter or mode length mismatch"))
+        all(isfinite, θf) || return grad ? (1e18, fill(NaN, ntheta), zeros(m), false) : (1e18, zeros(m), false)
         joint = joint_at(θf)
         v, ok = _gsl_mode(joint, Vector{Float64}(b0))
         ok || ((v, ok) = _gsl_mode(joint, zeros(m)))
         ok || return grad ? (1e18, fill(NaN, ntheta), zeros(m), false) : (1e18, zeros(m), false)
-        _, _, H = joint(v, true)
-        issuccess(cholesky(Symmetric(H); check = false)) ||
+        F, _, H = joint(v, true)
+        isfinite(F) && all(isfinite, H) && issuccess(cholesky(Symmetric(H); check = false)) ||
             return grad ? (1e18, fill(NaN, ntheta), v, false) : (1e18, v, false)
         val = laplace(θf, v)
+        isfinite(val) && val != REML_NONPD_PENALTY ||
+            return grad ? (1e18, fill(NaN, ntheta), v, false) : (1e18, v, false)
         grad || return (val, v, true)
         gθ = ForwardDiff.gradient(t -> laplace(t, v), θf)
         return (val, gθ, v, all(isfinite, gθ))
@@ -199,6 +269,7 @@ function _fit_sigma_blocks_laplace(fam, y, Xμ, Xσ, blocks, nmμ, nmσ, g_tol, 
         b.kind === :corr && (θ0[isd[k] + 1] = start.sd_sigma)
     end
 
+    all(isfinite, θ0) || throw(ArgumentError("$what: starting log SDs and coefficients must be finite."))
     θ̂, nllhat, conv, V, nll, grad! = _ordinary_laplace_optimize(
         fg, θ0, n, m, g_tol; se = false, context = what)
     # Same multimodality check as the sd-formula engine: a zero start that reaches a different
@@ -293,8 +364,14 @@ end
 
 # Block constructors. `rl` is the random-effect left-hand side (`1`, `0 + x`, `1 + x`).
 function _gsl_block(rl, grp, data, n::Int, target::Int)
+    n > 0 || throw(ArgumentError("drm: random-effect blocks require observations."))
+    target in (1, 2) || throw(ArgumentError("drm: random-effect target must be 1 (mean) or 2 (log sigma)."))
     kind, sym = _re_kind(rl)
-    gidx, G = _group_index(getproperty(data, grp); col = grp)
+    kind in (:intercept, :slope, :corr) || throw(ArgumentError("drm: unsupported random-effect block kind `$kind`."))
+    hasproperty(data, grp) || throw(ArgumentError("drm: grouping column `$grp` is absent from data."))
+    labels = getproperty(data, grp)
+    length(labels) == n || throw(DimensionMismatch("grouping column `$grp` must have one entry per response"))
+    gidx, G = _group_index(labels; col = grp)
     if kind === :intercept
         return (kind = :ind, target = target, gidx = gidx, G = G, x = ones(n), grp = grp, xname = nothing)
     end
@@ -303,8 +380,11 @@ function _gsl_block(rl, grp, data, n::Int, target::Int)
     raw = getproperty(data, sym)
     (raw isa AbstractVector{<:Real} && length(raw) == n && all(isfinite, raw)) || throw(ArgumentError(
         "drm: random-slope predictor `$sym` must be finite numeric values, one per response."))
+    x = Float64.(raw)
+    all(isfinite, x) && any(!iszero, x) || throw(ArgumentError(
+        "drm: random-slope predictor `$sym` must be representable as finite values and not identically zero."))
     return (kind = kind === :corr ? :corr : :ind, target = target, gidx = gidx, G = G,
-            x = Float64.(raw), grp = grp, xname = sym)
+            x = x, grp = grp, xname = sym)
 end
 
 # Non-Gaussian families: one sigma random intercept, fixed-effect mean. Returns `nothing` when the
@@ -329,13 +409,19 @@ function _drm_sigma_ranef_laplace_family(f::DrmFormula, fam; data, g_tol, se, fi
     y, Xμ, nmμ = _design(f.response, fixed_mu, data)
     _, Xσ, nmσ = _design(f.response, fixed_sigma, data)
     n = size(Xμ, 1)
+    n > 0 || throw(ArgumentError("$famname(): sigma random effects require observations."))
+    size(Xσ, 1) == n || throw(DimensionMismatch("sigma design must match mean design rows"))
+    size(Xσ, 2) > 0 || throw(ArgumentError("$famname(): sigma random effects require a fixed sigma coefficient."))
+    all(isfinite, Xμ) && all(isfinite, Xσ) || throw(ArgumentError("$famname(): fixed-effect designs must be finite."))
     if fam isa BetaBinomial
         f.response2 === nothing && throw(ArgumentError(
             "BetaBinomial() needs a two-column response: bf(cbind(successes, failures) ~ …)"))
         s_ = Float64.(getproperty(data, f.response))
         fl_ = Float64.(_response_column(data, f.response2))
+        length(s_) == length(fl_) == n || throw(DimensionMismatch("BetaBinomial response columns must match design rows"))
+        size(Xμ, 2) > 0 || throw(ArgumentError("BetaBinomial sigma random effects require a fixed mean coefficient."))
         (all(isfinite, s_) && all(isfinite, fl_) && all(v -> v >= 0 && isinteger(v), s_) &&
-         all(v -> v >= 0 && isinteger(v), fl_) && all(>(0), s_ .+ fl_)) || throw(ArgumentError(
+         all(v -> v >= 0 && isinteger(v), fl_) && all(v -> isfinite(v) && v > 0, s_ .+ fl_)) || throw(ArgumentError(
             "BetaBinomial() requires non-negative integer successes and failures with positive trials"))
         y = hcat(s_, fl_)
     elseif fam isa NegBinomial2
@@ -399,6 +485,11 @@ function _drm_gaussian_sigma_ranef_blocks(f::DrmFormula, fam::Gaussian, y, Xμ, 
         "`(0 + x | g)`, one correlated `(1 + x | g)`, two intercepts `(1 | g) + (1 | h)` on different " *
         "groups, and a mean `(1 | g)` with a sigma `(1 | h)` on a different group (the same group " *
         "has its own route); got $(length(re)) mean and $(length(sigma_re)) sigma term(s) of another form."))
+    n >= 2 || throw(ArgumentError("Gaussian sigma random effects require at least two observations."))
+    size(Xμ, 1) == size(Xσ, 1) == n || throw(DimensionMismatch("Gaussian designs must match the response"))
+    size(Xσ, 2) > 0 || throw(ArgumentError("Gaussian sigma random effects require a fixed sigma coefficient."))
+    all(isfinite, y) && all(isfinite, Xμ) && all(isfinite, Xσ) ||
+        throw(ArgumentError("Gaussian sigma random effects require finite observations and designs."))
     βμ0 = Xμ \ y
     sd0 = std(y - Xμ * βμ0) + eps()
     βσ0 = zeros(size(Xσ, 2)); βσ0[1] = log(0.7 * sd0)
@@ -455,6 +546,21 @@ function _sigma_blocks_marginal_simulator(fit::DrmFit, data)
     resd = Dict(fit.blocks)[:resd]
     sds = fit.theta[resd]
     etas = haskey(Dict(fit.blocks), :cor) ? fit.theta[Dict(fit.blocks)[:cor]] : Float64[]
+    nc = count(b -> b.kind === :corr, blocks)
+    length(sds) == length(blocks) + nc && length(etas) == nc ||
+        throw(DimensionMismatch("bootstrap: sigma random-effect parameter blocks do not match the formula"))
+    length(sg0) == n || throw(DimensionMismatch("bootstrap: sigma and mean lengths disagree"))
+    all(s -> isfinite(s) && s > 0, sg0) && all(isfinite, mu0) ||
+        throw(ArgumentError("bootstrap: invalid fitted means or dispersion."))
+    all(s -> (isfinite(s) || s == -Inf) && isfinite(exp(s)), sds) && all(isfinite, etas) ||
+        throw(ArgumentError("bootstrap: invalid sigma random-effect SD or correlation parameter."))
+    if fam isa BetaBinomial
+        all(p -> 0 <= p <= 1, mu0) || throw(ArgumentError("bootstrap: BetaBinomial means must be probabilities."))
+    elseif fam isa NegBinomial2
+        all(>=(0), mu0) || throw(ArgumentError("bootstrap: NegBinomial2 means must be non-negative."))
+    elseif fam isa Union{Gamma,LogNormal}
+        all(>(0), mu0) || throw(ArgumentError("bootstrap: Gamma and LogNormal means must be positive."))
+    end
     lin0 = fam isa Gaussian ? mu0 : fam isa BetaBinomial ? log.(mu0 ./ (1 .- mu0)) : log.(mu0)
     eta0 = log.(sg0)
     return function (rng)
