@@ -1,8 +1,9 @@
 using DRModels, Test, Random, LinearAlgebra, Serialization, Statistics
+using StableRNGs
 import Distributions
 
 function _gamma_relmat_sd_fixture(; G = 32, m = 16, seed = 20261022)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     order = randperm(rng, G)
     ids = ["id_$(i)" for i in order]
     R = 0.5 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
@@ -25,7 +26,7 @@ function _gamma_relmat_sd_fixture(; G = 32, m = 16, seed = 20261022)
 end
 
 @testset "Gamma relmat SD fit reports the low-variation boundary" begin
-    rng = MersenneTwister(20261025)
+    rng = StableRNG(20261025)
     G, m, sigma = 12, 5, 0.01
     group = repeat(1:G, inner = m)
     zgroup = repeat([-1.0, 1.0], inner = G ÷ 2)
@@ -115,8 +116,8 @@ end
 
     seed = 20261024
     simulator = DRModels._marginal_simulator_build(fit, data; K)
-    actual = simulator(MersenneTwister(seed))
-    oracle_rng = MersenneTwister(seed)
+    actual = simulator(StableRNG(seed))
+    oracle_rng = StableRNG(seed)
     sd_group = exp.(hcat(ones(length(fixture.zgroup)), fixture.zgroup) *
                     coef(fit, :sd))
     latent = sd_group .* (cholesky(Symmetric(fixture.R)).L *
@@ -135,7 +136,7 @@ end
     reloaded = open(deserialize, path)
     @test predict_parameters(reloaded, data)[:sd] ≈ fit.scales[:sd]
     boot = bootstrap_result(fit; data, K, B = 1,
-        rng = MersenneTwister(20261023), failures = :skip, check_converged = false)
+        rng = StableRNG(20261023), failures = :skip, check_converged = false)
     @test boot.attempted == boot.used == 1
     @test boot.failed == 0
 end

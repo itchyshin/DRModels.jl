@@ -1,4 +1,5 @@
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function dense_binomial_animal_iid_laplace(y, X, animal_index, iid_index,
@@ -48,7 +49,7 @@ function dense_binomial_animal_iid_laplace(y, X, animal_index, iid_index,
 end
 
 @testset "Binomial animal and IID effects have separate SD regressions" begin
-    rng = MersenneTwister(20261024)
+    rng = StableRNG(20261024)
     G, H, m = 36, 30, 4
     animal_index = repeat(1:G, inner = H * m)
     site_index = repeat(repeat(1:H, inner = m), outer = G)
@@ -102,15 +103,15 @@ end
         hcat(ones(length(y)), x), animal_index, site_index, A, animal_sd, site_sd, fit)
     @test fit.loglik ≈ dense_loglik atol = 2e-5
     marginal_simulator = DRModels._marginal_simulator(fit, data; A)
-    simulated = marginal_simulator(MersenneTwister(20261025))
+    simulated = marginal_simulator(StableRNG(20261025))
     @test length(simulated) == length(y)
     @test all(in((0.0, 1.0)), simulated)
     precision_simulator = DRModels._marginal_simulator(precision_fit, data; Ainv = inv(A))
-    precision_simulated = precision_simulator(MersenneTwister(20261026))
+    precision_simulated = precision_simulator(StableRNG(20261026))
     @test length(precision_simulated) == length(y)
     @test all(in((0.0, 1.0)), precision_simulated)
     boot = bootstrap_result(fit; data, A, B = 1,
-        rng = MersenneTwister(20261027), failures = :error)
+        rng = StableRNG(20261027), failures = :error)
     @test boot.attempted == boot.used == 1
     @test boot.failed == 0
     @test Set(row.param for row in boot.summary) == Set([:mu; blocks])

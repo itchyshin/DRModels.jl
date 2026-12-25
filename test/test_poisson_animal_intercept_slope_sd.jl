@@ -1,8 +1,9 @@
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function _poisson_animal_q2_fixture(; G = 48, m = 24, seed = 202611071)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     ids = ["animal_$(i)" for i in randperm(rng, G)]
     R = 0.35 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     scale = collect(range(0.7, 1.4; length = G))
