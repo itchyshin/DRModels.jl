@@ -81,13 +81,16 @@ function _brw_check(cell, fit, ncoef, d)
     lc = fit.theta[idx]
     sm = _bre_summ(lc)
     J = ForwardDiff.jacobian(_bre_summ, lc)
-    Vs = J * V[idx, idx] * J'
     sdref = _brw_rows(cell, "log_sd_mu")
     corr = _brw_one(cell, "rho_mu_re")
     # On a boundary cell (group correlation +-1, second group SD near 0, as on the harness cell) the
     # point estimates are compared but the SEs of the two group SDs and the correlation are not: a
     # boundary has no comparable SE across the two parametrisations.
+    # The covariance guard reports the collapsed coordinate log L22 as NaN there; the log SD of
+    # mu1 is log L11 alone, so its SE does not involve that coordinate.
     boundary = abs(corr[2]) > 0.999
+    Vg = boundary ? replace(V[idx, idx], NaN => 0.0) : V[idx, idx]
+    Vs = J * Vg * J'
     for (i, r) in enumerate((sdref[1], sdref[2], corr))
         @test abs(sm[i] - r[2]) <= 5e-3
         (boundary && i >= 2) || push!(_BRW_SE_GAPS, abs(sqrt(Vs[i, i]) - r[3]) / r[3])
@@ -176,7 +179,7 @@ end
         f1 = drm(_BRE_F0, Gaussian(); data = d2, weights = ones(length(d2.y1)), method = method)
         @test f0.theta == f1.theta
         @test f0.loglik == f1.loglik
-        @test f0.vcov == f1.vcov
+        @test isequal(f0.vcov, f1.vcov)     # `isequal`: a coordinate at its boundary has a NaN variance
     end
 end
 
@@ -337,7 +340,10 @@ end
     end
     # Wald intervals on the REML fit are unaffected
     cw = confint(f_reml; method = :wald)
-    @test all(r.lower < r.estimate < r.upper for r in cw)
+    # The one coordinate without a variance is the collapsed group entry log L22 of this data set.
+    @test findall(isnan, diag(f_reml.vcov)) == [length(f_reml.theta)]
+    @test all(r.lower < r.estimate < r.upper for r in cw if !isnan(r.lower))
+    @test count(r -> isnan(r.lower), cw) <= 1
 end
 
 @testset "bootstrap refits use the weights (replicates equal explicit weighted refits, not unweighted ones)" begin
