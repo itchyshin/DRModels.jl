@@ -4382,7 +4382,7 @@ function _fit_crossed_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, gi
         okm ? _record_cond_fit!(scales, bm[gidx] .+ bm[G .+ hidx]) : (scales[:cond_fit_failed] = [1.0])
     end
     fit = DrmFit(fam, blocks, names, θ̂, Matrix(V), -nllhat, n, converged, means, obs, scales)
-    _warn_laplace_clamp(fit; logsigma = θ̂[pμ+1:pμ+1])   # #959: say when a clamp is active
+    _warn_laplace_clamp(fit; logsigma = θ̂[pμ+1:pμ+1], bound = _dispersion_clamp(kind))   # #959: say when a clamp is active
     return _withnll(fit, nll, grad!)
 end
 

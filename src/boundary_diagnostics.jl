@@ -236,8 +236,9 @@ end
 # The sparse-Laplace (`marginal = :LA`) structured / crossed routes clamp every
 # random-effect log-SD (`:resd`) to [-8, 3] and the dispersion through
 # `clamp(-2 log σ, -8, 8)`, i.e. log σ in [-4, 4]. `logsigma` is the fitted
-# log-σ (the coefficient, or the per-row linear predictor `Xσ β̂σ`).
-function _warn_laplace_clamp(fit::DrmFit; logsigma = nothing)
+# log-σ (the coefficient, or the per-row linear predictor `Xσ β̂σ`), and `bound` its limit:
+# 8 on the crossed Tweedie route, which uses log σ as it is (`_dispersion_clamp`).
+function _warn_laplace_clamp(fit::DrmFit; logsigma = nothing, bound::Real = 4.0)
     checks = Pair{String,Tuple{Vector{Float64},Float64,Float64}}[]
     if any(p -> first(p) === :resd, fit.blocks)
         push!(checks, "random-effect log SD" =>
@@ -249,7 +250,7 @@ function _warn_laplace_clamp(fit::DrmFit; logsigma = nothing)
     nb2_limit = logsigma !== nothing && fit.family isa NegBinomial2 &&
                 _nb2_at_poisson_limit(collect(Float64, logsigma); limit = _nb2_laplace_poisson_limit())
     (logsigma === nothing || nb2_limit) ||
-        push!(checks, "dispersion log sigma" => (collect(Float64, logsigma), -4.0, 4.0))
+        push!(checks, "dispersion log sigma" => (collect(Float64, logsigma), -Float64(bound), Float64(bound)))
     hits = _warn_at_clamp("sparse Laplace", checks)
     if any(hit -> startswith(hit, "random-effect log SD at its "), hits)
         r = _block_range(fit, :resd)

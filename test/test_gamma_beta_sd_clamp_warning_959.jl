@@ -58,3 +58,34 @@ import Distributions
         @test isempty(quiet)
     end
 end
+
+# The crossed Tweedie route keeps log sigma in [-8, 8], not [-4, 4], and fits the model many times
+# while it searches for the power. Rescaling the response moves log sigma: a value near 5 is an
+# ordinary estimate, and a fit that ends at -8 says so once, with the right limit.
+@testset "crossed Tweedie: the clamp warning uses the limit of the route (#959)" begin
+    rng = StableRNG(3)
+    G, H = 8, 6
+    g, h = repeat(1:G, inner = H), repeat(1:H, G)
+    x = randn(rng, G * H)
+    mu = exp.(1 .+ 0.3 .* x .+ (0.4 .* randn(rng, G))[g] .+ (0.3 .* randn(rng, H))[h])
+    p, phi = 1.25, 0.8
+    y = map(mu) do m
+        N = rand(rng, Distributions.Poisson(m^(2 - p) / (phi * (2 - p))))
+        N == 0 ? 0.0 : rand(rng, Distributions.Gamma(N * (2 - p) / (p - 1), phi * (p - 1) * m^(p - 1)))
+    end
+    function fit_scaled(k)
+        logger = Test.TestLogger(min_level = Logging.Warn)
+        fit = with_logger(logger) do
+            drm(bf(@formula(y ~ x + (1 | g) + (1 | h))), Tweedie(); data = (; y = k .* y, x, g = string.(g), h = string.(h)))
+        end
+        return fit, [String(r.message) for r in logger.logs if occursin("ended at a clamp", r.message)]
+    end
+    fit, msgs = fit_scaled(1e6)
+    @test 4 < only(coef(fit, :sigma)) < 7
+    @test fit.converged
+    @test isempty(msgs)
+    fit, msgs = fit_scaled(1e-11)
+    @test only(coef(fit, :sigma)) <= -8 + 1e-3
+    @test length(msgs) == 1
+    @test occursin("dispersion log sigma at its lower clamp -8.0", only(msgs))
+end
