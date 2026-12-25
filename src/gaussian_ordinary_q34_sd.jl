@@ -21,6 +21,18 @@ end
 # Unit-diagonal lower factor L(θ) (TMB `UNSTRUCTURED_CORR_t`) → Cholesky factor
 # of the correlation matrix, `Lc` with `Lc Lc' = R`.
 function _q34_corr_chol(θ::AbstractVector{T}, q::Int) where {T}
+    q >= 1 || throw(ArgumentError("Gaussian correlation: dimension must be positive"))
+    npair = widen(q) * (q - 1) ÷ 2
+    length(θ) == npair || throw(DimensionMismatch(
+        "Gaussian correlation: expected $npair free parameters for dimension $q, got $(length(θ))"))
+    Base.require_one_based_indexing(θ)
+    all(x -> x isa Real && isfinite(x), θ) || throw(ArgumentError(
+        "Gaussian correlation: free parameters must be finite real numbers"))
+    # Integer matrix multiplication can silently wrap before the row-norm
+    # checks. Keep floating-point and AD element types on their native path.
+    if T <: Integer || T <: Rational
+        return _q34_corr_chol(float.(θ), q)
+    end
     L = zeros(T, q, q)
     k = 0
     for i in 1:q
@@ -31,11 +43,42 @@ function _q34_corr_chol(θ::AbstractVector{T}, q::Int) where {T}
         end
     end
     Σ0 = L * L'
+    # Keep the original arithmetic for ordinary parameters. A finite free
+    # parameter can still overflow when squared; rescale only affected rows.
+    if any(i -> !isfinite(Σ0[i, i]), 1:q)
+        for i in 1:q
+            isfinite(Σ0[i, i]) && continue
+            row = view(L, i, 1:i)
+            scale = maximum(abs, row)
+            row ./= scale
+            Σ0[i, i] = sum(abs2, row)
+        end
+    end
+    all(i -> isfinite(Σ0[i, i]) && Σ0[i, i] > 0, 1:q) || throw(ArgumentError(
+        "Gaussian correlation: invalid row norm"))
     d = [inv(sqrt(Σ0[i, i])) for i in 1:q]
     # Rows of L scaled by 1/√Σ0_ii give a factor of R (R = S^-1/2 L L' S^-1/2).
     return d .* L
 end
-function _q34_corr_from_theta(θ::AbstractVector, q::Int = Int((1 + sqrt(1 + 8 * length(θ))) / 2))
+function _q34_corr_from_theta(θ::AbstractVector)
+    # Infer q exactly from m = q(q - 1)/2. Widen before multiplying:
+    # floating-point inversion can round a nontriangular length to an integer.
+    m = length(θ)
+    discriminant = 1 + 8 * widen(m)
+    root = isqrt(discriminant)
+    root * root == discriminant && isodd(root) || throw(DimensionMismatch(
+        "Gaussian correlation: $m free parameters do not form a triangular length"))
+    return _q34_corr_from_theta(θ, Int((1 + root) ÷ 2))
+end
+
+function _q34_corr_from_theta(θ::AbstractVector, q::Int)
+    q >= 1 || throw(ArgumentError("Gaussian correlation: dimension must be positive"))
+    npair = widen(q) * (q - 1) ÷ 2
+    length(θ) == npair || throw(DimensionMismatch(
+        "Gaussian correlation: expected $npair free parameters for dimension $q, got $(length(θ))"))
+    Base.require_one_based_indexing(θ)
+    all(x -> x isa Real && isfinite(x), θ) || throw(ArgumentError(
+        "Gaussian correlation: free parameters must be finite real numbers"))
     Lc = _q34_corr_chol(Vector{Float64}(θ), q)
     return Lc * Lc'
 end
@@ -49,7 +92,12 @@ function _drm_gaussian_ordinary_q34_sd(f::DrmFormula, fam::Gaussian, sdpp, re, m
         "drm: a Gaussian ordinary `(1 + x + z | g)` block with `sd()` formulas must be the only " *
         "random-effect term (no other ordinary, structured, `sigma` or `meta_V` terms)."))
     (_, grp) = re[1]
+    length(multi) == 1 && multi[1] !== nothing || throw(ArgumentError(
+        "drm: expected one intercept-plus-slopes correlated block."))
     vars = multi[1]
+    (vars isa AbstractVector || vars isa Tuple) &&
+        all(v -> v isa Symbol && v !== :intercept, vars) && allunique(vars) || throw(ArgumentError(
+        "drm: correlated-block slopes must have unique symbolic names distinct from the intercept."))
     q = 1 + length(vars)
     q in (2, 3, 4) || throw(ArgumentError(
         "drm: Gaussian `sd()` regression on a correlated block supports 2 to 4 coefficients " *
@@ -95,6 +143,7 @@ function _drm_gaussian_ordinary_q34_sd(f::DrmFormula, fam::Gaussian, sdpp, re, m
             item = targets[idx]
             Zg, nm = _sd_group_design(f.response, item.rhs, data, gidx, G, grp;
                                       schema_cache = f.schema_cache, schema_key = item.key)
+            _q34_check_sd_design(Zg, G, nm)
             size(Zg, 2) ≤ G && rank(Zg) == size(Zg, 2) || throw(ArgumentError(
                 "drm: Gaussian SD target `coef($m)` has a rank-deficient group-level design."))
             push!(Zgs, Matrix{Float64}(Zg)); push!(nmsds, nm)
@@ -119,8 +168,84 @@ function _gaussian_block_reml_gate(targets, Xμ, Xσ, what::AbstractString)
     size(Xσ, 2) == 1 || throw(ArgumentError(
         "drm: method = :REML for $what requires a constant residual scale (`sigma ~ 1`); " *
         "a `sigma` predictor is not validated against drmTMB there. Use `sigma ~ 1` or method = :ML."))
+    Xμ isa AbstractMatrix && Xσ isa AbstractMatrix || throw(DimensionMismatch(
+        "drm: REML fixed-effect designs must be matrices."))
+    Base.require_one_based_indexing(Xμ, Xσ)
+    size(Xμ, 1) == size(Xσ, 1) || throw(DimensionMismatch(
+        "drm: REML mean and residual-scale designs must have the same number of rows."))
+    size(Xμ, 1) > 0 && all(x -> x isa Real && isfinite(x), Xμ) &&
+        all(x -> x isa Real && isfinite(x), Xσ) || throw(ArgumentError(
+        "drm: REML requires nonempty observations and finite real fixed-effect designs."))
+    all(==(Xσ[1, 1]), view(Xσ, :, 1)) && !iszero(Xσ[1, 1]) || throw(ArgumentError(
+        "drm: method = :REML requires a constant, nonzero residual-scale design (`sigma ~ 1`)."))
     rank(Xμ) == size(Xμ, 2) || throw(ArgumentError(
         "drm: method = :REML requires a full-rank `mu` fixed-effect design."))
+    return nothing
+end
+
+# Shared by the ordinary and crossed Gaussian correlated-block routes.
+function _q34_check_fixed(y, Xμ, Xσ, nmμ, nmσ)
+    y isa AbstractVector && Xμ isa AbstractMatrix && Xσ isa AbstractMatrix ||
+        throw(DimensionMismatch("drm: expected a response vector and two fixed-effect design matrices."))
+    Base.require_one_based_indexing(y, Xμ, Xσ)
+    n = length(y)
+    n > 0 || throw(ArgumentError("drm: correlated-block regression requires observations."))
+    size(Xμ, 1) == n && size(Xσ, 1) == n || throw(DimensionMismatch(
+        "drm: response, mean and residual-scale designs must have the same number of rows."))
+    size(Xμ, 2) == length(nmμ) && size(Xσ, 2) == length(nmσ) || throw(DimensionMismatch(
+        "drm: fixed-effect coefficient names must match the design columns."))
+    all(x -> x isa Real && isfinite(x), y) &&
+        all(x -> x isa Real && isfinite(x), Xμ) &&
+        all(x -> x isa Real && isfinite(x), Xσ) || throw(ArgumentError(
+        "drm: Gaussian response and fixed-effect designs must contain finite real numbers."))
+    return nothing
+end
+
+function _q34_check_groups(gidx, G, n)
+    G isa Integer && !(G isa Bool) && 0 < G <= typemax(Int) || throw(ArgumentError(
+        "drm: group count must be a positive representable integer."))
+    gidx isa AbstractVector && length(gidx) == n || throw(DimensionMismatch(
+        "drm: expected a vector of $n group indices."))
+    Base.require_one_based_indexing(gidx)
+    all(i -> i isa Integer && !(i isa Bool) && 1 <= i <= G, gidx) || throw(ArgumentError(
+        "drm: group indices must be integers in 1:$G."))
+    return nothing
+end
+
+function _q34_check_sd_design(Zg, G, nm)
+    G isa Integer && !(G isa Bool) && 0 < G <= typemax(Int) || throw(ArgumentError(
+        "drm: group count must be a positive representable integer."))
+    Zg isa AbstractMatrix && size(Zg, 1) == G && size(Zg, 2) == length(nm) ||
+        throw(DimensionMismatch(
+        "drm: group-level SD design must be a matrix with one row per group and one name per column."))
+    Base.require_one_based_indexing(Zg)
+    all(x -> x isa Real && isfinite(x), Zg) || throw(ArgumentError(
+        "drm: group-level SD design must contain finite real numbers."))
+    return nothing
+end
+
+function _q34_check_block(n, q, U, Zgs, gidx, G, nmsds, blocks, members)
+    q isa Int && q in (2, 3, 4) || throw(ArgumentError(
+        "drm: correlated blocks require an integer dimension of 2 to 4 coefficients."))
+    U isa AbstractMatrix && size(U) == (n, q) || throw(DimensionMismatch(
+        "drm: expected an $n by $q random-effect design."))
+    Base.require_one_based_indexing(U)
+    all(x -> x isa Real && isfinite(x), U) || throw(ArgumentError(
+        "drm: random-effect design must contain finite real numbers."))
+    length(Zgs) == length(nmsds) == length(blocks) == length(members) == q ||
+        throw(DimensionMismatch("drm: each correlated coefficient requires its own SD design, names and block key."))
+    first(members) === :intercept && all(m -> m isa Symbol, members) &&
+        allunique(members) || throw(ArgumentError(
+        "drm: correlated coefficients must start with the intercept and have unique symbolic names."))
+    all(key -> key isa Symbol, blocks) && allunique(blocks) || throw(ArgumentError(
+        "drm: correlated SD block keys must be unique symbols."))
+    for collection in (Zgs, nmsds, blocks, members)
+        collection isa AbstractArray && Base.require_one_based_indexing(collection)
+    end
+    _q34_check_groups(gidx, G, n)
+    for k in 1:q
+        _q34_check_sd_design(Zgs[k], G, nmsds[k])
+    end
     return nothing
 end
 
@@ -128,6 +253,8 @@ function _fit_gaussian_ordinary_q34_sd(fam::Gaussian, y, Xμ, Xσ, U, Zgs, gidx,
                                        nmμ, nmσ, nmsds, blocks, members, grp, g_tol;
                                        reml::Bool = false)
     n = length(y); q = size(U, 2)
+    _q34_check_fixed(y, Xμ, Xσ, nmμ, nmσ)
+    _q34_check_block(n, q, U, Zgs, gidx, G, nmsds, blocks, members)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     ps = size.(Zgs, 2)
     rg = UnitRange{Int}[]
@@ -157,9 +284,15 @@ function _fit_gaussian_ordinary_q34_sd(fam::Gaussian, y, Xμ, Xσ, U, Zgs, gidx,
     # arithmetic; `nll_reml` already uses this stacked-QR form for its restriction term.
     function nll(θ)
         T = eltype(θ)
+        length(θ) == ntot || throw(DimensionMismatch("drm: expected $ntot correlated-block parameters."))
+        all(isfinite, θ) || return convert(T, 1e18)
         ημ = Xμ * θ[1:pμ]; ησ = Xσ * θ[pμ+1:pμ+pσ]
+        all(isfinite, ημ) && all(isfinite, ησ) || return convert(T, 1e18)
         Lc = _q34_corr_chol(θ[rθ], q)
         sdg = [exp.(Zgs[k] * θ[rg[k]]) for k in 1:q]
+        # Underflow to zero is a valid variance-component boundary. Overflow
+        # must be rejected even for a group with no contributing observations.
+        all(s -> all(isfinite, s), sdg) || return convert(T, 1e18)
         tot = zero(T)
         L = Matrix{T}(undef, q, q)
         for g in 1:G
@@ -185,6 +318,7 @@ function _fit_gaussian_ordinary_q34_sd(fam::Gaussian, y, Xμ, Xσ, U, Zgs, gidx,
             for k in 1:q
                 W[ng+k, k] = one(T)
             end
+            isfinite(ldS) && all(isfinite, W) && all(isfinite, w) || return convert(T, 1e18)
             F = qr(W)
             ldM = zero(T)
             for k in 1:q
@@ -197,6 +331,7 @@ function _fit_gaussian_ordinary_q34_sd(fam::Gaussian, y, Xμ, Xσ, U, Zgs, gidx,
             end
             (isfinite(ldM) && isfinite(qf)) || return convert(T, 1e18)
             tot += 0.5 * (ldS + 2 * ldM + qf)
+            isfinite(tot) || return convert(T, 1e18)
         end
         return tot + const_2pi
     end
@@ -220,7 +355,9 @@ function _fit_gaussian_ordinary_q34_sd(fam::Gaussian, y, Xμ, Xσ, U, Zgs, gidx,
             end
             XtVinvX .+= _reml_xtvinvx_qr(U[r, :] * L, exp.(-ησ[r]), Xμ[r, :])
         end
-        return _reml_add_restriction(val, Symmetric(XtVinvX), pμ)
+        all(isfinite, XtVinvX) || return convert(T, 1e18)
+        restricted_val = _reml_add_restriction(val, Symmetric(XtVinvX), pμ)
+        return isfinite(restricted_val) ? restricted_val : convert(T, 1e18)
     end
     nll_opt = reml ? nll_reml : nll
     βμ0 = Xμ \ y; res0 = y - Xμ * βμ0

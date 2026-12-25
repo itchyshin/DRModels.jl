@@ -56,6 +56,11 @@ function _drm_gaussian_corr_crossed(f::DrmFormula, fam::Gaussian, split, re, sdp
     algorithm === :auto || throw(ArgumentError(
         "drm: `algorithm = :$algorithm` is not implemented for a Gaussian correlated block " *
         "beside other random terms (dense exact marginal only)."))
+    expected_split = _corr_crossed_split(re)
+    expected_split !== nothing && (split isa Tuple || split isa NamedTuple || split isa AbstractVector) &&
+        length(split) == 2 && isequal(split[1], expected_split[1]) &&
+        isequal(split[2], expected_split[2]) || throw(ArgumentError(
+        "drm: invalid correlated-block and independent-term partition."))
     reml = method === :REML
     # REML was checked against drmTMB for one block beside random INTERCEPTS only; every wider
     # shape (two blocks, a block beside a slope term) keeps the maximum-likelihood-only refusal.
@@ -92,8 +97,9 @@ function _drm_gaussian_corr_crossed(f::DrmFormula, fam::Gaussian, split, re, sdp
         q = 1 + length(vars)
         q in (2, 3, 4) || throw(ArgumentError(
             "drm: a correlated block supports 2 to 4 coefficients (got $q)."))
-        length(unique(vars)) == length(vars) || throw(ArgumentError(
-            "drm: repeated coefficient in `(1 + $(join(vars, " + ")) | $(re[b][2]))`."))
+        all(v -> v isa Symbol && v !== :intercept, vars) && allunique(vars) ||
+            throw(ArgumentError(
+            "drm: correlated-block slopes must have unique symbolic names distinct from the intercept."))
         (grp = re[b][2], members = Symbol[:intercept; vars], q = q)
     end
     # Verified against drmTMB 0.8.1 for 2-coefficient blocks only (docs/dev-log/2026-11-09-gaussian-sd-groupf.md):
@@ -150,6 +156,7 @@ function _drm_gaussian_corr_crossed(f::DrmFormula, fam::Gaussian, split, re, sdp
                 item = block_targets[idx]
                 Zg, nm = _sd_group_design(f.response, item.rhs, data, gidx, G, grp;
                                           schema_cache = f.schema_cache, schema_key = item.key)
+                _q34_check_sd_design(Zg, G, nm)
                 size(Zg, 2) ≤ G && rank(Zg) == size(Zg, 2) || throw(ArgumentError(
                     "drm: Gaussian SD target `coef($m)` has a rank-deficient group-level design."))
                 push!(Zgs, Matrix{Float64}(Zg)); push!(nmsds, nm)
@@ -180,6 +187,7 @@ function _drm_gaussian_corr_crossed(f::DrmFormula, fam::Gaussian, split, re, sdp
             union!(used, hit_idx)
             Zg, nm = _sd_group_design(f.response, item.rhs, data, gi2, G2, e.grp;
                                       schema_cache = f.schema_cache, schema_key = item.key)
+            _q34_check_sd_design(Zg, G2, nm)
             size(Zg, 2) ≤ G2 && rank(Zg) == size(Zg, 2) || throw(ArgumentError(
                 "drm: SD target `sd($(e.grp)$(e.mem === :intercept ? "" : ", coef($(e.mem))"))` has a rank-deficient group-level design."))
             blk = _sd_target_block(item.target; disambiguate = true)
@@ -203,11 +211,56 @@ function _drm_gaussian_corr_crossed(f::DrmFormula, fam::Gaussian, split, re, sdp
     return _fit_gaussian_corr_crossed(fam, y, Xμ, Xσ, blocks_, extras, nmμ, nmσ, g_tol; reml)
 end
 
+# Validate the assembled descriptors before allocating the dense marginal.
+# Empty extras are legitimate for two correlated blocks on different groupings.
+function _cc_check_terms(n, blocks_, extras)
+    isempty(blocks_) && throw(ArgumentError("drm: crossed regression requires a correlated block."))
+    seen_groups = Set{Symbol}()
+    seen_terms = Set{Tuple{Symbol,Symbol}}()
+    seen_keys = Set{Symbol}()
+    for bk in blocks_
+        bk.grp isa Symbol || throw(ArgumentError(
+            "drm: a correlated-block grouping name must be a symbol."))
+        _q34_check_block(n, bk.q, bk.U, bk.Zgs, bk.gidx, bk.G, bk.nmsds, bk.keys, bk.members)
+        bk.grp in seen_groups && throw(ArgumentError(
+            "drm: duplicate correlated block on grouping `$(bk.grp)`."))
+        push!(seen_groups, bk.grp)
+        for (m, key) in zip(bk.members, bk.keys)
+            key in seen_keys && throw(ArgumentError("drm: duplicate SD block key `$key`."))
+            push!(seen_keys, key)
+            push!(seen_terms, (bk.grp, m))
+        end
+    end
+    for e in extras
+        e.grp isa Symbol && e.mem isa Symbol && e.block isa Symbol || throw(ArgumentError(
+            "drm: independent grouping, coefficient and SD block names must be symbols."))
+        _q34_check_groups(e.gidx, e.G, n)
+        _q34_check_sd_design(e.Zg, e.G, e.nm)
+        (e.grp, e.mem) in seen_terms && throw(ArgumentError(
+            "drm: repeated or overlapping random-effect coefficient `$(e.mem)` on `$(e.grp)`."))
+        push!(seen_terms, (e.grp, e.mem))
+        e.block in seen_keys && throw(ArgumentError("drm: duplicate SD block key `$(e.block)`."))
+        push!(seen_keys, e.block)
+        (e.mem === :intercept) == (e.w === nothing) || throw(ArgumentError(
+            "drm: independent slopes require loadings and intercepts must not carry slope loadings."))
+        if e.w !== nothing
+            e.w isa AbstractVector && length(e.w) == n || throw(DimensionMismatch(
+                "drm: expected a vector of $n independent slope loadings."))
+            Base.require_one_based_indexing(e.w)
+            all(x -> x isa Real && isfinite(x), e.w) || throw(ArgumentError(
+                "drm: independent slope loadings must contain finite real numbers."))
+        end
+    end
+    return nothing
+end
+
 function _fit_gaussian_corr_crossed(fam::Gaussian, y, Xμ, Xσ, blocks_, extras,
                                     nmμ, nmσ, g_tol; reml::Bool = false)
     n = length(y)
     n ≤ 5000 || throw(ArgumentError("drm: a correlated block beside other random terms " *
         "assembles a dense $(n)×$(n) marginal covariance and is limited to 5000 rows."))
+    _q34_check_fixed(y, Xμ, Xσ, nmμ, nmσ)
+    _cc_check_terms(n, blocks_, extras)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     off = pμ + pσ
     # parameter layout: [βμ; βσ; (SD coefficients of each coefficient, correlation θ) per block;
@@ -243,7 +296,10 @@ function _fit_gaussian_corr_crossed(fam::Gaussian, y, Xμ, Xσ, blocks_, extras,
     # V = L L′, X′V⁻¹X = (L⁻¹X)′(L⁻¹X) is PSD by construction.
     function nll_full(θ, restricted::Bool)
         T = eltype(θ)
+        length(θ) == ntot || throw(DimensionMismatch("drm: expected $ntot crossed-model parameters."))
+        all(isfinite, θ) || return convert(T, 1e18)
         ημ = Xμ * θ[1:pμ]; ησ = Xσ * θ[pμ+1:pμ+pσ]
+        all(isfinite, ημ) && all(isfinite, ησ) || return convert(T, 1e18)
         Vm = zeros(T, n, n)
         for (bi, bk) in enumerate(blocks_)
             q = bk.q
@@ -276,13 +332,20 @@ function _fit_gaussian_corr_crossed(fam::Gaussian, y, Xμ, Xσ, blocks_, extras,
         @inbounds for i in 1:n
             Vm[i, i] += exp(2 * ησ[i])
         end
+        # A non-finite covariance can appear positive definite to LAPACK.
+        # Reject such probes without changing the existing non-PD penalty.
+        all(isfinite, Vm) || return convert(T, 1e18)
         Vfac = cholesky(Symmetric(Vm); check = false)
         issuccess(Vfac) || return convert(T, 1e18)
         rr = y .- ημ
         val = 0.5 * (logdet(Vfac) + dot(rr, Vfac \ rr)) + const_2pi
+        isfinite(val) || return convert(T, 1e18)
         restricted || return val
         W = Vfac.L \ Xμ
-        return _reml_add_restriction(val, Symmetric(W' * W), pμ)
+        XtVinvX = W' * W
+        all(isfinite, XtVinvX) || return convert(T, 1e18)
+        restricted_val = _reml_add_restriction(val, Symmetric(XtVinvX), pμ)
+        return isfinite(restricted_val) ? restricted_val : convert(T, 1e18)
     end
     nll(θ) = nll_full(θ, reml)
     nll_ml(θ) = nll_full(θ, false)
@@ -362,6 +425,16 @@ function _drm_gaussian_indep_sd(f::DrmFormula, fam::Gaussian, re, re_kinds, sdpp
     all(first(pair) in allowed for pair in f.forms) || throw(ArgumentError(
         "drm: this route supports only `mu`, `sigma` and the SD formulas."))
     # member of each term: :intercept or the slope variable
+    length(re_kinds) == length(re) || throw(DimensionMismatch(
+        "drm: expected one independent-term descriptor per random effect."))
+    isempty(re) && throw(ArgumentError("drm: independent SD regression requires a random-effect term."))
+    for (i, kind) in enumerate(re_kinds)
+        parsed = _cc_term_kind(re[i][1])
+        parsed !== nothing && isequal(kind, parsed) &&
+            (parsed[1] === :intercept || (parsed[2] isa Symbol && parsed[2] !== :intercept)) ||
+            throw(ArgumentError(
+            "drm: invalid independent intercept or slope descriptor for term $i."))
+    end
     mem = Symbol[k === :intercept ? :intercept : v for (k, v) in re_kinds]
     ids = [(re[i][2], mem[i]) for i in eachindex(re)]
     allunique(ids) || throw(ArgumentError(
@@ -383,6 +456,7 @@ function _drm_gaussian_indep_sd(f::DrmFormula, fam::Gaussian, re, re_kinds, sdpp
             push!(used, hit[1])
             Zg, nm = _sd_group_design(f.response, item.rhs, data, gidx, G, grp;
                                       schema_cache = f.schema_cache, schema_key = item.key)
+            _q34_check_sd_design(Zg, G, nm)
             size(Zg, 2) ≤ G && rank(Zg) == size(Zg, 2) || throw(ArgumentError(
                 "drm: SD target for `$m` has a rank-deficient group-level design."))
         end
@@ -390,6 +464,16 @@ function _drm_gaussian_indep_sd(f::DrmFormula, fam::Gaussian, re, re_kinds, sdpp
         if m !== :intercept
             _require_finite_data_column(data, m)
             w = Float64.(getproperty(data, m))
+        end
+        _q34_check_groups(gidx, G, n)
+        # Validate the default intercept-only SD design as well as explicit targets.
+        _q34_check_sd_design(Zg, G, nm)
+        if w !== nothing
+            w isa AbstractVector && length(w) == n || throw(DimensionMismatch(
+                "drm: expected a vector of $n independent slope loadings."))
+            Base.require_one_based_indexing(w)
+            all(x -> x isa Real && isfinite(x), w) || throw(ArgumentError(
+                "drm: independent slope loadings must contain finite real numbers."))
         end
         label = string(grp, m === :intercept ? "" : string(" ", m))
         push!(comps, _LssComp(gidx, G, Matrix{Float64}(Zg), Vector{String}(nm), nothing, label, w))

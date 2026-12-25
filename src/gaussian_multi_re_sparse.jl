@@ -60,9 +60,28 @@ struct _MultiREDesign
 end
 
 function _multi_re_design(comps, n::Int)
+    n >= 0 || throw(ArgumentError("multi-RE design: negative observation count"))
     K = length(comps)
-    Gks = [c[3] for c in comps]
-    q = sum(Gks)
+    Gks = Int[]
+    q = 0
+    for (k, comp) in enumerate(comps)
+        length(comp) >= 4 || throw(ArgumentError(
+            "multi-RE design: component $k requires weights, group indices, group count and metadata"))
+        w, gidx, Gk, _ = comp
+        # CSC storage requires a column-pointer vector of length q + 1.
+        Gk isa Integer && !(Gk isa Bool) && 0 < Gk < typemax(Int) - q || throw(ArgumentError(
+            "multi-RE design: invalid or overflowing group count in component $k"))
+        w isa AbstractVector && gidx isa AbstractVector &&
+            length(w) == n && length(gidx) == n || throw(DimensionMismatch(
+            "multi-RE design: component $k must have vectors of $n weights and group indices"))
+        Base.require_one_based_indexing(w, gidx)
+        all(i -> i isa Integer && !(i isa Bool) && 1 <= i <= Gk, gidx) || throw(ArgumentError(
+            "multi-RE design: group indices in component $k must lie in 1:$Gk"))
+        all(x -> x isa Real && isfinite(Float64(x)), w) || throw(ArgumentError(
+            "multi-RE design: non-finite weight in component $k"))
+        push!(Gks, Int(Gk))
+        q += Int(Gk)
+    end
     offs = cumsum([0; Gks])
     cols = Matrix{Int}(undef, n, K)
     wts = Matrix{Float64}(undef, n, K)
@@ -83,6 +102,20 @@ function _multi_re_design(comps, n::Int)
     return _MultiREDesign(Z, cols, wts, colcomp, offs, Mpat)
 end
 
+# Validate both entry points before passing data to SuiteSparse. A zero
+# whitening weight contributes no information and leaves the identity intact.
+function _multi_re_check_inputs(Z̃, sdinv, r)
+    n = size(Z̃, 1)
+    length(sdinv) == n && length(r) == n || throw(DimensionMismatch(
+        "multi-RE factor: design, inverse SD and residual row counts must agree"))
+    Base.require_one_based_indexing(sdinv, r)
+    all(x -> isfinite(x) && x >= 0, sdinv) || throw(ArgumentError(
+        "multi-RE factor: inverse SDs must be finite and nonnegative"))
+    all(isfinite, r) || throw(ArgumentError("multi-RE factor: non-finite residual"))
+    all(isfinite, nonzeros(Z̃)) || throw(ArgumentError("multi-RE factor: non-finite design entry"))
+    return nothing
+end
+
 """
     _multi_re_sparse_qr(Z̃, sdinv, r) -> (F, bhat, logdetM)
 
@@ -92,11 +125,22 @@ Sparse twin of `_multi_re_qr`: SPQR of `[sdinv .* Z̃; I]` (no rank dropping,
 """
 function _multi_re_sparse_qr(Z̃::SparseMatrixCSC{Float64,Int}, sdinv::AbstractVector{Float64},
                              r::AbstractVector{Float64})
+    _multi_re_check_inputs(Z̃, sdinv, r)
     q = size(Z̃, 2)
     A = vcat(Diagonal(sdinv) * Z̃, sparse(1.0I, q, q))
+    rhs = vcat(sdinv .* r, zeros(q))
+    all(isfinite, nonzeros(A)) && all(isfinite, rhs) || throw(ArgumentError(
+        "multi-RE QR: whitening overflowed"))
     F = qr(A; tol = 0.0)
-    bhat = F \ vcat(sdinv .* r, zeros(q))
-    logdetM = 2 * sum(log ∘ abs, diag(F.R))
+    R = F.R
+    size(R, 1) == q || throw(ErrorException("multi-RE factor is rank deficient"))
+    pivots = diag(R)
+    all(isfinite, nonzeros(R)) && all(x -> !iszero(x), pivots) || throw(ErrorException(
+        "multi-RE QR: singular or non-finite triangular factor"))
+    bhat = F \ rhs
+    logdetM = 2 * sum(log ∘ abs, pivots; init = 0.0)
+    all(isfinite, bhat) && isfinite(logdetM) || throw(ErrorException(
+        "multi-RE QR: non-finite mode or log determinant"))
     return F, bhat, logdetM
 end
 
@@ -132,17 +176,31 @@ succeeds; otherwise the sparse QR of `[D^{-1/2}Z̃; I]`.
 """
 function _multi_re_factor(Z̃::SparseMatrixCSC{Float64,Int}, sdinv::AbstractVector{Float64},
                           r::AbstractVector{Float64}; allow_chol::Bool = true)
+    _multi_re_check_inputs(Z̃, sdinv, r)
     q = size(Z̃, 2)
-    if allow_chol
+    if q == 0
+        return _MultiREFactor(spzeros(Float64, 0, 0), Int[], Float64[], 0.0,
+                              allow_chol ? :cholesky : :qr)
+    end
+    # Squaring a tiny positive whitening weight can underflow even when
+    # sdinv .* Z̃ is well scaled. In that case the normal equations silently
+    # lose information; use the stacked QR instead. Exact zeros remain valid.
+    if allow_chol && all(x -> iszero(x) ||
+                         sqrt(floatmin(Float64)) <= x <= sqrt(floatmax(Float64)), sdinv)
         d2 = sdinv .^ 2
         W = Z̃' * Diagonal(d2)
         M = W * Z̃ + sparse(1.0I, q, q)
-        if maximum(view(M, diagind(M))) <= _MULTI_RE_CHOL_MAXDIAG[]
+        if all(isfinite, nonzeros(W)) && all(isfinite, nonzeros(M)) &&
+           maximum(view(M, diagind(M))) <= _MULTI_RE_CHOL_MAXDIAG[]
             ch = cholesky(Symmetric(M); check = false)
             if issuccess(ch)
                 bhat = ch \ (W * r)
                 if all(isfinite, bhat)
-                    return _MultiREFactor(sparse(ch.L), Vector{Int}(ch.p), bhat, logdet(ch), :cholesky)
+                    ld = logdet(ch)
+                    L = sparse(ch.L)
+                    if isfinite(ld) && all(isfinite, nonzeros(L)) && all(>(0), diag(L))
+                        return _MultiREFactor(L, Vector{Int}(ch.p), bhat, ld, :cholesky)
+                    end
                 end
             end
         end
@@ -208,13 +266,19 @@ end
 # not strong Hall), and the leverage needs M⁻¹ on every pattern entry of M.
 function _closed_lower_factor(L::SparseMatrixCSC{Float64,Int}, Mperm::SparseMatrixCSC{Float64,Int})
     q = size(L, 2)
+    size(L) == (q, q) && size(Mperm) == (q, q) || throw(DimensionMismatch(
+        "multi-RE factor: lower factor and structural pattern must be square and conformable"))
+    all(isfinite, nonzeros(L)) || throw(ArgumentError("multi-RE factor: non-finite factor entry"))
+    q == 0 && return ([1], Int[], Float64[])
     rows = [Int[] for _ in 1:q]
     vals = [Float64[] for _ in 1:q]
     @inbounds for j in 1:q
         rng = L.colptr[j]:(L.colptr[j+1]-1)
         rows[j] = L.rowval[rng]
         vals[j] = L.nzval[rng]
-        rows[j][1] == j || throw(ErrorException("multi-RE factor: missing diagonal in column $j"))
+        !isempty(rows[j]) && rows[j][1] == j || throw(ErrorException(
+            "multi-RE factor: missing diagonal in column $j"))
+        iszero(vals[j][1]) && throw(SingularException(j))
         if vals[j][1] < 0
             vals[j] .= .-vals[j]
         end
@@ -270,6 +334,10 @@ leading columns, dense LAPACK inverse on the trailing dense block.
 """
 function _multi_re_selinv(F::_MultiREFactor, Mpat::SparseMatrixCSC{Float64,Int})
     q = size(F.L, 2)
+    size(F.L) == (q, q) && size(Mpat) == (q, q) && length(F.perm) == q ||
+        throw(DimensionMismatch("multi-RE selected inverse: incompatible factor, permutation or pattern"))
+    isperm(F.perm) || throw(ArgumentError("multi-RE selected inverse: invalid factor permutation"))
+    q == 0 && return _MultiRESelInv([1], Int[], Float64[], 1, zeros(0, 0), Int[])
     colptr, rowval, Lvals = _closed_lower_factor(F.L, Mpat[F.perm, F.perm])
     # Trailing dense block: the smallest t whose trailing triangle is at least
     # half full (then padding it to dense at most doubles its storage).
@@ -310,6 +378,8 @@ function _multi_re_selinv(F::_MultiREFactor, Mpat::SparseMatrixCSC{Float64,Int})
         end
         Zvals[cs] = invLjj * invLjj - s * invLjj
     end
+    all(isfinite, L22) && all(isfinite, Zvals) || throw(ErrorException(
+        "multi-RE selected inverse: non-finite inverse entry"))
     return S
 end
 
@@ -319,6 +389,19 @@ _selinv_diag(S::_MultiRESelInv, q::Int) = [_selinv_getp(S, S.ipos[c], S.ipos[c])
 # Leverage z̃ᵢᵀ M⁻¹ z̃ᵢ for every row, z̃ᵢ = (σ_k wᵢₖ at column cols[i, k]).
 function _multi_re_leverage(S::_MultiRESelInv, des::_MultiREDesign, σk::AbstractVector{Float64})
     n, K = size(des.cols)
+    length(σk) == K || throw(DimensionMismatch(
+        "multi-RE leverage: expected one SD for each of $K components"))
+    Base.require_one_based_indexing(σk)
+    all(x -> isfinite(x) && x >= 0, σk) || throw(ArgumentError(
+        "multi-RE leverage: component SDs must be finite and nonnegative"))
+    size(des.wts) == (n, K) && size(des.Z) == (n, length(S.ipos)) ||
+        throw(DimensionMismatch("multi-RE leverage: incompatible design and selected inverse"))
+    isperm(S.ipos) || throw(ArgumentError(
+        "multi-RE leverage: invalid selected-inverse permutation"))
+    all(isfinite, des.wts) || throw(ArgumentError(
+        "multi-RE leverage: non-finite design weight"))
+    all(c -> 1 <= c <= length(S.ipos), des.cols) || throw(ArgumentError(
+        "multi-RE leverage: design column outside the selected inverse"))
     lev = zeros(n)
     @inbounds for i in 1:n
         s = 0.0
@@ -333,6 +416,7 @@ function _multi_re_leverage(S::_MultiRESelInv, des::_MultiREDesign, σk::Abstrac
                 s += 2 * za * zb * _selinv_get(S, ca, des.cols[i, b])
             end
         end
+        isfinite(s) || throw(ErrorException("multi-RE leverage: non-finite value in row $i"))
         lev[i] = s
     end
     return lev
@@ -342,6 +426,7 @@ end
 # when q is too large for ForwardDiff through the dense objective). Step
 # h = ∛eps · max(1, |θⱼ|) balances truncation O(h²) and rounding O(eps/h).
 function _multi_re_fd_hessian(grad!, θ::Vector{Float64})
+    all(isfinite, θ) || throw(ArgumentError("multi-RE Hessian: non-finite parameter"))
     p = length(θ)
     H = zeros(p, p)
     gp = zeros(p); gm = zeros(p)
@@ -349,8 +434,17 @@ function _multi_re_fd_hessian(grad!, θ::Vector{Float64})
         h = cbrt(eps()) * max(1.0, abs(θ[j]))
         θp = copy(θ); θp[j] += h
         θm = copy(θ); θm[j] -= h
+        isfinite(θp[j]) && isfinite(θm[j]) && θp[j] > θm[j] || throw(ArgumentError(
+            "multi-RE Hessian: invalid finite-difference interval for parameter $j"))
+        # A gradient callback that returns early must not silently reuse
+        # entries from a preceding perturbation.
+        fill!(gp, NaN); fill!(gm, NaN)
         grad!(gp, θp); grad!(gm, θm)
+        all(isfinite, gp) && all(isfinite, gm) || throw(ErrorException(
+            "multi-RE Hessian: incomplete or non-finite perturbed gradient for parameter $j"))
         H[:, j] .= (gp .- gm) ./ (θp[j] - θm[j])
+        all(isfinite, view(H, :, j)) || throw(ErrorException(
+            "multi-RE Hessian: non-finite difference for parameter $j"))
     end
     return _sym_mid.(H, H')
 end
