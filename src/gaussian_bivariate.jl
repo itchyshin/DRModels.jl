@@ -154,9 +154,18 @@ unless another start converged with a log-likelihood higher by more than 1e-6.
 This is not a global search. `bootstrap_*` refits use the same three starts.
 `simulate(fit; data)` and `bootstrap_*` draw fresh group effects from
 `Sigma_g` and need the complete fitting `data` (no rows dropped), in the fitted row
-order. Random effects
-on `sigma1`/`sigma2`, `weights`, `V`, `priors`, and incomplete response rows
-(`miss_control(response = "include")`) are refused. So are data with one row in
+order. `weights` (one per row of `data`, rows with a missing value included) multiply
+each row's whole log density, ML and REML, as in drmTMB: 2 is the row twice, 0 drops it.
+With `missing = miss_control(response = "include")` a row with one response missing stays
+in the fit and adds the density of the observed response. That is valid when values are
+missing at random (given the observed responses and the predictors, whether a value is
+missing says nothing more about it). With `method = :REML` the fit is then the restricted
+likelihood of the observed values, which drmTMB 0.8.1 does not offer. REML needs a
+full-rank mean design on the used rows of each response and refuses by name otherwise.
+Compare REML log-likelihoods only between fits with the same mean design and the same used
+values. `confint(fit; method = :profile)` is refused on a REML fit of this route, because
+the stored objective is the ML likelihood. `V`, `priors`, and a second pair on
+`sigma1`/`sigma2` are refused. So are data with one row in
 every group unless at least two of `sigma1`, `sigma2` and `rho12` change over rows:
 only the sum of the group covariance and the residual covariance is identified
 there, and a covariate on one of the three is not enough. The covariates must
@@ -164,6 +173,20 @@ also take enough distinct values: `k` distinct rows cannot fix more than `3k`
 variance parameters. Both conditions are needed but may still not be enough
 (for example a `rho12` covariate with no true effect); such a fit runs, so read
 `convergence_status(fit)`. The bivariate `LogNormal` family refuses `(1 | p | g)`.
+
+With an ordinary `(1 | p | g)` written in BOTH `sigma1` and `sigma2` (same label and
+group, for example `sigma1 = @formula(sigma1 ~ 1 + (1 | p | g))`) and none on the means,
+this fits a 2x2 group covariance of the two log-sigma intercepts by the Laplace
+approximation, as drmTMB does (file `gaussian_bivariate_sigma_re.jl`); `method = :ML`
+only, both responses observed on every row, no `weights`. `Sigma_g`, `ranef(fit)`,
+`vc(fit)`, the internal units, `simulate(fit; data)` and `bootstrap_*` work as above, and
+the group SDs are `re_sd(fit)[:g_sigma1]` and `re_sd(fit)[:g_sigma2]`, on the log scale.
+`fit.scales` holds the sigmas without the group effects: that of row `i` with them is
+`fit.scales[:sigma1][i] * exp(u[1, k])` with `u = ranef(fit)[:g]` and
+`k = fit.ranef.group_index[i]`. The fit is the best of three starts for the group
+covariance (SD 0.2 with correlation 0, SD 0.1 with correlation +0.99 or -0.99), not a
+global search: on small data sets a better optimum can be missed. A start that stops with
+a numerical error is skipped with a warning.
 
 `q4_g_tol` (default `1e-4`) is the gradient tolerance of the q=4 ML and REML
 optimisers. `q4_f_reltol` (default `1e-7`) is the relative objective change at which the
@@ -258,8 +281,12 @@ fit = drm(
         throw(ArgumentError("drm: `method` must be :ML (default) or :REML (got :$method)"))
     rhs = Dict(f.forms)
     rhs, ordinary_re = _extract_ordinary_biv_re(rhs)   # `(1 | p | g)` on mu1 and mu2
+    rhs, sigma_re = _extract_ordinary_biv_re(rhs, (:sigma1, :sigma2))   # `(1 | p | g)` on sigma1 and sigma2
+    ordinary_re !== nothing && sigma_re !== nothing && throw(ArgumentError(
+        "drm: a `(1 | p | g)` random effect on the means AND one on `sigma1`/`sigma2` in the same " *
+        "bivariate model is not supported in DRModels.jl yet; use one of the two."))
     fixed, structured_marker = _bivariate_q4_marker(rhs)
-    if ordinary_re !== nothing
+    if ordinary_re !== nothing || sigma_re !== nothing
         structured_marker === nothing || throw(ArgumentError(
             "drm: an ordinary `(1 | p | g)` random effect cannot be combined with structured " *
             "phylo/relmat/animal/spatial markers in the same bivariate model."))
@@ -279,6 +306,8 @@ fit = drm(
                 "drm: `$kw` tunes the structured q=4 routes and is not used by the bivariate ordinary " *
                 "`(1 | p | g)` random-effect route; remove it (it would be silently ignored here)."))
         end
+        sigma_re === nothing || return _fit_bivariate_sigma_re(f, fam, data, fixed, sigma_re;
+                                                               g_tol = Float64(g_tol), method = method)
         return _fit_bivariate_ordinary_re(f, fam, data, fixed, ordinary_re;
                                           g_tol = Float64(g_tol), method = method)
     end
@@ -940,7 +969,9 @@ function _split_bivariate_q4_rhs(rhs, param::Symbol)
         if t isa FunctionTerm && t.f === (|)
             throw(ArgumentError("bivariate q=4 structured fits support only `phylo`/`relmat`/`animal`/`spatial(1 | group)` markers, not ordinary random effects " *
                 "(`(1 | g)` or `(1 | p | g)` on `$param`). For an ordinary bivariate Gaussian fit in DRModels.jl, " *
-                "use the same labelled intercept `(1 | p | g)` in `mu1` and `mu2` only. drmTMB supports ordinary random effects beyond this form."))
+                "use the same labelled intercept `(1 | p | g)` in both `mu1` and `mu2` (ML or REML), or in both `sigma1` and `sigma2` (ML). " *
+                "Slope terms, one-sided or unlabelled `(1 | g)` terms, and the Student-t family are not supported here; " *
+                "drmTMB supports ordinary random effects beyond this form."))
         elseif t isa FunctionTerm && t.f === meta_V
             error("bivariate q=4 structured fits do not support `meta_V` markers")
         elseif t isa FunctionTerm && _is_structured_or_temporal_marker(t)

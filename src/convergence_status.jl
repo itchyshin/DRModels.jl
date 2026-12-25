@@ -32,14 +32,14 @@ function _scale_relative_gradient(g::AbstractVector, θ::AbstractVector, objecti
     return maximum(abs.(g) .* max.(1.0, abs.(θ))) / max(1.0, abs(Float64(objective)))
 end
 
-# The bivariate Gaussian ordinary `(1 | p | g)` route fits in internal units (each response centred
+# The bivariate Gaussian ordinary `(1 | p | g)` routes (on the means, or on the sigmas) fit in internal units (each response centred
 # on its seed regression and divided by its own unit, `theta = shift .+ scale .* z`). Its gradient is
 # judged in those units: the rule above is not unit-free (`max(1, |θ|)` and `max(1, |objective|)`
 # are absolute), and with y1 * 1e6 and y2 * 1e-6 the status of 22 of 120 ML fits changed while the
 # estimates were the same. The gradient with respect to `z` is `scale .* g`, and the objective the
 # optimiser minimised is the stored one minus a constant. Every other fit is judged as it is.
 function _fit_relative_gradient(fit, g::AbstractVector, θ::AbstractVector, objective::Real)
-    if _is_biv_ordinary_re_fit(fit) && haskey(fit.ranef, :internal)
+    if (_is_biv_ordinary_re_fit(fit) || _is_biv_sigma_re_fit(fit)) && haskey(fit.ranef, :internal)
         u = fit.ranef.internal
         length(g) == length(θ) == length(u.scale) || return NaN
         return _scale_relative_gradient(g .* u.scale, (θ .- u.shift) ./ u.scale, objective - u.constant)
@@ -96,6 +96,7 @@ function _twin_re_sd_scale(fit, name::AbstractString)
     # of its own response.
     _is_biv_ordinary_re_fit(fit) &&
         return _twin_response_scale(fit, endswith(name, "_mu2") ? :mu2 : :mu1)
+    _is_biv_sigma_re_fit(fit) && return 1.0        # `<g>_sigma1`, `<g>_sigma2`: SDs on the log scale
     endswith(name, "_logsigma") && return 1.0
     endswith(name, "_slope") && _twin_recov_spans_sigma(fit) && return 1.0
     return _twin_response_scale(fit, :mu)
@@ -110,8 +111,9 @@ function _twin_se_scales(fit)
         if p in (:mu, :mu1, :mu2)
             scales[r] .= _twin_response_scale(fit, p)
         elseif p === _BIV_RE_GROUP_BLOCK
-            # Bivariate ordinary `(1 | p | g)`: [log L11, L21, log L22]; L21 is in the units of mu2.
-            scales[r[2]] = _twin_response_scale(fit, :mu2)
+            # Bivariate ordinary `(1 | p | g)`: [log L11, L21, log L22]; L21 is in the units of mu2
+            # (unit-free when the pair is on sigma1 and sigma2).
+            _is_biv_ordinary_re_fit(fit) && (scales[r[2]] = _twin_response_scale(fit, :mu2))
         elseif p in (:recov, :phylocov)
             i = findfirst(cn -> first(cn) === p, fit.coefnames)
             i === nothing && continue
@@ -132,10 +134,11 @@ end
 # Positive definiteness does not change when each coordinate is divided by a positive scale, but the
 # eigenvalue test loses it to rounding when the coordinates differ by many orders of magnitude (two
 # responses in units 1e9 apart gave variances from 1e-10 to 1e10, and 27 of 60 good fits read
-# `:degenerate`). The bivariate ordinary `(1 | p | g)` route is tested on the covariance in the
+# `:degenerate`). The bivariate ordinary `(1 | p | g)` routes are tested on the covariance in the
 # units of `_twin_se_scales`; every other fit is tested on its covariance as it is.
 function _twin_vcov_for_pd_test(fit, V::AbstractMatrix)
-    (_is_biv_ordinary_re_fit(fit) && size(V, 1) == size(V, 2) == length(fit.theta)) || return V
+    ((_is_biv_ordinary_re_fit(fit) || _is_biv_sigma_re_fit(fit)) &&
+     size(V, 1) == size(V, 2) == length(fit.theta)) || return V
     sc = _twin_se_scales(fit)
     return V ./ (sc * sc')
 end

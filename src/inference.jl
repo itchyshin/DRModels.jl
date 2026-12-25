@@ -449,6 +449,7 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
     _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("profile_result: likelihood profiles are not qualified for $(_prior_kind_label(fit)) fits"))
     level = _validate_ci_level(level; what="profile_result")
     _refuse_selected_optimizer_refit(fit, "profile_result")
+    _refuse_reml_profile_biv_re(fit, "profile_result")
     threads && _binomial_sd_threaded_profile_unsupported(fit) &&
         throw(ArgumentError("profile_result: threaded profiling is not supported for structured Binomial random-effect SD fits; " *
                             "use `threads = false`."))
@@ -2320,6 +2321,11 @@ function bootstrap_result(
     # this call.
     refit = if formula isa BivariateDrmFormula
         biv_kw = _bootstrap_bivariate_refit_kwargs(refit_options)
+        # A fit that kept partly observed rows (`miss_control(response = "include")`) has them as NaN in
+        # `fit.obs`. The replicates have the same cells missing and must keep those rows too, or each
+        # refit would be a complete-case fit.
+        any(k -> haskey(fit.obs, k) && any(isnan, fit.obs[k]), (:mu1, :mu2)) &&
+            (biv_kw = merge(biv_kw, (; missing = miss_control(response = "include"))))
         datab -> drm(formula, fit.family; data=datab, K, A, tree, coords, g_tol, biv_kw...)
     else
         datab -> drm(formula, fit.family; data=datab, K, A, tree, coords, algorithm, g_tol, refit_options...)
@@ -4293,6 +4299,7 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     _is_temporal_fit(fit) && return rng -> _temporal_simulate(fit, rng)
     # Bivariate Gaussian with an ordinary `(1 | p | g)`: fresh 2-vector group effect per group.
     _is_biv_ordinary_re_fit(fit) && return _biv_ordinary_re_simulator(fit, data)
+    _is_biv_sigma_re_fit(fit) && return _biv_sigma_re_simulator(fit, data)
     # sigma random effects with constant SDs (src/sigma_ranef_blocks_laplace.jl)
     let sim = _sigma_blocks_marginal_simulator(fit, data)
         sim === nothing || return sim

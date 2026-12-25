@@ -259,12 +259,15 @@ mutable struct _ControlScope
     # `nothing`, or the response scale `(; s, n, ...)` while this scope's fit runs on
     # y / sd(y) (src/rescale_response.jl): a user `start` is then mapped to that scale.
     rescale::Union{Nothing,NamedTuple}
+    # Rows of `data` when rows were dropped and `weights` had another length, so it was not cut
+    # (`_drop_scope_weight_rows!`); 0 otherwise.
+    weights_rows::Int
 end
 
 _ControlScope(control, weights, formula, used_optim, used_se, used_weights, start_nll, kept,
               optimizer_runs, stage) =
     _ControlScope(control, weights, formula, used_optim, used_se, used_weights, start_nll, kept,
-                  optimizer_runs, stage, nothing)
+                  optimizer_runs, stage, nothing, 0)
 
 const _CTL_KEY = :DRModels_drm_control_scope
 
@@ -422,6 +425,7 @@ function _ctl_preflight(scope::_ControlScope, f, fam)
     (wants_optim || wants_w) || return nothing
     _ctl_has_latent_terms(f) || return nothing
     wants_w && !wants_optim && _ctl_weights_latent_ok(f, fam) && return nothing
+    wants_w && !wants_optim && _ctl_weights_biv_re_ok(f, fam) && return nothing
     if c.optimizer !== :default && !wants_w && c.maxit === nothing &&
        c.start === nothing && c.multi_start == 1 && c.seed == 1 && c.jitter == 0.5 &&
        _ctl_simple_gaussian_re(f, fam)
@@ -466,7 +470,7 @@ function _ctl_preflight(scope::_ControlScope, f, fam)
         throw(ArgumentError("drm: `weights` is supported on fixed-effect routes of univariate " *
             "families, on a Gaussian or Poisson mean with one random intercept `(1 | g)`, and " *
             "on a Gaussian mean with `meta_V`, and on a residual-only bivariate Gaussian, Student-t or lognormal model " *
-            "(no random terms). This is " * kind * " of another shape " *
+            "(no random terms), and on a bivariate Gaussian with the same `(1 | p | g)` on both means. This is " * kind * " of another shape " *
             "($(typeof(fam))), so the fit was refused before it started, not run with the " *
             "weights ignored." * meta_mix))
     end
@@ -927,6 +931,17 @@ function _ctl_weights(n::Integer; supported::Bool = true, route::AbstractString 
         "the model uses $n rows. Give one weight per row of `data`."))
     s.used_weights = true
     return w
+end
+
+# Refuse a `weights` vector that was not cut together with the rows a missing value removed. One that
+# happens to have the length of the kept rows would otherwise be taken as aligned with them. Called by
+# routes that ask for one weight per row of `data`, as R does.
+function _ctl_refuse_cut_weights()
+    s = _active_control_scope()
+    (s === nothing || s.weights === nothing || s.weights_rows == 0) && return nothing
+    throw(DimensionMismatch("drm: `weights` has $(length(s.weights)) entries but `data` has " *
+        "$(s.weights_rows) rows. Give one weight per row of `data`, including any rows with a " *
+        "missing predictor or response value (they are dropped together with their weights)."))
 end
 
 # `_ctl_weights`, but `nothing` (not `ones(n)`) when the user gave no weights, for the

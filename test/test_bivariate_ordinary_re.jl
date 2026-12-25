@@ -100,18 +100,12 @@ end
     @testset "unsupported variants stay refusals" begin
         mk(m1, m2, s1 = @formula(sigma1 ~ 1), s2 = @formula(sigma2 ~ 1)) =
             bf(mu1 = m1, mu2 = m2, sigma1 = s1, sigma2 = s2, rho12 = @formula(rho12 ~ 1))
-        # random effect on sigma1 and sigma2
-        @test_throws ArgumentError drm(mk(@formula(y1 ~ x1), @formula(y2 ~ x2),
-            @formula(sigma1 ~ 1 + (1 | p | g)), @formula(sigma2 ~ 1 + (1 | p | g))), Gaussian(); data = _D)
         # one-sided and unlabelled terms
         @test_throws ArgumentError drm(mk(@formula(y1 ~ x1 + (1 | p | g)), @formula(y2 ~ x2)), Gaussian(); data = _D)
         @test_throws ArgumentError drm(mk(@formula(y1 ~ x1 + (1 | g)), @formula(y2 ~ x2 + (1 | g))), Gaussian(); data = _D)
         # different labels or groups on the two axes
         @test_throws ArgumentError drm(mk(@formula(y1 ~ x1 + (1 | p | g)), @formula(y2 ~ x2 + (1 | q | g))), Gaussian(); data = _D)
-        # partly observed rows (missing = include) are not supported on this route
-        @test_throws ArgumentError drm(mk(@formula(y1m ~ x1 + (1 | p | g)), @formula(y2m ~ x2 + (1 | p | g))),
-                                       Gaussian(); data = _D, missing = miss_control(response = "include"))
-        # row weights (grouped likelihoods do not take them yet)
-        @test_throws ArgumentError drm(_F1, Gaussian(); data = _D, weights = fill(1.0, length(_D.y1)))
+        # (weights, kept partly observed rows and the pair on sigma1 / sigma2 fit since #1409:
+        # test_biv_re_weights.jl, test_biv_re_include.jl, test_biv_sigma_re.jl)
     end
 end

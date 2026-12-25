@@ -5704,6 +5704,13 @@ function re_sd(fit::DrmFit; scale::Symbol = :native, tree = nothing)
         d[Symbol(grp * "_mu2")] = sqrt(fit.ranef.Sigma_g[2, 2])
         return d
     end
+    # The same pair on sigma1 and sigma2: SDs of the group effects on the log sigma scale.
+    if _is_biv_sigma_re_fit(fit)
+        grp = String(fit.ranef.group)
+        d[Symbol(grp * "_sigma1")] = sqrt(fit.ranef.Sigma_g[1, 1])
+        d[Symbol(grp * "_sigma2")] = sqrt(fit.ranef.Sigma_g[2, 2])
+        return d
+    end
     isd = _intercept_only_sd(fit)
     isd === nothing || (d[isd.group] = isd.sd)
     if split_logsd !== nothing
