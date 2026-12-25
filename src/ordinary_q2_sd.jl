@@ -53,6 +53,35 @@ function _ordinary_q2_sd_block(f::DrmFormula, fam::Union{Poisson,NegBinomial2})
     return block
 end
 
+# Shared preflight checks for the ordinary and structured count q2 routes.
+# Keep zero-column fixed designs valid (an explicitly suppressed intercept).
+function _q2_check_count_design(y, X, names, who)
+    y isa AbstractVector || throw(ArgumentError("$who requires a response vector."))
+    n = length(y)
+    n > 0 || throw(ArgumentError("$who requires at least one observation."))
+    X isa AbstractMatrix && size(X, 1) == n && size(X, 2) == length(names) ||
+        throw(ArgumentError("$who: the mean design dimensions do not match the response and coefficient names."))
+    all(x -> x isa Real && isfinite(x), X) || throw(ArgumentError(
+        "$who: the mean design must contain only finite numeric values."))
+    return nothing
+end
+
+function _q2_check_groups(gidx, G, n, who)
+    G isa Integer && !(G isa Bool) && G > 0 &&
+        gidx isa AbstractVector && axes(gidx, 1) == Base.OneTo(n) &&
+        all(j -> j isa Integer && !(j isa Bool) && 1 <= j <= G, gidx) || throw(ArgumentError(
+        "$who: expected one valid group index per response and at least one group."))
+    return nothing
+end
+
+function _q2_check_sd_design(Zg, names, G, who)
+    Zg isa AbstractMatrix && size(Zg, 1) == G && size(Zg, 2) == length(names) ||
+        throw(ArgumentError("$who: the SD design dimensions do not match the groups and coefficient names."))
+    all(x -> x isa Real && isfinite(x), Zg) || throw(ArgumentError(
+        "$who: the group-level SD design must contain only finite numeric values."))
+    return nothing
+end
+
 function _drm_count_ordinary_q2_sd(f::DrmFormula, fam::Union{Poisson,NegBinomial2}, block;
         data, tree, K, A, Ainv, coords, g_tol, se, nAGQ = nothing, plain::Bool = false)
     fname = fam isa Poisson ? "Poisson" : "NegBinomial2"
@@ -63,6 +92,8 @@ function _drm_count_ordinary_q2_sd(f::DrmFormula, fam::Union{Poisson,NegBinomial
         throw(ArgumentError("$who is an ordinary (non-structured) route; do not supply `tree`, `K`, `A`, `Ainv` or `coords`."))
     nAGQ === nothing || throw(ArgumentError("nAGQ is not used by the Laplace ordinary q2 SD route; omit it."))
     targets = _sd_target_parts(f)
+    plain && !isempty(targets) && throw(ArgumentError(
+        "$who: the constant-SD route cannot discard explicit SD formulas."))
     if !plain      # `plain`: `marginal = :Laplace` on `(1 + x | g)` with no SD formulas (constant SDs)
         length(targets) in (1, 2) || throw(ArgumentError(
             "$who needs an SD formula for the intercept, for the slope, or for both " *
@@ -78,7 +109,10 @@ function _drm_count_ordinary_q2_sd(f::DrmFormula, fam::Union{Poisson,NegBinomial
         "$who cannot be combined with an intercept-only `sd($group, phylogenetic) ~ …` formula."))
     rhs = Dict(f.forms)
     # The block is the only random-effect term: rebuild the mean without it.
+    haskey(rhs, :mu) || throw(ArgumentError("$who requires a mean formula."))
     terms = rhs[:mu] isa Tuple ? collect(rhs[:mu]) : Any[rhs[:mu]]
+    count(t -> t === block.term, terms) == 1 || throw(ArgumentError(
+        "$who requires exactly one matching `$term` block in the mean formula."))
     rest = [t for t in terms if t !== block.term]
     rest_rhs = isempty(rest) ? ConstantTerm(1) : length(rest) == 1 ? rest[1] : Tuple(rest)
     fixed_mu, re, metav, st = _split_ranef(rest_rhs)
@@ -93,7 +127,8 @@ function _drm_count_ordinary_q2_sd(f::DrmFormula, fam::Union{Poisson,NegBinomial
     all(_formula_response_observed_mask(f, data)) || throw(ArgumentError(
         "$who requires observed responses; remove incomplete rows before fitting."))
     y, Xmu, nmmu = _design(f.response, fixed_mu, data)
-    all(yi -> isfinite(yi) && yi >= 0 && isinteger(yi), y) || throw(ArgumentError(
+    _q2_check_count_design(y, Xmu, nmmu, who)
+    all(yi -> yi isa Real && isfinite(yi) && yi >= 0 && isinteger(yi), y) || throw(ArgumentError(
         "$fname() requires non-negative integer counts as the response"))
     sigma_rhs = get(rhs, :sigma, nothing)
     if fam isa NegBinomial2
@@ -106,7 +141,13 @@ function _drm_count_ordinary_q2_sd(f::DrmFormula, fam::Union{Poisson,NegBinomial
             throw(ArgumentError("Poisson has no `sigma` parameter; remove the `sigma` formula."))
     end
     hasproperty(data, group) || throw(ArgumentError("$who: grouping column `$group` is absent from data."))
-    gidx, G = _group_index(getproperty(data, group); col = group)
+    labels = getproperty(data, group)
+    labels isa AbstractVector && length(labels) == length(y) || throw(ArgumentError(
+        "$who: grouping column `$group` must have one entry per response."))
+    all(x -> !ismissing(x) && (!(x isa Number) || isfinite(x)), labels) || throw(ArgumentError(
+        "$who: grouping column `$group` must not contain missing or non-finite labels."))
+    gidx, G = _group_index(labels; col = group)
+    _q2_check_groups(gidx, G, length(y), who)
     Q = sparse(1.0I, G, G)
     # A coefficient with no SD formula keeps a constant SD (`sd(…, coef(·)) ~ 1`), as drmTMB does.
     # With `plain` there are no SD formulas: the loop is skipped and constant SDs are set below.
@@ -127,6 +168,7 @@ function _drm_count_ordinary_q2_sd(f::DrmFormula, fam::Union{Poisson,NegBinomial
         end
         Zg, names = _sd_group_design(f.response, item.rhs, data, gidx, G, group;
             schema_cache = f.schema_cache, schema_key = item.key)
+        _q2_check_sd_design(Zg, names, G, who)
         size(Zg, 2) <= G && rank(Zg) == size(Zg, 2) || throw(ArgumentError(
             "$who: SD target `coef($(item.target.member))` has a rank-deficient group-level design."))
         push!(Zgs, Matrix{Float64}(Zg))
@@ -139,6 +181,8 @@ function _drm_count_ordinary_q2_sd(f::DrmFormula, fam::Union{Poisson,NegBinomial
         blocks = [:sd_intercept, :sd_slope]
     end
     x = _poisson_animal_slope_loading(data, slope, length(y); label = "$fname ordinary")
+    length(x) == length(y) && all(isfinite, x) || throw(ArgumentError(
+        "$who: slope `$slope` must have one finite loading per response."))
     if all(==(first(x)), x) && isequal(Zgs[1], Zgs[2])
         throw(ArgumentError("$who cannot separate the intercept and slope SDs when " *
             "`$slope` is constant and both SD formulas have identical group-level designs."))
