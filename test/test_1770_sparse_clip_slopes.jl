@@ -6,7 +6,7 @@
 
 module Test1770SparseClipSlopes
 
-using DRModels, Test, LinearAlgebra, SparseArrays
+using DRModels, Test, LinearAlgebra, SparseArrays, Random
 import Distributions
 const DR = DRModels
 
@@ -157,6 +157,44 @@ end
               data = (; y, g), K = C, se = false)
     @test only(coef(fit, :sigma)) < -4.0
     @test all(==(exp(-4.0)), sigma(fit))
+end
+
+@testset "stored sigma is the scored one on the sparse NB2 `sd(...)` routes" begin
+    # Counts with less spread than a Poisson again. Three fitters: one structured field with an SD
+    # formula; an intercept-and-slope block; two fields.
+    g = repeat(1:12, inner = 12)
+    y = Float64.(4 .+ mod.(1:length(g), 3))
+    x = repeat([-1.0, -0.5, 0.5, 1.0], 36)
+    z = Float64.(isodd.(g))
+    data = (; y, x, z, g)
+    C = Matrix(1.0I, 12, 12)
+    s1 = @formula(sigma ~ 1)
+    sd0(v) = v === :animal ? @formula(sd(g, animal, coef(intercept)) ~ z) :
+                             @formula(sd(g, relmat, coef(intercept)) ~ z)
+    routes = (
+        "animal(1 | g)" => (bf(@formula(y ~ 1 + animal(1 | g)), s1,
+                               @formula(sd(g, animal) ~ z)), (; A = C)),
+        "relmat(1 | g)" => (bf(@formula(y ~ 1 + relmat(1 | g)), s1,
+                               @formula(sd(g, relmat) ~ z)), (; K = C)),
+        "animal(1 + x | g)" => (bf(@formula(y ~ x + animal(1 + x | g)), s1, sd0(:animal),
+                                   @formula(sd(g, animal, coef(x)) ~ z)), (; A = C)),
+        "relmat(1 + x | g)" => (bf(@formula(y ~ x + relmat(1 + x | g)), s1, sd0(:relmat),
+                                   @formula(sd(g, relmat, coef(x)) ~ z)), (; K = C)),
+        "(1 | g) + (0 + x | g)" => (bf(@formula(y ~ x + (1 | g) + (0 + x | g)), s1,
+                                       @formula(sd(g, coef(intercept)) ~ z),
+                                       @formula(sd(g, coef(x)) ~ z)), (;)))
+    @testset "$name" for (name, (f, kw)) in routes
+        fit = drm(f, NegBinomial2(); data, kw..., se = false)
+        @test only(coef(fit, :sigma)) < -4.0
+        @test all(==(exp(-4.0)), sigma(fit))
+        name == "(1 | g) + (0 + x | g)" || continue
+        # This route's own simulator reads the coefficient: it must draw at the scored sigma, so
+        # moving the coefficient along the flat part to the limit leaves the draws alone.
+        sims() = simulate(fit; nsim = 20, rng = MersenneTwister(1770), data)
+        before = sims()
+        fit.theta[last(fit.blocks[2])] .= -4.0
+        @test before == sims()
+    end
 end
 
 end # module
