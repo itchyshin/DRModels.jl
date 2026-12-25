@@ -273,7 +273,8 @@ end
     br = DRModels.bootstrap_result(fit; data = d, B = 6, rng = StableRNG(5))
     @test br.used >= 4
     lrow = first(r for r in br.summary if r.param === DRModels._BIV_RE_GROUP_BLOCK && endswith(r.coef, "L11"))
-    @test lrow.std_error > 0 && lrow.upper - lrow.lower > 0.01
+    # six refits give a spread but no interval (at least 10 are needed), so read the spread
+    @test 0.01 < lrow.std_error < 1.5
     # a row dropped for a missing response no longer lines up with the fit: refuse, never draw group-free
     dm = merge(d, (; y1 = Union{Missing,Float64}[missing; d.y1[2:end]]))
     fm = with_logger(NullLogger()) do
