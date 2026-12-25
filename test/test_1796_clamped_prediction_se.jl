@@ -1,6 +1,6 @@
 # #1796 (ruling of 23 December 2026): no Wald standard error where the clamp this fit uses is active.
 # A capped mean loses only its response-scale SE. A `sigma` row outside the band loses the SE on both
-# scales, and NegBinomial2 / Gamma / Beta report the clamped sigma there. The bands are those of the
+# scales, and NegBinomial2 / TruncatedNegBinomial2 / Gamma / Beta report the clamped sigma there. The bands are those of the
 # route, not drmTMB's +-12.
 using Test, DRModels, Random, Logging, LinearAlgebra
 import Distributions
@@ -28,7 +28,9 @@ _quiet_1796(f) = with_logger(f, NullLogger())
         yn = Float64.([rand(rng, _D1796.NegativeBinomial(1 / s^2, 1 / (1 + s^2 * m))) for (m, s) in zip(mu, sg)]),
         yg = [rand(rng, _D1796.Gamma(1 / s^2, m * s^2)) for (m, s) in zip(mu, sg)],
         yb = [clamp(rand(rng, _D1796.Beta(q / s^2, (1 - q) / s^2)), 1e-6, 1 - 1e-6) for (q, s) in zip(pb, sg)],
-        y = 0.5 .+ 0.4 .* x .+ sg .* randn(rng, n))
+        y = 0.5 .+ 0.4 .* x .+ sg .* randn(rng, n),
+        yt = Float64.([rand(rng, _D1796.truncated(_D1796.NegativeBinomial(1 / s^2, 1 / (1 + s^2 * m)); lower = 1))
+                       for (m, s) in zip(mu, sg)]))
     sig = @formula(sigma ~ x)
 
     @testset "capped mean: only the response SE is blanked (Poisson)" begin
@@ -46,9 +48,10 @@ _quiet_1796(f) = with_logger(f, NullLogger())
         @test_logs _pp1796(fit, nd)                                  # point predictions do not warn
     end
 
-    # (family, formula, band, soft-clamp margin) of the fixed-effect routes
+    # (family, formula, band, soft-clamp margin; 0 is a hard clamp) of the fixed-effect routes
     for (label, fam, form, band, margin) in (
             ("NegBinomial2", NegBinomial2(), bf(@formula(yn ~ x), sig), 20.0, 3.0),
+            ("TruncatedNegBinomial2", TruncatedNegBinomial2(), bf(@formula(yt ~ x), sig), 20.0, 0.0),
             ("Gamma", Gamma(), bf(@formula(yg ~ x), sig), 15.0, 3.0),
             ("Beta", Beta(), bf(@formula(yb ~ x), sig), 15.0, 3.0))
         @testset "sigma outside the band: $label" begin

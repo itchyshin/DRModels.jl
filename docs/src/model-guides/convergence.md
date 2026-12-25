@@ -244,8 +244,26 @@ estimate that belongs in such a region cannot be reached.
   parameters that puts one row outside is refused. That includes a row on which the random effects
   have no influence, although its likelihood could be computed.
 
-If a fit stops near one of these limits, rescale the response or a predictor that takes extreme
-values, or use a simpler model for `sigma`.
+What helps depends on the limit.
+
+**Sparse phylogenetic mean fits.** A fit stopped by the first limit has a ratio of `sigma` to the
+phylogenetic SD of about 1.2e-4. It can still report `is_converged(fit) == true`; the signs are a
+warning that `sigma` is at its lower boundary, and `NaN` standard errors. Rescaling the response
+does not help, because it multiplies both SDs and leaves their ratio as it was.
+
+- *Gaussian, and all tips of the tree at the same distance from the root:* refit with
+  `algorithm = :gls`. This dense route fits the same model without this limit. It works with a full
+  species-by-species matrix, so it suits small and moderate trees.
+- *LogNormal on such a tree:* `LogNormal()` does not accept `algorithm`. Fit `log(y)` with
+  `Gaussian()` and `algorithm = :gls`. The coefficients and SDs mean the same. The log-likelihood is
+  that of `log(y)`; subtract `sum(log.(y))` to compare it with a LogNormal fit.
+- *Tips at different distances from the root:* `algorithm = :gls` scales the tree to a correlation
+  matrix, which is a different model there. It does not replace the default fit.
+
+**Coupled NegBinomial2 and Gamma fits.** Use a simpler model for `sigma`, and check predictors that
+take extreme values in a few rows. A Gamma response can also be rescaled, which moves only the mean
+predictor; counts cannot be rescaled. Standardising a predictor can help the search, but it does
+not change the fitted predictor of any row, so it cannot bring an estimate inside the limit.
 
 ## Step 3 — scale and standardise
 

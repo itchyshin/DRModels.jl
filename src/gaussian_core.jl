@@ -3219,10 +3219,12 @@ intercept by adaptive quadrature (the default for one `(1 | g)` on Poisson, NegB
 Binomial, BetaBinomial, Gamma, Beta, Tweedie and CumulativeLogit), the modes come from the
 more accurate integration (adaptive quadrature here, a Laplace approximation in drmTMB), so
 the fitted values differ by about 1e-4 to 5e-3 on the reference cells checked (Student agreed
-to 1e-9 on its one cell, where the group SD is at the boundary). A fit made with
-`marginal = :Laplace` on Poisson, NegBinomial2, Binomial, Gamma, Beta or Student records no
-random-effect modes, so the default `fitted(fit)` refuses it: call `fitted(fit; re = :zero)` for the population-level value,
-or refit with the default marginal for the conditional value. `re = :zero` returns the
+to 1e-9 on its one cell, where the group SD is at the boundary). A `marginal = :Laplace` fit with
+one `(1 | g)` on Poisson, NegBinomial2, Binomial, Gamma or Beta keeps its modes too, and agrees with
+drmTMB to 1e-6 on the cells checked. A Student fit with `marginal = :Laplace` and a SkewNormal fit
+with `(1 | g)` keep none, so the default `fitted(fit)` refuses them: call `fitted(fit; re = :zero)` for
+the population-level value, or refit the Student model with the default marginal for the conditional
+value. `re = :zero` returns the
 population-level value, with every random effect at zero: the value `fitted(fit)`
 returned before this default changed (it is the value [`predict`](@ref) gives
 in-sample on the GLM-type routes). Neither is the marginal mean averaged over the random
@@ -4512,8 +4514,8 @@ scale multiplying by that parameter's inverse-link derivative at `η̂` (`:sigma
 `sigma` to ±20 for NegBinomial2 and ±15 for Gamma and Beta; the sparse Laplace routes to ±4; the
 Gaussian core has no clamp). A row whose `sigma` predictor is outside the band that this fit used
 gets `se = NaN` on both scales, with a warning, because no Wald standard error is defined there.
-For NegBinomial2, Gamma and Beta its response-scale `value` is the clamped `sigma` that the
-likelihood used, not `exp(Xβ̂)`. A mean is reported as `exp` or `logistic` of a predictor capped
+For NegBinomial2, TruncatedNegBinomial2, Gamma and Beta its response-scale `value` is the clamped
+`sigma` that the likelihood used, not `exp(Xβ̂)`. A mean is reported as `exp` or `logistic` of a predictor capped
 at ±30 (NegBinomial2 quadrature and fixed-effect fits use ±20 in the likelihood); past the cap the
 response-scale `se` is `NaN` and the link-scale `se` is unchanged. drmTMB does the same for
 `sigma` (`conf.status = "clamp_limited"`) with its own band, ±12 by default.
