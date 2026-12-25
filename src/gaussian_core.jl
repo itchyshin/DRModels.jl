@@ -4770,7 +4770,11 @@ Random effects (`re`, #1092):
   `coords` for a structured term, as in [`bootstrap_ci`](@ref)), because the
   fit does not keep the grouping columns. Without `data`, or for a
   random-effect structure the marginal simulator does not cover, `simulate`
-  throws an `ArgumentError` rather than fall back to `b = 0`. `data` must hold
+  throws an `ArgumentError` rather than fall back to `b = 0`. A correlated
+  `(1 + x | g)` and an independent `(1 | g) + (0 + x | g)` on the mean are
+  covered for Gaussian, Student, Poisson, NegBinomial2, Gamma, LogNormal and
+  Beta; for Binomial slopes and most other slope shapes the call is refused
+  (#1496). `data` must hold
   the rows used for the fit, and the draws come back in the row order of
   `data`. The rows may be in another order: the mean, the random-effect groups
   and the per-row scales (`sigma`, `nu`, `zi`, ...) are all taken from the rows

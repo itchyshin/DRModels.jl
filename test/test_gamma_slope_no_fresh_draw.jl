@@ -1,9 +1,8 @@
 using DRModels, Test, Random
 
-# A single Gamma `(0 + z | g)` or `(1 + z | g)` has no fresh random-effect draw either.
-# Before this change `bootstrap_summary`, `bootstrap_result` and the default `simulate` fell back to a draw
-# with the random effects at zero (the variance-component interval collapses) and returned a table. They
-# now refuse by name, as the shapes with two or more terms already do.
+# A lone Gamma `(0 + z | g)` has no fresh random-effect draw: `bootstrap_summary`, `bootstrap_result` and
+# the default `simulate` refuse by name rather than draw with the random effects at zero.
+# `(1 + z | g)` was refused too and draws fresh effects since #1496.
 function _gsl_data(seed)
     r = Random.Xoshiro(seed); n = 300; G = 20
     gi = rand(r, 1:G, n); x = randn(r, n); z = randn(r, n)
@@ -13,11 +12,10 @@ function _gsl_data(seed)
     return (; x, z, g = string.("g", gi), y)
 end
 
-@testset "Gamma single (0 + z | g) and (1 + z | g): bootstrap and default simulate refuse by name" begin
+@testset "Gamma single (0 + z | g): bootstrap and default simulate refuse by name" begin
     d = _gsl_data(5)
     cases = [
         ("(0 + z | g)", "a random slope without an intercept"),
-        ("(1 + z | g)", "a correlated random intercept and slope"),
     ]
     for (terms, label) in cases
         fo = Core.eval(@__MODULE__, Meta.parse("bf(@formula(y ~ x + $terms))"))
@@ -48,4 +46,8 @@ end
     f1 = drm(bf(@formula(y ~ x + (1 | g))), DRModels.Gamma(); data = d)
     @test length(simulate(f1; data = d, rng = Random.Xoshiro(1))) == length(d.y)
     @test size(bootstrap_summary(f1; data = d, B = 2, rng = Random.Xoshiro(1)), 1) == length(coef(f1))
+    # `(1 + z | g)` draws fresh intercepts and slopes (#1496)
+    f2 = drm(bf(@formula(y ~ x + (1 + z | g))), DRModels.Gamma(); data = d)
+    @test length(simulate(f2; data = d, rng = Random.Xoshiro(1))) == length(d.y)
+    @test size(bootstrap_summary(f2; data = d, B = 2, rng = Random.Xoshiro(1)), 1) == length(coef(f2))
 end

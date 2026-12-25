@@ -2753,9 +2753,7 @@ function _marginal_simulator(fit::DrmFit, data; K=nothing, A=nothing, tree=nothi
             "`meta_V(...)` + random-effect fit (pass the same `data` and `tree` / `K` / `A` " *
             "used to fit it); the conditional fallback would drop the random effect"))
     end
-    # Gamma, Beta, Student, LogNormal and Binomial fits whose random effects have no fresh-draw simulator
-    # (every Binomial shape except one `(1 | g)`; two or more ordinary terms, or one `(0 + x | g)` /
-    # `(1 + x | g)`, on the other four) would fall back to the conditional draw (random effects at zero).
+    # Fits whose ordinary random effects got no fresh-draw simulator (see `_no_fresh_draw_bars`) would fall back to the conditional draw (random effects at zero).
     # That collapses the variance-component interval without a message, so refuse, naming the fitted terms.
     # The check does not depend on whether the fit stores its trial counts.
     if sim === nothing && _is_no_fresh_draw_slope_fit(fit)
@@ -2843,6 +2841,8 @@ end
 # terms, or a single `(0 + x | g)` / `(1 + x | g)`.
 # Poisson and NB2 (#1387): the same, but several intercept-only terms keep their draw. Gaussian (#1387):
 # `(1 + x | g)` and two or more terms that are not all intercepts; a single `(0 + x | g)` keeps its draw.
+# This is asked only when no simulator was built. `(1 + x | g)` and `(1 | g) + (0 + x | g)` have one on every
+# family above except Binomial (#1496), so they come here only when `data` does not match the fit.
 function _no_fresh_draw_bars(fit::DrmFit)
     fit.family isa Union{Gamma,Binomial,Beta,Student,LogNormal,Poisson,NegBinomial2,Gaussian} &&
         fit.formula isa DrmFormula || return nothing
@@ -2907,6 +2907,12 @@ function _no_fresh_draw_message(fit::DrmFit)
         "a mix of random-effect terms"
     end
     fam = string(nameof(typeof(fit.family)), "()")
+    covered = _ordinary_slope_shape(fit, re)
+    covered === nothing || return "could not build the fresh random-effect draw for $fam with $shape " *
+        "($terms). Pass the `data` the model was fitted to: every fitted row, with the grouping column " *
+        "`$(covered.grp)` and finite values in `$(covered.slope)`. A random effect on another " *
+        "parameter of the same model may also have no draw. `simulate(fit; data = data, re = :zero)` " *
+        "draws with the random effects set to zero; the bootstrap has no such option."
     keep = fit.family isa Binomial ? " A single `(1 | g)` keeps its fresh draw." : ""
     return "no fresh random-effect draw is implemented for $fam with $shape ($terms), so " *
         "`bootstrap_summary` / `bootstrap_result` / `bootstrap_ci` and the default " *
@@ -4178,6 +4184,13 @@ function _ordinary_multi_marginal_simulator(fit::DrmFit, data, re)
         push!(comps, (gidx, G, sd))
     end
     draw_re(rng) = sum(sd .* randn(rng, G)[gidx] for (gidx, G, sd) in comps)
+    return _ordinary_fresh_draw(fit, data, obs, draw_re)
+end
+
+# One response draw around fresh ordinary random effects. `draw_re(rng)` returns the summed group
+# contribution per row (on the link scale; the mean for Gaussian); `obs` marks the rows the fit used
+# (`nothing` for Gaussian, whose draw spans every row of `data`).
+function _ordinary_fresh_draw(fit::DrmFit, data, obs, draw_re)
     if fit.family isa Gaussian
         mu_fixed = try
             v = Vector{Float64}(predict(fit, data))
@@ -4210,77 +4223,66 @@ function _ordinary_multi_marginal_simulator(fit::DrmFit, data, re)
     end
 end
 
-# Fresh draw for ONE ordinary slope shape on the mean (#1496): a correlated `(1 + x | g)` or an
-# independent `(1 | g) + (0 + x | g)`. The per-group effects (b0, b1) are drawn from the fitted
+# Group, slope column and kind of the ONE ordinary slope shape on the mean that has a fresh draw
+# (#1496): a correlated `(1 + x | g)` or an independent `(1 | g) + (0 + x | g)`; `nothing` otherwise.
+function _ordinary_slope_shape(fit::DrmFit, re)
+    fit.family isa Union{Gaussian,Student,Poisson,NegBinomial2,Gamma,LogNormal,Beta} || return nothing
+    grp = re[1][2]
+    all(t -> t[2] === grp, re) || return nothing
+    kinds = [_re_kind_or_other(t[1]) for t in re]
+    corr = length(re) == 1 && kinds[1][1] === :corr
+    corr || (length(re) == 2 && Set(first.(kinds)) == Set((:intercept, :slope))) || return nothing
+    slope = last(kinds[findfirst(k -> k[1] !== :intercept, kinds)])
+    return (; grp, slope, corr)
+end
+
+# Fresh draw for the shapes of `_ordinary_slope_shape` (#1496). The per-group effects (b0, b1) are drawn from the fitted
 # covariance `vc(fit)` (the same quantity drmTMB's `re.form = NA` draw uses), added on the link
 # scale, then passed through the existing family draw. A single `(0 + x | g)` has its own path.
 function _ordinary_slope_marginal_simulator(fit::DrmFit, data, re)
     isempty(_sd_parts(fit.formula)) && isempty(_sdphylo_parts(fit.formula)) || return nothing
-    fit.family isa Union{Gaussian,Student,Poisson,NegBinomial2,Gamma,LogNormal,Beta} || return nothing
-    kinds = [try _re_kind(t[1]) catch; (:other, nothing) end for t in re]
-    grp = re[1][2]
-    all(t -> t[2] === grp, re) || return nothing
-    slope = nothing
-    corr = false
-    if length(re) == 1 && kinds[1][1] === :corr
-        slope = kinds[1][2]; corr = true
-    elseif length(re) == 2 && Set(first.(kinds)) == Set((:intercept, :slope))
-        slope = kinds[findfirst(k -> k[1] === :slope, kinds)][2]
-    else
-        return nothing
+    shape = _ordinary_slope_shape(fit, re)
+    shape === nothing && return nothing
+    (; grp, slope, corr) = shape
+    # A random effect on another parameter that the draw below would leave out: no simulator.
+    # (Gaussian `sigma ~ (1 | g)` is drawn there.)
+    for (dpar, rhs) in fit.formula.forms
+        dpar === :mu && continue
+        _, dre, _, dst = _split_ranef(rhs)
+        isempty(dre) && dst === nothing && continue
+        dpar === :sigma && _sigma_ranef_components(fit, data) !== nothing || return nothing
     end
+    n = length(fit.means[:mu])
+    obs = fit.family isa Gaussian ? nothing : _marginal_observed_rows(fit, data, n)
+    fit.family isa Gaussian || obs !== nothing || return nothing
     (hasproperty(data, grp) && hasproperty(data, slope)) || return nothing
-    x = getproperty(data, slope)
-    x isa AbstractVector{<:Union{Missing,Real}} && !any(ismissing, x) && all(isfinite, x) || return nothing
     labels = getproperty(data, grp)
+    x = getproperty(data, slope)
+    length(labels) == length(x) == n || return nothing
+    obs === nothing || (labels = labels[obs]; x = x[obs])
     any(ismissing, labels) && return nothing
+    all(v -> v isa Real && isfinite(v), x) || return nothing
     gidx, G = _group_index(labels; col = grp)
-    length(gidx) == fit.nobs == length(x) || return nothing
-    V = try vc(fit) catch e; e isa InterruptException && rethrow(); nothing end
-    V isa AbstractDict || return nothing
+    V = vc(fit)
     A = if corr
         haskey(V, grp) || return nothing
-        S = Matrix{Float64}(V[grp])
+        S = V[grp]
         size(S) == (2, 2) && all(isfinite, S) || return nothing
         F = eigen(Symmetric(S))
         F.vectors * Diagonal(sqrt.(max.(F.values, 0.0)))
     else
-        ks = Symbol(string(grp, ":", slope))
+        ks = Symbol(grp, ":", slope)
         (haskey(V, grp) && haskey(V, ks)) || return nothing
-        v0 = Float64(only(V[grp])); v1 = Float64(only(V[ks]))
-        (isfinite(v0) && isfinite(v1)) || return nothing
-        Matrix(Diagonal([sqrt(max(v0, 0.0)), sqrt(max(v1, 0.0))]))
+        v = [only(V[grp]), only(V[ks])]
+        all(isfinite, v) || return nothing
+        Matrix(Diagonal(sqrt.(v)))
     end
     xf = Float64.(x)
-    draw_re(rng) = (U = A * randn(rng, 2, G); @views(U[1, :])[gidx] .+ xf .* @views(U[2, :])[gidx])
-    if fit.family isa Gaussian
-        mu_fixed = try
-            v = Vector{Float64}(predict(fit, data))
-            length(v) == length(fit.means[:mu]) ? v : nothing
-        catch e
-            e isa InterruptException && rethrow()
-            nothing
-        end
-        mu_fixed === nothing && return nothing
-        sigma = Vector{Float64}(_scale_vector(fit, :sigma))
-        sig = _sigma_ranef_components(fit, data)
-        n = length(mu_fixed)
-        return function (rng)
-            σ = sig === nothing ? sigma : sigma .* exp.(sig.τ .* randn(rng, sig.G)[sig.gidx])
-            return mu_fixed .+ draw_re(rng) .+ σ .* randn(rng, n)
-        end
+    function draw_re(rng)
+        U = A * randn(rng, 2, G)
+        return U[1, gidx] .+ xf .* U[2, gidx]
     end
-    eta_fixed = try
-        Vector{Float64}(predict(fit, data; type = :link))
-    catch e
-        e isa InterruptException && rethrow()
-        nothing
-    end
-    (eta_fixed === nothing || length(eta_fixed) != fit.nobs) && return nothing
-    return function (rng)
-        mu_star = _mean_response(fit.family, eta_fixed .+ draw_re(rng))
-        return _simulate_once(fit, rng; mu = mu_star)
-    end
+    return _ordinary_fresh_draw(fit, data, obs, draw_re)
 end
 
 function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
