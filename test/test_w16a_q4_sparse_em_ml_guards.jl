@@ -87,20 +87,25 @@ end
         @test masked.y1[1] == masked.y2[2] == 0.0
         @test isfinite(DRModels.joint_nll(masked, P, u, β))
         @test_throws ArgumentError makeQ(; a=Float64[], b=Float64[], idx=Int[])
-        @test_throws ArgumentError makeQ(; b=y2[2:end])
+        @test_throws ErrorException makeQ(; b=y2[2:end])
         @test_throws ArgumentError makeQ(; a=changed(y1, 1, Inf))
         @test_throws ArgumentError makeQ(; b=changed(y2, 1, -Inf))
-        @test_throws ArgumentError makeQ(; idx=group[2:end])
-        for x in (0.0, -1.0, G + 1.0, 1.5, Inf, NaN)
+        @test_throws ErrorException makeQ(; idx=group[2:end])
+        for x in (0.0, -1.0, G + 1.0)
+            @test_throws ErrorException makeQ(; idx=changed(Float64.(group), 1, x))
+        end
+        for x in (1.5, Inf, NaN)
             @test_throws ArgumentError makeQ(; idx=changed(Float64.(group), 1, x))
         end
-        for j in 1:5, A in (ones(n-1, 1), changed(X, 1, Inf))
-            @test_throws ArgumentError makeQ(; designs=ntuple(k -> k == j ? A : X, 5))
+        for j in 1:5
+            @test_throws ErrorException makeQ(; designs=ntuple(k -> k == j ? ones(n-1, 1) : X, 5))
+            @test_throws ArgumentError makeQ(; designs=ntuple(k -> k == j ? changed(X, 1, Inf) : X, 5))
         end
         nonsym = Matrix(Q); nonsym[1, 2] += 1.0
-        for A in (zeros(0, 0), zeros(2, 3), badQ, nonsym, -Matrix(Q))
+        for A in (zeros(0, 0), zeros(2, 3), badQ, nonsym)
             @test_throws ArgumentError makeQ(A)
         end
+        @test_throws ErrorException makeQ(-Matrix(Q))
 
         # A deterministic four-leaf star, with the root at node five.
         Qt = spdiagm(0 => [1.0, 1.0, 1.0, 1.0, 4.0])

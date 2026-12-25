@@ -120,13 +120,34 @@ function make_problem_from_Q(Q_cond::AbstractMatrix, y1, y2, X1, X2, Xs1, Xs2, X
                              group)
     G = _q4_square(Q_cond, :Q_cond)
     _q4_finite(Q_cond, :Q_cond)
+    # Preserve the legacy ErrorException contract for dimension and range checks.
+    if y1 isa AbstractVector && !isempty(y1)
+        n = length(y1)
+        if y2 isa AbstractVector && length(y2) != n
+            error("y1/y2 length mismatch in make_problem_from_Q")
+        end
+        if (group isa AbstractVector || group isa Tuple) && length(group) != n
+            error("group has $(length(group)) entries but y1 has $n rows")
+        end
+        for X in (X1, X2, Xs1, Xs2, Xr)
+            if X isa AbstractMatrix && size(X, 1) != n
+                error("design matrices must have $n rows")
+            end
+        end
+    end
     n = _q4_data_rows(y1, y2, X1, X2, Xs1, Xs2, Xr)
-    leaf_node = _q4_indices(group, n, G, :group)
+    (group isa AbstractVector || group isa Tuple) ||
+        throw(ArgumentError("group must have one index per row of y1 ($n entries)"))
+    all(i -> i isa Real && isfinite(i) && isinteger(i), group) ||
+        throw(ArgumentError("group indices must be integers in 1:$G"))
+    all(i -> 1 <= i <= G, group) ||
+        error("group indices must be 1-based integers in 1:$G")
+    leaf_node = Int.(collect(group))
     Qdense = Matrix{Float64}(Q_cond)
     _q4_finite(Qdense, :Q_cond)
     isapprox(Qdense, transpose(Qdense)) || throw(ArgumentError("Q_cond must be symmetric"))
     isposdef(Symmetric(Qdense)) ||
-        throw(ArgumentError("known structured precision Q_cond must be positive definite"))
+        error("known structured precision Q_cond must be positive definite")
     Q = sparse(Symmetric(Qdense))
     y1f = Vector{Float64}(y1); y2f = Vector{Float64}(y2)
     obs1 = .!isnan.(y1f); obs2 = .!isnan.(y2f)
