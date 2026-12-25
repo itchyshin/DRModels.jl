@@ -20,27 +20,27 @@ using DRModels: @formula, Gaussian, Poisson, bf, bootstrap_result, bootstrap_sum
         @test res.attempted == 10
         @test !isempty(res.summary)
         @test bootstrap_summary(res) === res.summary
-        @test bootstrap_summary(res) == res.summary
+        @test isequal(bootstrap_summary(res), res.summary)
 
         # Replaying the same seed through the existing API must give the same rows.
         rows = bootstrap_summary(
             formula, Gaussian(); data = d, B = 10, rng = Xoshiro(20261223)
         )
-        @test rows == res.summary
-        @test rows == bootstrap_summary(res)
+        @test isequal(rows, res.summary)
+        @test isequal(rows, bootstrap_summary(res))
     end
 
     @testset "Gaussian fit result and existing fit API" begin
         fit = drm(formula, Gaussian(); data = d)
-        res = bootstrap_result(fit; data = d, B = 8, rng = Xoshiro(20261224))
-        @test res.attempted == 8
+        res = bootstrap_result(fit; data = d, B = 12, rng = Xoshiro(20261224))
+        @test res.attempted == 12
         @test !isempty(res.summary)
         @test bootstrap_summary(res) === res.summary
-        @test bootstrap_summary(res) == res.summary
+        @test isequal(bootstrap_summary(res), res.summary)
 
-        rows = bootstrap_summary(fit; data = d, B = 8, rng = Xoshiro(20261224))
-        @test rows == res.summary
-        @test rows == bootstrap_summary(res)
+        rows = bootstrap_summary(fit; data = d, B = 12, rng = Xoshiro(20261224))
+        @test isequal(rows, res.summary)
+        @test isequal(rows, bootstrap_summary(res))
     end
 
     @testset "Poisson result" begin
@@ -48,15 +48,18 @@ using DRModels: @formula, Gaussian, Poisson, bf, bootstrap_result, bootstrap_sum
         dp = (; y = counts, x)
         poisson_formula = bf(@formula(y ~ x))
         res = bootstrap_result(
-            poisson_formula, Poisson(); data = dp, B = 6, rng = Xoshiro(20261225)
+            poisson_formula, Poisson(); data = dp, B = 12, rng = Xoshiro(20261225)
         )
-        @test res.attempted == 6
+        @test res.attempted == 12
         @test !isempty(res.summary)
         @test bootstrap_summary(res) === res.summary
-        @test bootstrap_summary(res) == res.summary
-        @test bootstrap_summary(
-            poisson_formula, Poisson(); data = dp, B = 6, rng = Xoshiro(20261225)
-        ) == res.summary
+        @test isequal(bootstrap_summary(res), res.summary)
+        @test isequal(
+            bootstrap_summary(
+                poisson_formula, Poisson(); data = dp, B = 12, rng = Xoshiro(20261225)
+            ),
+            res.summary,
+        )
     end
 
     @testset "NamedTuple validation" begin
