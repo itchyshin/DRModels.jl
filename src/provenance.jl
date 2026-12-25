@@ -5,7 +5,13 @@
 # ISO-8601 UTC from a Unix second, without a Dates dependency.
 # Civil date from days (Howard Hinnant, public-domain algorithm).
 function _utc_iso8601(ts::Real = time())
-    z = floor(Int, ts)
+    isfinite(ts) || throw(DomainError(ts, "Unix timestamp must be finite"))
+    z = try
+        floor(Int, ts)
+    catch err
+        (err isa InexactError || err isa OverflowError) || rethrow()
+        throw(DomainError(ts, "Unix timestamp is outside the supported integer-second range"))
+    end
     days, sec = fldmod(z, 86400)
     zdays = days + 719468
     era = div(zdays >= 0 ? zdays : zdays - 146096, 146097)
@@ -19,7 +25,8 @@ function _utc_iso8601(ts::Real = time())
     y += (m <= 2)
     hh, rem = fldmod(sec, 3600)
     mm, ss = fldmod(rem, 60)
-    return string(y, "-", lpad(m, 2, "0"), "-", lpad(d, 2, "0"), "T",
+    year = y < 0 ? "-" * lpad(-y, 4, "0") : lpad(y, 4, "0")
+    return string(year, "-", lpad(m, 2, "0"), "-", lpad(d, 2, "0"), "T",
                   lpad(hh, 2, "0"), ":", lpad(mm, 2, "0"), ":", lpad(ss, 2, "0"), "Z")
 end
 
