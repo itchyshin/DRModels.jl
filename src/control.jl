@@ -21,13 +21,31 @@
 
 using Random: Xoshiro, randn
 
-# #1470: shared restart-picker rule. A finite candidate replaces the incumbent when it
-# is converged and the incumbent is not (whatever the objectives), or when it has a lower
-# objective and is not a converged-to-non-converged downgrade. If no candidate converged
-# the lowest objective is kept as before; the route's own convergence_status/warning
-# machinery then reports it (nothing is masked here).
-_restart_prefer(cand_conv::Bool, cand_obj::Real, best_conv::Bool, best_obj::Real) =
-    (cand_conv && !best_conv) || (cand_conv == best_conv && cand_obj < best_obj)
+# #1470: shared restart-picker rule. Starts have a rank: 2 converged with a positive-definite
+# Hessian, 1 converged without one (a flat or singular point), 0 not converged. A finite
+# candidate replaces the incumbent when its rank is higher (whatever the objectives), or when
+# the ranks are equal and its objective is lower. If no start has a positive-definite Hessian,
+# or none converged, the lowest objective among the best rank is kept as before; the route's
+# own convergence_status/warning machinery then reports it (nothing is masked here).
+_restart_prefer(cand_rank::Integer, cand_obj::Real, best_rank::Integer, best_obj::Real) =
+    cand_rank > best_rank || (cand_rank == best_rank && cand_obj < best_obj)
+
+_restart_rank(converged::Bool, hessian_pd::Bool) = converged ? 1 + hessian_pd : 0
+
+# Is the Hessian at a start's optimum positive definite, in any units of the coordinates? A
+# log SD that ran off to zero leaves a curvature of about 1e-8 or less, which unit diagonal
+# would hide, so a coordinate that is flat next to the others (the rule of
+# `_vcov_from_hessian`) fails too, but only when its standard error would also count as
+# inflated: a covariate in large units does not make the other coordinates flat. A covariate in
+# very small units does read as flat, in every start alike, and then the objective decides.
+function _restart_hessian_pd(H::AbstractMatrix)
+    all(isfinite, H) || return false
+    Hs = Matrix(Symmetric(_sym_mid.(H, H')))
+    d = diag(Hs)
+    (!isempty(d) && all(>(0), d)) || return false
+    flat = min(_VCOV_RTOL * maximum(d), 1 / _TWIN_INFLATED_SE_FLOOR^2)
+    return all(>(flat), d) && _inverse_if_unit_diagonal_regular(Hs) !== nothing
+end
 
 """
     DRMControl(; maxit = nothing, start = nothing, multi_start = 1, se = true,
@@ -41,7 +59,7 @@ drmTMB's `drm_control()`.
 |:--|:--|
 | `maxit` | Iteration cap of the outer optimiser (`nothing` = the route's default cap). |
 | `start` | Starting values: a vector on the internal parameter scale, in `coef(fit)` order of a default fit. `fit.coefnames` groups its labels by parameter block. `nothing` = the route's own start. |
-| `multi_start` | Number of starts. `1` = a single start. With `k > 1`, the first start is `start` (or the route's own start), and starts `2:k` add reproducible perturbations to it. The converged fit with the lowest objective is kept, or, if no start converged, the fit with the lowest objective. |
+| `multi_start` | Number of starts. `1` = a single start. With `k > 1`, the first start is `start` (or the route's own start), and starts `2:k` add reproducible perturbations to it. The converged fit with a positive-definite Hessian and the lowest objective is kept. If there is none, the converged fit with the lowest objective is kept, and if no start converged, the fit with the lowest objective. A start at a flat or singular point can therefore be passed over although its log-likelihood is higher; `control_info(fit).start_logliks` shows every start. |
 | `se` | `false` skips the standard errors. `vcov(fit)` is then all `NaN`. |
 | `seed` | Seed of the perturbations for `multi_start` (a DRModels.jl extension). |
 | `jitter` | Perturbation size for `multi_start`. Start `j > 1` is `x0 .+ jitter .* max.(abs.(x0), 1) .* z`, where `z` is standard normal (a DRModels.jl extension). The perturbation is **coefficient-relative**: a coordinate at 20 is moved by SD `jitter * 20`, while drmTMB's default restart perturbation is absolute (SD 0.5 on every coordinate). This is deliberate (it keeps the restarts unit-free); the two packages therefore search different regions for the same `multi_start` count. To compare packages without depending on random draws, give both identical explicit restart vectors (see below). |
@@ -738,8 +756,9 @@ Run the outer optimiser of a fixed-effect route. `run(x0, options, method)` must
 `multi_start` or explicit selector, this uses the route's original LBFGS
 method and `Optim.Options(g_tol = g_tol)`.
 
-The multi-start picker keeps the lowest objective among the converged starts, or among
-all starts when none converged (#1470). `objective`, when given, is the function `run`
+The multi-start picker keeps the lowest objective among the converged starts whose Hessian
+is positive definite; when there is none, among the converged starts; and when none
+converged, among all starts (#1470). `objective`, when given, is the function `run`
 minimises. The picker then checks convergence on it, and scores each start by
 `objective(Optim.minimizer(res))` instead of the cached `Optim.minimum(res)`, which
 holds a rejected trial's value after a failed line search (see `optim_minimum_guard.jl`).
@@ -777,7 +796,7 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objectiv
                                  Optim.Options(g_tol = g_tol, iterations = c.maxit)
     rng = Xoshiro(c.seed)
     nll = fill(NaN, c.multi_start)
-    best = nothing; kept = 0; best_v = nothing; best_ok = false
+    best = nothing; kept = 0; best_v = nothing; best_rank = 0
     for k in 1:c.multi_start
         xk = k == 1 ? x0 : x0 .+ c.jitter .* max.(abs.(x0), 1.0) .* randn(rng, length(x0))
         res = try
@@ -797,10 +816,9 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objectiv
         push!(s.optimizer_runs, _ctl_run_record(method, :start, k, xk, res, g_tol, c.maxit; objective = v))
         isfinite(v) || continue
         nll[k] = v
-        ok = c.multi_start > 1 &&
-             (converged === nothing ? _ctl_start_converged(objective, res) : converged(res)::Bool)
-        if best === nothing || _restart_prefer(ok, v, best_ok, best_v)
-            best = res; kept = k; best_v = v; best_ok = ok
+        rank = c.multi_start > 1 ? _ctl_start_rank(objective, res, converged) : 0
+        if best === nothing || _restart_prefer(rank, v, best_rank, best_v)
+            best = res; kept = k; best_v = v; best_rank = rank
         end
     end
     best === nothing &&
@@ -863,16 +881,31 @@ end
 # fixed-effect routes report (`_unitfree_converged`), so a stationary start is not passed
 # over because a predictor is in large units, and a stalled line search (which Optim calls
 # converged, #944) does not count. Without an evaluable objective: Optim's gradient rule.
-function _ctl_start_converged(objective, res)
-    _optim_capped(res) && return false
-    objective === nothing && return drm_optim_converged(res)
+_ctl_start_converged(objective, res) = _ctl_start_rank(objective, res, nothing) > 0
+
+# Rank of one start for `_restart_prefer`: whether it converged, by the route's own rule
+# `converged` or by the check above, and whether its Hessian is positive definite. Without a
+# Hessian (no evaluable objective) a converged start has rank 1.
+function _ctl_start_rank(objective, res, converged)
+    if converged === nothing
+        _optim_capped(res) && return 0
+    else
+        converged(res)::Bool || return 0
+    end
     θ = Optim.minimizer(res)
-    return try
-        _unitfree_converged(ForwardDiff.hessian(objective, θ), ForwardDiff.gradient(objective, θ))
+    H = objective === nothing ? nothing : try
+        ForwardDiff.hessian(objective, θ)
+    catch e
+        e isa InterruptException && rethrow()
+        nothing
+    end
+    ok = converged !== nothing || (H === nothing ? drm_optim_converged(res) : try
+        _unitfree_converged(H, ForwardDiff.gradient(objective, θ))
     catch e
         e isa InterruptException && rethrow()
         drm_optim_converged(res)
-    end
+    end)
+    return _restart_rank(ok, ok && H !== nothing && _restart_hessian_pd(H))
 end
 
 _ctl_run_record(method, stage, k, start, res, g_tol, maxit; objective = Optim.minimum(res)) =

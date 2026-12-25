@@ -155,6 +155,12 @@ control_info(fit5).start_logliks     # one log-likelihood per start
 control_info(fit5).starts_agree      # false (and a warning) if they disagree
 ```
 
+The kept start is the one with the highest log-likelihood among those that
+converged with a positive-definite Hessian. Only when there is no such start is a
+converged start at a flat or singular point kept, and only when none converged the
+best of the rest. So the kept log-likelihood can be lower than another one in
+`start_logliks`; compare them before you report the fit.
+
 `maxit`, `start` and `multi_start` work on the fixed-effect routes of the
 univariate families, and on a model with one random intercept `(1 | g)` on the
 mean and no other random term for `Gaussian` (ML or REML), `Poisson` (ML) and
