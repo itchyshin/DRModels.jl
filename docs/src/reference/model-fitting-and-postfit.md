@@ -104,8 +104,9 @@ residuals
 
 [`predict`](@ref) with `type = :response` returns `invlink(Xβ)` for the
 mean or location parameter, with random and structured effects set to zero.
-Its interpretation depends on the family: LogNormal returns a response-scale
-median; truncated Poisson and NB2 return the untruncated base rate or mean,
+Its interpretation depends on the family: LogNormal returns the log-scale
+location `μ` (matching drmTMB; use `type = :mean` for `E[Y]` or `type = :median`
+for `exp(μ)`); truncated Poisson and NB2 return the untruncated base rate or mean,
 rather than the expected positive count. ZeroOneBeta returns the interior
 beta-component mean, and CumulativeLogit returns the location predictor rather
 than an expected category score. A distributional regression also models scale

@@ -2889,7 +2889,9 @@ function _full_means_and_scales(fit::DrmFit, data)
     end
 
     params = predict_parameters(fit, data)
-    means = Dict(:mu => params[:mu])
+    # Univariate LogNormal stores exp(η) (the median) in `fit.means[:mu]`, while
+    # `predict_parameters` returns the log-scale location `μ` (#1354).
+    means = Dict(:mu => fit.family isa LogNormal ? exp.(params[:mu]) : params[:mu])
 
     scales = Dict{Symbol,Vector{Float64}}()
     for (p, value) in params
@@ -4113,7 +4115,10 @@ function _predict_mean(fit::DrmFit, newdata)
         return _cumulative_score(η, cuts, length(δ) + 1)
     end
     pp = predict_parameters(fit, newdata)
-    if fit.family isa ZeroOneBeta
+    if fit.family isa LogNormal
+        σ = get(pp, :sigma, nothing)
+        return σ === nothing ? exp.(pp[:mu]) : exp.(pp[:mu] .+ σ .^ 2 ./ 2)
+    elseif fit.family isa ZeroOneBeta
         return (1 .- pp[:zoi]) .* pp[:mu] .+ pp[:zoi] .* pp[:coi]
     end
     return _mean_from_parameters(fit.family, pp[:mu], get(pp, :sigma, nothing),
@@ -4203,10 +4208,10 @@ function _mean_response(fam, η)
 end
 
 # Inverse link for one distributional parameter, mapping its linear predictor
-# Xβ to the response scale exactly as the fitters store it in `fit.scales` /
-# `fit.means`. The mapping lives here so `predict_parameters(:response)`
-# reproduces the in-sample fitted parameters. Sources reused:
-#   :mu    → `_mean_response(fam, η)` (identity/exp/logistic; gaussian_core.jl)
+# Xβ to the response scale of that parameter (matching drmTMB and `predict`).
+# Sources reused:
+#   :mu    → identity for LogNormal (log-scale μ, matching `predict` and drmTMB,
+#            #1354); `_mean_response(fam, η)` otherwise (identity/exp/logistic)
 #   :sigma → exp.(η)                  (e.g. gaussian_core.jl `_fit_fixed_gaussian`)
 #   :nu    → 2 .+ exp.(η) for Student (student.jl; ν>2), identity for SkewNormal
 #            (slant α), `_logit12.(η)` for Tweedie (tweedie.jl)
@@ -4214,12 +4219,13 @@ end
 #   :hu    → `_logistic.(η)`          (poisson.jl / negbinomial.jl)
 #   :zoi   → `_logistic.(η)`          (zeroonebeta.jl)
 #   :coi   → `_logistic.(η)`          (zeroonebeta.jl)
-# Bivariate Gaussian (gaussian_bivariate.jl `drm(::BivariateDrmFormula, …)`):
-#   :mu1, :mu2     → `_mean_response(fam, η)` (identity for Gaussian)
+# Bivariate Gaussian / LogNormal:
+#   :mu1, :mu2       → identity for Gaussian and LogNormal; `_mean_response(fam, η)` otherwise
 #   :sigma1, :sigma2 → exp.(η)
-#   :rho12         → RHO_GUARD .* tanh.(η)  (guarded atanh link; matches fit.scales[:rho12])
+#   :rho12           → RHO_GUARD .* tanh.(η)  (guarded atanh link; matches fit.scales[:rho12])
 function _param_response(fam, p::Symbol, η)
     if p === :mu || p === :mu1 || p === :mu2
+        fam isa LogNormal && return η
         return _mean_response(fam, η)
     elseif p === :sigma || p === :sigma1 || p === :sigma2
         return exp.(η)
@@ -4247,7 +4253,7 @@ end
 function _link_deriv(fam, p::Symbol, η)
     if p === :mu || p === :mu1 || p === :mu2
         if fam isa Poisson || fam isa NegBinomial2 || fam isa TruncatedNegBinomial2 || fam isa TruncatedPoisson ||
-           fam isa Gamma || fam isa LogNormal || fam isa Tweedie
+           fam isa Gamma || fam isa Tweedie
             return exp.(clamp.(η, -30.0, 30.0))               # log link
         elseif fam isa Binomial && fam.link === :probit
             return Distributions.pdf.(Distributions.Normal(), clamp.(η, -30.0, 30.0))   # probit link
@@ -4258,7 +4264,7 @@ function _link_deriv(fam, p::Symbol, η)
             μ = _logistic.(clamp.(η, -30.0, 30.0))            # logit link
             return μ .* (1 .- μ)
         else
-            return ones(length(η))                            # identity link
+            return ones(length(η))                            # identity link (incl. LogNormal μ)
         end
     elseif p === :sigma || p === :sigma1 || p === :sigma2
         return exp.(η)                                        # log link
@@ -4315,9 +4321,10 @@ fitted modes, not at zero; a fit without them gives the values of
 `predict_parameters(fit, data)`. For the values with random effects at zero call
 `predict_parameters(fit, data)`.
 
-The scale of each parameter is the one it has with new data. So for `LogNormal` with
-`type = :response`, `:mu` is `exp` of the log-scale location (the median), as in
-`predict_parameters(fit, data)`, while `predict(fit)` returns the log-scale location.
+The scale of each parameter is the one it has with new data. For `LogNormal` with
+`type = :response`, `:mu` (and `:mu1`/`:mu2` for bivariate fits) is the log-scale location,
+matching [`predict`](@ref)`(fit)`, `predict_parameters(fit, data)`, and drmTMB (use
+`predict(fit; type = :mean)` for `E[Y]` and `type = :median` for `exp(μ)`).
 Rows dropped for a missing response are not returned.
 
 The fit does not keep its data, so an `ArgumentError` that names the parameter is thrown when
@@ -4330,8 +4337,7 @@ function predict_parameters(fit::DrmFit; type::Symbol = :response, se::Bool = fa
         "predict_parameters: `type` must be :response or :link"))
     se && throw(ArgumentError("predict_parameters: standard errors need the data; " *
         "call `predict_parameters(fit, data; se = true)`"))
-    # `predict(fit)` returns the log-scale location of a LogNormal fit; `:median` is `exp` of it
-    loc = predict(fit; type = type === :response && fit.family isa LogNormal ? :median : type)
+    loc = predict(fit; type)
     out = loc isa AbstractDict ? Dict{Symbol,Vector{Float64}}(loc) :
           Dict{Symbol,Vector{Float64}}(:mu => loc)
     n = length(first(values(out)))
@@ -4419,15 +4425,19 @@ Student, or Tweedie random-effect SD fits with `sd(group) ~ …`, it also contai
 `:sd`: the random-effect SD evaluated for
 each row's group, repeated for rows in the same group.
 
-`type = :response` (default) applies each parameter's inverse link. Student
-`nu` returns the full degrees of freedom `2 + exp(η)`; SkewNormal `nu` returns
-the slant on its identity link; Tweedie `nu` returns `1 + logistic(η)`.
+`type = :response` (default) applies each parameter's inverse link. For
+`LogNormal`, `:mu` (and `:mu1`/`:mu2` for bivariate fits) uses the identity link
+and returns the log-scale location `μ`, matching [`predict`](@ref) and drmTMB
+(use `predict(...; type = :mean)` for `E[Y]` and `type = :median` for `exp(μ)`).
+Student `nu` returns the full degrees of freedom `2 + exp(η)`; SkewNormal `nu`
+returns the slant on its identity link; Tweedie `nu` returns `1 + logistic(η)`.
 ZeroOneBeta `mu` uses the logistic link and returns the interior beta-component
 mean, rather than the zero/one-inflated mixture mean. Do not assume in-sample
 equality with [`marginal_parameters`](@ref) or [`fitted`](@ref): stored values
 can include conditional random effects, a mixture mean, or another scale.
-This includes LogNormal routes delegated to Gaussian fits that store
-conditional means, and a `meta_V` `sigma` stored as `√(v + σ²)`.
+This includes univariate LogNormal fits (which store `exp(μ)` in `fit.means[:mu]`),
+LogNormal routes delegated to Gaussian fits that store conditional means, and a
+`meta_V` `sigma` stored as `√(v + σ²)`.
 `type = :link` returns the linear predictor `Xβ̂` per parameter (the working
 scale).
 
@@ -5031,7 +5041,11 @@ function _fit_for_simulate_newdata(fit::DrmFit, newdata)
     means = Dict{Symbol,Vector{Float64}}()
     scales = Dict{Symbol,Vector{Float64}}()
     for (k, v) in pp
-        if k === :mu || k === :mu1 || k === :mu2
+        if k === :mu
+            # Univariate LogNormal `_simulate_once` reads `fit.means[:mu]` on the exp(η) scale,
+            # while bivariate LogNormal reads log-scale `:mu1` / `:mu2`.
+            means[k] = fit.family isa LogNormal ? exp.(v) : v
+        elseif k === :mu1 || k === :mu2
             means[k] = v
         else
             scales[k] = v

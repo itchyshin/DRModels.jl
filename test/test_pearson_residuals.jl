@@ -84,7 +84,7 @@ end
     pp = predict_parameters(fit, data)
     r = residuals(fit; type = :pearson)
     @test r[1:3] ≈ [1.5628332, -1.4855934, 0.2140454] rtol = 1e-6
-    @test r ≈ (log.(data.y) .- log.(pp[:mu])) ./ pp[:sigma] rtol = 1e-12
+    @test r ≈ (log.(data.y) .- pp[:mu]) ./ pp[:sigma] rtol = 1e-12
 end
 
 @testset "Pearson residuals: other types are unchanged" begin

@@ -75,12 +75,12 @@ end
         _same_as_data(fit, data)
     end
 
-    @testset "LogNormal keeps its two response scales" begin
+    @testset "LogNormal :mu agrees with predict on both scales (#1354)" begin
         rng = MersenneTwister(3)
         x = randn(rng, 60)
         data = (; y = exp.(0.3 .+ 0.4 .* x .+ 0.3 .* randn(rng, 60)), x)
         fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), LogNormal(); data)
-        @test predict_parameters(fit)[:mu] ≈ exp.(predict(fit))
+        @test predict_parameters(fit)[:mu] == predict(fit)
         @test predict_parameters(fit; type = :link)[:mu] == predict(fit)
     end
 
