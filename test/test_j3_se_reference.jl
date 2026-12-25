@@ -7,6 +7,11 @@ function j3_data(route; numeric = Symbol[])
     return NamedTuple{Tuple(keys(c))}(Tuple(k in numeric ? j3_float(v) : v for (k, v) in c))
 end
 
+# Ordinary Laplace (#1091): the reported SEs come from the exact gradient and match the dense
+# calculation to 1.5e-10 relative; second differences of the likelihood are 4e-8 to 5e-7 off.
+j3_exact_se(fit, spec) =
+    @test maximum(abs.(sqrt.(diag(vcov(fit))) ./ dense_laplace_se(fit.theta, spec) .- 1)) < 1e-8
+
 @testset "J3: Hessian from the exact gradient vs drmTMB sdreport (#1073)" begin
     @testset "Poisson phylo (sparse_laplace_glmm.jl :619)" begin
         d = j3_data("poisson_phylo"; numeric = [:x, :y])
@@ -87,6 +92,7 @@ end
         spec = DenseSpec(2, hcat(ones(length(d.y)), d.x), indicator(gi, Gg), obs_poisson(d.y),
                          prior_iid([Gg], [3]))
         j3_check("ordinary_poisson", fit; dense_se = th -> dense_laplace_se(th, spec))
+        j3_exact_se(fit, spec)
     end
     @testset "ordinary Laplace NB2 (ordinary_laplace.jl, scale kernel)" begin
         d = j3_data("ordinary_nb2"; numeric = [:x, :y])
@@ -96,6 +102,7 @@ end
         spec = DenseSpec(2, hcat(ones(length(d.y)), d.x), indicator(gi, Gg), obs_nb2(d.y, 3),
                          prior_iid([Gg], [4]))
         j3_check("ordinary_nb2", fit; dense_se = th -> dense_laplace_se(th, spec))
+        j3_exact_se(fit, spec)
     end
     # Gaussian phylo mean, ML and REML (location_only.jl), on simulated data and ape::carnivora.
     # theta has all four entries under REML too: the two mean SEs are the joint ones, as drmTMB's.
