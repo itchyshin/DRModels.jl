@@ -33,7 +33,7 @@ On Totoro, one thread per process.
 - `test_1792_va_betabinomial_fitted_modes.jl`: compares each stored mode with an independent maximisation of
   the evidence lower bound (VA) or of the penalised density (BetaBinomial). On `main` (Julia 1.10):
   19 pass, 12 error, each on the refusal of `fitted()` or the missing helper.
-- `test_1796_clamped_prediction_se.jl`: on `main` (Julia 1.10) 37 pass, 16 fail, 2 error.
+- `test_1796_clamped_prediction_se.jl`: the final file on `main` (Julia 1.10) gives 46 pass, 19 fail, 3 error.
 - With the change both tests pass on Julia 1.10 and 1.13.
 - Every test file that names a changed function, plus the quantile-residual and clamp tests: 268 files on
   1.10 and 339 on 1.13, all passing. Files were run in groups of 12 per process, each in its own
@@ -50,6 +50,28 @@ Two problems were found by these runs and corrected:
 - `test_fitted_conditional.jl` listed only the `cond_` keys as internal. It now also requires that the clamp
   keys do not appear in `sigma()` or in the R bridge.
 
+### After the review
+
+The review found that the advice in the convergence guide was wrong for the main limit. In `src/`
+only help text changed afterwards.
+
+- The guide said to rescale the response when a fit stops at a limit. On a 32-tip tree with a residual SD
+  about 1e-6 of the phylogenetic SD, the default fit stops at a ratio of 1.2207e-4 with the response as it is,
+  times 1000 or divided by 1000, and reports convergence with `NaN` standard errors. `algorithm = :gls` reaches
+  5.9e-7 and a log-likelihood of 327.3 instead of 171.4. The guide now gives advice for each limit.
+- `algorithm = :gls` is not a general remedy, and the guide says so. `LogNormal()` refuses the keyword; a
+  Gaussian fit of `log(y)` gives the same estimates, and its log-likelihood minus `sum(log.(y))` equals the
+  LogNormal one (-69.65288 both). On a tree with tips at different distances from the root it is another
+  model (at an ordinary residual SD, log-likelihood -75.83 against -77.46).
+- TruncatedNegBinomial2 is named in the help and the news, and has its own case in the 1796 test.
+- The `fitted` help said that `marginal = :Laplace` fits keep no modes. One fit per family showed that Poisson,
+  NegBinomial2, Binomial, Gamma and Beta `(1 | g)` keep them; Student and SkewNormal do not.
+
+Rerun after these edits, on Julia 1.10 and 1.13, all passing: the two new tests, `test_fitted_conditional.jl`,
+`test_laplace_fitted_modes.jl`, `test_laplace_fitted_modes_more.jl`, `test_truncated_nb.jl`,
+`test_report_clamped_sigma.jl`, `test_predict_parameters.jl`, `test_eta_clamp_parity.jl`,
+`test_985_reference_docs_blocks.jl` and `test_api_stability.jl`. The wider run above was not repeated.
+
 The documentation site was not built, and the full suite was not run here.
 
 ## Not covered
@@ -62,7 +84,7 @@ The documentation site was not built, and the full suite was not run here.
 - On the `sd(g)` and sparse Laplace routes the stored `sigma(fit)` is the raw value, so it can differ from
   `predict_parameters` for a training row past the clamp.
 - `sd(g)` fits of other families keep refusing the default `fitted()`.
-- The `fitted` help still says that `marginal = :Laplace` fits keep no modes. The Rosetta page and
-  `test_laplace_fitted_modes.jl` show that they do. It was wrong before this change and is left for its own fix.
+- Student fits with `marginal = :Laplace` and SkewNormal `(1 | g)` fits keep no modes, so the default `fitted()`
+  refuses them, as before.
 - When the hold on PR #1423 is lifted, the internal code that relies on `exp(mu)` for LogNormal has to be
   repaired first: `predict(type = :mean)`, `simulate(newdata)`, and the stored means of fits with missing responses.
