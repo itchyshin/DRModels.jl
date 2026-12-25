@@ -701,7 +701,7 @@ function _ctl_finish(fit, scope::_ControlScope, fam)
             prior_se = _twin_standard_errors(V)
             discarded_curvature = (positive_definite=_twin_vcov_positive_definite(V),
                 finite_se=!isempty(prior_se) && all(isfinite, prior_se),
-                inflated_se=_twin_inflated_se(prior_se))
+                inflated_se=_twin_inflated_se(prior_se), covariance=V)
             V = fill(NaN, size(V))
         end
     end

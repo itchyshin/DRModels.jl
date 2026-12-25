@@ -142,8 +142,7 @@ divided by the root mean square of those residuals; the coefficients, the
 log-likelihood (ML and REML) and the covariance matrix are then transformed back
 exactly. A `sigma1` or `sigma2` formula without an intercept cannot absorb a
 change of units, so that response is centred but not rescaled.
-`convergence_status` judges the gradient of this fit in the same internal units,
-so the status does not depend on the units of the responses either.
+`convergence_status` does not depend on the units of the responses either.
 A response that its mean model fits exactly (a constant column, or an exact
 linear function of the predictors) is refused by name: there is no residual or
 group variance to estimate for it.
@@ -193,7 +192,9 @@ optimisers. `q4_f_reltol` (default `1e-7`) is the relative objective change at w
 q=4 ML optimiser stops (it ignores `q4_g_tol` near a flat ridge). With both defaults a fit
 usually stops within `0.005` in log-likelihood of the optimum, and occasionally further
 away on a flat q=4 ridge; use `q4_g_tol = 1e-5, q4_f_reltol = 1e-12` to converge
-tightly, at about twice the run time. REML q=4 ignores `q4_f_reltol`.
+tightly, at about twice the run time. REML q=4 ignores `q4_f_reltol`. A fit that stopped on
+the defaults can be more than 0.001 standard errors from the optimum, and
+[`convergence_status`](@ref) then reads `:not_converged`; the tighter values settle it.
 
 With matching structured markers on `mu1` and `mu2` only, this routes to the
 q=2 exact-Gaussian point-fit cell, `method = :ML` (default) or `method =

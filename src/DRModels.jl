@@ -218,7 +218,7 @@ export @formula, poly, I, bf, drm_formula, drm, Gaussian, Student, SkewNormal, N
        worm_data, qq_data, centile_data, worm_plot, qq_plot, centile_chart,
        gaussian_locscale_phylo_sds,
        profile_sigma_a,
-       is_converged, converged, convergence_status, niterations, deviance, dof_residual,
+       is_converged, converged, convergence_status, convergence_info, niterations, deviance, dof_residual,
        lrtest, anova, aicc, weights, update,
        chibar_pvalue, lrt_boundary,
        bias_correct,

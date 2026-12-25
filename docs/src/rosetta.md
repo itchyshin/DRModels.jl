@@ -141,7 +141,8 @@ These coefficients are on the log residual standard-deviation scale.
 | `obj$gr(opt$par)` / `sdreport()$cov.fixed` | `gradient(fit)` / `hessian(fit)` (negative log-likelihood, `coef(fit)` order and scale) |
 | `family(fit)` | `family(fit)` |
 | `is_converged(fit)` / convergence diagnostics | `is_converged(fit)` / `check_drm(fit)` |
-| `convergence_status(fit)` (`"converged"` / `"boundary"` / `"degenerate"`) | `convergence_status(fit)` (`:converged` / `:boundary` / `:degenerate`) |
+| `convergence_status(fit)` (`"converged"` / `"not_converged"` / `"boundary"` / `"degenerate"`) | `convergence_status(fit)` (`:converged` / `:not_converged` / `:boundary` / `:degenerate`) |
+| `convergence_info(fit)` | `convergence_info(fit)` (same field names; `max_gradient` is the Newton step in standard errors in both) |
 
 ### Prediction
 

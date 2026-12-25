@@ -101,6 +101,9 @@ fit usually stops within `0.005` in log-likelihood of the optimum, and
 occasionally further away on a flat q=4 ridge. Pass `q4_g_tol = 1e-5` and
 `q4_f_reltol = 1e-12` to converge tightly, at about twice the run time. REML q=4
 uses `q4_g_tol` and ignores `q4_f_reltol`.
+[`convergence_status`](@ref) needs the fit to be within 0.001 standard errors of the
+optimum, so a fit that stopped on the defaults often reads `:not_converged`. Refit
+with the tighter values before you report it.
 
 The `:phylocov` coefficient block describes group-level covariance rather than
 a distributional predictor, so

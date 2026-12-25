@@ -2,7 +2,7 @@
 # :degenerate by the numeric rules of drmTMB `R/check.R`
 # (`drm_twin_convergence_status_from_parts`, drmTMB PR #1564) and
 # `docs/design/278-twin-convergence-status.md`, extended by the current
-# optimizer, relative-gradient, boundary and positive-definite-Hessian contract.
+# optimizer, Newton-step, boundary and positive-definite-Hessian contract.
 # `is_converged` / `converged` are true only for :converged.
 using DRModels
 using Test, Logging, Random, LinearAlgebra
@@ -270,5 +270,84 @@ end
         @test convergence_status(on) === :converged
         @test all(isnan, off.vcov)
         @test convergence_status(off) === :converged
+    end
+end
+
+# refs #1798, #1432: stationary means that one more Newton step moves no parameter by more than
+# 0.001 of its standard error, the rule drmTMB uses.
+@testset "Newton step in standard errors" begin
+    step = DRModels._newton_step_se
+    H = [40.0 6.0 1.0; 6.0 30.0 2.0; 1.0 2.0 5.0]
+    V = inv(H)
+    g = [0.3, -0.2, 0.1]
+    expected = maximum(abs.(H \ g) ./ sqrt.([V[i, i] for i in 1:3]))
+    @test step(g, V).step ≈ expected rtol = 1e-12
+    @test isempty(step(g, V).unscored)
+    # Unit-free: a parameter in other units has its gradient and covariance rescaled with it.
+    s = [1e6, 1.0, 1e-5]
+    @test step(g ./ s, V .* (s * s')).step ≈ expected rtol = 1e-8
+    # A held coordinate is fixed: the others use the inverse of their own Hessian block.
+    Vf = inv(H[1:2, 1:2])
+    held = maximum(abs.(Vf * g[1:2]) ./ sqrt.([Vf[1, 1], Vf[2, 2]]))
+    @test step(g, V, [3]).step ≈ held rtol = 1e-10
+    @test step([0.0, 0.0, 9.0], V, [3]).step == 0.0
+    # A coordinate the Hessian guard removed (NaN row) is not scored, and is named.
+    Vnan = fill(NaN, 3, 3); Vnan[1:2, 1:2] = Vf
+    r = step(g, Vnan)
+    @test r.step ≈ held rtol = 1e-10
+    @test r.unscored == [3]
+    # No usable covariance: nothing is scored.
+    for bad in (nothing, fill(NaN, 3, 3), ones(3, 3), Matrix(Diagonal([1.0, -1.0, 1.0])), V[1:2, 1:2])
+        @test isnan(step(g, bad).step) && step(g, bad).unscored == [1, 2, 3]
+    end
+end
+
+@testset "the status uses the Newton step, not the relative gradient" begin
+    # Standard errors 0.1, so the step is 0.1 |g|: 1e-3 is reached at |g| = 0.01.
+    at(g; kw...) = (b = _cs_fit(; kw...);
+        DRModels._withnll(b, θ -> 10.0 + sum(g .* (θ .- b.theta)), (G, θ) -> (G .= g)))
+    @test convergence_status(at([0.0099, 0.0])) === :converged
+    @test convergence_status(at([0.0101, 0.0])) === :not_converged
+    # The size of the log-likelihood plays no part: at |loglik| = 1e6 the relative gradient of
+    # this fit is 1e-6, and the step is still 0.1 standard errors.
+    big = _cs_fit(loglik = -1e6)
+    big = DRModels._withnll(big, θ -> 1e6 + (θ[1] - big.theta[1]), (G, θ) -> (G .= [1.0, 0.0]))
+    @test DRModels._relative_objective_gradient(big) <= 1e-4
+    @test convergence_status(big) === :not_converged
+    # A small-likelihood fit: relative gradient 5e-4, step 5e-4 standard errors.
+    @test DRModels._relative_objective_gradient(at([0.005, 0.0])) > 1e-4
+    @test convergence_status(at([0.005, 0.0])) === :converged
+    # A coordinate without a standard error keeps the relative-gradient check.
+    nose = (; V = [0.01 0.0; 0.0 NaN], resd = 5e-5)
+    @test convergence_status(at([0.0, 0.0, 0.0]; nose...)) === :boundary
+    @test convergence_status(at([0.0, 0.5, 0.0]; nose...)) === :not_converged
+end
+
+@testset "convergence_info" begin
+    ok = convergence_info(_cs_fit())
+    @test keys(ok) == (:converged, :convergence_status, :boundary_params, :pd_hessian,
+                       :max_gradient, :optimizer_code, :optimizer_message)
+    @test ok.converged && ok.convergence_status === :converged
+    @test isempty(ok.boundary_params)
+    @test ok.pd_hessian === true && ok.max_gradient == 0.0 && ok.optimizer_code == 0
+    edge = convergence_info(_cs_fit(resd = 5e-5, rho12 = [0.2, 0.99]))
+    @test edge.convergence_status === :boundary && !edge.converged
+    @test edge.boundary_params == [(name = "g", kind = :re_sd), (name = "rho12", kind = :rho12)]
+    stopped = convergence_info(_cs_fit(converged = false))
+    @test stopped.convergence_status === :not_converged && stopped.optimizer_code == 1
+    @test occursin("did not finish", stopped.optimizer_message)
+    skipped = convergence_info(_withuncertainty(_cs_fit(V = fill(NaN, 2, 2)), false))
+    @test skipped.pd_hessian === missing && isnan(skipped.max_gradient)
+    nograd = DRModels._withnll(_cs_fit(), θ -> θ isa Vector{Float64} && θ == [0.1, 0.2] ? 10.0 : NaN * sum(θ), nothing)
+    @test convergence_info(nograd).max_gradient == Inf
+    @test convergence_status(nograd) === :not_converged
+
+    # A real fit, and the same fit in other units of the response.
+    rng = MersenneTwister(1432)
+    x = randn(rng, 80); y = 1 .+ 0.5 .* x .+ 0.4 .* randn(rng, 80)
+    for c in (1.0, 1e4, 1e-4)
+        info = convergence_info(drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian();
+                                    data = (; y = c .* y, x)))
+        @test info.converged && info.max_gradient <= 1e-3 && info.pd_hessian === true
     end
 end

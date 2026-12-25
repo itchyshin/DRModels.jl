@@ -1,9 +1,9 @@
-# Twin convergence contract with drmTMB (#1554): optimizer, relative-gradient,
+# Twin convergence contract with drmTMB (#1554): optimizer, Newton-step,
 # boundary, and Hessian checks apply to prior and ordinary fits. Prior fits use
 # the penalized objective; ordinary fits use the data likelihood.
 #
 #   1  optimiser not finished or unusable objective                         :not_converged
-#   2  relative gradient unavailable or above 1e-4                          :not_converged
+#   2  gradient unavailable, or a Newton step above 1e-3 standard errors     :not_converged
 #   3  likelihood geometry failure                                          :degenerate
 #   4  random-effect or residual correlation at its boundary                :boundary
 #      (also, Julia only, #969: a `Student()` fit at the Gaussian limit,
@@ -19,8 +19,67 @@ const _TWIN_LOG_RE_SD_BOUNDARY = log(_TWIN_RE_SD_BOUNDARY)
 const _TWIN_RHO12_BOUNDARY = 0.98
 const _TWIN_RELATIVE_GRADIENT_TOLERANCE = 1e-4
 
-# One scale-relative stationarity rule, shared with drmTMB
-# `drm_convergence_relative_gradient(gradient, par, objective) <= 1e-4`:
+# How far one more Newton step would move any parameter, in standard errors (the ruling on #1798;
+# drmTMB `drm_newton_step_se(object) <= 1e-3`). With `g` the gradient of the objective that was
+# minimised and `V` the inverse of its Hessian:
+#
+#     max_i |(V g)_i| / sqrt(V_ii)
+#
+# The ratio does not change with the units of the response, a covariate or a parameter, or with
+# the size of the log-likelihood. The cut is the one the fitters' raw flag uses
+# (`_unitfree_converged`).
+#
+# `held` lists the coordinates at an active optimiser bound: a valid gradient there is not zero,
+# so they are fixed and the step is taken in the others, with their conditional covariance.
+# A coordinate without a finite variance has no standard error to measure the step in. It is
+# returned in `unscored`, with `V` of the rest already conditional on it (the Hessian guard
+# inverts the other block). Every free coordinate is unscored when `V` is missing or not
+# positive definite, and `step` is then NaN.
+const _TWIN_NEWTON_STEP_TOLERANCE = _UNITFREE_SE_TOL
+
+function _newton_step_se(g::AbstractVector, V, held::AbstractVector{<:Integer} = Int[])
+    n = length(g)
+    free = setdiff(1:n, held)
+    none = (step = NaN, unscored = free)
+    (V isa AbstractMatrix && size(V) == (n, n)) || return none
+    scored = [k for k in free if isfinite(V[k, k])]
+    isempty(scored) && return none
+    C = Matrix{Float64}(V[scored, scored])
+    fixed = [k for k in held if isfinite(V[k, k])]
+    if !isempty(fixed)
+        B, D = V[scored, fixed], V[fixed, fixed]
+        (all(isfinite, B) && all(isfinite, D)) || return none
+        F = lu(D; check = false)
+        issuccess(F) || return none
+        C -= B * (F \ B')
+    end
+    d = diag(C)
+    all(x -> isfinite(x) && x > 0, d) || return none
+    se = sqrt.(d)
+    _twin_vcov_positive_definite(C ./ (se * se')) || return none
+    return (step = maximum(abs.(C * g[scored]) ./ se), unscored = setdiff(free, scored))
+end
+
+# Is the fit stationary? The Newton step decides wherever a standard error exists. Coordinates
+# without one are judged by the scale-relative gradient below, so a fit whose covariance is
+# missing or unusable is still told apart: a large gradient is `:not_converged`, a small one goes
+# on to the boundary and Hessian rules (it cannot end as `:converged`, which needs a positive
+# definite Hessian). `relative(g)` is that gradient for the fit in hand.
+function _twin_stationary(g::AbstractVector, V, held, relative)
+    r = _newton_step_se(g, V, held)
+    ok = isnan(r.step) || r.step <= _TWIN_NEWTON_STEP_TOLERANCE
+    if ok && !isempty(r.unscored)
+        rest = zeros(length(g))
+        rest[r.unscored] = g[r.unscored]
+        value = relative(rest)
+        ok = isfinite(value) && value <= _TWIN_RELATIVE_GRADIENT_TOLERANCE
+    end
+    return (stationary = ok, step = r.step)
+end
+
+# The scale-relative gradient. It was the stationarity rule of `convergence_status` until #1798,
+# and still judges coordinates without a standard error, the Gamma SD-prior fits' raw flag and
+# the direct q = 2 REML fitter's flag:
 #
 #     maximum(|g| .* max(1, |θ|)) / max(1, |objective|)
 #
@@ -212,12 +271,15 @@ end
 # `resd_*` block (plus the decoded `recov` pair), which is `re_sd(fit)`, and the
 # residual rho12 is `corpairs`. A fit `re_sd` refuses (an `sd(g) ~ x` model)
 # contributes no SD, as it contributes no `resd_*` block to drmTMB.
-function _twin_re_sd_below_boundary(fit::DrmFit)
+_twin_re_sd_below_boundary(fit::DrmFit) = !isempty(_twin_small_re_sds(fit))
+
+function _twin_small_re_sds(fit::DrmFit)
+    small = String[]
     d = try
         re_sd(fit)
     catch err
         err isa ArgumentError || rethrow()
-        return false
+        return small
     end
     direct_keys = Set{Symbol}()
     for (p, r) in fit.blocks
@@ -228,13 +290,15 @@ function _twin_re_sd_below_boundary(fit::DrmFit)
             # Compare the fitted log-SD coordinate directly. Reconstructing
             # `exp(log(boundary))` can round one ulp below the strict public cut.
             fit.theta[r[j]] < _TWIN_LOG_RE_SD_BOUNDARY + log(_twin_re_sd_scale(fit, nm)) &&
-                return true
+                push!(small, String(nm))
         end
     end
-    return any(kv -> !(first(kv) in direct_keys) &&
-                     isfinite(last(kv)) &&
-                     last(kv) < _TWIN_RE_SD_BOUNDARY * _twin_re_sd_scale(fit, String(first(kv))),
-               pairs(d))
+    for (nm, v) in pairs(d)
+        !(nm in direct_keys) && isfinite(v) &&
+            v < _TWIN_RE_SD_BOUNDARY * _twin_re_sd_scale(fit, String(nm)) &&
+            push!(small, String(nm))
+    end
+    return small
 end
 
 function _twin_rho12_values(fit::DrmFit)
@@ -274,9 +338,9 @@ function _twin_temporal_boundary(fit::DrmFit)
         _temporal_boundary(fit)
     catch err
         err isa InterruptException && rethrow()
-        return false
+        nothing
     end
-    return found !== nothing && !isempty(found)
+    return found === nothing ? String[] : found
 end
 
 function _twin_re_correlation_values(fit::DrmFit)
@@ -304,12 +368,14 @@ end
     convergence_status(fit) -> Symbol
 
 Classify a fit as `:converged`, `:not_converged`, `:boundary`, or `:degenerate`.
-The optimizer and relative-gradient checks use the objective actually fitted:
+The optimizer and Newton-step checks use the objective actually fitted:
 the penalized objective for MAP fits and the data objective otherwise.
 
 1. `:not_converged` unless the optimizer finished and the objective is finite.
-2. `:not_converged` when the (projected, at an identified active bound)
-   relative gradient is unavailable or exceeds `1e-4`.
+2. `:not_converged` when the gradient is unavailable, or one more Newton step would move
+   some parameter by more than `0.001` of its standard error (a parameter at an identified
+   active bound is held there). A parameter without a standard error is judged by its
+   scale-relative gradient instead, at most `1e-4`.
 3. `:degenerate` when a geometry screen fires: a Poisson or NegBinomial2
    fixed-effect MLE that does not exist (#1109), a fixed-effect-only Binomial
    fit with (quasi-)complete separation (#1186; drmTMB `binomial_separation`),
@@ -458,7 +524,7 @@ end
 function _fit_convergence_status(;
     optimizer_ok::Bool,
     objective_ok::Bool,
-    relative_gradient::Real,
+    stationary::Bool,
     geometry_ok::Bool,
     at_boundary::Bool,
     boundary_kkt_valid::Union{Nothing,Bool}=nothing,
@@ -470,12 +536,9 @@ function _fit_convergence_status(;
     if at_boundary
         boundary_kkt_valid === false && return :not_converged
         boundary_kkt_valid === nothing && return :degenerate
-        (!isfinite(relative_gradient) ||
-         relative_gradient > _TWIN_RELATIVE_GRADIENT_TOLERANCE) && return :not_converged
-        return :boundary
+        return stationary ? :boundary : :not_converged
     end
-    (!isfinite(relative_gradient) ||
-     relative_gradient > _TWIN_RELATIVE_GRADIENT_TOLERANCE) && return :not_converged
+    stationary || return :not_converged
     !geometry_ok && return :degenerate
     (!hessian_pd || !standard_errors_ok || inflated_se) && return :degenerate
     return :converged
@@ -483,7 +546,7 @@ end
 
 # KKT signs for a minimised objective: at a lower bound a valid score is
 # non-negative; at an upper bound it is non-positive. Project valid active
-# scores to zero so the remaining relative-gradient check applies to free
+# scores to zero so the remaining stationarity check applies to free
 # coordinates only. `nothing` means the active constraint could not be mapped.
 function _projected_kkt_gradient(g::AbstractVector, lower::AbstractVector{<:Integer},
                                  upper::AbstractVector{<:Integer}; tol::Real=1e-6)
@@ -512,16 +575,6 @@ function _boundary_constraint_indices(fit::DrmFit)
     return (lower=bounds.lower, upper=bounds.upper,
             active=!isempty(bounds.lower) || !isempty(bounds.upper),
             known=!cond_wall_unmapped)
-end
-
-function _relative_projected_gradient(fit::DrmFit, g, constraints)
-    constraints.known || return NaN
-    pg = _projected_kkt_gradient(g, constraints.lower, constraints.upper)
-    pg === nothing && return NaN
-    pg === false && return Inf
-    objective = _fitting_objective_value(fit)
-    isfinite(objective) || return NaN
-    return _fit_relative_gradient(fit, pg, fit.theta, objective)
 end
 
 # The Hessian of `objective` at `θ`, or `nothing`. Nested Laplace objectives may not support dual
@@ -561,7 +614,7 @@ function _twin_objective_curvature(fit::DrmFit)
         V = inv(F)
         se = _twin_standard_errors(V)
         return (positive_definite=true, finite_se=!isempty(se) && all(isfinite, se),
-                inflated_se=_twin_inflated_se(se))
+                inflated_se=_twin_inflated_se(se), covariance=Matrix(V))
     catch err
         err isa InterruptException && rethrow()
         return nothing
@@ -572,8 +625,9 @@ end
     convergence_status(fit::DrmFit) -> Symbol
 
 Classify a fitted model as `:converged`, `:not_converged`, `:boundary`, or
-`:degenerate` using optimizer completion, objective gradient, parameter
-boundaries, fit geometry, and Hessian-based uncertainty checks. When a prior is
+`:degenerate` using optimizer completion, the Newton step in standard errors (at most
+`0.001`), parameter boundaries, fit geometry, and Hessian-based uncertainty checks.
+[`convergence_info`](@ref) returns the status with the values behind it. When a prior is
 active, the status checks the penalized fit objective. Use [`is_converged`](@ref)
 for the corresponding Boolean predicate. The raw optimizer flag is available
 as `fit.converged`. A [`Student`](@ref) fit (univariate or bivariate) whose fitted
@@ -587,32 +641,47 @@ The low-level fitters `fit_coevolution`, `fit_coevolution_q2_residual`,
 `fit_q4_sparse_tmb` and `fit_q4_sparse_fisherz` return a `NamedTuple`,
 whose `status` field holds the result of the same rules.
 """
-function convergence_status(fit::DrmFit)
-    objective_ok = isfinite(_fitting_objective_value(fit)) && !fit.failed   # `failed` covers a non-finite loglik
-    # q=2 structured REML: a non-finite finite-difference probe was filled with
-    # 0, which is not a score. Report that fit as `:boundary` (refs #946).
-    # The raw optimiser flag stays `fit.converged`.
-    if objective_ok && haskey(fit.scales, :reml_fd_zero_fill)
-        return :boundary
+convergence_status(fit::DrmFit) = _convergence_report(fit).status
+
+# Every parameter at a boundary, as `(name, kind)`; the fit is at a boundary when there is one.
+# The kinds are drmTMB's (`:re_sd`, `:rho12`, `:heywood`, `:temporal`, `:gaussian_limit`), plus
+# `:re_cor` (a random-effect correlation) and `:zero_mass` (#1470), which it does not have.
+function _status_boundary_params(fit::DrmFit, active_bounds, geometry_ok::Bool)
+    out = NamedTuple{(:name, :kind),Tuple{String,Symbol}}[]
+    add(name, kind) = push!(out, (name = String(name), kind = kind))
+    haskey(fit.scales, :cond_logsd_wall) && add("conditional log SD", :re_sd)
+    haskey(fit.scales, :zi_eta_boundary) && add("zi", :zero_mass)       # `_zi_re_restarts`
+    at_bound = sort!(vcat(active_bounds.lower, active_bounds.upper))
+    if !isempty(at_bound)
+        r = _block_range(fit, :resd)
+        names = last(fit.coefnames[findfirst(cn -> first(cn) === :resd, fit.coefnames)])
+        foreach(k -> add(names[k - first(r) + 1], :re_sd), at_bound)
     end
+    foreach(nm -> add(nm, :re_sd), _twin_small_re_sds(fit))
+    for item in _twin_temporal_boundary(fit)
+        key = first(split(item, "="))
+        add(key, key == "sigma_ratio" ? :heywood : :temporal)
+    end
+    at_one(r) = isfinite(r) && abs(r) > _TWIN_RHO12_BOUNDARY
+    any(at_one, _twin_rho12_values(fit)) && add("rho12", :rho12)
+    recov = [nm for (nm, r) in _twin_recov_correlations(fit) if at_one(r)]
+    foreach(nm -> add(nm, :re_cor), recov)
+    isempty(recov) && any(at_one, _twin_re_correlation_values(fit)) &&
+        add("random-effect correlation", :re_cor)
+    # #969: the likelihood is flat in the nu coefficients there, so there is no
+    # interior optimum and no valid Wald SE. A failed geometry stays `:degenerate`.
+    geometry_ok && _student_all_gaussian_limit(fit) && add("nu", :gaussian_limit)
+    return unique!(out)
+end
+
+# The status and the values it was decided on.
+function _convergence_report(fit::DrmFit)
+    objective_ok = isfinite(_fitting_objective_value(fit)) && !fit.failed   # `failed` covers a non-finite loglik
     active_bounds = _twin_active_logsd_bounds(fit)
     penalized = fit.estim_method === :MAP
     geometry_ok = penalized || (fit.geometry === :ok && _nondegenerate_fit(fit))
-    at_boundary = haskey(fit.scales, :cond_logsd_wall) ||
-        haskey(fit.scales, :zi_eta_boundary) ||   # #1470, `_zi_re_restarts`
-        !isempty(active_bounds.lower) || !isempty(active_bounds.upper) ||
-        _twin_re_sd_below_boundary(fit) || _twin_temporal_boundary(fit) ||
-        any(r -> isfinite(r) && abs(r) > _TWIN_RHO12_BOUNDARY,
-            vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit),
-                 last.(_twin_recov_correlations(fit)))) ||
-        # #969: the likelihood is flat in the nu coefficients there, so there is no
-        # interior optimum and no valid Wald SE. A failed geometry stays `:degenerate`.
-        (geometry_ok && _student_all_gaussian_limit(fit))
-    constraints = at_boundary ? _boundary_constraint_indices(fit) : nothing
-    gradient = at_boundary ? _map_objective_gradient(fit) : nothing
-    relative_gradient = at_boundary ?
-        (gradient === nothing ? NaN : _relative_projected_gradient(fit, gradient, constraints)) :
-        _relative_objective_gradient(fit)
+    boundary_params = _status_boundary_params(fit, active_bounds, geometry_ok)
+    at_boundary = !isempty(boundary_params)
 
     V = fit.vcov
     se = V isa AbstractMatrix ? _twin_standard_errors(V) : Float64[]
@@ -620,36 +689,85 @@ function convergence_status(fit::DrmFit)
     standard_errors_ok = !isempty(se) && all(isfinite, se)
     inflated_se = length(se) == length(fit.theta) ?
         _twin_inflated_se(se ./ _twin_se_scales(fit)) : _twin_inflated_se(se)
+    hessian_known = fit.uncertainty !== :skipped
     report = fit.control_info
     if report isa DRMControlReport && report.se in (:discarded, :skipped)
         curvature = report.se === :discarded ? report.discarded_curvature : _twin_objective_curvature(fit)
+        hessian_known = curvature !== nothing
         if curvature !== nothing
             hessian_pd = curvature.positive_definite
             # No standard errors are reported for this fit, so the inflated-SE
             # diagnostic does not apply. Curvature itself must still be valid.
             standard_errors_ok = curvature.finite_se
             inflated_se = false
+            V = get(curvature, :covariance, nothing)
         end
     end
+
+    # The gradient of the objective that was minimised, with a valid score at an active bound
+    # set to zero. `kkt` is `nothing` when an active bound cannot be mapped to a coordinate.
+    constraints = at_boundary ? _boundary_constraint_indices(fit) :
+        (lower = Int[], upper = Int[], active = false, known = true)
+    gradient = _map_objective_gradient(fit)
+    projected = gradient === nothing || !constraints.known ? nothing :
+        _projected_kkt_gradient(gradient, constraints.lower, constraints.upper)
+    kkt = projected === nothing ? nothing : projected !== false
+    objective = _fitting_objective_value(fit)
+    step = kkt === true ?
+        _twin_stationary(projected, V, vcat(constraints.lower, constraints.upper),
+                         g -> _fit_relative_gradient(fit, g, fit.theta, objective)) :
+        (stationary = false, step = gradient === nothing ? Inf : NaN)
+
     status = _fit_convergence_status(
         optimizer_ok=fit.converged,
         objective_ok=objective_ok,
-        relative_gradient=relative_gradient,
+        stationary=step.stationary,
         geometry_ok=geometry_ok,
         at_boundary=at_boundary,
-        boundary_kkt_valid=at_boundary ? (gradient === nothing || constraints === nothing || !constraints.known ? nothing :
-            (!constraints.active ? true :
-             (_projected_kkt_gradient(gradient, constraints.lower, constraints.upper) === false ? false : true))) : nothing,
+        boundary_kkt_valid=kkt,
         hessian_pd=hessian_pd,
         standard_errors_ok=standard_errors_ok,
         inflated_se=inflated_se,
     )
+    # q=2 structured REML: a non-finite finite-difference probe was filled with
+    # 0, which is not a score. Report that fit as `:boundary` (refs #946).
+    # The raw optimiser flag stays `fit.converged`.
+    objective_ok && haskey(fit.scales, :reml_fd_zero_fill) && (status = :boundary)
     # DRModels-only (#969, #937; drmTMB has no counterpart): a `Student` fit whose fitted
     # degrees of freedom are at the Gaussian limit (1/nu < 1e-3 in every row) is
     # not an interior optimum. The likelihood is flat in the nu coordinate, the Hessian is
     # singular there, and the pseudo-inverse can report a variance of ~0, which passes every
     # Wald check above. This rule only ever turns `:converged` into `:boundary`.
-    return (status === :converged && _student_all_gaussian_limit(fit)) ? :boundary : status
+    status === :converged && _student_all_gaussian_limit(fit) && (status = :boundary)
+    return (; status, boundary_params, newton_step = step.step,
+            pd_hessian = hessian_known ? hessian_pd : missing)
+end
+
+"""
+    convergence_info(fit::DrmFit) -> NamedTuple
+
+[`convergence_status`](@ref)`(fit)` with the values behind it, under drmTMB's names:
+
+- `converged`: `convergence_status === :converged`, as [`is_converged`](@ref).
+- `convergence_status`: the status.
+- `boundary_params`: a vector of `(name, kind)`, one for each parameter at a boundary. `kind` is
+  `:re_sd`, `:re_cor`, `:rho12`, `:heywood`, `:temporal`, `:gaussian_limit` or `:zero_mass`.
+- `pd_hessian`: whether the Hessian is positive definite; `missing` when it was not computed.
+- `max_gradient`: how far one more Newton step would move any parameter, in standard errors,
+  `max_i |(H⁻¹ g)_i| / SE_i`. The status needs at most `0.001`. This is not the raw gradient. It is
+  `NaN` when no parameter has a usable standard error, or when an active bound rules the step out,
+  and `Inf` when the gradient could not be computed.
+- `optimizer_code`: `0` when the optimiser finished, `1` otherwise.
+- `optimizer_message`: the same in words, with the number of iterations when it is stored.
+"""
+function convergence_info(fit::DrmFit)
+    r = _convergence_report(fit)
+    message = fit.converged ? "the optimiser finished" : "the optimiser did not finish"
+    fit.iterations >= 0 && (message *= " (iterations: $(fit.iterations))")
+    return (converged = r.status === :converged, convergence_status = r.status,
+            boundary_params = r.boundary_params, pd_hessian = r.pd_hessian,
+            max_gradient = r.newton_step, optimizer_code = fit.converged ? 0 : 1,
+            optimizer_message = message)
 end
 
 # The status of a fit returned as a `NamedTuple` by an engine called directly
@@ -659,7 +777,7 @@ end
 #
 # `gradient` and `hessian` belong to the summed negative log-likelihood at `θ` and return
 # `nothing` when they cannot be computed. The Hessian is the expensive part, so it is asked
-# for only when the earlier checks pass. `Λ` is the random-effect covariance; one too close
+# for only when the earlier checks pass; the Newton step needs it at a boundary too. `Λ` is the random-effect covariance; one too close
 # to singular (`_q2_lambda_admissible`) counts as an optimiser failure, as on the `drm`
 # routes (#509).
 function _engine_fit_status(gradient, hessian, θ::AbstractVector; optimizer_ok::Bool,
@@ -668,18 +786,17 @@ function _engine_fit_status(gradient, hessian, θ::AbstractVector; optimizer_ok:
         _q2_lambda_admissible(Λ)
     finished || return :not_converged
     g = gradient(θ)
-    relative_gradient = g === nothing ? NaN : _scale_relative_gradient(g, θ, loglik)
+    (g === nothing || !all(isfinite, g)) && return :not_converged
     at_boundary = any(<(_TWIN_RE_SD_BOUNDARY), sqrt.(max.(diag(Λ), 0.0))) ||
         any(r -> isfinite(r) && abs(r) > _TWIN_RHO12_BOUNDARY,
             vcat(_covariance_correlations(Λ), collect(Float64, rho12)))
-    needs_hessian = !at_boundary && isfinite(relative_gradient) &&
-        relative_gradient <= _TWIN_RELATIVE_GRADIENT_TOLERANCE
-    H = needs_hessian ? hessian(θ) : nothing
+    H = hessian(θ)
     V = H === nothing || !all(isfinite, H) ? fill(NaN, length(θ), length(θ)) :
         _inverse_units_free(H)
     se = _twin_standard_errors(V)
     return _fit_convergence_status(; optimizer_ok = true, objective_ok = true,
-        relative_gradient, geometry_ok = true, at_boundary,
+        stationary = _twin_stationary(g, V, Int[], r -> _scale_relative_gradient(r, θ, loglik)).stationary,
+        geometry_ok = true, at_boundary,
         boundary_kkt_valid = true,      # no coordinate of `θ` has an optimizer bound
         hessian_pd = _twin_vcov_positive_definite(V),
         standard_errors_ok = all(isfinite, se), inflated_se = _twin_inflated_se(se))
