@@ -322,7 +322,7 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     # here, with the same boundary as q2 REML, instead of factorising a Λ that
     # rounding may have made non-PD. Final ML evaluations and the packed-Λ paths
     # use this method. The Cholesky method below stays accurate on purpose.
-    if q == 2 && !(_q2_lambda_admissible(Λ) && isposdef(Symmetric(Matrix{Float64}(Λ))))
+    if q == 2 && !(_q2_lambda_admissible(Λ, D) && isposdef(Symmetric(Matrix{Float64}(Λ))))
         return (-Inf, zeros(q * prob.N), nothing, nothing)
     end
     chΛ = cholesky(Symmetric(Matrix{Float64}(Λ)); check = false)
@@ -572,7 +572,8 @@ function fit_coevolution(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
             loglik = loglik,
             converged = Optim.converged(res),
             status = check_status ?
-                _coevo_fit_status(prob, θ -> negℓ(θ) * n, θ̂, Λ̂, loglik, Optim.converged(res)) :
+                _coevo_fit_status(prob, θ -> negℓ(θ) * n, θ̂, Λ̂, Diagonal(σ̂ .^ 2), loglik,
+                                  Optim.converged(res)) :
                 :not_assessed,
             iterations = Optim.iterations(res),
             θ = θ̂)
@@ -580,14 +581,17 @@ end
 
 # `_engine_fit_status` for the two fitters of this file. `nll` is the summed negative
 # log-likelihood. Its derivatives are finite differences, with the steps the `drm` q=2
-# route uses, because ForwardDiff cannot pass the CHOLMOD factor.
-function _coevo_fit_status(prob::CoevoProblem, nll, θ, Λ, loglik, optimizer_ok; rho12 = Float64[])
+# route uses, because ForwardDiff cannot pass the CHOLMOD factor. `D` is the residual
+# covariance, which the two-trait check on `Λ` needs (#1785).
+function _coevo_fit_status(prob::CoevoProblem, nll, θ, Λ, D, loglik, optimizer_ok; rho12 = Float64[])
     h = _fd_hessian_step(length(prob.Y))
     hessian(t) = Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
         _finite_hessian(nll, t; h = h)
     end
     return _engine_fit_status(t -> _central_difference_gradient(nll, t), hessian,
-                              Vector{Float64}(θ); optimizer_ok, loglik, Λ, rho12)
+                              Vector{Float64}(θ); optimizer_ok, loglik, Λ, rho12,
+                              Λ_admissible = prob.q == 2 ? _q2_lambda_admissible(Λ, D) :
+                                                           _q2_lambda_admissible(Λ))
 end
 
 coevo_q2_residual_theta_len(prob::CoevoProblem) =
@@ -734,7 +738,7 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
     β̂, Λ̂, D̂, σ̂, ρ̂ = coevo_q2_residual_unpack(prob, θ̂)
     # The optimiser maximised the factored (`lc_to_chol`) form of the marginal, which stays
     # finite as Λ approaches singularity; evaluate the reported point with that same form.
-    # The matrix form below rejects cond(Λ̂) > 1e12 and returned -Inf at a boundary optimum
+    # The matrix form rejects a Λ̂ outside `_q2_lambda_admissible` and returned -Inf at a boundary optimum
     # where the objective itself was finite.
     chΛ̂ = lc_to_chol(θ̂[(2prob.k + 1):(2prob.k + lc_len(2))], 2)
     # #503 (follow-up): `negℓ` above already catches a throw from
@@ -753,16 +757,16 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
          e isa LinearAlgebra.SingularException) || rethrow(e)
         ℓ = NaN; û = zeros(prob.q * prob.N); cholesky_ok = false
     end
-    # A boundary optimum can leave Λ̂ outside `_q2_lambda_admissible` (cond > 1e12)
+    # A boundary optimum can leave Λ̂ outside `_q2_lambda_admissible`
     # with a finite factored loglik; report the loglik but not convergence there,
     # as the q4 route does (#509).
     converged = cholesky_ok && Optim.converged(res) &&
-                _q2_lambda_admissible(Matrix{Float64}(Λ̂))
+                _q2_lambda_admissible(Λ̂, D̂)
     return (; β = β̂, Λ = Λ̂, residual_cov = D̂, σ_res = σ̂, rho12 = ρ̂,
             loglik = ℓ,
             converged = converged,
             status = check_status ?
-                _coevo_fit_status(prob, θ -> negℓ(θ) * n, θ̂, Λ̂, ℓ, converged; rho12 = ρ̂) :
+                _coevo_fit_status(prob, θ -> negℓ(θ) * n, θ̂, Λ̂, D̂, ℓ, converged; rho12 = ρ̂) :
                 :not_assessed,
             restarted = restarted,
             iterations = total_iters,
