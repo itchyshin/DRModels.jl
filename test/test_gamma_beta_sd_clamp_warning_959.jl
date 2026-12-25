@@ -89,3 +89,24 @@ end
     @test length(msgs) == 1
     @test occursin("dispersion log sigma at its lower clamp -8.0", only(msgs))
 end
+
+# The crossed CumulativeLogit route fits the model at every trial value of the cutpoints. `h` has no
+# effect here, so its log SD ends at the limit of -8: that is said once, for the final fit.
+@testset "crossed CumulativeLogit: one clamp warning per fit (#959)" begin
+    rng = StableRNG(4)
+    n = 120
+    x = randn(rng, n)
+    g, h = repeat(1:12, 10), repeat(1:10, inner = 12)
+    b = 0.8 .* randn(rng, 12)
+    z = 0.5 .* x .+ b[g] .+ [rand(rng, Distributions.Logistic()) for _ in 1:n]
+    y = [1 + (v > -0.7) + (v > 0.8) for v in z]
+    logger = Test.TestLogger(min_level = Logging.Warn)
+    fit = with_logger(logger) do
+        drm(bf(@formula(y ~ x + (1 | g) + (1 | h))), CumulativeLogit(); data = (; y, x, g = string.(g), h = string.(h)))
+    end
+    msgs = [String(r.message) for r in logger.logs if occursin("ended at a clamp", r.message)]
+    @test last(coef(fit, :resd)) <= -8 + 1e-3
+    @test convergence_status(fit) === :boundary
+    @test length(msgs) == 1
+    @test occursin("random-effect log SD at its lower clamp -8.0", only(msgs))
+end
