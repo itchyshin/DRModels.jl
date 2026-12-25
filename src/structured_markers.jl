@@ -19,12 +19,15 @@ end
 # Kind symbol or error (for q=4 splits that must see a marker).
 function _structured_marker_kind(t::FunctionTerm)
     kind = _structured_marker_kind_symbol(t)
-    kind === nothing && error("unsupported structured marker")
+    kind === nothing && throw(ArgumentError(
+        "unsupported structured marker; expected relmat, animal, phylo, spatial or temporal"))
     return kind
 end
 
-_is_structured_marker(t::FunctionTerm) = t.f in _STRUCTURED_MARKERS
-_is_structured_or_temporal_marker(t::FunctionTerm) = t.f in _STRUCTURED_OR_TEMPORAL_MARKERS
+# Match by identity, like _structured_marker_kind_symbol: a callable's custom
+# equality must not make an unrelated formula function into a marker.
+_is_structured_marker(t::FunctionTerm) = any(f -> t.f === f, _STRUCTURED_MARKERS)
+_is_structured_or_temporal_marker(t::FunctionTerm) = any(f -> t.f === f, _STRUCTURED_OR_TEMPORAL_MARKERS)
 
 const _STRUCTURED_MARKER_NAMES = Dict{Function,String}(
     relmat => "relmat",

@@ -6,6 +6,7 @@
 
 # R's stats::ppoints(m): a = 3/8 if m <= 10 else 1/2; (1:m - a) / (m + 1 - 2a).
 function _ppoints(m::Integer)
+    m >= 0 || throw(ArgumentError("_ppoints: sample size must be nonnegative (got $m)"))
     a = m <= 10 ? 3 / 8 : 1 / 2
     return [(i - a) / (m + 1 - 2a) for i in 1:m]
 end
@@ -36,6 +37,8 @@ end
 # the min and max of `y` over the realizations that have it (realizations can hold different
 # numbers of finite residuals).
 function _adequacy_envelope(d::NamedTuple, y::AbstractVector)
+    length(d.rank) == length(d.theoretical) == length(y) || throw(DimensionMismatch(
+        "adequacy envelope: rank, theoretical and y must have the same length"))
     ranks = sort(unique(d.rank))
     x = [Float64(d.theoretical[findfirst(==(r), d.rank)]) for r in ranks]
     lo = [minimum(y[d.rank .== r]) for r in ranks]
@@ -91,9 +94,14 @@ end
 # drmTMB prediction_grid_auto_values() for a numeric focal predictor: the sorted unique
 # finite values when there are at most n of them, else an n-point range over them.
 function _centile_focal_values(x::AbstractVector, n::Integer)
+    n >= 1 || throw(ArgumentError("centile_data: `n` must be a positive integer"))
     eltype(x) <: Union{Missing,Real} || throw(ArgumentError(
         "centile_data: `covariate` must be a numeric column"))
     finite = Float64[v for v in x if !ismissing(v) && isfinite(v)]
+    isempty(finite) && throw(ArgumentError(
+        "centile_data: `covariate` must contain at least one finite value"))
+    all(isfinite, finite) || throw(ArgumentError(
+        "centile_data: finite covariate values must be representable as finite Float64 values"))
     u = sort(unique(finite))
     length(u) <= n && return u
     # R's seq(min, max, length.out = 1) is the lower endpoint; `range(a, b; length = 1)` throws.
@@ -103,8 +111,22 @@ end
 
 # drmTMB prediction_grid_reference_value(): numeric mean, otherwise the first level
 # (sorted unique values, the StatsModels default level order).
-_centile_reference(x::AbstractVector{<:Union{Missing,Real}}) = mean(skipmissing(x))
-_centile_reference(x::AbstractVector) = first(sort(unique(skipmissing(x))))
+function _centile_reference(x::AbstractVector{<:Union{Missing,Real}})
+    values = skipmissing(x)
+    isempty(values) && throw(ArgumentError(
+        "centile_data: a numeric reference column must contain a non-missing value"))
+    ref = mean(values)
+    isfinite(ref) || throw(ArgumentError(
+        "centile_data: a numeric reference column must have a finite mean"))
+    return ref
+end
+
+function _centile_reference(x::AbstractVector)
+    levels = sort(unique(skipmissing(x)))
+    isempty(levels) && throw(ArgumentError(
+        "centile_data: a reference column must contain a non-missing level"))
+    return first(levels)
+end
 
 """
     centile_data(fit, data; covariate, prob = [0.03, 0.15, 0.5, 0.85, 0.97],
@@ -147,6 +169,10 @@ function centile_data(fit::DrmFit, data; covariate,
     covariate in predictors || throw(ArgumentError(
         "centile_data: `covariate` :$covariate is not a predictor of this fit " *
         "(predictors: $(join(predictors, ", ")))"))
+    for k in predictors
+        haskey(cols, k) || throw(ArgumentError(
+            "centile_data: predictor :$k is missing from `data`"))
+    end
     xs = _centile_focal_values(cols[covariate], n)
     reference = (; (k => _centile_reference(cols[k]) for k in predictors if k !== covariate)...)
     grid = prediction_grid(reference; (covariate => xs,)...)
@@ -163,6 +189,8 @@ end
 # The curves `centile_chart` draws: one per distinct probability, in increasing order. A repeated
 # `prob` repeats the same rows, and drawing them as one line would run it back to the first x.
 function _centile_curves(d::NamedTuple)
+    length(d.prob) == length(d.x) == length(d.value) || throw(DimensionMismatch(
+        "centile curves: prob, x and value must have the same length"))
     return map(sort(unique(d.prob))) do p
         idx = unique(i -> d.x[i], findall(==(p), d.prob))
         (; prob = p, x = Float64.(d.x[idx]), value = Float64.(d.value[idx]))
