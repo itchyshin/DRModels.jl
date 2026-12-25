@@ -180,6 +180,11 @@ function _warn_at_clamp(route::AbstractString, checks)
     return hits
 end
 
+# The Gamma and Beta Laplace routes for `sd(...)` formulas that keep the scalar `sigma ~ 1`
+# coefficient in [-4, 4] (a clamp in the objective, a refusal outside it, and the optimiser's box).
+_warn_sd_route_clamp(route::AbstractString, logsigma::Real) =
+    _warn_at_clamp(route, ["log sigma" => ([Float64(logsigma)], -4.0, 4.0)])
+
 # #1072: NB2 with no overdispersion. The likelihood increases in the size
 # r = 1/sigma^2 without bound, so the MLE is the Poisson limit and the reported
 # log sigma is an optimiser-stopping value, not an estimate. `converged` is left as

@@ -291,6 +291,7 @@ function _fit_twofield_sd_laplace(fam::Union{Gamma,NegBinomial2,Beta}, y, Xmu, X
         length(y), g_tol),
         Dict(:mu => fam isa Beta ? _logistic.(Xmu * theta[1:pmu]) : exp.(Xmu * theta[1:pmu])),
         Dict(:mu => Vector{Float64}(y)), scales)
+    isgamma && _warn_sd_route_clamp(context, theta[pmu + 1])   # #959: NB2 has no clamp here
     return _withiterations(_withnll(fit, _nll_pinned(nll, theta, nll_hat)),
                            Optim.iterations(result))
 end

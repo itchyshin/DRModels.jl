@@ -34,7 +34,8 @@ end
                    for _ in 1:(G * m)],
             g = group, z = repeat(zgroup, inner = m))
     @test std(data.y) / mean(data.y) < exp(-4)
-    fit = @test_logs (:warn, r"Wald standard errors are withheld") drm(
+    # The second message names the clamp itself (#959), also when no errors are asked for.
+    fit = @test_logs (:warn, r"Wald standard errors are withheld") (:warn, r"ended at a clamp") drm(
         bf(@formula(y ~ relmat(1 | g)),
            @formula(sigma ~ 1),
            @formula(sd(g, relmat) ~ z)), Gamma(); data,

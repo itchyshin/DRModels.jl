@@ -474,6 +474,7 @@ function _fit_gamma_animal_intercept_slope_laplace(fam, y, Xmu, Xsigma,
         length(y), _laplace_outer_converged(result, nll_hat, gf, theta,
         length(y), g_tol), Dict(:mu => exp.(Xmu * theta[1:pmu])),
         Dict(:mu => Vector{Float64}(y)), scales)
+    _warn_sd_route_clamp("Gamma animal intercept-and-slope SD regression", theta[pmu + 1])   # #959
     return _withiterations(_withnll(fit, _nll_pinned(nll, theta, nll_hat)), Optim.iterations(result))
 end
 
@@ -987,6 +988,7 @@ function _fit_gamma_structured_sd_laplace(fam, y, Xmu, Xsigma, Zobs, Zg, gidx,
     end
     fit = DrmFit(fam, blocks, names, theta_hat, Matrix(V), -nll_hat, length(y),
                  converged, means, obs, scales)
+    _warn_sd_route_clamp("Gamma structured SD regression", theta_hat[sigma_index])   # #959
     return _withiterations(_withnll(fit, _nll_pinned(nll, theta_hat, nll_hat)), Optim.iterations(result))
 end
 
