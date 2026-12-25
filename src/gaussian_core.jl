@@ -3220,8 +3220,8 @@ Binomial, BetaBinomial, Gamma, Beta, Tweedie and CumulativeLogit), the modes com
 more accurate integration (adaptive quadrature here, a Laplace approximation in drmTMB), so
 the fitted values differ by about 1e-4 to 5e-3 on the reference cells checked (Student agreed
 to 1e-9 on its one cell, where the group SD is at the boundary). A `marginal = :Laplace` fit with
-one `(1 | g)` on Poisson, NegBinomial2, Binomial, Gamma or Beta keeps its modes too, and agrees with
-drmTMB to 1e-6 on the cells checked. A Student fit with `marginal = :Laplace` and a SkewNormal fit
+one `(1 | g)` on Poisson, NegBinomial2, Binomial, Gamma or Beta keeps its modes too; the
+Poisson, NegBinomial2 and Binomial values agree with drmTMB to 1e-6 on the cells checked. A Student fit with `marginal = :Laplace` and a SkewNormal fit
 with `(1 | g)` keep none, so the default `fitted(fit)` refuses them: call `fitted(fit; re = :zero)` for
 the population-level value, or refit the Student model with the default marginal for the conditional
 value. `re = :zero` returns the
