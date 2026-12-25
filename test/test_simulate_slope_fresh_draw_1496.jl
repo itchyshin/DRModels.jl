@@ -106,7 +106,7 @@ end
     y = d.eta .+ exp.(-0.7 .+ 0.6 .* d.x) .* randn(r, length(d.x))
     d1 = (; d.x, d.g, y)
     fit = drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ x)), Gaussian(); data = d1)
-    p = Random.shuffle(Random.Xoshiro(43), eachindex(y))
+    p = sortperm(d.x)   # another row order that mixes the groups; not a random one (#1378)
     d2 = map(v -> v[p], d1)
     S = vc(fit)[:g]
     s2 = DRModels._scale_vector(fit, :sigma)[p] .^ 2
