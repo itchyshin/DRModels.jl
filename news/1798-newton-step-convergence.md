@@ -5,5 +5,4 @@
   observations. Some fits change status; estimates and standard errors do not. The new
   `convergence_info(fit)` returns the status with that distance, the parameters at a boundary, and the
   optimiser's result, under drmTMB's names. A parameter without a standard error is still judged by
-  the old rule. A q=4 phylogenetic ML fit that stopped on its default tolerances now often reads
-  `:not_converged`; refit with `q4_g_tol = 1e-5, q4_f_reltol = 1e-12`.
+  the old rule. The default stopping rules of the q=4 ML fits are tightened with it (next entry).

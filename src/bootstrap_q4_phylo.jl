@@ -58,6 +58,9 @@ where the Hessian-based SE / profile is undefined. `data` must be the table the
 fit was estimated on (the covariate / grouping columns are reused; the two
 response columns are overwritten per replicate).
 
+Refits stop at `q4_g_tol = 1e-4` and `q4_f_reltol = 1e-7`, looser than an ML [`drm`](@ref) fit:
+what is left to go is small beside the spread of the draws, and a tight rule takes longer.
+
 With `failures = :warn` (default) failed refits are dropped and reported in
 `failures`; `failures = :error` rethrows on the first failure.
 """
@@ -146,7 +149,7 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
             datab = merge(cols0,
                           NamedTuple{(form.response1, form.response2)}((y1, y2)))
             fitb = drm(form, fam; data = datab, tree = phy,
-                       q4_g_tol = q4_g_tol, q4_iterations = q4_iterations,
+                       q4_g_tol = q4_g_tol, q4_f_reltol = 1e-7, q4_iterations = q4_iterations,
                        q4_vcov = false, method = fit.estim_method)
             # FX3b: keep boundary draws; #1570 binomial separation geometry
             if check_converged && !_bootstrap_refit_ok(fitb)

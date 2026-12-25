@@ -773,7 +773,7 @@ _bridge_has_sigma_phylo(bundle, fam) =
 # value there would silently do nothing. Like an unknown option key, it is refused by name
 # (the bridge fails closed rather than warning). The default value is always accepted.
 function _bridge_check_q4_f_reltol_route(bundle, fam, value::Float64, method::Symbol)
-    value == 1e-7 && return nothing
+    value == _Q4_F_RELTOL && return nothing
     (bundle isa BivariateDrmFormula && (fam isa Gaussian || fam isa LogNormal)) || return nothing
     marker = try
         _bivariate_q4_marker(Dict(bundle.forms))[2]

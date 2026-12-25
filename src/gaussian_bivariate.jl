@@ -109,10 +109,16 @@ function bf(; mu1::FormulaTerm, mu2::FormulaTerm, sigma1 = nothing, sigma2 = not
                                _bivariate_response_sym(mu2, :mu2), forms)
 end
 
+# Default stopping rules of the q=4 fits. The ML pair took 66 of 90 simulated fits to within 0.001
+# standard errors of the optimum, which `convergence_status` asks for (#1798); the former pair, 1e-4
+# and 1e-7, took 1. Both are needed: either rule can stop L-BFGS. REML has its own objective and restarts and keeps 1e-4.
+const _Q4_F_RELTOL = 1e-12
+_q4_default_g_tol(method::Symbol) = method === :REML ? 1e-4 : 1e-5
+
 """
     drm(formula::BivariateDrmFormula, Gaussian(); data, tree = nothing,
         K = nothing, A = nothing, coords = nothing, g_tol = 1e-8,
-        q4_g_tol = 1e-4, q4_f_reltol = 1e-7, q4_iterations = 300,
+        q4_g_tol = nothing, q4_f_reltol = 1e-12, q4_iterations = 300,
         q4_n_newton = 40, q4_vcov = true, method = :ML) -> DrmFit
 
 Fit a bivariate Gaussian distributional regression model.
@@ -187,14 +193,16 @@ covariance (SD 0.2 with correlation 0, SD 0.1 with correlation +0.99 or -0.99), 
 global search: on small data sets a better optimum can be missed. A start that stops with
 a numerical error is skipped with a warning.
 
-`q4_g_tol` (default `1e-4`) is the gradient tolerance of the q=4 ML and REML
-optimisers. `q4_f_reltol` (default `1e-7`) is the relative objective change at which the
-q=4 ML optimiser stops (it ignores `q4_g_tol` near a flat ridge). With both defaults a fit
-usually stops within `0.005` in log-likelihood of the optimum, and occasionally further
-away on a flat q=4 ridge; use `q4_g_tol = 1e-5, q4_f_reltol = 1e-12` to converge
-tightly, at about twice the run time. REML q=4 ignores `q4_f_reltol`. A fit that stopped on
-the defaults can be more than 0.001 standard errors from the optimum, and
-[`convergence_status`](@ref) then reads `:not_converged`; the tighter values settle it.
+`q4_g_tol` is the gradient tolerance of the q=4 optimisers; its default is `1e-5` for ML and
+`1e-4` for REML. `q4_f_reltol` (default `1e-12`) is the relative objective change at which the
+q=4 ML optimiser stops; REML q=4 ignores it. Either rule can stop an ML fit.
+[`convergence_status`](@ref) asks for a fit within 0.001 standard errors of the optimum. Many ML
+fits on these defaults get there, not all: some stop short and read `:not_converged`, and
+[`convergence_info`](@ref) shows by how much. A tighter `q4_g_tol`, for example `1e-6`, brings
+some of them closer. With few species or few rows per species the optimum itself often has a
+singular `Σ_a`; the status is then `:degenerate`, `:boundary` or `:not_converged`, and some
+coefficients of `Σ_a` have no standard error. `q4_g_tol = 1e-4, q4_f_reltol = 1e-7` gives the
+looser ML stopping rule used before.
 
 With matching structured markers on `mu1` and `mu2` only, this routes to the
 q=2 exact-Gaussian point-fit cell, `method = :ML` (default) or `method =
@@ -238,8 +246,8 @@ fit = drm(
 @drm_entry function drm(f::BivariateDrmFormula, fam::Gaussian; data, tree = nothing,
              K = nothing, A = nothing, coords = nothing,
              spatial_range = nothing,
-             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-4,
-             q4_f_reltol::Real = 1e-7, q4_iterations::Int = 300, q4_n_newton::Int = 40,
+             g_tol::Real = 1e-8, q4_g_tol::Union{Nothing,Real} = nothing,
+             q4_f_reltol::Real = _Q4_F_RELTOL, q4_iterations::Int = 300, q4_n_newton::Int = 40,
              q4_vcov::Bool = true, method::Symbol = :ML, V = nothing,
              marginal::Union{Nothing,Symbol} = nothing, missing = nothing, priors = nothing)
     prior_table = priors !== nothing && Tables.istable(priors) ? priors : nothing
@@ -299,8 +307,8 @@ fit = drm(
                 "used by the bivariate ordinary `(1 | p | g)` random-effect route; remove it " *
                 "(it would be silently ignored here)."))
         end
-        # the defaults of the signature above (`q4_g_tol` is 1e-4 since the q=4 tolerance change)
-        for (kw, val, dflt) in ((:q4_g_tol, q4_g_tol, 1e-4), (:q4_f_reltol, q4_f_reltol, 1e-7),
+        # the defaults of the signature above
+        for (kw, val, dflt) in ((:q4_g_tol, q4_g_tol, nothing), (:q4_f_reltol, q4_f_reltol, _Q4_F_RELTOL),
                                 (:q4_iterations, q4_iterations, 300), (:q4_n_newton, q4_n_newton, 40),
                                 (:q4_vcov, q4_vcov, true))
             val == dflt || throw(ArgumentError(
@@ -335,6 +343,7 @@ fit = drm(
             "package: it is accepted only on the bivariate residual-correlation route, which " *
             "marginalises no random effect and so has nothing for a restricted likelihood to " *
             "correct — use method = :ML."))
+    q4_g_tol = something(q4_g_tol, _q4_default_g_tol(method))
     # FX3b: `q4_vcov = false` is recorded on the fit (`DrmFit.uncertainty`) as a
     # skipped Hessian, so this fit cannot be certified as converged. An earlier
     # failed gate, such as a nonzero relative gradient, still determines its status.
@@ -1367,7 +1376,7 @@ Non-tree `bootstrap_sigma_a` is deliberately unsupported.
 function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, data, fixed, marker,
                                       tree, K, A, coords;
                                       spatial_range = nothing,
-                                      q4_g_tol::Real, q4_iterations::Int, q4_f_reltol::Real = 1e-7,
+                                      q4_g_tol::Real, q4_iterations::Int, q4_f_reltol::Real = _Q4_F_RELTOL,
                                       q4_n_newton::Int, q4_vcov::Bool, method::Symbol = :ML)
     marker[1] === :structured_q4 || error("internal error: expected q4 structured marker")
     kind = marker[2]
@@ -1527,7 +1536,7 @@ function _q4_default_spatial_range(coords, G::Int)
 end
 
 function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fixed, marker, tree;
-                                 q4_g_tol::Real, q4_iterations::Int, q4_f_reltol::Real = 1e-7,
+                                 q4_g_tol::Real, q4_iterations::Int, q4_f_reltol::Real = _Q4_F_RELTOL,
                                  q4_n_newton::Int, q4_vcov::Bool, method::Symbol = :ML)
     marker[1] === :phylo_q4 || error("internal error: expected q4 phylo marker")
     grp = marker[2]
