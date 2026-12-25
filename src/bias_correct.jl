@@ -116,16 +116,37 @@ end
 function _bias_correct(g, θ̂::AbstractVector, V::AbstractMatrix; level::Real,
                        all_flagged::Bool = false)
     level = _validate_ci_level(level; what="bias_correct")
-    θ = collect(float.(θ̂))
-    n = length(θ)
+    n = length(θ̂)
+    n > 0 || throw(ArgumentError("bias_correct: θ must contain at least one coefficient."))
     size(V) == (n, n) ||
         throw(DimensionMismatch("vcov is $(size(V)) but θ has length $n"))
-
-    estimate = float(g(θ))
+    all(x -> x isa Real && isfinite(x), θ̂) || throw(ArgumentError(
+        "bias_correct: θ must contain only finite real coefficients."))
+    all(x -> x isa Real, V) || throw(ArgumentError(
+        "bias_correct: vcov must contain real numbers (NaN is allowed for unavailable uncertainty)."))
+    # Materialise a concrete numeric vector even for heterogeneous Real/Any
+    # containers; ForwardDiff needs a real coefficient element type.
+    θ = map(float, collect(θ̂))
+    if !isconcretetype(eltype(θ)) || !(eltype(θ) <: Real)
+        T = mapreduce(typeof, promote_type, θ)
+        θ = T.(θ)
+    end
+    all(isfinite, θ) || throw(ArgumentError(
+        "bias_correct: coefficients must remain finite on the floating-point scale."))
+    raw = g(θ)
+    raw isa Real && isfinite(raw) || throw(ArgumentError(
+        "bias_correct: g(θ) must return a finite real scalar."))
+    estimate = float(raw)
+    isfinite(estimate) || throw(ArgumentError(
+        "bias_correct: g(θ) is outside the finite floating-point range."))
 
     # Exact gradient and Hessian of g by automatic differentiation.
     grad = ForwardDiff.gradient(g, θ)
     H = ForwardDiff.hessian(g, θ)
+    all(isfinite, grad) || throw(ArgumentError(
+        "bias_correct: g has a non-finite gradient at θ; check the transform's domain."))
+    all(isfinite, H) || throw(ArgumentError(
+        "bias_correct: g has a non-finite Hessian at θ; check the transform's domain."))
 
     # Delta-method variance: ∇gᵀ V ∇g. A valid ZERO variance (e.g. a constant g,
     # or a zero gradient) is a degenerate-but-well-defined point: se = 0 ⇒ the CI
@@ -142,7 +163,8 @@ function _bias_correct(g, θ̂::AbstractVector, V::AbstractMatrix; level::Real,
     length(flagged) == n && !all_flagged && empty!(flagged)
     uses_flagged = !isempty(flagged) && !(all(iszero, grad[flagged]) && all(iszero, H[flagged, :]))
     if !isempty(flagged) && !uses_flagged
-        V = copy(V)
+        # Structured covariance matrices need not support arbitrary row writes.
+        V = Matrix(V)
         V[flagged, :] .= 0
         V[:, flagged] .= 0
     end
@@ -157,8 +179,17 @@ function _bias_correct(g, θ̂::AbstractVector, V::AbstractMatrix; level::Real,
     bias *= 0.5
 
     corrected = estimate + bias
-    z = quantile(Normal(), 1 - (1 - level) / 2)
-    ci = (lower = corrected - z * se, upper = corrected + z * se)
+    if (!isfinite(bias) || !isfinite(corrected)) && all(isfinite, V)
+        throw(ArgumentError(
+            "bias_correct: bias or corrected estimate overflowed for a finite covariance matrix."))
+    end
+    # Use the lower tail when rounding the upper-tail probability would give
+    # exactly 1. Otherwise retain the ordinary Wald calculation bit-for-bit.
+    tail = (1 - level) / 2
+    z = 1 - tail == 1 ? -quantile(Normal(), tail) : quantile(Normal(), 1 - tail)
+    # Preserve the promotion of z * se even for degenerate intervals.
+    width = iszero(se) || isinf(se) ? one(z) * se : z * se
+    ci = (lower = corrected - width, upper = corrected + width)
 
     return (estimate = estimate, corrected = corrected, bias = bias,
             se = se, ci = ci, level = float(level))

@@ -94,6 +94,8 @@ function r2_constant_sigma(fit::DrmFit)
     for p in (:sigma, :sigma1, :sigma2)
         haskey(blocks, p) || continue
         nms = get(names, p, String[])
+        length(nms) == length(blocks[p]) || throw(ArgumentError(
+            "r2_constant_sigma: inconsistent coefficient names for the `$p` block; cannot verify constant σ."))
         extra = filter(n -> n != "(Intercept)", nms)
         if !isempty(extra)
             throw(ArgumentError(
@@ -119,11 +121,18 @@ function r2_constant_sigma(fit::DrmFit)
     haskey(fit.obs, :mu) && haskey(fit.means, :mu) || throw(ArgumentError(
         "r2_constant_sigma needs the observed response and fitted means; this fit " *
         "carries neither under `:mu`."))
-    y = fit.obs[:mu]
-    ŷ = fit.means[:mu]
+    return _r2_observed(fit.obs[:mu], fit.means[:mu])
+end
+
+# Keep the numerical calculation independent of the model eligibility checks.
+function _r2_observed(y, ŷ)
+    y isa AbstractVector && ŷ isa AbstractVector || throw(ArgumentError(
+        "r2_constant_sigma: response and fitted values must be vectors."))
     length(y) == length(ŷ) || throw(ArgumentError(
         "r2_constant_sigma: response and fitted values differ in length " *
         "($(length(y)) vs $(length(ŷ)))."))
+    all(x -> x isa Real, y) && all(x -> x isa Real, ŷ) || throw(ArgumentError(
+        "r2_constant_sigma: response and fitted values must be real numbers."))
 
     # Rows dropped by an observed-rows fit keep NaN in `fit.obs`; leave them out
     # of both sums, as the fit did (#1017: a NaN made `ss_tot` NaN, which was then
@@ -131,12 +140,31 @@ function r2_constant_sigma(fit::DrmFit)
     keep = isfinite.(y) .& isfinite.(ŷ)
     any(keep) || throw(ArgumentError(
         "r2_constant_sigma: no row has a finite response and fitted value."))
-    yk = y[keep]; ŷk = ŷ[keep]
-    ss_res = sum(abs2, yk .- ŷk)
-    ss_tot = sum(abs2, yk .- (sum(yk) / length(yk)))
-    ss_tot > 0 || throw(ArgumentError(
+    yk = float.(y[keep]); ŷk = float.(ŷ[keep])
+    lo, hi = extrema(yk)
+    lo < hi || throw(ArgumentError(
         "r2_constant_sigma: the observed response has zero variance, so R² is undefined."))
-    return 1 - ss_res / ss_tot
+
+    # A common power-of-two scale cancels from RSS/TSS. Unlike squaring the
+    # original values it also works for very large and subnormal responses.
+    # Centre relative to an observed value to retain small differences around
+    # a large common offset, including when the mean rounds to an endpoint.
+    shift = -exponent(max(abs(lo), abs(hi)))
+    ys = ldexp.(yk, shift)
+    offsets = ys .- first(ys)
+    centre = sum(offsets) / length(offsets)
+    ss_tot = sum(abs2, offsets .- centre)
+    isfinite(ss_tot) && ss_tot > 0 || throw(ArgumentError(
+        "r2_constant_sigma: response variance cannot be represented reliably."))
+    residuals = ys .- ldexp.(ŷk, shift)
+    ss_res = sum(abs2, residuals)
+    # RSS itself can overflow even when RSS/TSS is representable.
+    ratio = isfinite(ss_res) ? ss_res / ss_tot :
+        sum(abs2, residuals ./ sqrt(ss_tot))
+    result = 1 - ratio
+    isfinite(result) || throw(ArgumentError(
+        "r2_constant_sigma: residual sum of squares or R² is outside the finite numerical range."))
+    return result
 end
 
 # The random or structured part a fit carries, as a short description, or
