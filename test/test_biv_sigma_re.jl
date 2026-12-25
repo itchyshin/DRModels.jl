@@ -58,7 +58,8 @@ const _BSR_SE_GAPS = Float64[]
 function _bsr_summ(lc)
     L = DRModels.lc_to_chol(lc, 2).L
     S = Matrix(L * L')
-    return [0.5 * log(S[1, 1]), 0.5 * log(S[2, 2]), atanh(S[1, 2] / sqrt(S[1, 1] * S[2, 2]))]
+    r = clamp(S[1, 2] / sqrt(S[1, 1] * S[2, 2]), -1.0, 1.0)      # rounds past 1 on the boundary
+    return [0.5 * log(S[1, 1]), 0.5 * log(S[2, 2]), atanh(r)]
 end
 
 # Conditional sigma of every row from the fitted modes: exp(Xs c) times exp(u_g).
