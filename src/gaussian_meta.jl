@@ -25,14 +25,52 @@ or with ordinary `(1 | g)` intercepts and a constant `σ`.
 """
 meta_V(v) = v     # identity stub; the marker is intercepted during formula parsing
 
-function _fit_meta_gaussian(fam::Gaussian, y, Xμ, Xσ, vv, nmμ, nmσ, g_tol; reml::Bool = false, prior_w = nothing)
+# Both meta-analysis routes use the same response, design and known-variance
+# contract. Validate before least squares, initialization or @inbounds loops.
+function _check_meta_gaussian_inputs(y, Xμ, Xσ, vv, g_tol; prior_w = nothing)
+    y isa AbstractVector && axes(y, 1) == Base.OneTo(length(y)) ||
+        throw(ArgumentError("drm: Gaussian meta-analysis requires a one-based response vector."))
     n = length(y)
-    # #1014: same rule as the random-effect route below. A negative variance
-    # used to be absorbed by σ² and the fit reported as converged.
+    n >= 2 || throw(ArgumentError("drm: Gaussian meta-analysis requires at least two response rows to initialize the residual SD."))
+    all(v -> v isa Real && isfinite(v), y) ||
+        throw(ArgumentError("drm: Gaussian meta-analysis responses must be finite real values."))
+    for (name, X) in ((:mu, Xμ), (:sigma, Xσ))
+        X isa AbstractMatrix && axes(X, 1) == Base.OneTo(n) &&
+            axes(X, 2) == Base.OneTo(size(X, 2)) ||
+            throw(ArgumentError("drm: Gaussian meta-analysis `$name` design must be a matrix with one row per response."))
+        all(v -> v isa Real && isfinite(v), X) ||
+            throw(ArgumentError("drm: Gaussian meta-analysis `$name` design must contain finite real values."))
+    end
+    size(Xσ, 2) > 0 ||
+        throw(ArgumentError("drm: Gaussian meta-analysis sigma design requires at least one column."))
+    vv isa AbstractVector ||
+        throw(ArgumentError("drm: `meta_V(...)` requires a vector of sampling variances."))
     length(vv) == n ||
         throw(ArgumentError("drm: `meta_V(...)` needs one sampling variance per row " *
             "($(length(vv)) given for $n rows)"))
+    axes(vv) == axes(y) && all(v -> v isa Real, vv) ||
+        throw(ArgumentError("drm: `meta_V(...)` requires real sampling variances aligned with the response."))
     _require_meta_V_variances(vv, "…")
+    all(v -> isfinite(v) && v >= 0, vv) ||
+        throw(ArgumentError("drm: `meta_V(...)` sampling variances must be finite and non-negative."))
+    g_tol isa Real && isfinite(g_tol) && g_tol > 0 ||
+        throw(ArgumentError("drm: Gaussian meta-analysis g_tol must be finite and strictly positive."))
+    if prior_w !== nothing
+        prior_w isa AbstractVector && axes(prior_w) == axes(y) ||
+            throw(ArgumentError("drm: Gaussian meta-analysis requires one prior weight per response row."))
+        all(w -> w isa Real && isfinite(w) && w >= 0, prior_w) ||
+            throw(ArgumentError("drm: Gaussian meta-analysis prior weights must be finite and non-negative."))
+        sw = sum(Float64, prior_w)
+        isfinite(sw) && sw > 0 ||
+            throw(ArgumentError("drm: Gaussian meta-analysis prior weights must have a finite positive sum."))
+    end
+    return nothing
+end
+
+function _fit_meta_gaussian(fam::Gaussian, y, Xμ, Xσ, vv, nmμ, nmσ, g_tol; reml::Bool = false, prior_w = nothing)
+    _check_meta_gaussian_inputs(y, Xμ, Xσ, vv, g_tol; prior_w = prior_w)
+    n = length(y)
+    # #1014: sampling variances are checked before either fitting route.
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     # drmTMB `weights`: row i's log-density (including the known variance) is multiplied by
     # prior_w[i]. `nothing` leaves the unweighted arithmetic untouched.
@@ -119,14 +157,27 @@ end
 # single-intercept and structured routes, so the bridge labels it identically).
 # ─────────────────────────────────────────────────────────────────────────────
 function _fit_meta_gaussian_re(fam::Gaussian, y, Xμ, Xσ, vv, comps, nmμ, nmσ, g_tol; reml::Bool = false)
+    _check_meta_gaussian_inputs(y, Xμ, Xσ, vv, g_tol)
     n = length(y)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     K = length(comps)
     K ≥ 1 || error("drm: internal — _fit_meta_gaussian_re needs at least one random component")
-    length(vv) == n ||
-        throw(ArgumentError("drm: `meta_V(...)` needs one sampling variance per row " *
-            "($(length(vv)) given for $n rows)"))
-    _require_meta_V_variances(vv, "…")
+    for (k, component) in enumerate(comps)
+        (component isa Tuple || component isa NamedTuple) && length(component) == 4 ||
+            throw(ArgumentError("drm: meta-analysis random component $k requires (indices, levels, factor, name)."))
+        idx, G, L, _ = component
+        G isa Integer && !(G isa Bool) && G > 0 ||
+            throw(ArgumentError("drm: meta-analysis random component $k requires a positive number of levels."))
+        idx isa AbstractVector && axes(idx) == axes(y) &&
+            all(i -> i isa Integer && !(i isa Bool) && 1 <= i <= G, idx) ||
+            throw(ArgumentError("drm: meta-analysis random component $k requires one valid level index per row."))
+        if L !== nothing
+            L isa AbstractMatrix && size(L) == (G, G) &&
+                axes(L, 1) == Base.OneTo(G) && axes(L, 2) == Base.OneTo(G) &&
+                all(v -> v isa Real && isfinite(v), L) ||
+                throw(ArgumentError("drm: meta-analysis random component $k requires a finite $G by $G factor."))
+        end
+    end
     Gks = [c[2] for c in comps]
     q = sum(Gks)
     offs = cumsum([0; Gks])

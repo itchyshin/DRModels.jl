@@ -152,8 +152,35 @@ weighted_fit = drm(f, Student(); data = dat, weights = dat.w)  # dat.w holds pri
     return _fit_bivariate_residual(f, fam, data, rhs, g_tol)
 end
 
+function _check_bivariate_student_design(y1, y2, designs::NamedTuple)
+    y1 isa AbstractVector && y2 isa AbstractVector && axes(y1) == axes(y2) &&
+        axes(y1, 1) == Base.OneTo(length(y1)) ||
+        throw(ArgumentError("drm: bivariate Student-t responses require equal-length, one-based vectors."))
+    n = length(y1)
+    n > 0 || throw(ArgumentError("drm: at least one bivariate Student-t response cell must be observed"))
+    # Preserve missing cells and the internal NaN marker. Infinity is never missing.
+    for (name, y) in ((:mu1, y1), (:mu2, y2))
+        all(v -> ismissing(v) || (v isa Real && !isinf(v)), y) ||
+            throw(ArgumentError("drm: Student-t `$name` responses must be finite, missing or NaN missing-cell markers."))
+    end
+    for (name, X) in pairs(designs)
+        X isa AbstractMatrix && axes(X, 1) == Base.OneTo(n) &&
+            axes(X, 2) == Base.OneTo(size(X, 2)) ||
+            throw(ArgumentError("drm: Student-t `$name` design must be a matrix with one row per response."))
+        if name in (:sigma1, :sigma2, :nu)
+            size(X, 2) > 0 ||
+                throw(ArgumentError("drm: Student-t `$name` design requires at least one column for initialization."))
+        end
+        all(v -> v isa Real && isfinite(v), X) ||
+            throw(ArgumentError("drm: Student-t `$name` design contains non-finite values."))
+    end
+    return nothing
+end
+
 function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs,
                                  g_tol::Real)
+    isfinite(g_tol) && g_tol > 0 ||
+        throw(ArgumentError("drm: Student-t g_tol must be finite and strictly positive."))
     y1, X1, nm1 = _biv_design(f, f.response1, rhs[:mu1], data, :mu1)
     y2, X2, nm2 = _biv_design(f, f.response2, rhs[:mu2], data, :mu2)
     _, Xs1, nms1 = _biv_design(f, f.response1, rhs[:sigma1], data, :sigma1)
@@ -161,6 +188,8 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     _, Xν, nmν = _biv_design(f, f.response1, get(rhs, :nu, ConstantTerm(1)), data, :nu)
     _, Xr, nmr = _biv_design(f, f.response1, rhs[:rho12], data, :rho12)
 
+    _check_bivariate_student_design(y1, y2,
+        (; mu1 = X1, mu2 = X2, sigma1 = Xs1, sigma2 = Xs2, nu = Xν, rho12 = Xr))
     n = length(y1)
     obs1 = _observed_response_mask(y1)
     obs2 = _observed_response_mask(y2)
@@ -172,6 +201,9 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
             "responses to estimate rho12"))
     pw = _ctl_weights_or_nothing(n)
     if pw !== nothing
+        pw isa AbstractVector && axes(pw) == axes(y1) &&
+            all(w -> w isa Real && isfinite(w) && w >= 0, pw) ||
+            throw(ArgumentError("drm: Student-t prior weights require one finite non-negative value per row."))
         positive = pw .> 0
         obs1 .&= positive
         obs2 .&= positive
@@ -305,6 +337,7 @@ function _simulate_once(fit::DrmFit{Student}, rng; mu = nothing, sigma = nothing
         μ1, μ2 = fit.means[:mu1], fit.means[:mu2]
         σ1, σ2 = fit.scales[:sigma1], fit.scales[:sigma2]
         ρ, ν = fit.scales[:rho12], fit.scales[:nu]
+        _check_bivariate_draw_inputs(μ1, μ2, σ1, σ2, ρ; nu = ν)
         n = length(μ1)
         z1 = randn(rng, n)
         z2 = randn(rng, n)

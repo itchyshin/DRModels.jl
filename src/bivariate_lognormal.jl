@@ -172,6 +172,13 @@ end
 # them make the Jacobian depend on theta — so the gradient callback (`nllgrad`)
 # also carries over unchanged.
 function _lognormal_jacobian_shift(fam::LogNormal, gfit::DrmFit, y1, y2, obs1, obs2, prior_weights)
+    _check_lognormal_pair(y1, y2, obs1, obs2, :mu1, :mu2)
+    if prior_weights !== nothing
+        prior_weights isa AbstractVector && axes(prior_weights) == axes(y1) ||
+            throw(ArgumentError("drm: lognormal Jacobian requires one prior weight per response row."))
+        all(w -> w isa Real && isfinite(w) && w >= 0, prior_weights) ||
+            throw(ArgumentError("drm: lognormal prior weights must be finite and non-negative."))
+    end
     jac = zero(Float64)
     @inbounds for i in eachindex(y1)
         w = prior_weights === nothing ? 1.0 : prior_weights[i]
@@ -223,8 +230,16 @@ end
 
 # Strictly-positive check on the observed cells of a bivariate lognormal response.
 function _check_positive_response(y, obs, name::Symbol)
+    y isa AbstractVector && obs isa AbstractVector{Bool} && axes(y) == axes(obs) ||
+        throw(ArgumentError("drm: `$name` requires a response vector and an aligned Boolean observation mask."))
     @inbounds for i in eachindex(y)
-        obs[i] || continue
+        if !obs[i]
+            (ismissing(y[i]) || (y[i] isa Real && !isinf(y[i]))) ||
+                throw(ArgumentError("drm: `$name` has an invalid unobserved value at row $i."))
+            continue
+        end
+        y[i] isa Real && isfinite(y[i]) ||
+            throw(ArgumentError("drm: `$name` must have finite observed responses at row $i."))
         y[i] > 0 ||
             throw(ArgumentError("drm: the bivariate lognormal route requires strictly " *
                 "positive responses; `$name` has a non-positive observed value at row $i " *
@@ -234,11 +249,55 @@ function _check_positive_response(y, obs, name::Symbol)
     return nothing
 end
 
+function _check_lognormal_pair(y1, y2, obs1, obs2, r1::Symbol, r2::Symbol)
+    _check_positive_response(y1, obs1, r1)
+    _check_positive_response(y2, obs2, r2)
+    axes(y1) == axes(y2) ||
+        throw(ArgumentError("drm: bivariate lognormal responses must have matching rows."))
+    any(obs1 .& obs2) ||
+        throw(ArgumentError("drm: at least one row must observe both bivariate lognormal responses to estimate rho12."))
+    return nothing
+end
+
+# Shared by both bivariate simulation routes. Validate before consuming RNG state.
+function _check_bivariate_draw_inputs(mu1, mu2, sigma1, sigma2, rho; nu = nothing)
+    xs = (mu1, mu2, sigma1, sigma2, rho)
+    all(x -> x isa AbstractVector, xs) ||
+        throw(ArgumentError("simulate: bivariate means, scales and correlations must be vectors."))
+    n = length(mu1)
+    n > 0 && all(x -> axes(x, 1) == Base.OneTo(n), xs) ||
+        throw(ArgumentError("simulate: bivariate parameter vectors must have matching nonempty rows."))
+    for (name, x) in ((:mu1, mu1), (:mu2, mu2))
+        all(v -> v isa Real && isfinite(v), x) ||
+            throw(ArgumentError("simulate: `$name` must be finite."))
+    end
+    for (name, x) in ((:sigma1, sigma1), (:sigma2, sigma2))
+        all(v -> v isa Real && isfinite(v) && v > 0, x) ||
+            throw(ArgumentError("simulate: `$name` must be finite and strictly positive."))
+    end
+    all(v -> v isa Real && isfinite(v) && -1 < v < 1, rho) ||
+        throw(ArgumentError("simulate: rho12 must be finite and strictly between -1 and 1."))
+    if nu !== nothing
+        nu isa AbstractVector && axes(nu, 1) == Base.OneTo(n) ||
+            throw(ArgumentError("simulate: shared Student-t nu requires one value per row."))
+        all(v -> v isa Real && isfinite(v) && v > 2, nu) ||
+            throw(ArgumentError("simulate: shared Student-t nu must be finite and greater than 2."))
+    end
+    return nothing
+end
+
 # A copy of `data` with the two response columns replaced by their logs.
 # Unobserved cells are carried through untouched so the Gaussian kernel's
 # per-cell missingness mask still sees them as missing.
 function _with_logged_responses(data, r1::Symbol, r2::Symbol, y1, y2, obs1, obs2)
+    r1 != r2 || throw(ArgumentError("drm: bivariate lognormal response names must be distinct."))
+    _check_lognormal_pair(y1, y2, obs1, obs2, r1, r2)
     nt = NamedTuple(pairs(data))
+    for r in (r1, r2)
+        hasproperty(nt, r) && getproperty(nt, r) isa AbstractVector &&
+            axes(getproperty(nt, r)) == axes(y1) ||
+            throw(ArgumentError("drm: logged response `$r` must match the input data rows."))
+    end
     l1 = [obs1[i] ? log(y1[i]) : y1[i] for i in eachindex(y1)]
     l2 = [obs2[i] ? log(y2[i]) : y2[i] for i in eachindex(y2)]
     return merge(nt, NamedTuple{(r1, r2)}((l1, l2)))
@@ -273,6 +332,7 @@ function _simulate_once(fit::DrmFit{F}, rng; mu = nothing, sigma = nothing) wher
     if haskey(fit.scales, :sigma1)   # bivariate biv_lognormal() fit
         μ1, μ2 = fit.means[:mu1], fit.means[:mu2]   # log-scale means
         σ1, σ2, ρ = fit.scales[:sigma1], fit.scales[:sigma2], fit.scales[:rho12]
+        _check_bivariate_draw_inputs(μ1, μ2, σ1, σ2, ρ)
         n = length(μ1)
         z1 = randn(rng, n)
         z2 = randn(rng, n)
