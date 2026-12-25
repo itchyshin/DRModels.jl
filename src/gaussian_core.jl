@@ -3466,7 +3466,8 @@ function _fitted_mean(fit::DrmFit, mu = fit.means[:mu]; sigma = nothing)
 end
 
 """
-    residuals(fit; type = :response, rng = Random.default_rng(), re = :conditional)
+    residuals(fit; type = :response, rng = Random.default_rng(),
+              re = :conditional, quantile_reference = :marginal)
 
 Model residuals. `type` selects the kind:
 
@@ -3475,10 +3476,10 @@ Model residuals. `type` selects the kind:
   [`fitted`](@ref): with the default `re = :conditional` the fitted random-effect modes
   are removed (as drmTMB's `residuals()` does), and `re = :zero` gives the population-level
   residuals `y − Xβ̂` that `residuals(fit)` returned before the default changed. A fit with
-  a missing response has `nobs` residuals, not one per input row, for both types
-  (`type = :quantile` also returns the used rows only). `re` applies to
-  `type = :response` only; `type = :quantile` with any `re` other than the default throws an
-  `ArgumentError`.
+  a missing response has `nobs` residuals, not one per input row, for all types
+  (`type = :quantile` and `type = :pearson` also return the used rows only). `re` applies to
+  `type = :response` only; `type = :quantile` and `type = :pearson` with any `re` other than
+  the default throw an `ArgumentError`.
 - `:quantile` — standardised residuals. Outside `temporal()` fits these are
   randomized quantile residuals (Dunn & Smyth; DHARMa / glmmTMB style): for
   observation `i` with reference distribution `F_i`, `r_i = Φ⁻¹(u_i)`, where
@@ -3645,6 +3646,11 @@ function residuals(fit::DrmFit; type::Symbol = :response, rng = Random.default_r
         _is_temporal_fit(fit) && return _on_used_rows(fit, _temporal_conditional_residuals(fit))
         return _quantile_residuals(_used_rows_view(fit), rng; reference = quantile_reference)
     elseif type === :pearson
+        re === :conditional || throw(ArgumentError(
+            "residuals: `re = :$re` only applies to `type = :response`; Pearson residuals are " *
+            "fixed-effect only and do not take a random-effect level (leave `re` at its default)."))
+        quantile_reference === :marginal || throw(ArgumentError(
+            "residuals: `quantile_reference = :$quantile_reference` only applies to `type = :quantile`."))
         return _pearson_residuals(_used_rows_view(fit))
     else
         throw(ArgumentError("residuals: `type` must be :response, :quantile or :pearson (got :$type)"))
