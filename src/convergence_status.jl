@@ -420,16 +420,7 @@ function _relative_objective_gradient(fit::DrmFit)
     θ = Vector{Float64}(fit.theta)
     g = fit.estim_method === :MAP ? _map_objective_gradient(fit) : _fit_objective_gradient(fit)
     g === nothing && return NaN
-    # Some REML fitters keep the full ML objective in `fit.nll` for profile
-    # inference, while the optimizer targeted the profiled restricted objective.
-    # Their callback carries the actual fitting objective as well as its score.
-    objective_fn = nll isa _FitObjectiveGradient ? nll.objective : _public_order_objective(_diagnostic_objective(nll))
-    objective = try
-        fit.estim_method === :MAP ? _map_objective_nll(fit, θ) : Float64(objective_fn(θ))
-    catch err
-        err isa InterruptException && rethrow()
-        return NaN
-    end
+    objective = _fitting_objective_value(fit)
     isfinite(objective) && all(isfinite, θ) || return NaN
     return _fit_relative_gradient(fit, g, θ, objective)
 end
@@ -441,6 +432,28 @@ struct _FitObjectiveGradient{F,G,P}
 end
 
 (fg::_FitObjectiveGradient)(θ) = fg.profile_objective(θ)
+
+# The objective the optimiser minimised, in the order of `fit.theta`. Some REML fitters keep the
+# full ML objective in `fit.nll` for profile inference, while the optimiser targeted the
+# restricted one; calling `fit.nll` there gives the ML value. Every status check (finite
+# objective, gradient, curvature) reads this one (refs #1798, W14D-04-F5).
+function _fitting_objective(fit::DrmFit)
+    fit.estim_method === :MAP && return θ -> _map_objective_nll(fit, θ)
+    nll = fit.nll
+    return nll isa _FitObjectiveGradient ? nll.objective :
+        _public_order_objective(_diagnostic_objective(nll))
+end
+
+# `NaN` when the fit stores no objective or it cannot be evaluated.
+function _fitting_objective_value(fit::DrmFit)
+    fit.nll === nothing && return NaN
+    return try
+        Float64(_fitting_objective(fit)(fit.theta))
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        NaN
+    end
+end
 
 function _fit_convergence_status(;
     optimizer_ok::Bool,
@@ -506,36 +519,44 @@ function _relative_projected_gradient(fit::DrmFit, g, constraints)
     pg = _projected_kkt_gradient(g, constraints.lower, constraints.upper)
     pg === nothing && return NaN
     pg === false && return Inf
-    objective_fn = fit.nll isa _FitObjectiveGradient ? fit.nll.objective : _public_order_objective(_diagnostic_objective(fit.nll))
-    objective = try
-        fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(objective_fn(fit.theta))
-    catch err
-        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
-        NaN
-    end
+    objective = _fitting_objective_value(fit)
     isfinite(objective) || return NaN
     return _fit_relative_gradient(fit, pg, fit.theta, objective)
+end
+
+# The Hessian of `objective` at `θ`, or `nothing`. Nested Laplace objectives may not support dual
+# numbers; their analytic score is then differentiated numerically instead.
+function _objective_hessian(objective, score!, θ::Vector{Float64})
+    H = try
+        ForwardDiff.hessian(objective, θ)
+    catch err
+        err isa InterruptException && rethrow()
+        score! === nothing && return nothing
+        _finite_hessian_from_gradient(score!, θ; require_pd=false)
+    end
+    return all(isfinite, H) ? Matrix{Float64}(H) : nothing
 end
 
 # Check curvature only when requested for a fit that deliberately skipped SEs.
 # The covariance is temporary and is not attached to the returned fit.
 function _twin_objective_curvature(fit::DrmFit)
-    fit.nll === nothing && return nothing
+    nll = fit.nll
+    nll === nothing && return nothing
+    reml = nll isa _FitObjectiveGradient && fit.estim_method !== :MAP
+    score! = fit.estim_method === :MAP ? nothing : reml ? nll.gradient! :
+        nll isa LocScaleObjective ? _ls_public_score(nll) : fit.nllgrad
     try
-        objective = fit.estim_method === :MAP ? t -> _map_objective_nll(fit, t) :
-            _public_order_objective(_diagnostic_objective(fit.nll))
-        H = try
-            ForwardDiff.hessian(objective, fit.theta)
-        catch err
-            err isa InterruptException && rethrow()
-            # Nested Laplace objectives may not support dual numbers. In that
-            # case, differentiate their analytic score numerically instead.
-            score! = fit.nll isa LocScaleObjective ? _ls_public_score(fit.nll) : fit.nllgrad
-            (fit.estim_method === :MAP || score! === nothing) && return nothing
-            _finite_hessian_from_gradient(score!, fit.theta; require_pd=false)
+        H = _objective_hessian(_fitting_objective(fit), score!, fit.theta)
+        H === nothing && return nothing
+        # A restricted objective that profiles the mean coefficients out does not depend on their
+        # slots of `theta`. Their curvature given the other parameters is that of the likelihood.
+        profiled = reml ? findall(i -> all(iszero, @view(H[i, :])), axes(H, 1)) : Int[]
+        if !isempty(profiled)
+            Hml = _objective_hessian(nll.profile_objective, nothing, fit.theta)
+            Hml === nothing && return nothing
+            H[profiled, profiled] = Hml[profiled, profiled]
         end
-        all(isfinite, H) || return nothing
-        F = cholesky(Symmetric(Matrix{Float64}(H)); check=false)
+        F = cholesky(Symmetric(H); check=false)
         isposdef(F) || return (positive_definite=false, finite_se=false, inflated_se=false)
         V = inv(F)
         se = _twin_standard_errors(V)
@@ -567,16 +588,7 @@ The low-level fitters `fit_coevolution`, `fit_coevolution_q2_residual`,
 whose `status` field holds the result of the same rules.
 """
 function convergence_status(fit::DrmFit)
-    objective = NaN
-    if fit.nll !== nothing
-        objective = try
-            fit.estim_method === :MAP ? _map_objective_nll(fit, fit.theta) : Float64(_public_order_objective(_diagnostic_objective(fit.nll))(fit.theta))
-        catch err
-            err isa InterruptException && rethrow()
-            NaN
-        end
-    end
-    objective_ok = isfinite(objective) && !fit.failed   # `failed` covers a non-finite loglik
+    objective_ok = isfinite(_fitting_objective_value(fit)) && !fit.failed   # `failed` covers a non-finite loglik
     # q=2 structured REML: a non-finite finite-difference probe was filled with
     # 0, which is not a score. Report that fit as `:boundary` (refs #946).
     # The raw optimiser flag stays `fit.converged`.

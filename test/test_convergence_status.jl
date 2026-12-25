@@ -232,3 +232,43 @@ end
     # the guard still sets the Inf SE that it set before
     @test any(isinf, diag(on.vcov))
 end
+
+# refs #1798 (W14D-04-F5): a REML fit stores two objectives, the restricted one it minimised and the
+# ML one that profile intervals call. Every status check reads the first.
+@testset "status checks read the fitting objective, not the profile callback" begin
+    base = _cs_fit()
+    fitting = θ -> 10 + sum(abs2, θ .- base.theta) / 2
+    score! = (g, θ) -> (g .= θ .- base.theta)
+    with_profile(profile) =
+        DRModels._withnll(base, DRModels._FitObjectiveGradient(fitting, score!, profile))
+    @test convergence_status(with_profile(fitting)) === :converged
+    @test convergence_status(with_profile(θ -> Inf)) === :converged
+    @test convergence_status(with_profile(θ -> error("not evaluated"))) === :converged
+    # The reverse: a usable profile callback does not rescue an unusable fitting objective.
+    broken = DRModels._FitObjectiveGradient(θ -> Inf, score!, fitting)
+    @test convergence_status(DRModels._withnll(base, broken)) === :not_converged
+    # Curvature, used when standard errors were skipped, comes from the fitting objective too.
+    saddle = θ -> 10 - sum(abs2, θ .- base.theta) / 2
+    @test DRModels._twin_objective_curvature(with_profile(saddle)).positive_definite
+    flipped = DRModels._FitObjectiveGradient(saddle, (g, θ) -> (g .= base.theta .- θ), fitting)
+    @test !DRModels._twin_objective_curvature(
+        DRModels._withnll(base, flipped)).positive_definite
+end
+
+@testset "REML with skipped standard errors keeps the status it has with them (#1798)" begin
+    rng = MersenneTwister(1798)
+    n = 80
+    x = randn(rng, n); g = repeat(1:16, inner = 5)
+    y1 = 0.2 .+ 0.5 .* x .+ 0.7 .* randn(rng, 16)[g] .+ 0.4 .* randn(rng, n)
+    y2 = -0.1 .+ 0.3 .* x .+ 0.5 .* randn(rng, n)
+    data = (; y1, y2, x, g)
+    for form in (bf(@formula(y1 ~ x), @formula(sigma ~ x)),         # mean profiled out
+                 bf(@formula(y1 ~ x + (1 | g)), @formula(sigma ~ 1)))  # mean kept in theta
+        on = drm(form, Gaussian(); data, method = :REML)
+        off = drm(form, Gaussian(); data, method = :REML, control = DRMControl(se = false))
+        @test on.nll isa DRModels._FitObjectiveGradient
+        @test convergence_status(on) === :converged
+        @test all(isnan, off.vcov)
+        @test convergence_status(off) === :converged
+    end
+end
