@@ -603,9 +603,14 @@ end
 # the ignored triangle, passed. Same rule as the univariate
 # `_checked_relmat_symmetric`, plus an explicit finite check that names the cell.
 function _require_symmetric_finite_covariance(C::AbstractMatrix, label::AbstractString)
+    size(C, 1) == size(C, 2) || throw(ArgumentError(
+        "drm: $label must be a square covariance matrix; got $(size(C, 1))×$(size(C, 2))."))
     for I in CartesianIndices(C)
-        isfinite(C[I]) ||
-            throw(ArgumentError("drm: $label contains a non-finite value ($(C[I])) at row " *
+        v = C[I]
+        v isa Real || throw(ArgumentError(
+            "drm: $label must contain real numeric values; row $(I[1]), column $(I[2]) has $(repr(v))."))
+        isfinite(v) ||
+            throw(ArgumentError("drm: $label contains a non-finite value ($v) at row " *
                 "$(I[1]), column $(I[2])."))
     end
     Cm = Matrix{Float64}(C)
@@ -634,9 +639,12 @@ function _require_meta_V_variances(vv, name)
     # non-finite values; a zero-variance study is legitimate). The fitted variance
     # is v + σ², so a zero v is numerically safe.
     for (i, v) in pairs(vv)
-        (isfinite(v) && v >= 0) ||
+        (v isa Real && isfinite(v) && v >= 0) ||
             throw(ArgumentError("drm: `meta_V($name)` sampling variances must be finite and " *
-                "non-negative; row $i has $v."))
+                "non-negative real numbers; row $i has $(repr(v))."))
+        # A finite BigFloat or BigInt can overflow the fitters' Float64 arithmetic.
+        isfinite(Float64(v)) || throw(ArgumentError(
+            "drm: `meta_V($name)` sampling variance at row $i is outside the Float64 range ($v)."))
     end
     return nothing
 end
