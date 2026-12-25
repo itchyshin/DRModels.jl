@@ -5,6 +5,9 @@
 # build its generators with `StableRNG(seed)` (see test/README.md), or use a fixed
 # permutation. The 66 files listed here on 2026-11-23 were migrated on 2026-12-25, except
 # the files named below.
+#
+# Limit: only row orders are checked. Many other test files draw plain `rand` / `randn` from a
+# `MersenneTwister`, whose numbers also differ between Julia 1.10 and 1.13; none is reported.
 using Test
 
 const _UNSTABLE_RNG = r"\b(MersenneTwister|Xoshiro|TaskLocalRNG|default_rng|RandomDevice|seed!)\b"
@@ -23,12 +26,15 @@ function _draws_from_default_rng(s::AbstractString, open::Int)
 end
 
 # A file is reported when a line calls `randperm` or `shuffle` without `StableRNG` on it and
-# either the call names no generator or the file builds a version-dependent one.
+# either the call names no generator or the file builds a version-dependent one. The order of
+# uniforms, `sortperm(rand(rng, n))`, is a row order too: `rand` on a `MersenneTwister` differs
+# between versions just as `randperm` does.
 function _uses_unstable_fixture_rng(lines)
     code = filter(s -> !startswith(s, '#'), strip.(lines))
     unstable = any(s -> occursin(_UNSTABLE_RNG, s), code)
     return any(code) do s
         occursin("StableRNG", s) && return false
+        unstable && occursin(r"\bsortperm\(\s*rand\(", s) && return true
         any(eachmatch(r"\b(randperm|shuffle)!?\s*\(", s)) do m
             unstable || _draws_from_default_rng(s, m.offset + ncodeunits(m.match) - 1)
         end
@@ -62,7 +68,9 @@ end
     @test bad("Random.seed!(1)\nord = shuffle(ids)")
     @test bad("ord = randperm(length(y))")
     @test bad("shuffle!(level)")
+    @test bad("perm(rng, n) = sortperm(rand(rng, n))\nord = perm(MersenneTwister(1), n)")
     @test !bad("rng = StableRNG(1)\nord = randperm(rng, n)")
     @test !bad("ord = randperm(StableRNG(3), length(y))")
+    @test !bad("perm(rng, n) = sortperm(rand(rng, n))\nord = perm(StableRNG(1), n)")
     @test !bad("# MersenneTwister seed 1\nrng = StableRNG(1)\nord = shuffle(rng, repeat(1:p, inner = 3))")
 end

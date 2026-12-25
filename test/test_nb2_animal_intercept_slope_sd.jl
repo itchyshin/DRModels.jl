@@ -1,14 +1,14 @@
-using DRModels, Test, Random, LinearAlgebra
+using DRModels, Test, LinearAlgebra, StableRNGs
 import Distributions
 
-# `randperm(rng, n)` is not stream-stable across Julia versions (1.13 returns a
-# different permutation for the same seed, which changed the whole fixture and
-# pushed the intercept-SD slope to a boundary optimum). `rand(rng, n)` is stable,
-# so a permutation built from its order keeps the data identical on every Julia.
+# Refs #1378: for one seed, neither `randperm` nor `rand` on a `MersenneTwister` gives
+# the same numbers on Julia 1.10 and 1.13, and one such change pushed the intercept-SD
+# slope to a boundary optimum. All draws come from a `StableRNG`; the permutation is the
+# order of its uniforms.
 _nb2_animal_q2_perm(rng, n) = sortperm(rand(rng, n))
 
 function _nb2_animal_q2_fixture(; G = 48, m = 24, seed = 202611072, sigma = 0.45)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     ids = ["animal_$(i)" for i in _nb2_animal_q2_perm(rng, G)]
     R = 0.35 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     scale = collect(range(0.7, 1.4; length = G))

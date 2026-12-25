@@ -1,5 +1,5 @@
 using DRModels
-using Test, LinearAlgebra, Random
+using Test, LinearAlgebra, StableRNGs
 import Distributions
 using SpecialFunctions: loggamma
 
@@ -59,10 +59,10 @@ function tf_oracle(fam, y, eta0, Z, Sigma, sigma)
     return joint(b) + 0.5 * q * log(2π) - 0.5 * logdet(Symmetric(H))
 end
 
-# `tf_perm(rng, n)` is not stream-stable across Julia versions (1.13 returns a
-# different permutation for the same seed, which changed every fixture below and
-# broke the wrong-answer power checks). `rand(rng, n)` is stable, so build the
-# permutation from its order: the data is then identical on every Julia.
+# Refs #1378: for one seed, neither `randperm` nor `rand` on a `MersenneTwister` gives
+# the same numbers on Julia 1.10 and 1.13, and one such change broke the wrong-answer
+# power checks below. All draws come from a `StableRNG`; the permutation is the order of
+# its uniforms.
 tf_perm(rng, n) = sortperm(rand(rng, n))
 
 # indicator design for labels in a given level order
@@ -86,7 +86,7 @@ function tf_case(fam::Symbol, shape::Symbol; seed = TF_RNG_SEED)
     # ordanimal reuses the ordrelmat draw, so A and K must give the same fit.
     offset = Dict(:samegroup => 1, :crossed => 2, :ordrelmat => 3, :ordanimal => 3,
                   :relmatq2 => 5, :labanimal => 6, :labrelmat => 6, :corr => 8)[shape]
-    rng = MersenneTwister(seed + offset)
+    rng = StableRNG(seed + offset)
     sigma = 0.45
     a1, a2 = [log(0.5), 0.6], [log(0.35), -0.6]
     if shape === :samegroup
@@ -223,7 +223,7 @@ function tf_fit_oracle(fam, case, fit; perturb = :none)
         a = coef(fit, blocks[k])
         zz = (perturb === Symbol("rev", k)) ? reverse(z) : z
         tau = exp.(a[1] .+ a[2] .* zz)
-        pm = tf_perm(MersenneTwister(7), size(C, 1))
+        pm = tf_perm(StableRNG(7), size(C, 1))
         CC = (perturb === :kernelpos && !isdiag(C)) ? C[pm, pm] : C
         push!(Zs, w .* tf_indicator(labels, levels))
         push!(Sig, Diagonal(tau) * CC * Diagonal(tau))
@@ -236,7 +236,7 @@ function tf_fit_oracle(fam, case, fit; perturb = :none)
         perturb === :rho0 && (rho = 0.0)
         S1 = sqrt.(diag(Sig[1])); S2 = sqrt.(diag(Sig[2]))   # tau_k * sqrt(diag C)
         C = case.fields[1][3]
-        pm = tf_perm(MersenneTwister(7), size(C, 1))
+        pm = tf_perm(StableRNG(7), size(C, 1))
         perturb === :kernelpos && (C = C[pm, pm])
         t1 = S1 ./ sqrt.(diag(C)); t2 = S2 ./ sqrt.(diag(C))
         X12 = rho .* (Diagonal(t1) * C * Diagonal(t2))
@@ -330,11 +330,11 @@ end
     @test abs(loglikelihood(fit_A) - loglikelihood(fit_I)) < 1e-6
     sim_A = DRModels._marginal_simulator_build(fit_A, case.data; A = C)
     sim_I = DRModels._marginal_simulator_build(fit_I, case.data; Ainv)
-    @test sim_I(MersenneTwister(3)) ≈ sim_A(MersenneTwister(3)) rtol = 1e-6
+    @test sim_I(StableRNG(3)) ≈ sim_A(StableRNG(3)) rtol = 1e-6
     # both A and Ainv is an error, not a silent pick
     @test_throws ArgumentError DRModels._marginal_simulator_build(fit_I, case.data; A = C, Ainv)
     # end-to-end parametric bootstrap with Ainv
     boot = bootstrap_result(case.formula, TF_FAMS[fam]; data = case.data, B = 1, Ainv,
-                            rng = MersenneTwister(5), g_tol = 1e-5)
+                            rng = StableRNG(5), g_tol = 1e-5)
     @test boot !== nothing
 end

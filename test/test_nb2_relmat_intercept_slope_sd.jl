@@ -1,12 +1,12 @@
-using DRModels, Test, Random, LinearAlgebra
+using DRModels, Test, LinearAlgebra, StableRNGs
 import Distributions
 
-# `randperm(rng, n)` is not stream-stable across Julia versions (see the animal
-# twin of this file); `rand(rng, n)` is, so permute by its order.
+# Refs #1378: all draws come from a `StableRNG` (see the animal twin of this file); the
+# permutation is the order of its uniforms.
 _nb2_relmat_q2_perm(rng, n) = sortperm(rand(rng, n))
 
 function _nb2_relmat_q2_fixture(; G = 48, m = 24, seed = 202611072, sigma = 0.45)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     ids = ["unit_$(i)" for i in _nb2_relmat_q2_perm(rng, G)]
     R = 0.35 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     scale = collect(range(0.7, 1.4; length = G))
