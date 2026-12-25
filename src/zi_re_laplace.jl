@@ -41,8 +41,16 @@ _zr_softplus(x) = x > 0 ? x + log1p(exp(-x)) : log1p(exp(x))
 _zr_log_logistic(η) = -_zr_softplus(-η)
 _zr_log1m_logistic(η) = -_zr_softplus(η)
 
+@inline function _zr_check_count(y; truncated = false)
+    (y isa Real && isfinite(y) && isinteger(y) && y >= (truncated ? 1 : 0)) ||
+        throw(ArgumentError(truncated ? "Truncated NB2 requires positive integer counts." :
+                                        "Count responses must be finite non-negative integers."))
+    return nothing
+end
+
 function _indep_obs_terms(::Val{:zip}, y, η, lσ, ηz)
-    lπ = _zr_log_logistic(ηz); l1mπ = _zr_log1m_logistic(ηz); lf = loggamma(y + 1)
+    _zr_check_count(y)
+    lπ = _zr_log_logistic(ηz); l1mπ = _zr_log1m_logistic(ηz); lf = loggamma(float(y) + 1)
     v = h -> begin
         hc = _indep_clampη(h); μ = exp(hc)
         y == 0 ? -_logaddexp(lπ, l1mπ - μ) : -(l1mπ + y * hc - μ - lf)
@@ -51,6 +59,8 @@ function _indep_obs_terms(::Val{:zip}, y, η, lσ, ηz)
 end
 
 function _indep_obs_terms(::Val{:zinb}, y, η, lσ, ηz)
+    _zr_check_count(y)
+    y <= typemax(Int) || throw(ArgumentError("NB2 count exceeds the supported integer range."))
     lπ = _zr_log_logistic(ηz); l1mπ = _zr_log1m_logistic(ηz)
     r = exp(-2 * clamp(lσ, -20, 20)); k = round(Int, y)
     v = h -> begin
@@ -61,6 +71,8 @@ function _indep_obs_terms(::Val{:zinb}, y, η, lσ, ηz)
 end
 
 function _indep_obs_terms(::Val{:tnb}, y, η, lσ, ην)
+    _zr_check_count(y; truncated = true)
+    y <= typemax(Int) || throw(ArgumentError("NB2 count exceeds the supported integer range."))
     r = exp(-2 * clamp(lσ, -20, 20)); k = round(Int, y)
     v = h -> begin
         μ = exp(clamp(h, -20, 20))
@@ -70,6 +82,8 @@ function _indep_obs_terms(::Val{:tnb}, y, η, lσ, ην)
 end
 
 function _indep_obs_terms(::Val{:hnb}, y, η, lσ, ηh)
+    _zr_check_count(y)
+    y <= typemax(Int) || throw(ArgumentError("NB2 count exceeds the supported integer range."))
     lπ = _log_hurdle(ηh); l1mπ = _log1m_hurdle(ηh)
     k = round(Int, y)
     if k == 0                                    # structural zero: no dependence on η
@@ -85,6 +99,7 @@ function _indep_obs_terms(::Val{:hnb}, y, η, lσ, ηh)
 end
 
 function _indep_obs_terms(::Val{:skew}, y, η, lσ, α)
+    y isa Real && isfinite(y) || throw(ArgumentError("SkewNormal requires finite responses."))
     v = h -> -_skewnormal_logpdf_moment(y, h, lσ, α)
     return _indep_ad_terms(v, η)
 end
@@ -122,6 +137,7 @@ _indep_fixed_start(::Val{:skew}, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol
 # The dense Laplace spine builds a q x q Hessian over all random-effect levels. Same limit and
 # wording as the other dense Laplace engines (`_GSL_MAX_LATENT`, gaussian_sigma_sd_laplace.jl).
 function _dense_laplace_guard(fam, q::Integer)
+    q > 0 || throw(ArgumentError("drm: a dense random-effect Laplace model requires at least one latent coordinate."))
     q <= _GSL_MAX_LATENT || throw(ArgumentError(
         "drm ($(_family_label(fam))): this random-effect model uses a dense Laplace " *
         "engine limited to $(_GSL_MAX_LATENT) latent coordinates (got $q)."))
@@ -146,6 +162,10 @@ admitted shape and calls `_fit_indep_re_laplace` with the matching observation k
 """
 function _drm_zi_re_laplace(f::DrmFormula, fam; data, g_tol::Real = 1e-8, start = nothing)
     rhs = Dict(f.forms)
+    haskey(rhs, :mu) || throw(ArgumentError("drm: the random-intercept Laplace route requires a `mu` formula."))
+    length(rhs) == length(f.forms) || throw(ArgumentError("drm: duplicate distributional formulas are not allowed."))
+    fam isa Union{Poisson,NegBinomial2,TruncatedNegBinomial2,SkewNormal} ||
+        throw(ArgumentError("drm: unsupported family for the zero-inflated random-intercept Laplace route."))
     haskey(rhs, :zi) && haskey(rhs, :hu) &&
         error("`zi` and `hu` cannot both be specified (zero-inflation vs hurdle)")
     if fam isa Poisson
@@ -176,9 +196,12 @@ function _drm_zi_re_laplace(f::DrmFormula, fam; data, g_tol::Real = 1e-8, start 
     _re_kind(re[1][1])[1] === :intercept ||
         _zi_re_reject(fam, "a random slope or a correlated block (only `(1 | g)`)")
     grp = re[1][2]
+    hasproperty(data, grp) || throw(ArgumentError("drm: grouping column `$grp` is absent from data."))
     gidx, G = _group_index(getproperty(data, grp); col = grp)
     y, Xμ, nmμ = _design(f.response, fixed_mu, data)
     n = length(y)
+    n > 0 || throw(ArgumentError("drm: random-intercept Laplace regression requires observations."))
+    length(gidx) == n || throw(DimensionMismatch("grouping column `$grp` must have one entry per response"))
     _dense_laplace_guard(fam, G)
     comps = [(ones(n), gidx, G, String(grp))]
     has_sigma = !(fam isa Poisson)
@@ -191,8 +214,10 @@ function _drm_zi_re_laplace(f::DrmFormula, fam; data, g_tol::Real = 1e-8, start 
         kind = Val(:skew)
         all(isfinite, y) || error("SkewNormal() requires finite responses")
     else
-        all(yi -> yi ≥ 0 && isinteger(yi), y) ||
+        all(yi -> yi isa Real && isfinite(yi) && yi ≥ 0 && isinteger(yi), y) ||
             error("$(_family_label(fam)) requires non-negative integer counts as the response")
+        fam isa Union{NegBinomial2,TruncatedNegBinomial2} && !all(yi -> yi <= typemax(Int), y) &&
+            throw(ArgumentError("NB2 count exceeds the supported integer range."))
         if fam isa TruncatedNegBinomial2 && !haskey(rhs, :hu)
             all(≥(1), y) ||
                 error("TruncatedNegBinomial2() requires positive integer counts (≥ 1) as the response")
@@ -203,6 +228,11 @@ function _drm_zi_re_laplace(f::DrmFormula, fam; data, g_tol::Real = 1e-8, start 
             _, Xν, nmν = _design(f.response, rhs[part], data)
             kind = fam isa Poisson ? Val(:zip) : part === :zi ? Val(:zinb) : Val(:hnb)
         end
+    end
+    for (part, X) in ((:mu, Xμ), (:sigma, Xσ), (:auxiliary, Xν))
+        X === nothing && continue
+        size(X, 1) == n || throw(DimensionMismatch("$part design must have one row per response"))
+        all(isfinite, X) || throw(ArgumentError("drm: `$part` design contains non-finite values."))
     end
     # The truncated-NB2 + hu spelling is the NegBinomial2 hurdle (see the fixed-effects entry).
     fitfam = (fam isa TruncatedNegBinomial2 && haskey(rhs, :hu)) ? NegBinomial2() : fam
@@ -289,7 +319,9 @@ function _zi_re_loglik_at_theta(fit::DrmFit)
 end
 
 function _zi_re_restart_valid(ft::DrmFit, ok)
+    all(isfinite, ft.theta) || return false
     ok(ft) || return false
+    size(ft.vcov) == (length(ft.theta), length(ft.theta)) || return false
     all(isfinite, ft.vcov) || return false
     _twin_vcov_positive_definite(ft.vcov) || return false
     ll = ft.loglik
@@ -345,6 +377,7 @@ function _zi_re_refine_zip!(best::DrmFit, run, pμ, pσ, pν, valid)
 end
 
 function _zi_re_try_start!(starts, seen, st)
+    all(isfinite, st) || return nothing
     key = Tuple(round.(st; digits = 6))
     key in seen && return
     push!(seen, key)
@@ -379,7 +412,9 @@ function _zi_re_restarts(fit::DrmFit, run, run_sharp, kind::Val, fam, y, Xμ, X�
             st = zeros(length(fit.theta))
             st[1:pμ] .= μ0
             pσ > 0 && (st[pμ + 1] = log(0.5))
-            st[νr] .= (z1, z2)
+            # The grid seeds the first two logits; further coefficients start at zero.
+            st[first(νr)] = z1
+            st[first(νr) + 1] = z2
             st[end] = lsd
             _zi_re_try_start!(starts, seen, st)
         end
@@ -427,7 +462,14 @@ end
 # route does). Unlike the profile-over-cutpoints crossed route, the cutpoints are in θ, so
 # their standard errors come out of the same Hessian as every other coefficient.
 # ---------------------------------------------------------------------------
-_indep_response(::Val{:cumlogit}, y) = (K = round(Int, maximum(y)); [(round(Int, k), K) for k in y])
+function _indep_response(::Val{:cumlogit}, y)
+    isempty(y) && throw(ArgumentError("CumulativeLogit requires a nonempty response."))
+    all(k -> k isa Real && isfinite(k) && isinteger(k) && 1 <= k <= typemax(Int), y) ||
+        throw(ArgumentError("CumulativeLogit requires positive integer category codes."))
+    K = round(Int, maximum(y))
+    K >= 2 || throw(ArgumentError("CumulativeLogit requires at least two categories."))
+    return [(round(Int, k), K) for k in y]
+end
 _indep_obsval(::Val{:cumlogit}, yv) = Float64[k for (k, _) in yv]
 _indep_mean(::Val{:cumlogit}, η) = η
 _indep_famname(::Val{:cumlogit}) = "CumulativeLogit"
@@ -447,10 +489,17 @@ end
 
 function _indep_aux_eta(::Val{:cumlogit}, yv, Xσ, Xν, θ, pμ, pσ, k0, ::Type{T}) where {T}
     n = length(yv)
+    n > 0 || throw(ArgumentError("CumulativeLogit requires a nonempty response."))
+    0 <= pμ <= length(θ) && 1 <= pσ <= length(θ) - pμ ||
+        throw(DimensionMismatch("invalid CumulativeLogit cutpoint block"))
     cuts = _cumulative_cuts(θ[pμ+1:pμ+pσ])
     lo = zeros(T, n); up = zeros(T, n)
     @inbounds for i in 1:n
-        k, K = yv[i]
+        kd = yv[i]
+        kd isa Tuple && length(kd) == 2 || throw(ArgumentError("CumulativeLogit requires (category, category count) pairs."))
+        k, K = kd
+        K isa Integer && K == pσ + 1 && k isa Integer && !(k isa Bool) && 1 <= k <= K ||
+            throw(ArgumentError("CumulativeLogit category is inconsistent with the cutpoint block."))
         k > 1 && (lo[i] = cuts[k-1])
         k < K && (up[i] = cuts[k])
     end

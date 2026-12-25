@@ -37,11 +37,31 @@ _twofield_kind(::Gamma) = Val(:gamma_fixed)
 _twofield_kind(::NegBinomial2) = Val(:nb2_fixed)
 _twofield_kind(::Beta) = Val(:beta_fixed)
 
+function _twofield_check_field(fk::_TwoField, n, context)
+    G = size(fk.Q, 1)
+    G > 0 || throw(ArgumentError("$context: empty latent field."))
+    size(fk.Q, 2) == G || throw(DimensionMismatch("$context: precision must be square"))
+    length(fk.gidx) == length(fk.w) == n ||
+        throw(DimensionMismatch("$context: group indices and loadings must match the response"))
+    all(i -> 1 <= i <= G, fk.gidx) || throw(ArgumentError("$context: group index outside 1:$G."))
+    size(fk.Zg, 1) == G || throw(DimensionMismatch("$context: SD design must have one row per level"))
+    all(isfinite, fk.w) && all(isfinite, fk.Zg) ||
+        throw(ArgumentError("$context: non-finite loading or SD design."))
+    isfinite(fk.logdetQ) && all(isfinite, fk.Q isa SparseMatrixCSC ? nonzeros(fk.Q) : fk.Q) ||
+        throw(ArgumentError("$context: non-finite precision or log determinant."))
+    isapprox(fk.Q, transpose(fk.Q); rtol = sqrt(eps(Float64)), atol = 0.0) ||
+        throw(ArgumentError("$context: precision must be symmetric."))
+    isposdef(Symmetric(fk.Q)) || throw(ArgumentError("$context: precision must be positive definite."))
+    return nothing
+end
+
 function _twofield_loadings(fields, theta, pmu)
+    0 <= pmu < length(theta) || throw(DimensionMismatch("missing mean or log-sigma parameter block"))
     off = pmu + 1
     loads = Vector{Vector{Float64}}(undef, length(fields))
     for (k, fk) in enumerate(fields)
         p = size(fk.Zg, 2)
+        p <= length(theta) - off || throw(DimensionMismatch("incomplete field $k SD parameter block"))
         a = @view theta[(off + 1):(off + p)]
         sdg = exp.(fk.Zg * a)
         loads[k] = fk.w .* sdg[fk.gidx]
@@ -53,9 +73,22 @@ end
 function _twofield_mode(kind, aux, y, eta0, loads, fields, P; b0 = nothing,
                         maxiter::Int = 100, tol::Real = 1e-10)
     n = length(y)
+    n > 0 || throw(ArgumentError("two-field mode requires observations."))
+    length(eta0) == n || throw(DimensionMismatch("mean predictor must match response length"))
+    length(loads) == length(fields) == 2 || throw(DimensionMismatch("expected two fields and loading vectors"))
     Gs = [size(fk.Q, 1) for fk in fields]
     offs = cumsum([0; Gs[1:end-1]])
     Gt = sum(Gs)
+    all(>(0), Gs) || throw(ArgumentError("two-field mode requires nonempty latent fields."))
+    P isa AbstractMatrix && size(P) == (Gt, Gt) || throw(DimensionMismatch("joint precision has the wrong latent dimension"))
+    b0 === nothing || (b0 isa AbstractVector && length(b0) == Gt) || throw(DimensionMismatch("initial mode has the wrong latent dimension"))
+    isfinite(tol) && tol > 0 && maxiter > 0 || throw(ArgumentError("two-field mode requires a finite positive tolerance and iteration limit."))
+    for (k, fk) in enumerate(fields)
+        size(fk.Q, 2) == Gs[k] || throw(DimensionMismatch("field $k precision must be square"))
+        loads[k] isa AbstractVector && length(fk.gidx) == length(loads[k]) == n || throw(DimensionMismatch("field $k must have one loading and index per response"))
+        Base.require_one_based_indexing(fk.gidx, loads[k])
+        all(i -> i isa Integer && !(i isa Bool) && 1 <= i <= Gs[k], fk.gidx) || throw(ArgumentError("field $k has an invalid group index."))
+    end
     # Sparse loading matrix L (n x Gt), fixed pattern.
     I_ = Int[]; J_ = Int[]; V_ = Float64[]
     for (k, fk) in enumerate(fields), i in 1:n
@@ -64,6 +97,8 @@ function _twofield_mode(kind, aux, y, eta0, loads, fields, P; b0 = nothing,
     L = sparse(I_, J_, V_, n, Gt)
     Lt = sparse(L')
     u = b0 === nothing ? zeros(Gt) : copy(b0)
+    all(isfinite, u) && all(isfinite, eta0) && all(isfinite, V_) &&
+        all(isfinite, P isa SparseMatrixCSC ? nonzeros(P) : P) || return u, nothing, false
     function joint(uu)
         eta = eta0 .+ L * uu
         value = 0.5 * dot(uu, P * uu)
@@ -83,14 +118,20 @@ function _twofield_mode(kind, aux, y, eta0, loads, fields, P; b0 = nothing,
     for _ in 1:maxiter
         derivs!(u)
         grad = P * u .+ Lt * d1
+        all(isfinite, grad) && all(isfinite, d2) || return u, nothing, false
         H = P + Lt * spdiagm(0 => d2) * L
+        all(isfinite, H isa SparseMatrixCSC ? nonzeros(H) : H) || return u, nothing, false
         ch = cholesky(Symmetric(H); check = false)
         issuccess(ch) || return u, ch, false
         step = ch \ grad
+        all(isfinite, step) || return u, ch, false
         if norm(step) <= tol * (1 + norm(u))
             u .-= step
+            all(isfinite, u) || return u, ch, false
             derivs!(u)
+            all(isfinite, d1) && all(isfinite, d2) || return u, ch, false
             H = P + Lt * spdiagm(0 => d2) * L
+            all(isfinite, H isa SparseMatrixCSC ? nonzeros(H) : H) || return u, ch, false
             ch = cholesky(Symmetric(H); check = false)
             return u, ch, issuccess(ch)
         end
@@ -117,6 +158,9 @@ end
 function _twofield_laplace(kind, y, Xmu, fields, P, logdetP, theta, aux_from;
                            b0 = nothing, clamp_logsigma::Bool = false)
     pmu = size(Xmu, 2)
+    size(Xmu, 1) == length(y) || throw(DimensionMismatch("mean design must match response length"))
+    length(theta) > pmu || throw(DimensionMismatch("missing log-sigma parameter"))
+    isfinite(logdetP) && all(isfinite, theta) || return 1e18, nothing, false
     ls = theta[pmu + 1]
     aux = aux_from(clamp_logsigma ? clamp(ls, -4.0, 4.0) : ls)
     eta0 = Xmu * theta[1:pmu]
@@ -135,7 +179,9 @@ function _twofield_laplace(kind, y, Xmu, fields, P, logdetP, theta, aux_from;
     @inbounds for i in 1:n
         value += first(_laplace_v123(kind, aux, i, eta[i]))
     end
-    return value - 0.5 * logdetP + 0.5 * logdet(ch), u, true
+    marginal = value - 0.5 * logdetP + 0.5 * logdet(ch)
+    isfinite(marginal) || return 1e18, u, false
+    return marginal, u, true
 end
 
 """
@@ -153,6 +199,24 @@ function _fit_twofield_sd_laplace(fam::Union{Gamma,NegBinomial2,Beta}, y, Xmu, X
                                   context::AbstractString = "two-field SD regression")
     length(fields) == 2 || throw(ArgumentError("expected two latent SD fields"))
     size(Xsigma, 2) == 1 || throw(ArgumentError("$context requires `sigma ~ 1`."))
+    n = length(y)
+    n > 0 || throw(ArgumentError("$context requires observations."))
+    size(Xmu, 1) == size(Xsigma, 1) == n || throw(DimensionMismatch("$context: design rows must match responses"))
+    all(isfinite, Xmu) && all(isone, Xsigma) ||
+        throw(ArgumentError("$context requires a finite mean design and an intercept-only sigma design."))
+    valid_y = fam isa Gamma ? (v -> v > 0) : fam isa Beta ? (v -> 0 < v < 1) :
+              (v -> v >= 0 && isinteger(v))
+    all(v -> v isa Real && isfinite(v) && valid_y(v), y) ||
+        throw(ArgumentError("$context: invalid $(_twofield_famname(fam)) response."))
+    length(blocks) == length(nmsds) == 2 || throw(DimensionMismatch("$context: expected two SD blocks and name lists"))
+    blocks[1] != blocks[2] && all(b -> b isa Symbol && !(b in (:mu, :sigma, :recov)), blocks) ||
+        throw(ArgumentError("$context: SD block names must be distinct and non-reserved."))
+    length(nmmu) == size(Xmu, 2) && length(nmsigma) == 1 ||
+        throw(DimensionMismatch("$context: fixed-effect names do not match the designs"))
+    for (k, fk) in enumerate(fields)
+        _twofield_check_field(fk, n, context)
+        length(nmsds[k]) == size(fk.Zg, 2) || throw(DimensionMismatch("$context: field $k SD names do not match its design"))
+    end
     kind = _twofield_kind(fam)
     isgamma = fam isa Union{Gamma,Beta}   # bounded log-dispersion (Gamma, Beta)
     if correlated
@@ -182,6 +246,7 @@ function _fit_twofield_sd_laplace(fam::Union{Gamma,NegBinomial2,Beta}, y, Xmu, X
     Gt = size(P0, 1)
     last_u = zeros(Gt)
     function nll(theta)
+        all(isfinite, theta) || return 1e18
         correlated && abs(theta[end]) > 15 && return 1e18
         P, logdetP = prior(theta)
         value, u, ok = _twofield_laplace(kind, y, Xmu, fields, P, logdetP, theta,
@@ -370,8 +435,8 @@ function _twofield_build(f::DrmFormula, fam::Union{Gamma,NegBinomial2,Beta};
         (targets = _twofield_complete_single_target(f, targets))
     length(targets) == 2 || return nothing
     all(t -> t.target.dpar === :mu && t.target.block === nothing &&
-        t.target.level in (:iid, :animal, :relmat) ||
-        (fam isa Union{Gamma,Beta} && t.target.level in (:phylogenetic, :spatial)), targets) || return nothing
+        (t.target.level in (:iid, :animal, :relmat) ||
+         (fam isa Union{Gamma,Beta} && t.target.level in (:phylogenetic, :spatial))), targets) || return nothing
     rhs = Dict(f.forms)
     haskey(rhs, :mu) || return nothing
     correlated = false
@@ -561,11 +626,16 @@ function _twofield_build(f::DrmFormula, fam::Union{Gamma,NegBinomial2,Beta};
             "NegBinomial2() requires non-negative integer counts as the response"))
     end
     n = length(y)
+    n > 0 || throw(ArgumentError("$famname two-field SD regression requires observations."))
+    size(Xmu, 1) == size(Xsigma, 1) == n || throw(DimensionMismatch("two-field designs must match the response"))
+    all(isfinite, Xmu) && all(isfinite, Xsigma) || throw(ArgumentError("$famname fixed-effect designs must be finite."))
     fields = _TwoField[]
     nmsds = Vector{String}[]
     blocks = Symbol[]
     for s in specs
+        hasproperty(data, s.group) || throw(ArgumentError("$famname grouping column `$(s.group)` is absent from data."))
         labels = getproperty(data, s.group)
+        length(labels) == n || throw(DimensionMismatch("grouping column `$(s.group)` must match the response"))
         if s.provider === :iid
             gidx, G = _group_index(labels; col = s.group)
             Q = sparse(1.0I, G, G); ldq = 0.0
@@ -573,6 +643,8 @@ function _twofield_build(f::DrmFormula, fam::Union{Gamma,NegBinomial2,Beta};
             kind = s.provider === :phylogenetic ? :phylo : :spatial
             C, gidx, G = _structured_q2_kernel(kind, s.group, labels; tree, K = nothing,
                 A = nothing, coords, who = "$famname $kind SD regression")
+            size(C) == (G, G) && G > 0 || throw(DimensionMismatch("$famname $kind kernel must match the latent levels"))
+            all(isfinite, C) && isapprox(C, transpose(C)) || throw(ArgumentError("$famname $kind kernel must be finite and symmetric."))
             qc = cholesky(Symmetric(C); check = false)
             issuccess(qc) || throw(ArgumentError("$famname $kind kernel is not positive definite."))
             Q = sparse(Symmetric(inv(qc)))
@@ -587,6 +659,8 @@ function _twofield_build(f::DrmFormula, fam::Union{Gamma,NegBinomial2,Beta};
         end
         Zg, nm = _sd_group_design(f.response, s.target.rhs, data, gidx, G, s.group;
             schema_cache = f.schema_cache, schema_key = s.target.key, store_schema)
+        size(Zg, 1) == G || throw(DimensionMismatch("SD design must have one row per group level"))
+        all(isfinite, Zg) || throw(ArgumentError("$famname SD design for `$(s.group)` must be finite."))
         size(Zg, 2) <= G && rank(Zg) == size(Zg, 2) || throw(ArgumentError(
             "$famname SD formula for `$(s.group)` has a rank-deficient group-level design."))
         w = s.slope === nothing ? ones(n) : _twofield_numeric(data, s.slope, n, famname)
@@ -633,6 +707,10 @@ function _twofield_sd_marginal_simulator(fit::DrmFit, data; K = nothing, A = not
     end
     rho = b.correlated ? tanh(only(coef(fit, :recov))) : 0.0
     sigma = fill(exp(only(coef(fit, :sigma))), length(b.y))
+    isfinite(rho) && abs(rho) < 1 || throw(ArgumentError("bootstrap: invalid two-field correlation."))
+    all(s -> isfinite(s) && s > 0, sigma) || throw(ArgumentError("bootstrap: invalid two-field dispersion."))
+    all(isfinite, eta_fixed) && all(l -> all(isfinite, l), loads) ||
+        throw(ArgumentError("bootstrap: non-finite two-field predictor or loading."))
     G = [size(fk.Q, 1) for fk in b.fields]
     return function (rng)
         z1 = facs[1].U \ randn(rng, G[1])
