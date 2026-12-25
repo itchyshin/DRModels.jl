@@ -3575,16 +3575,24 @@ The per-family parameter → distribution map lives in `_conditional_dist`
 
 `type = :pearson` returns `(y − E[Y]) / √Var[Y]` with the mean and variance of the fitted
 distribution of each observation, as drmTMB's `residuals(fit, type = "pearson")`. It is
-implemented for fixed-effect Gaussian, Poisson, NegBinomial2, Gamma, Beta, LogNormal and
-Binomial fits (`LogNormal()` uses the log-scale `(log y − μ̂) / σ̂`; `Binomial()` uses the
-proportion scale `(ŷ − p̂) / √(p̂(1 − p̂) / n)`, as drmTMB). Any other family
-or route (random effects, structured or temporal terms, zero inflation, hurdles,
-Student, ordinal, bivariate) throws an
-`ArgumentError` that names it, because drmTMB's definition differs or has not been
-checked there. A diagonal `meta_V(v)` without a random effect is a fixed-effect fit and is
-supported. The result has one entry per kept row, as for `:response` and `:quantile` and as in
-drmTMB: rows dropped for a missing response are not returned.
-`type = :response` and `type = :quantile` are unchanged.
+implemented for fixed-effect fits of the families for which drmTMB defines it: Gaussian,
+Student, SkewNormal, LogNormal, Gamma, Tweedie, Beta, ZeroOneBeta, Binomial, BetaBinomial,
+CumulativeLogit, Poisson, NegBinomial2 and TruncatedNegBinomial2, with zero-inflation
+(`zi`) and hurdle (`hu`) parts included in the mean and variance. Four families follow
+drmTMB's own scale:
+
+- `Student()`: `(y − μ̂) / σ̂` with `σ̂` the fitted t scale, not the SD `σ̂√(ν̂ / (ν̂ − 2))`;
+- `LogNormal()`: `(log y − μ̂) / σ̂` on the log scale;
+- `Binomial()` and `BetaBinomial()`: the proportion of successes minus `p̂`, over the SD of
+  that proportion;
+- `CumulativeLogit()`: the category number `1, …, K` as a score, minus its fitted mean, over
+  its fitted SD.
+
+`TruncatedPoisson()` (drmTMB has no such residual), bivariate fits, random effects and
+structured or temporal terms throw an `ArgumentError` that names the family. A diagonal
+`meta_V(v)` without a random effect is a fixed-effect fit and is supported. The result has
+one entry per kept row, as for `:response` and `:quantile` and as in drmTMB: rows dropped for
+a missing response are not returned.
 
 `temporal()` fits (as drmTMB's Pearson residuals; for AR1 and OU, drmTMB's
 quantile residuals are the same numbers):

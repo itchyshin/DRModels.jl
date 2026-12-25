@@ -2,11 +2,12 @@
 #
 # Most of #1365 is already implemented on main (see `test/test_pearson_residuals.jl`
 # and `test/fixtures/pearson/`). This file pins the exact issue reproducer numbers
-# (Poisson and LogNormal), closed-form identities across all 7 supported fixed-effect
-# families (including Binomial Bernoulli/probit/cloglog, Gaussian meta_V/REML, and
-# Poisson offset), missing-response kept-row behavior, non-default `re` /
-# `quantile_reference` / `type = :deviance` refusals, unsupported-family refusals,
-# bivariate refusal, and random-effect / ZI / hurdle refusals.
+# (Poisson and LogNormal), closed-form identities, missing-response kept-row behavior,
+# non-default `re` / `quantile_reference` / `type = :deviance` refusals, and the refusal of
+# TruncatedPoisson, bivariate and random-effect fits. The families added on 2026-12-25
+# (Student, SkewNormal, Tweedie, ZeroOneBeta, BetaBinomial, CumulativeLogit, zero-inflated,
+# zero-truncated and hurdle counts) are checked against drmTMB in test_pearson_residuals.jl and
+# against sums over the support at the end of this file.
 
 using DRModels
 using Test, Random
@@ -255,32 +256,15 @@ end
     y2 = 0.2 .+ 0.3 .* x .+ 0.5 .* yc .+ randn(rng, n)
     ypos_int = Float64.(rand(rng, 1:6, n))
     yz = Float64[rand(rng) < 0.3 ? 0.0 : rand(rng, 1:6) for _ in 1:n]
-    ytw = Float64[rand(rng) < 0.2 ? 0.0 : exp(0.3 + 0.3 * x[i] + 0.3 * randn(rng)) for i in 1:n]
     s = Float64.(rand(rng, 0:8, n))
     fl = 8.0 .- s
-    y_ord = rand(rng, 1:4, n)
-    y_zoib = Float64[rand(rng) < 0.15 ? 0.0 :
-                     (rand(rng) < 0.15 ? 1.0 : clamp(1 / (1 + exp(-(0.2 + 0.3 * x[i] + 0.3 * randn(rng)))), 1e-3, 1 - 1e-3))
-                     for i in 1:n]
-    d = (; x, g, v, yc, y2, ypos_int, yz, ytw, s, fl, y_ord, y_zoib)
+    d = (; x, g, v, yc, y2, ypos_int, yz, s, fl)
 
-    unsupported = [
-        ("Student()", () -> drm(bf(@formula(yc ~ x)), Student(); data = d)),
-        ("TruncatedPoisson()", () -> drm(bf(@formula(ypos_int ~ x)), TruncatedPoisson(); data = d)),
-        ("TruncatedNegBinomial2()", () -> drm(bf(@formula(ypos_int ~ x), @formula(sigma ~ 1)), TruncatedNegBinomial2(); data = d)),
-        ("BetaBinomial()", () -> drm(bf(@formula(cbind(s, fl) ~ x), @formula(sigma ~ 1)), DRModels.BetaBinomial(); data = d)),
-        ("ZeroOneBeta()", () -> drm(bf(@formula(y_zoib ~ x), @formula(sigma ~ 1), @formula(zoi ~ 1), @formula(coi ~ 1)), ZeroOneBeta(); data = d)),
-        ("CumulativeLogit()", () -> drm(bf(@formula(y_ord ~ x)), CumulativeLogit(); data = d)),
-        ("Tweedie()", () -> drm(bf(@formula(ytw ~ x), @formula(sigma ~ 1), @formula(nu ~ 1)), Tweedie(); data = d)),
-        ("SkewNormal()", () -> drm(bf(@formula(yc ~ x), @formula(sigma ~ 1), @formula(nu ~ 1)), SkewNormal(); data = d)),
-    ]
-    for (label, mk) in unsupported
-        fit = mk()
+    @testset "unsupported family: TruncatedPoisson()" begin
+        fit = drm(bf(@formula(ypos_int ~ x)), TruncatedPoisson(); data = d)
         msg = _err_msg_1365(() -> residuals(fit; type = :pearson))
-        @testset "unsupported family: $label" begin
-            @test occursin("not implemented for $label", msg)
-            @test occursin("type = :quantile", msg)
-        end
+        @test occursin("not implemented for TruncatedPoisson()", msg)
+        @test occursin("type = :quantile", msg)
     end
 
     @testset "bivariate Gaussian refused" begin
@@ -291,14 +275,12 @@ end
         @test occursin("univariate only", msg)
     end
 
-    @testset "random effects, meta_V + RE, ZI, hurdle refused" begin
+    @testset "random effects and meta_V + RE refused" begin
         non_fixed = [
             ("Gaussian (1|g)", () -> drm(bf(@formula(yc ~ x + (1 | g))), DRModels.Gaussian(); data = d)),
             ("Gaussian sigma (1|g)", () -> drm(bf(@formula(yc ~ x), @formula(sigma ~ 1 + (1 | g))), DRModels.Gaussian(); data = d)),
             ("Gaussian meta_V + (1|g)", () -> drm(bf(@formula(yc ~ x + meta_V(v) + (1 | g)), @formula(sigma ~ 1)), DRModels.Gaussian(); data = d)),
             ("Poisson (1|g)", () -> drm(bf(@formula(yz ~ x + (1 | g))), DRModels.Poisson(); data = d)),
-            ("Poisson zi", () -> drm(bf(@formula(yz ~ x), @formula(zi ~ 1)), DRModels.Poisson(); data = d)),
-            ("NegBinomial2 hu", () -> drm(bf(@formula(yz ~ x), @formula(hu ~ 1)), NegBinomial2(); data = d)),
             ("Binomial (1|g)", () -> drm(bf(@formula(cbind(s, fl) ~ x + (1 | g))), DRModels.Binomial(); data = d)),
             ("LogNormal (1|g)", () -> drm(bf(@formula(ypos_int ~ x + (1 | g))), DRModels.LogNormal(); data = d)),
         ]
@@ -311,4 +293,52 @@ end
             end
         end
     end
+end
+
+# The mean and the variance worked out from the fitted probabilities themselves, summed over the
+# support, so no closed form of the source is repeated here.
+@testset "Issue #1365: mean and SD agree with the sum over the support" begin
+    rng = Random.Xoshiro(13653)
+    n = 200
+    x = randn(rng, n)
+    count = Float64[rand(rng, Distributions.NegativeBinomial(3, 3 / (3 + exp(0.6 + 0.3 * xi)))) for xi in x]
+    d = (; x, yz = [rand(rng) < 0.25 ? 0.0 : c for c in count], ypos = count .+ 1,
+         s = Float64.(rand(rng, 0:8, n)), yo = rand(rng, 1:4, n))
+    d = merge(d, (; fl = 8.0 .- d.s))
+    function standardised(y, support, pr)
+        m = sum(support .* pr)
+        return (y - m) / sqrt(sum(abs2.(support .- m) .* pr))
+    end
+    nb2(mu, s) = Distributions.NegativeBinomial(1 / s^2, 1 / (1 + mu * s^2))
+    k = 0:2000
+
+    zip = drm(bf(@formula(yz ~ x), @formula(zi ~ 1)), DRModels.Poisson(); data = d)
+    mu, zi = zip.means[:mu], zip.scales[:zi]
+    @test residuals(zip; type = :pearson) ≈ [standardised(d.yz[i], k, (k .== 0) .* zi[i] .+
+        (1 - zi[i]) .* Distributions.pdf.(Distributions.Poisson(mu[i]), k)) for i in 1:n] rtol = 1e-8
+
+    zinb = drm(bf(@formula(yz ~ x), @formula(sigma ~ 1), @formula(zi ~ 1)), NegBinomial2(); data = d)
+    mu, zi, s = zinb.means[:mu], zinb.scales[:zi], zinb.scales[:sigma]
+    @test residuals(zinb; type = :pearson) ≈ [standardised(d.yz[i], k, (k .== 0) .* zi[i] .+
+        (1 - zi[i]) .* Distributions.pdf.(nb2(mu[i], s[i]), k)) for i in 1:n] rtol = 1e-8
+
+    trunc = drm(bf(@formula(ypos ~ x), @formula(sigma ~ 1)), TruncatedNegBinomial2(); data = d)
+    mu, s = trunc.means[:mu], trunc.scales[:sigma]
+    positive(i) = (k .> 0) .* Distributions.pdf.(nb2(mu[i], s[i]), k) ./ (1 - Distributions.pdf(nb2(mu[i], s[i]), 0))
+    @test residuals(trunc; type = :pearson) ≈ [standardised(d.ypos[i], k, positive(i)) for i in 1:n] rtol = 1e-8
+
+    hurdle = drm(bf(@formula(yz ~ x), @formula(sigma ~ 1), @formula(hu ~ x)), NegBinomial2(); data = d)
+    mu, s, hu = hurdle.means[:mu], hurdle.scales[:sigma], hurdle.scales[:hu]
+    @test residuals(hurdle; type = :pearson) ≈ [standardised(d.yz[i], k,
+        (k .== 0) .* hu[i] .+ (1 - hu[i]) .* positive(i)) for i in 1:n] rtol = 1e-8
+
+    bb = drm(bf(@formula(cbind(s, fl) ~ x), @formula(sigma ~ 1)), DRModels.BetaBinomial(); data = d)
+    p, phi = fitted(bb), 1 ./ sigma(bb) .^ 2
+    @test residuals(bb; type = :pearson) ≈ [standardised(d.s[i], 0:8, Distributions.pdf.(
+        Distributions.BetaBinomial(8, p[i] * phi[i], (1 - p[i]) * phi[i]), 0:8)) for i in 1:n] rtol = 1e-8
+
+    ord = drm(bf(@formula(yo ~ x)), CumulativeLogit(); data = d)
+    cuts, eta = ord.scales[:ordinal_cuts], ord.scales[:ordinal_eta]
+    pr(i) = diff([0; 1 ./ (1 .+ exp.(eta[i] .- cuts)); 1])
+    @test residuals(ord; type = :pearson) ≈ [standardised(d.yo[i], 1:4, pr(i)) for i in 1:n] rtol = 1e-8
 end
