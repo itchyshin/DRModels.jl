@@ -124,6 +124,8 @@ function _bridge_align_labelled(M, labels, dat, group, what::AbstractString)
     group === nothing && throw(ArgumentError(
         "drm_bridge: `$(what)_labels` needs `structured_group` (the grouping " *
         "variable the matrix is indexed by)"))
+    (group isa Symbol || group isa AbstractString) && !isempty(strip(string(group))) ||
+        throw(ArgumentError("drm_bridge: `structured_group` must be a nonempty column name"))
     gsym = Symbol(group)
     hasproperty(dat, gsym) || throw(ArgumentError(
         "drm_bridge: `structured_group = \"$(group)\"` is not a column of `data`"))
@@ -146,8 +148,25 @@ end
 # Labels beyond the data's levels are dropped (the matrix may cover more
 # individuals than the data).
 function _align_labelled_matrix(M, labels, values, what::AbstractString)
+    M isa AbstractMatrix && !isempty(M) || throw(ArgumentError(
+        "drm_bridge: `$what` must be a nonempty numeric matrix"))
+    all(x -> x isa Real && isfinite(x), M) || throw(ArgumentError(
+        "drm_bridge: `$what` must contain only finite real values"))
     # A length-1 character vector can arrive from R unboxed as a bare String.
-    lab = _group_label.(labels isa AbstractString ? [labels] : collect(labels))
+    labels isa AbstractString || applicable(iterate, labels) || throw(ArgumentError(
+        "drm_bridge: `$(what)_labels` must be a vector of matrix labels"))
+    raw = labels isa AbstractString ? [labels] : collect(labels)
+    raw isa AbstractVector || throw(ArgumentError(
+        "drm_bridge: `$(what)_labels` must be one-dimensional"))
+    (values isa AbstractVector || values isa Tuple) && !isempty(values) || throw(ArgumentError(
+        "drm_bridge: grouping values for `$what` must be a nonempty vector"))
+    valid_label(x) = x !== nothing && !ismissing(x) && (!(x isa Number) || isfinite(x)) &&
+                     !isempty(strip(_group_label(x)))
+    all(valid_label, raw) || throw(ArgumentError(
+        "drm_bridge: `$(what)_labels` must contain nonempty, nonmissing, finite labels"))
+    all(valid_label, values) || throw(ArgumentError(
+        "drm_bridge: grouping values for `$what` must be nonempty, nonmissing and finite"))
+    lab = _group_label.(raw)
     size(M, 1) == size(M, 2) == length(lab) || throw(ArgumentError(
         "drm_bridge: `$(what)` is $(size(M, 1))×$(size(M, 2)) but `$(what)_labels` " *
         "has $(length(lab)) entries"))
@@ -169,7 +188,10 @@ function _align_labelled_matrix(M, labels, values, what::AbstractString)
         join(("\"" * l * "\"" for l in first(missing_lv, 5)), ", ") *
         (length(missing_lv) > 5 ? ", …" : "")))
     idx = [pos[l] for l in lv]
-    return Matrix{Float64}(M)[idx, idx]
+    numeric = Matrix{Float64}(M)
+    all(isfinite, numeric) || throw(ArgumentError(
+        "drm_bridge: `$what` must be representable as finite Float64 values"))
+    return numeric[idx, idx]
 end
 
 """
@@ -267,6 +289,8 @@ end
 # mismatched R-side `beta` fails loudly rather than silently misaligning
 # coefficients to the wrong design columns.
 function _bridge_objective_at_beta_field(beta, field::Symbol, expected_len::Int)
+    expected_len >= 0 || throw(ArgumentError(
+        "drm_bridge_objective_at: `expected_len` for `beta[$field]` must be non-negative"))
     value = if beta isa AbstractDict
         haskey(beta, field) ? beta[field] :
             haskey(beta, String(field)) ? beta[String(field)] :
@@ -279,7 +303,14 @@ function _bridge_objective_at_beta_field(beta, field::Symbol, expected_len::Int)
         throw(ArgumentError("drm_bridge_objective_at: `beta` must be a NamedTuple or " *
             "Dict with mu1/mu2/sigma1/sigma2 fields"))
     end
-    v = value isa Number ? Float64[value] : Vector{Float64}(vec(value))
+    value isa Real || value isa AbstractArray || throw(ArgumentError(
+        "drm_bridge_objective_at: `beta[$field]` must be a numeric scalar or array"))
+    raw = value isa Real ? [value] : vec(value)
+    all(x -> x isa Real && isfinite(x), raw) || throw(ArgumentError(
+        "drm_bridge_objective_at: `beta[$field]` must contain only finite real values"))
+    v = Vector{Float64}(raw)
+    all(isfinite, v) || throw(ArgumentError(
+        "drm_bridge_objective_at: `beta[$field]` must be representable as finite Float64 values"))
     length(v) == expected_len || throw(ArgumentError(
         "drm_bridge_objective_at: `beta[$(field)]` must have length $(expected_len) " *
         "(the $(field) design width); got length $(length(v))"))
@@ -585,6 +616,8 @@ function _bridge_parse_fixef_parm(parm)
     (length(parts) == 3 && lowercase(parts[1]) == "fixef") || throw(ArgumentError(
         "drm_bridge_inference: unsupported `parm` target `$(repr(parm))`; expected " *
         "`\"fixef:<dpar>:<coef>\"` (e.g. `\"fixef:mu:x\"`)"))
+    !isempty(strip(parts[2])) && !isempty(strip(parts[3])) || throw(ArgumentError(
+        "drm_bridge_inference: `parm` requires a nonempty dpar and coefficient in `fixef:<dpar>:<coef>`"))
     return (param = Symbol(parts[2]), coef = String(parts[3]))
 end
 
@@ -598,6 +631,8 @@ function _bridge_parse_inference_parm(parm)
     (length(parts) == 2 && lowercase(parts[1]) == "sd") || throw(ArgumentError(
         "drm_bridge_inference: unsupported `parm` target `$(repr(parm))`; expected " *
         "`fixef:<dpar>:<coef>` or `sd:mu` / `sd:sigma`"))
+    !isempty(strip(parts[2])) || throw(ArgumentError(
+        "drm_bridge_inference: `parm` requires a nonempty SD target in `sd:<dpar>`"))
     target = Symbol(parts[2])
     target === :mu && return (kind = :sd, param = :resd_mu)
     target === :sigma && return (kind = :sd, param = :resd_sigma)
@@ -614,7 +649,16 @@ _bridge_parse_sd_parm(parm) = _bridge_parse_inference_parm(parm).param
 # other coefficient mislabelled as the requested one, so throw an explicit error
 # naming what WAS available (mirrors `_bridge_pick_sd_row`'s discipline).
 function _bridge_pick_fixef_row(rows, target)
+    hasproperty(target, :param) && target.param isa Symbol && !isempty(strip(String(target.param))) &&
+        hasproperty(target, :coef) && (target.coef isa AbstractString || target.coef isa Symbol) &&
+        !isempty(strip(string(target.coef))) || throw(ArgumentError(
+            "drm_bridge_inference: fixed-effect target needs a nonempty `param` Symbol and `coef` name"))
+    applicable(iterate, rows) || throw(ArgumentError(
+        "drm_bridge_inference: `rows` must be an iterable collection of fixed-effect rows"))
     for row in rows
+        hasproperty(row, :param) && row.param isa Symbol && hasproperty(row, :coef) &&
+            !ismissing(row.coef) && row.coef !== nothing || throw(ArgumentError(
+                "drm_bridge_inference: each fixed-effect row needs `param` and `coef` fields"))
         row.param === target.param && row.coef == target.coef && return row
     end
     got = join(("$(r.param):$(r.coef)" for r in rows), ", ")
@@ -798,7 +842,20 @@ end
 # cell Ayumi needs.) There is NO silent fall-back to the first row: if none of the expected SD
 # params is present the row would be a fixed-effect coefficient mislabelled as the SD CI on the R
 # side, so throw an explicit error naming the params that WERE returned.
+function _bridge_check_sd_rows(rows)
+    applicable(iterate, rows) || throw(ArgumentError(
+        "drm_bridge_inference: `rows` must be an iterable collection of SD rows"))
+    # Validation and priority selection must see the same rows even for a single-pass iterator.
+    checked = rows isa AbstractArray || rows isa Tuple ? rows : collect(rows)
+    for row in checked
+        hasproperty(row, :param) && row.param isa Symbol || throw(ArgumentError(
+            "drm_bridge_inference: each SD result row must have a Symbol `param` field"))
+    end
+    return checked
+end
+
 function _bridge_pick_sd_row(rows)
+    rows = _bridge_check_sd_rows(rows)
     for want in (:resd_sigma, :resd, :resd_mu)
         for row in rows
             row.param === want && return row
@@ -812,6 +869,9 @@ function _bridge_pick_sd_row(rows)
 end
 
 function _bridge_pick_sd_row(rows, want::Symbol)
+    want in (:resd_sigma, :resd, :resd_mu) || throw(ArgumentError(
+        "drm_bridge_inference: requested SD row `$want` must be :resd_sigma, :resd, or :resd_mu"))
+    rows = _bridge_check_sd_rows(rows)
     for row in rows
         row.param === want && return row
     end
@@ -836,12 +896,20 @@ end
 
 function _bridge_options(options)
     options === nothing && return Dict{Symbol,Any}()
-    if options isa NamedTuple
-        return Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(options))
-    elseif options isa AbstractDict
-        return Dict{Symbol,Any}(Symbol(String(k)) => v for (k, v) in pairs(options))
+    options isa NamedTuple || options isa AbstractDict || throw(ArgumentError(
+        "drm_bridge: `options` must be a dictionary or named tuple"))
+    # This normalizer is shared with q2 diagnostics and serialized prior rows.
+    # Their accepted fields differ: leave unknown-key policy to each consumer.
+    out = Dict{Symbol,Any}()
+    for (k, v) in pairs(options)
+        (k isa Symbol || k isa AbstractString) && !isempty(strip(string(k))) ||
+            throw(ArgumentError("drm_bridge: `options` keys must be nonempty strings or symbols"))
+        key = Symbol(k)
+        haskey(out, key) && throw(ArgumentError(
+            "drm_bridge: duplicate option key `$key` after string/symbol normalization (duplicate v2 field)"))
+        out[key] = v
     end
-    throw(ArgumentError("drm_bridge: `options` must be a dictionary or named tuple"))
+    return out
 end
 
 function _bridge_v2_checked_options(input)
