@@ -13,8 +13,8 @@ In system2(file.path(.julia$bin_dir, "julia"), shQuote(command),  :
   listed in `vignette("julia-engine", package = "drmTMB")`, and it is not a
   drop-in replacement for the default `engine = "tmb"`.
 ℹ This notice is shown once per R session.
-gaussian PASS 
-bernoulli PASS 
+gaussian PASS
+bernoulli PASS
 JOINT_PUBLIC_ADAPTER_PASS; NATIVE_PARITY_PASS
 Julia exit.
 rc=0 63s

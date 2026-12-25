@@ -5,25 +5,25 @@ In system2(file.path(.julia$bin_dir, "julia"), shQuote(command),  :
   listed in `vignette("julia-engine", package = "drmTMB")`, and it is not a
   drop-in replacement for the default `engine = "tmb"`.
 ℹ This notice is shown once per R session.
-numeric PASS 
-factors PASS 
-default_scale PASS 
-known_variance PASS 
+numeric PASS
+factors PASS
+default_scale PASS
+known_variance PASS
 PREDICTION_CONTRACT_PASS cases=4 predictions=32
 Julia exit.
 rc=0 114s
 == stopping
-numeric PASS 
-factors PASS 
-default_scale PASS 
-known_variance PASS 
+numeric PASS
+factors PASS
+default_scale PASS
+known_variance PASS
 STOPPING_ORACLE_PASS
 rc=0 7s
 == negative
-numeric FAIL 
-factors FAIL 
-default_scale FAIL 
-known_variance FAIL 
+numeric FAIL
+factors FAIL
+default_scale FAIL
+known_variance FAIL
 STOPPING_ORACLE_FAIL
 DAMAGED_GRADIENT_REJECTED=8
 rc=0 8s
@@ -34,9 +34,9 @@ rc=0 8s
 values.
 ℹ Use `newdata = NULL` for conditional predictions on the fitted rows.
 This message is displayed once per session.
-constant_scale PASS 
-varying_scale PASS 
-numeric_group PASS 
+constant_scale PASS
+varying_scale PASS
+numeric_group PASS
 CONDITIONAL_ADAPTER_PASS predictions=24
 CONDITIONAL_FIT_PARITY_PASS
 Julia exit.
@@ -52,10 +52,10 @@ rc=0 0s
 values.
 ℹ Use `newdata = NULL` for conditional predictions on the fitted rows.
 This message is displayed once per session.
-independent_slope PASS 
-correlated_slope PASS 
-crossed_slope PASS 
-crossed_intercepts PASS 
+independent_slope PASS
+correlated_slope PASS
+crossed_slope PASS
+crossed_intercepts PASS
 COMPONENT_ADAPTER_PASS; LIKELIHOOD_PASS; FIT_PARITY_PASS
 Julia exit.
 rc=0 121s
