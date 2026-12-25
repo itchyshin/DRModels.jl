@@ -259,6 +259,7 @@ function _fit_twofield_sd_laplace(fam::Union{Gamma,NegBinomial2,Beta}, y, Xmu, X
         push!(name_list, :recov => [String(rho_name)])
     end
     scales = Dict{Symbol,Vector{Float64}}(:sigma => fill(exp(theta[pmu + 1]), length(y)))
+    _record_clamps!(scales; sigma = (-4.0, 4.0))
     correlated && (scales[:correlation] = [tanh(theta[end])])
     ri = restart_info[]
     ri === nothing || (scales[:q2_restarts] = [ri.ran ? 1.0 : 0.0, Float64(ri.winner), Float64(ri.gain), ri.flipped ? 1.0 : 0.0])

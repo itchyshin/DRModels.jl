@@ -861,6 +861,7 @@ function _fit_nb2_ranef_va(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ, 
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
     scales = Dict(:sigma => _va_scored_sigma(Xσ, θ̂[(pμ+1):(pμ+pσ)], 20.0, "_fit_nb2_ranef_va"))   # #999
+    _record_clamps!(scales; sigma = (-20.0, 20.0))
     # One more Float64 evaluation at θ̂ gives the ELBO and each group's inner ρ; a
     # group whose inner solve is not stationary makes the fit not converged (#965).
     dec = zeros(G); modes = zeros(G)
@@ -1045,6 +1046,7 @@ function _fit_gamma_ranef_va(fam::Gamma, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, 
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
     scales = Dict(:sigma => _va_scored_sigma(Xσ, θ̂[(pμ+1):(pμ+pσ)], 15.0, "_fit_gamma_ranef_va"))   # #999
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     # One more Float64 evaluation at θ̂ gives the ELBO and each group's inner ρ; a
     # group whose inner solve is not stationary makes the fit not converged (#965).
     dec = zeros(G); modes = zeros(G)
@@ -1237,6 +1239,7 @@ function _fit_beta_ranef_va(fam::Beta, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => _logistic.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
     scales = Dict(:sigma => _va_scored_sigma(Xσ, θ̂[(pμ+1):(pμ+pσ)], 15.0, "_fit_beta_ranef_va"))   # #999
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     # One more Float64 evaluation at θ̂ gives the ELBO and each group's inner ρ; a
     # group whose inner solve is not stationary makes the fit not converged (#965).
     dec = zeros(G); modes = zeros(G)

@@ -1659,6 +1659,7 @@ function _fit_multi_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ
               "objective is flat there, so the reported σ is the clamped value and the " *
               "scale-coefficient Wald SEs are unreliable."
     scales = Dict(:sigma => exp.(clamp.(ησ̂, -30.0, 30.0)))
+    _record_clamps!(scales; sigma = (-30.0, 30.0))
     # Conditional RE estimates (BLUPs) per component. The whitened solve C\ZtDir is
     # in σ-scaled units; the BLUP is b̂ = σ_col ⊙ (C \ ZtDir), split back per factor.
     blup = let

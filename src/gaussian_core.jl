@@ -459,6 +459,22 @@ function _record_cond_fit!(scales::AbstractDict, eta::AbstractVector)
     return scales
 end
 
+# The clamps a route's likelihood puts on its linear predictors (#1796), kept as
+# `scales[:clamp_mu]` / `scales[:clamp_sigma] = [lo, hi, margin]`: `margin = 0` is a hard
+# `clamp`, `margin > 0` the `_softclamp` of that margin (the identity inside `[lo, hi]`). `sigma`
+# is always recorded where it is clamped. `mu` is recorded only where its band is narrower than
+# the +-30 at which `_mean_response` caps the reported mean. No record: no clamp on that route.
+# The keys are bookkeeping (`_scales_bookkeeping_key`), not distributional parameters.
+const _CLAMP_KEYS = (:clamp_mu, :clamp_sigma)
+
+function _record_clamps!(scales::AbstractDict; mu = nothing, sigma = nothing)
+    for (key, band) in zip(_CLAMP_KEYS, (mu, sigma))
+        band === nothing && continue
+        scales[key] = Float64[band[1], band[2], length(band) > 2 ? band[3] : 0.0]
+    end
+    return scales
+end
+
 # Same record for the per-group adaptive Gauss-Hermite routes (`_aghq_marginal_loglik`):
 # one Float64 evaluation of the objective at the fitted θ refreshes `bcache` with each group's
 # conditional mode b̂_g (natural scale, tolerance 1e-10), and row i loads `Zre[i, :]`.
@@ -3671,6 +3687,7 @@ function _scales_bookkeeping_key(k::Symbol)
           :eta_rho12,
           :reml_fd_zero_fill) && return true
     k in _COND_FIT_KEYS && return true
+    k in _CLAMP_KEYS && return true
     startswith(String(k), "sdtarget_") && return true
     startswith(String(k), "cond_") && return true
     return false
@@ -3857,7 +3874,8 @@ The SE uses the μ-block of `vcov(fit)`: link scale `se_i = sqrt(xᵢ' Vμ xᵢ)
 (with `Vμ = vcov(fit)[r, r]`, `r` the `:mu` coef range from `fit.blocks`);
 response scale multiplies by the inverse-link derivative `|dμ/dη|` at `η̂`
 (identity → 1, exp → `exp(η)`, logistic → `μ(1−μ)`). It carries the uncertainty
-in `β̂` only; the random-effect variance is not added.
+in `β̂` only; the random-effect variance is not added. In a row where the reported mean is capped
+(see [`predict_parameters`](@ref)) the response-scale SE is `NaN`, with a warning.
 """
 # Row count of a table prepared by `_predict_prepare_newdata`: its columns have one length.
 _predict_table_nrows(nd::NamedTuple) = isempty(nd) ? 0 : length(first(nd))
@@ -4077,6 +4095,7 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
         se || return pred
         r = _block_range(fit, :mu)
         se_vec = _delta_se(Xnew, view(V, r, r), η, type, fit.family, :mu)
+        _blank_clamped_se!(se_vec, fit, :mu, η, type, :predict)   # #1796
         return (; prediction = pred, se = se_vec)
     else  # BivariateDrmFormula
         fm = Dict(f.forms)
@@ -4097,6 +4116,8 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
         se_dict = Dict(
             :mu1 => _delta_se(X1, view(V, r1, r1), η1, type, fit.family, :mu1),
             :mu2 => _delta_se(X2, view(V, r2, r2), η2, type, fit.family, :mu2))
+        _blank_clamped_se!(se_dict[:mu1], fit, :mu1, η1, type, :predict)   # #1796
+        _blank_clamped_se!(se_dict[:mu2], fit, :mu2, η2, type, :predict)
         return (; prediction = pred, se = se_dict)
     end
 end
@@ -4286,6 +4307,48 @@ function _link_deriv(fam, p::Symbol, η)
     end
 end
 
+# The clamp in force for parameter `p` of this fit, `(lo, hi, margin)`, or `nothing` (#1796). For a
+# mean that `_mean_response` caps at +-30 the band is that cap, or the narrower one the fit used.
+function _clamp_band(fit::DrmFit, p::Symbol)
+    if p === :sigma
+        haskey(fit.scales, :clamp_sigma) || return nothing
+        return Tuple(fit.scales[:clamp_sigma])
+    elseif p in (:mu, :mu1, :mu2)
+        haskey(fit.scales, :clamp_mu) && return Tuple(fit.scales[:clamp_mu])
+        return _caps_mean(fit.family) ? (-30.0, 30.0, 0.0) : nothing
+    end
+    return nothing
+end
+_caps_mean(fam) = fam isa Union{Poisson,NegBinomial2,TruncatedNegBinomial2,TruncatedPoisson,Gamma,
+                                LogNormal,Tweedie,Binomial,Beta,BetaBinomial,ZeroOneBeta}
+
+# sigma as the NB2 / Gamma / Beta likelihood scores it: the clamped predictor, not the raw `exp(η)`
+# (#1796; the fitters store the training rows that way, see `_reported_sigma`).
+function _scored_sigma(fit::DrmFit, η)
+    band = fit.family isa Union{NegBinomial2,TruncatedNegBinomial2,Gamma,Beta} ?
+           _clamp_band(fit, :sigma) : nothing
+    band === nothing && return exp.(η)
+    lo, hi, margin = band
+    return margin > 0 ? _reported_sigma(η, lo, hi, margin) : _reported_sigma(η, lo, hi)
+end
+
+# Where a clamp is active the reported value does not follow the linear predictor, so a Wald SE is
+# not defined there: it becomes `NaN` and a warning says why (#1796, drmTMB's `clamp_limited`). A
+# scale row loses its SE on both scales; a capped mean only on the response scale.
+function _blank_clamped_se!(se::AbstractVector, fit::DrmFit, p::Symbol, η, type::Symbol, who::Symbol)
+    band = p !== :sigma && type === :link ? nothing : _clamp_band(fit, p)
+    band === nothing && return se
+    lo, hi, _ = band
+    hit = findall(e -> e < lo || e > hi, η)
+    isempty(hit) && return se
+    se[hit] .= NaN
+    shown = join(first(hit, 5), ", ") * (length(hit) > 5 ? ", ..." : "")
+    @warn "$who: the standard error of `$p` is NaN in $(length(hit)) of $(length(η)) rows " *
+          "(row $shown). Their linear predictor is outside [$lo, $hi], where `$p` is clamped, so " *
+          "a Wald standard error is not defined there (clamp_limited)."
+    return se
+end
+
 # Coefficient (vcov / theta) index range for one distributional parameter block,
 # read straight off `fit.blocks` (Vector{Pair{Symbol,UnitRange}}).
 _block_range(fit::DrmFit, p::Symbol) = begin
@@ -4443,6 +4506,16 @@ parameter: each `se` is the **delta-method** standard error using that parameter
 own coef range `r_p` from `fit.blocks` (`V_p = vcov(fit)[r_p, r_p]`), the response
 scale multiplying by that parameter's inverse-link derivative at `η̂` (`:sigma`→`exp`,
 `:rho12`→`1−ρ²`, etc.). `value` matches the `se = false` point prediction.
+
+**Clamped rows.** Some likelihoods clamp a linear predictor to a fixed band (for example log
+`sigma` to ±20 for NegBinomial2 and ±15 for Gamma and Beta; the sparse Laplace routes to ±4; the
+Gaussian core has no clamp). A row whose `sigma` predictor is outside the band that this fit used
+gets `se = NaN` on both scales, with a warning, because no Wald standard error is defined there.
+For NegBinomial2, Gamma and Beta its response-scale `value` is the clamped `sigma` that the
+likelihood used, not `exp(Xβ̂)`. A mean is reported as `exp` or `logistic` of a predictor capped
+at ±30 (NegBinomial2 quadrature and fixed-effect fits use ±20 in the likelihood); past the cap the
+response-scale `se` is `NaN` and the link-scale `se` is unchanged. drmTMB does the same for
+`sigma` (`conf.status = "clamp_limited"`) with its own band, ±12 by default.
 
 # Example
 ```julia
@@ -4617,13 +4690,15 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
         bivar || ((fixed_p, off) = _predict_offset(fit, fixed_p, nd, p))   # #1006
         Xp, ηp = _predict_design(fit, resp, fixed_p, ndr, p, f.schema_cache, off;
                                  drop_intercept = fit.family isa CumulativeLogit && p === :mu)   # #1000
-        val = type === :link ? ηp : _param_response(fit.family, p, ηp)
+        val = type === :link ? ηp : p === :sigma ? _scored_sigma(fit, ηp) :
+              _param_response(fit.family, p, ηp)
         # A fit with an LKJ prior on rho12 has its own guard, not RHO_GUARD.
         gscale = p === :rho12 && type !== :link ? _rho12_guard(fit) / RHO_GUARD : 1.0
         gscale == 1.0 || (val = gscale .* val)
         if se
             se_p = _delta_se(Xp, view(V, r, r), ηp, type, fit.family, p)
             gscale == 1.0 || (se_p = gscale .* se_p)
+            _blank_clamped_se!(se_p, fit, p, ηp, type, :predict_parameters)   # #1796
             out[p] = (; value = val, se = se_p)
         else
             out[p] = val

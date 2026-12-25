@@ -93,6 +93,10 @@ pp = predict_parameters(fit, nd; se = true)
 pp[:sigma].value, pp[:sigma].se  # fitted σ and its SE at x = -1, 0, 1
 ```
 
+Some fits limit a linear predictor to a fixed band, for example log `σ` to ±15 in Gamma and Beta
+fits. Far outside the data a prediction can leave that band. Its standard error is then `NaN`, and
+a warning names the parameter and the rows. [`predict_parameters`](@ref) lists the bands.
+
 Without new data, `predict_parameters(fit)` returns the parameters for the rows used in
 the fit. As in `predict(fit)`, the random and structured effects are at their fitted
 modes. An error names any parameter that the fit does not keep for each row.
