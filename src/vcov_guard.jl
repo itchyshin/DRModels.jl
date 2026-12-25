@@ -278,6 +278,14 @@ function _centred_design(ft, data, vars, used)
             isempty(ok) && return nothing
             shifted[v] = x .- sum(ok) / length(ok)
         end
+        # A column that holds the square of another predictor (`year2 = year .^ 2`) is the
+        # square of the centred one in the centred model, as `year^2` is (#936).
+        for v in vars, w in vars
+            v === w && continue
+            x, z = Float64.(getproperty(cols, v)), Float64.(getproperty(cols, w))
+            all(i -> !used[i] || z[i] == x[i]^2 || !(isfinite(x[i]) && isfinite(z[i])), eachindex(x)) &&
+                (shifted[w] = shifted[v] .^ 2)
+        end
         nms = keys(cols)
         X = modelcols(ft.rhs, NamedTuple{nms}(Tuple(get(shifted, k, getproperty(cols, k)) for k in nms)))
         return X isa AbstractMatrix ? Matrix{Float64}(X) : reshape(Float64.(collect(X)), :, 1)
@@ -372,6 +380,73 @@ function _centring_of_design(D, keep::AbstractVector{Int}, constant::Bool)
     Xc = D.centred(passed)
     (Xc === nothing || size(Xc) != size(D.X)) && return nothing
     return _centring_block(X, Xc[:, keep], constant)
+end
+
+# #936: `convergence_status` reads the size of standard errors, the positive definiteness of
+# the covariance and the size of the gradient, and all three depend on the origin of the
+# predictors: with `year` near 2000 and `year^2` the intercept, 2000 years from the data, has a
+# standard error near 1e4 in a fit whose curve is estimated as well as with a centred `year`.
+# And because the inflated-SE rule compares with the median, that intercept can hide two
+# predictors that are nearly the same. When a standard error is above the floor of that rule, or
+# the covariance is not positive definite as it is, the map to the coordinates of the same
+# model with every numeric predictor centred is kept with the fit, and the status is read there
+# (`_status_centring`). No standard error above the floor means no inflated one, so an ordinary
+# fit keeps nothing. Estimates, covariance and log-likelihood are not changed.
+function _note_status_centring(fit, recs)
+    (fit isa DrmFit && fit.nll !== nothing) || return fit
+    V = fit.vcov
+    (size(V, 1) == size(V, 2) == length(fit.theta) && all(isfinite, V)) || return fit
+    needed = !_twin_vcov_positive_definite(_twin_vcov_for_pd_test(fit, V)) ||
+        any(>=(_TWIN_INFLATED_SE_FLOOR), _twin_standard_errors(V) ./ _twin_se_scales(fit))
+    needed || !fit.converged || return fit
+    A = _centring_map(fit, eachindex(fit.theta), recs)
+    A === nothing && return fit
+    Vc = _centred_vcov(V, A)
+    # Rounding can use up the digits of `Vc`; the covariance is then judged as it is.
+    _twin_vcov_positive_definite(_twin_vcov_for_pd_test(fit, Vc)) || return fit
+    stalled = _stalled_at_optimum(fit, A, Vc)
+    needed || stalled || return fit
+    fit.scales[:centring_map] = vec(A)
+    return stalled ? _withoptimflag(fit, true) : fit
+end
+
+# With a column like `year^2` (4e6) rounding alone keeps the gradient above the optimiser's
+# absolute limit of 1e-8. At the optimum the line search then finds no better point, or the
+# default iteration limit is reached, and the route reports the fit as not converged. True when
+# the origin of a predictor is the likely cause (some standard error is at least 100 times that
+# of the centred model) and the Newton step of the centred model is within the tolerance of
+# `_unitfree_converged`. A limit the user set (`maxit`) and a scale that ran off are left alone.
+function _stalled_at_optimum(fit, A::AbstractMatrix, Vc::AbstractMatrix)
+    (fit.converged || fit.failed || fit.estim_method !== :ML || _scale_runoff(fit.scales)) && return false
+    report = fit.control_info
+    report isa DRMControlReport && report.control.maxit !== nothing && return false
+    se = sqrt.(diag(Vc))
+    any(sqrt.(diag(fit.vcov)) .>= 100 .* se) || return false
+    g = _fit_objective_gradient(fit)
+    g === nothing && return false
+    return all(abs.(Vc * (A' * g)) .<= _UNITFREE_SE_TOL .* se)
+end
+
+_withoptimflag(fit, converged::Bool) = DrmFit(fit.family, fit.blocks, fit.coefnames, fit.theta,
+    fit.vcov, fit.loglik, fit.nobs, converged, fit.means, fit.obs, fit.scales, fit.formula, fit.nll,
+    fit.nllgrad, fit.ranef, fit.estim_method, fit.reml_loglik, fit.ml_loglik, fit.marginal,
+    fit.phylo_penalty, fit.penalty, fit.iterations, fit.phylo_scale, fit.control_info,
+    fit.uncertainty, fit.geometry)
+
+# Covariance of the coefficients of the centred model, `b = A \ theta`.
+function _centred_vcov(V::AbstractMatrix, A::AbstractMatrix)
+    F = lu(A)
+    Vc = F \ V
+    Vc = Matrix((F \ Vc')')
+    return _sym_mid.(Vc, Vc')
+end
+
+# The map kept by `_note_status_centring`, or `nothing`.
+function _status_centring(fit)
+    a = get(fit.scales, :centring_map, nothing)
+    a === nothing && return nothing
+    p = length(fit.theta)
+    return length(a) == p^2 ? reshape(a, p, p) : nothing
 end
 
 # Inverse of `Hs` computed on `A' Hs A` at unit diagonal, the Hessian of the model with

@@ -239,6 +239,8 @@ Check conditioning first. Two cheap fixes:
 
 - **Standardise covariates.** Predictors on wildly different scales make the
   Hessian ill-conditioned. Centre and scale continuous covariates before fitting.
+  With an uncentred quadratic such as `year + year^2` the optimiser can also stop below
+  the optimum; the fit then reads `:not_converged`, and centring `year` fixes it.
 - **Use ML for model comparison.** ML is the default and is comparable across
   fixed-effect structures; REML likelihoods are not. Keep ML when selecting
   models with [`aic`](@ref) / [`bic`](@ref).

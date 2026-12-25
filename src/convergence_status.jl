@@ -11,6 +11,10 @@
 #   5  covariance/Hessian non-positive-definite, invalid SE, inflated SE     :degenerate
 #   6  otherwise                                                            :converged
 # A skipped Hessian is not evidence of positive definiteness.
+#
+# The gradient of step 2 and the covariance of step 5 are read in the coordinates of the model
+# with centred predictors when a standard error is above the inflated-SE floor or the covariance
+# is not positive definite (`_note_status_centring`, #936). drmTMB does not do this yet.
 
 const _TWIN_INFLATED_SE_FLOOR = 50.0
 const _TWIN_INFLATED_SE_RATIO = 1000.0
@@ -43,6 +47,11 @@ function _fit_relative_gradient(fit, g::AbstractVector, θ::AbstractVector, obje
         u = fit.ranef.internal
         length(g) == length(θ) == length(u.scale) || return NaN
         return _scale_relative_gradient(g .* u.scale, (θ .- u.shift) ./ u.scale, objective - u.constant)
+    end
+    # #936: in the coordinates of the model with centred predictors when the fit keeps the map.
+    A = _status_centring(fit)
+    if A !== nothing && length(g) == length(θ) == size(A, 1)
+        return _scale_relative_gradient(A' * g, A \ θ, objective)
     end
     return _scale_relative_gradient(g, θ, objective)
 end
@@ -327,7 +336,10 @@ the penalized objective for MAP fits and the data objective otherwise.
    errors are finite, and no standard error exceeds 50 and 1000 times the
    median of standard errors below 50 (or the smallest standard error when
    none is below 50). Location standard errors of those three families are divided
-   by `sd(y)` first.
+   by `sd(y)` first. When a standard error exceeds 50, or the covariance is not
+   positive definite, this step and the gradient of step 2 are read for the same
+   model with every numeric predictor centred, so an uncentred `year + year^2` has the
+   status of the centred fit (#936; DRModels.jl only, drmTMB reads them as they are).
 6. `:converged` otherwise.
 
 A q=2 structured REML fit whose final finite-difference gradient replaced a
@@ -600,6 +612,9 @@ function convergence_status(fit::DrmFit)
         _relative_objective_gradient(fit)
 
     V = fit.vcov
+    # #936: read as the covariance of the model with centred predictors when the fit keeps the map.
+    A = _status_centring(fit)
+    A === nothing || (V = _centred_vcov(V, A))
     se = V isa AbstractMatrix ? _twin_standard_errors(V) : Float64[]
     hessian_pd = V isa AbstractMatrix && _twin_vcov_positive_definite(_twin_vcov_for_pd_test(fit, V))
     standard_errors_ok = !isempty(se) && all(isfinite, se)
