@@ -614,10 +614,8 @@ function convergence_status(fit::DrmFit)
         (gradient === nothing ? NaN : _relative_projected_gradient(fit, gradient, constraints)) :
         _relative_objective_gradient(fit)
 
-    V = fit.vcov
-    # #936: read as the covariance of the model with centred predictors when the fit keeps the map.
-    A = _status_centring(fit)
-    A === nothing || (V = _centred_vcov(V, A))
+    # #936: the covariance of the model with centred predictors when the fit keeps the map.
+    V = _status_vcov(fit)
     se = V isa AbstractMatrix ? _twin_standard_errors(V) : Float64[]
     hessian_pd = V isa AbstractMatrix && _twin_vcov_positive_definite(_twin_vcov_for_pd_test(fit, V))
     standard_errors_ok = !isempty(se) && all(isfinite, se)

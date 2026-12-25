@@ -129,6 +129,33 @@ import Distributions
         @test !is_converged(fit)
     end
 
+    @testset "the printout and check_drm agree with the status" begin
+        # Rounding alone can leave the raw covariance without positive definiteness (a smallest
+        # eigenvalue near -1e-13 beside a variance near 1e10; seeds 910 and 920 on Linux). The printout
+        # said "the Hessian is not positive definite" there, below `convergence_status = converged`.
+        for seed in (901, 910, 920)
+            r = StableRNG(seed)
+            n2 = 240
+            year = 2000.0 .+ rand(r, -3:3, n2)
+            u = (year .- 2000) ./ 3
+            g = repeat(1:24, 10)
+            x = randn(r, n2)
+            eta = 0.6 .+ 0.4 .* u .- 0.4 .* u .^ 2 .+ 0.3 .* x .+ 0.5 .* randn(r, 24)[g]
+            y = [Int(rand(r) < 1 / (1 + exp(-e))) for e in eta]
+            fit = quietly(() -> drm(bf(@formula(y ~ year + year^2 + x + (1 | g))), Binomial();
+                                    data = (; y, year, x, g = string.(g))))
+            @test convergence_status(fit) === :converged
+            @test !occursin("Wald SEs withheld", sprint(show, MIME"text/plain"(), fit))
+            @test coeftable(fit).cols[2] == stderror(fit)      # the errors of the raw coefficients
+            @test all(isfinite, coeftable(fit).cols[2])
+            report = quietly(() -> check_drm(fit))
+            bridge = DRModels.bridge_diagnostics(fit)
+            @test report.ok && report.vcov_posdef && report.min_eigval > 0 && isfinite(report.cond)
+            @test (bridge.vcov_posdef, bridge.min_eigval, bridge.cond) ==
+                  (report.vcov_posdef, report.min_eigval, report.cond)
+        end
+    end
+
     @testset "the record of the origin stays internal" begin
         fit = quietly(() -> drm(bf(@formula(y ~ year + year^2)), G; data = d))
         @test sigma(fit) isa Vector{Float64}

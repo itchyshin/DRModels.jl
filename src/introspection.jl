@@ -265,7 +265,7 @@ function bridge_diagnostics(fit::DrmFit)
     V = fit.vcov
     vcov_complete = all(isfinite, V)
     vcov_posdef, min_eigval, cond_num = if vcov_complete
-        S = Symmetric(V)
+        S = Symmetric(_status_vcov(fit))   # as `check_drm` (#936)
         ev = eigvals(S)
         mineig = minimum(ev)
         (isposdef(S), mineig, mineig > 0 ? maximum(ev) / mineig : Inf)

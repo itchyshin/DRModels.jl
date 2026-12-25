@@ -68,7 +68,9 @@ _display_se(fit::DrmFit) = (_wald_withheld(fit) || _wald_unreliable(fit) !== not
 # definite; drmTMB refuses `vcov()` there. Returns the reason `show` prints, or
 # `nothing` when the printed SEs stand. `stderror()` / `vcov()` are unchanged.
 function _wald_unreliable(fit::DrmFit)
-    if fit.uncertainty !== :skipped && !_twin_vcov_positive_definite(fit.vcov)
+    # The same test as `convergence_status`, so that the printout does not contradict it (#936).
+    if fit.uncertainty !== :skipped &&
+       !_twin_vcov_positive_definite(_twin_vcov_for_pd_test(fit, _status_vcov(fit)))
         d = diag(fit.vcov)
         flagged = isempty(_aliased_coords(fit)) &&
             (fit.uncertainty === :boundary_all || (any(isnan, d) && any(isfinite, d)))
@@ -5492,6 +5494,9 @@ Returns a `NamedTuple` and logs a short report:
 - `min_eigval` / `cond` — smallest eigenvalue and condition number of the
   covariance; a near-zero `min_eigval` flags a singular / weakly identified
   direction (e.g. a variance pinned at the boundary).
+  For an uncentred predictor such as `year + year^2`, whose status is read for the model
+  with centred predictors ([`convergence_status`](@ref), #936), `vcov_posdef`,
+  `min_eigval` and `cond` describe the covariance of that model.
 - `penalized_map` — whether this is a penalized (MAP) fit, using a phylogenetic
   penalty or fixed-effect priors. Standard errors describe local penalized
   curvature, and `loglik` is the unpenalized data log-likelihood.
@@ -5551,8 +5556,9 @@ function check_drm(fit::DrmFit; grad_tol::Real=1e-3)
     # returning a report, which is backwards. Report the incompleteness as a field.
     vcov_complete = all(isfinite, V)
     pd, mineig, cnd = if vcov_complete
-        _pd = isposdef(Symmetric(V))
-        ev = eigvals(Symmetric(V))
+        S = Symmetric(_status_vcov(fit))   # as `convergence_status` reads it (#936)
+        _pd = isposdef(S)
+        ev = eigvals(S)
         _mineig = minimum(ev)
         _maxeig = maximum(ev)
         (_pd, _mineig, _mineig > 0 ? _maxeig / _mineig : Inf)

@@ -498,6 +498,14 @@ function _status_centring(fit)
     return length(a) == p^2 ? reshape(a, p, p) : nothing
 end
 
+# The covariance that the status is read from: that of the centred model when the fit keeps the map,
+# else `fit.vcov`. The printout and `check_drm` read positive definiteness here too, so that they
+# do not contradict the status: the raw covariance of `year + year^2` can miss it by rounding alone.
+function _status_vcov(fit)
+    A = _status_centring(fit)
+    return A === nothing ? fit.vcov : _centred_vcov(fit.vcov, A)
+end
+
 # Inverse of `Hs` computed on `A' Hs A` at unit diagonal, the Hessian of the model with
 # every numeric predictor centred (`A` from `_centring_map`), or `nothing` when that one is
 # not clearly positive definite: singular there is singular for any units and any origin.
