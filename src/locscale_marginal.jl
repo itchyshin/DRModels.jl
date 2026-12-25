@@ -38,16 +38,23 @@ end
 # The scalar kernel and both Laplace entry points share the same response
 # convention. In particular BetaBinomial uses (successes, trials), not failures.
 function _ls_check_response(kind, y)
-    if (kind isa Val{:gaussian} || kind isa Val{:normal} || kind isa Val{:gauss}) &&
+    if (kind isa Val{:gaussian_mean} || kind isa Val{:gaussian} ||
+        kind isa Val{:normal} || kind isa Val{:gauss}) &&
        applicable(_ls_hess, kind, 0.0, 0.0, 0.0)
         _ls_finite_real(y) ||
             throw(DomainError(y, "Gaussian responses must be finite real numbers"))
     elseif kind isa Val{:nb2}
         _ls_finite_real(y) && y >= 0 && isinteger(y) ||
             throw(DomainError(y, "NB2 responses must be finite non-negative integer counts"))
+    elseif kind isa Val{:poisson}
+        _ls_finite_real(y) && y >= 0 && isinteger(y) ||
+            throw(DomainError(y, "Poisson responses must be finite non-negative integer counts"))
     elseif kind isa Val{:gamma}
         _ls_finite_real(y) && y > 0 ||
             throw(DomainError(y, "Gamma responses must be finite and strictly positive"))
+    elseif kind isa Val{:lognormal}
+        _ls_finite_real(y) && y > 0 ||
+            throw(DomainError(y, "LogNormal responses must be finite and strictly positive"))
     elseif kind isa Val{:beta}
         _ls_finite_real(y) && 0 < y < 1 ||
             throw(DomainError(y, "Beta responses must be strictly between zero and one"))

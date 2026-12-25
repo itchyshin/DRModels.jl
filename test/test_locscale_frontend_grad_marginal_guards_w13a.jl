@@ -144,7 +144,7 @@ end
 end
 
 @testset "Scalar kernel family and predictor domains" begin
-    for kind in (Val(:unknown), :nb2, nothing, Val(:poisson))
+    for kind in (Val(:unknown), :nb2, nothing)
         @test_throws ArgumentError D._ls_third(kind, 1.0, 0.0, 0.0)
     end
     for (kind, invalid) in ((nb, (-1.0, 0.1, NaN, Inf, -Inf, missing)),
@@ -409,6 +409,38 @@ end
     infeasible(marginal(P = A))
     infeasible(marginal(P = D.sparse(A)))
     infeasible(marginal(P = D.sparse(transpose(A))))
+end
+
+@testset "Gaussian mean, Poisson and LogNormal marginal guards" begin
+    X = ones(length(y0), 1)
+    Q = D.sparse(Matrix{Float64}(I, 2, 2))
+    θ = [0.25, 0.15, -log(2.0), 0.0, -log(2.0)]
+    badθ = copy(θ)
+    badθ[1] = NaN
+    for (kind, y, invalid) in ((Val(:gaussian_mean), y0 .- 1.0, (NaN, Inf, -Inf)),
+                               (Val(:poisson), y0, (-1.0, 0.5, NaN, Inf, -Inf)),
+                               (Val(:lognormal), y0 .+ 0.5, (-1.0, 0.0, NaN, Inf, -Inf)))
+        @test all(isfinite, D._ls_third(kind, y[1], 0.0, 0.0))
+        value, _, ok = marginal(kind = kind, y = y)
+        @test ok
+        @test isfinite(value)
+        grad = D._ls_marginal_grad(kind, y, X, X, g0, 2, Q, θ)
+        @test length(grad) == length(θ)
+        @test all(isfinite, grad)
+
+        for bad in invalid
+            yy = copy(y)
+            yy[1] = bad
+            @test_throws DomainError marginal(kind = kind, y = yy)
+            @test_throws DomainError D._ls_marginal_grad(kind, yy, X, X, g0, 2, Q, θ)
+        end
+
+        @test all(isnan, D._ls_third_optimizer(kind, y[1], Inf, 0.0))
+        @test all(isnan, D._ls_marginal_grad(kind, y, X, X, g0, 2, Q, badθ))
+        white = D._ls_whitened_eval(kind, y, X, X, g0, 2, Q, badθ, zeta, zpsi)
+        @test length(white.gradient) == length(θ)
+        @test all(isnan, white.gradient)
+    end
 end
 
 @testset "Valid marginal identity, warm starts and finite differences" begin
