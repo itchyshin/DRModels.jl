@@ -43,7 +43,7 @@ end
 _rows(ref, cell, prefixes...) = [r for r in ref[cell] if any(p -> startswith(r[1], p), prefixes)]
 _one(ref, cell, name) = only(r for r in ref[cell] if r[1] == name)
 
-const _D = _re_data()
+const _D_BIV_RE = _re_data()
 const _REF = _re_ref()
 const _F1 = bf(mu1 = @formula(y1 ~ x1 + (1 | p | g)), mu2 = @formula(y2 ~ x2 + (1 | p | g)),
                sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
@@ -74,26 +74,26 @@ end
 @testset "bivariate ordinary (1 | p | g), pinned to drmTMB" begin
     with_logger(NullLogger()) do
         @testset "ML, rho12 ~ 1" begin
-            _check("ml_rho1", drm(_F1, Gaussian(); data = _D), 7)
+            _check("ml_rho1", drm(_F1, Gaussian(); data = _D_BIV_RE), 7)
         end
         @testset "ML, rho12 ~ x1" begin
             f = bf(mu1 = @formula(y1 ~ x1 + (1 | p | g)), mu2 = @formula(y2 ~ x2 + (1 | p | g)),
                    sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ x1))
-            _check("ml_rhox1", drm(f, Gaussian(); data = _D), 8)
+            _check("ml_rhox1", drm(f, Gaussian(); data = _D_BIV_RE), 8)
         end
         @testset "ML, sigma1 ~ x1" begin
             f = bf(mu1 = @formula(y1 ~ x1 + (1 | p | g)), mu2 = @formula(y2 ~ x2 + (1 | p | g)),
                    sigma1 = @formula(sigma1 ~ x1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
-            _check("ml_sig1x1", drm(f, Gaussian(); data = _D), 8)
+            _check("ml_sig1x1", drm(f, Gaussian(); data = _D_BIV_RE), 8)
         end
         @testset "REML" begin
-            fit = drm(_F1, Gaussian(); data = _D, method = :REML)
+            fit = drm(_F1, Gaussian(); data = _D_BIV_RE, method = :REML)
             _check("reml_rho1", fit, 7)
         end
         @testset "missing responses: default drops incomplete rows, as drmTMB does" begin
             f = bf(mu1 = @formula(y1m ~ x1 + (1 | p | g)), mu2 = @formula(y2m ~ x2 + (1 | p | g)),
                    sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
-            _check("miss_drop", drm(f, Gaussian(); data = _D), 7)
+            _check("miss_drop", drm(f, Gaussian(); data = _D_BIV_RE), 7)
         end
     end
 
@@ -102,16 +102,16 @@ end
             bf(mu1 = m1, mu2 = m2, sigma1 = s1, sigma2 = s2, rho12 = @formula(rho12 ~ 1))
         # random effect on sigma1 and sigma2
         @test_throws ArgumentError drm(mk(@formula(y1 ~ x1), @formula(y2 ~ x2),
-            @formula(sigma1 ~ 1 + (1 | p | g)), @formula(sigma2 ~ 1 + (1 | p | g))), Gaussian(); data = _D)
+            @formula(sigma1 ~ 1 + (1 | p | g)), @formula(sigma2 ~ 1 + (1 | p | g))), Gaussian(); data = _D_BIV_RE)
         # one-sided and unlabelled terms
-        @test_throws ArgumentError drm(mk(@formula(y1 ~ x1 + (1 | p | g)), @formula(y2 ~ x2)), Gaussian(); data = _D)
-        @test_throws ArgumentError drm(mk(@formula(y1 ~ x1 + (1 | g)), @formula(y2 ~ x2 + (1 | g))), Gaussian(); data = _D)
+        @test_throws ArgumentError drm(mk(@formula(y1 ~ x1 + (1 | p | g)), @formula(y2 ~ x2)), Gaussian(); data = _D_BIV_RE)
+        @test_throws ArgumentError drm(mk(@formula(y1 ~ x1 + (1 | g)), @formula(y2 ~ x2 + (1 | g))), Gaussian(); data = _D_BIV_RE)
         # different labels or groups on the two axes
-        @test_throws ArgumentError drm(mk(@formula(y1 ~ x1 + (1 | p | g)), @formula(y2 ~ x2 + (1 | q | g))), Gaussian(); data = _D)
+        @test_throws ArgumentError drm(mk(@formula(y1 ~ x1 + (1 | p | g)), @formula(y2 ~ x2 + (1 | q | g))), Gaussian(); data = _D_BIV_RE)
         # partly observed rows (missing = include) are not supported on this route
         @test_throws ArgumentError drm(mk(@formula(y1m ~ x1 + (1 | p | g)), @formula(y2m ~ x2 + (1 | p | g))),
-                                       Gaussian(); data = _D, missing = miss_control(response = "include"))
+                                       Gaussian(); data = _D_BIV_RE, missing = miss_control(response = "include"))
         # row weights (grouped likelihoods do not take them yet)
-        @test_throws ArgumentError drm(_F1, Gaussian(); data = _D, weights = fill(1.0, length(_D.y1)))
+        @test_throws ArgumentError drm(_F1, Gaussian(); data = _D_BIV_RE, weights = fill(1.0, length(_D_BIV_RE.y1)))
     end
 end

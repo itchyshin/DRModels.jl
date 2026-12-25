@@ -18,7 +18,7 @@
 using DRModels
 using Test, Random, LinearAlgebra, SparseArrays, ForwardDiff
 
-const _D = DRModels
+const _D_REML_PHYLO = DRModels
 const _ARC2_EV = joinpath(@__DIR__, "..", "docs", "dev-log", "evidence",
                           "arc2-gaussian-sigma-phylo-reml")
 
@@ -26,7 +26,7 @@ const _ARC2_EV = joinpath(@__DIR__, "..", "docs", "dev-log", "evidence",
 # ForwardDiff derivatives; Laplace value with the flat-β constant.
 function _arc2_dense_reml(kind, y, Xμ, Xψ, gidx, P, Zη, Zψ, β0)
     pμ = size(Xμ, 2); p = pμ + size(Xψ, 2); na = size(P, 1)
-    f(z) = _D._ls_joint(kind, y, Xμ * z[na+1:na+pμ], Xψ * z[na+pμ+1:na+p], gidx,
+    f(z) = _D_REML_PHYLO._ls_joint(kind, y, Xμ * z[na+1:na+pμ], Xψ * z[na+pμ+1:na+p], gidx,
                         z[1:na], P, Zη, Zψ)
     z = vcat(zeros(na), β0)
     for _ in 1:200
@@ -53,18 +53,18 @@ end
     x = randn(n)
     y = 0.2 .+ 0.5 .* x .+ 0.4 .* randn(ntip)[species] .+ exp.(-0.3 .+ 0.3 .* randn(ntip)[species]) .* randn(n)
     Xμ = hcat(ones(n), x); Xψ = hcat(ones(n), randn(n))     # pψ = 2: a β_σ slope too
-    Q, gidx, G = _D._locscale_phylo_setup(phy, species)
+    Q, gidx, G = _D_REML_PHYLO._locscale_phylo_setup(phy, species)
     kind = Val(:gaussian_mean)
-    Zη0, Zψ0 = _D._glsp_asym_loadings(n)
-    Zη, Zψ = _D._ls_canonical_Zeta(n), _D._ls_canonical_Zpsi(n)
+    Zη0, Zψ0 = _D_REML_PHYLO._glsp_asym_loadings(n)
+    Zη, Zψ = _D_REML_PHYLO._ls_canonical_Zeta(n), _D_REML_PHYLO._ls_canonical_Zpsi(n)
     cases = [
-        ("asymmetric", _D._glsp_asym_Λ(log(0.4)), Zη0, Zψ0),
-        ("separate",   _D._glsp_sep_Λ([log(0.5), log(0.35)]), Zη, Zψ),
-        ("coupled",    _D._glsp_coupled_Λ([log(0.5), -0.2, log(0.3)]), Zη, Zψ),
+        ("asymmetric", _D_REML_PHYLO._glsp_asym_Λ(log(0.4)), Zη0, Zψ0),
+        ("separate",   _D_REML_PHYLO._glsp_sep_Λ([log(0.5), log(0.35)]), Zη, Zψ),
+        ("coupled",    _D_REML_PHYLO._glsp_coupled_Λ([log(0.5), -0.2, log(0.3)]), Zη, Zψ),
     ]
     for (label, Λ, Ze, Zp) in cases
-        P = _D.prior_precision(Q, _D._ls_inv2x2(Λ))
-        nll, β̂, _, S, ok = _D._glsp_joint_reml_nll(kind, y, Xμ, Xψ, gidx, G, P, Ze, Zp,
+        P = _D_REML_PHYLO.prior_precision(Q, _D_REML_PHYLO._ls_inv2x2(Λ))
+        nll, β̂, _, S, ok = _D_REML_PHYLO._glsp_joint_reml_nll(kind, y, Xμ, Xψ, gidx, G, P, Ze, Zp,
                                                    zeros(4), zeros(2G))
         nll_d, β_d = _arc2_dense_reml(kind, y, Xμ, Xψ, gidx, P, Ze, Zp, zeros(4))
         @testset "$label" begin
@@ -83,13 +83,13 @@ end
     species = repeat(1:ntip, inner = m)
     x = randn(n); y = 1 .+ 0.3 .* x .+ randn(n)
     Xμ = hcat(ones(n), x); Xψ = ones(n, 1)
-    Q, gidx, G = _D._locscale_phylo_setup(phy, species)
-    Zη, Zψ = _D._ls_canonical_Zeta(n), _D._ls_canonical_Zpsi(n)
+    Q, gidx, G = _D_REML_PHYLO._locscale_phylo_setup(phy, species)
+    Zη, Zψ = _D_REML_PHYLO._ls_canonical_Zeta(n), _D_REML_PHYLO._ls_canonical_Zpsi(n)
     kind = Val(:gaussian_mean)
-    P_sep = _D.prior_precision(Q, _D._ls_inv2x2(_D._glsp_sep_Λ([log(0.45), log(0.25)])))
-    P_cou = _D.prior_precision(Q, _D._ls_inv2x2(_D._glsp_coupled_Λ([log(0.45), 0.0, log(0.25)])))
-    r_sep = _D._glsp_joint_reml_nll(kind, y, Xμ, Xψ, gidx, G, P_sep, Zη, Zψ, zeros(3), zeros(2G))
-    r_cou = _D._glsp_joint_reml_nll(kind, y, Xμ, Xψ, gidx, G, P_cou, Zη, Zψ, zeros(3), zeros(2G))
+    P_sep = _D_REML_PHYLO.prior_precision(Q, _D_REML_PHYLO._ls_inv2x2(_D_REML_PHYLO._glsp_sep_Λ([log(0.45), log(0.25)])))
+    P_cou = _D_REML_PHYLO.prior_precision(Q, _D_REML_PHYLO._ls_inv2x2(_D_REML_PHYLO._glsp_coupled_Λ([log(0.45), 0.0, log(0.25)])))
+    r_sep = _D_REML_PHYLO._glsp_joint_reml_nll(kind, y, Xμ, Xψ, gidx, G, P_sep, Zη, Zψ, zeros(3), zeros(2G))
+    r_cou = _D_REML_PHYLO._glsp_joint_reml_nll(kind, y, Xμ, Xψ, gidx, G, P_cou, Zη, Zψ, zeros(3), zeros(2G))
     @test r_sep[5] && r_cou[5]
     @test r_sep[1] ≈ r_cou[1] atol = 1e-10
     @test r_sep[2] ≈ r_cou[2] atol = 1e-10
@@ -106,15 +106,15 @@ end
     species = repeat(1:ntip, inner = m)
     x = randn(n); y = 0.4 .+ 0.5 .* x .+ 0.5 .* randn(ntip)[species] .+ randn(n)
     Xμ = hcat(ones(n), x); Xψ = ones(n, 1)
-    Q, gidx, G = _D._locscale_phylo_setup(phy, species)
-    Zη, Zψ = _D._ls_canonical_Zeta(n), _D._ls_canonical_Zpsi(n)
+    Q, gidx, G = _D_REML_PHYLO._locscale_phylo_setup(phy, species)
+    Zη, Zψ = _D_REML_PHYLO._ls_canonical_Zeta(n), _D_REML_PHYLO._ls_canonical_Zpsi(n)
     kind = Val(:gaussian_mean)
     for v in ([log(0.5), 0.3, log(0.2)], [log(0.4), -0.35, log(0.05)])
         L = [exp(v[1]) 0.0; v[2] exp(v[3])]
-        P = _D.prior_precision(Q, _D._ls_inv2x2(_D._glsp_coupled_Λ(v)))
-        P_I = _D.prior_precision(Q, Matrix(1.0I, 2, 2))
-        r_d = _D._glsp_joint_reml_nll(kind, y, Xμ, Xψ, gidx, G, P, Zη, Zψ, zeros(3), zeros(2G))
-        r_w = _D._glsp_joint_reml_nll(kind, y, Xμ, Xψ, gidx, G, P_I, Zη * L, Zψ * L,
+        P = _D_REML_PHYLO.prior_precision(Q, _D_REML_PHYLO._ls_inv2x2(_D_REML_PHYLO._glsp_coupled_Λ(v)))
+        P_I = _D_REML_PHYLO.prior_precision(Q, Matrix(1.0I, 2, 2))
+        r_d = _D_REML_PHYLO._glsp_joint_reml_nll(kind, y, Xμ, Xψ, gidx, G, P, Zη, Zψ, zeros(3), zeros(2G))
+        r_w = _D_REML_PHYLO._glsp_joint_reml_nll(kind, y, Xμ, Xψ, gidx, G, P_I, Zη * L, Zψ * L,
                                       zeros(3), zeros(2G))
         @test r_d[5] && r_w[5]
         @test r_w[1] ≈ r_d[1] atol = 1e-8
@@ -256,10 +256,10 @@ if _ARC2_SLOW
             fx == "G2" && push!(β_n, _arc2_num(nr["sigma_z"]))
             @test vcat(coef(fit, :mu), coef(fit, :sigma)) ≈ β_n rtol = 1e-5
             # Julia's SDs are on the raw branch-length scale (see above).
-            h = _D.phylo_tree_height(augmented_phy(nwk))
+            h = _D_REML_PHYLO.phylo_tree_height(augmented_phy(nwk))
             @test fit.scales[:lambda_sd_mu][1] * sqrt(h) ≈ _arc2_num(nr["sd_mu"]) rtol = 1e-4
             @test fit.scales[:lambda_sd_sigma][1] * sqrt(h) ≈ _arc2_num(nr["sd_sigma"]) rtol = 1e-4
-            @test fit.scales[:lambda_cor][1] ≈ _D._GLSP_COR_CAP atol = 1e-9
+            @test fit.scales[:lambda_cor][1] ≈ _D_REML_PHYLO._GLSP_COR_CAP atol = 1e-9
             @test _arc2_num(nr["cor"]) > 0.99999          # native: on (or at) its bound
             @test all(isnan, vcov(fit)[end, :])           # boundary fit: no Wald covariance
         end
@@ -296,17 +296,17 @@ function _arc2_coupled_reml_stage(fx, has_z)
     Xψ = has_z ? hcat(ones(n), data.z) : ones(n, 1)
     p = size(Xμ, 2) + size(Xψ, 2)
     phy = augmented_phy(nwk)
-    Q, gidx, G = _D._locscale_phylo_setup(phy, data.sp)
+    Q, gidx, G = _D_REML_PHYLO._locscale_phylo_setup(phy, data.sp)
     θml = _ARC2_ML_START[fx]
-    starts = [[log(0.3), 0.0, log(0.3)], _D._glsp_reml_start(θml[p+1:end], (1, 3))]
-    t = @elapsed rf = _D._glsp_joint_reml_fit(Val(:gaussian_mean), data.y, Xμ, Xψ, gidx, G, Q,
-                                              _D._ls_canonical_Zeta(n), _D._ls_canonical_Zpsi(n),
-                                              _D._glsp_coupled_Λ, starts, θml[1:p];
+    starts = [[log(0.3), 0.0, log(0.3)], _D_REML_PHYLO._glsp_reml_start(θml[p+1:end], (1, 3))]
+    t = @elapsed rf = _D_REML_PHYLO._glsp_joint_reml_fit(Val(:gaussian_mean), data.y, Xμ, Xψ, gidx, G, Q,
+                                              _D_REML_PHYLO._ls_canonical_Zeta(n), _D_REML_PHYLO._ls_canonical_Zpsi(n),
+                                              _D_REML_PHYLO._glsp_coupled_Λ, starts, θml[1:p];
                                               se = true, logsd_idx = (1, 3), shrink_idx = (2,),
                                               cor_edge = true)
-    Λ = _D._glsp_coupled_Λ(rf.v)
+    Λ = _D_REML_PHYLO._glsp_coupled_Λ(rf.v)
     sd = sqrt.([Λ[1, 1], Λ[2, 2]])
-    return rf, t, sd .* sqrt(_D.phylo_tree_height(phy)), Λ[1, 2] / prod(sd)
+    return rf, t, sd .* sqrt(_D_REML_PHYLO.phylo_tree_height(phy)), Λ[1, 2] / prod(sd)
 end
 
 @testset "Arc 2 speed: coupled REML stage matches native in seconds" begin
@@ -323,7 +323,7 @@ end
             @test rf.β ≈ β_n rtol = 1e-5
             @test sd_unit ≈ _arc2_num.([nr["sd_mu"], nr["sd_sigma"]]) rtol = 1e-4
             if fx == "G1"
-                @test cor ≈ _D._GLSP_COR_CAP atol = 1e-9     # native's optimum is on its bound
+                @test cor ≈ _D_REML_PHYLO._GLSP_COR_CAP atol = 1e-9     # native's optimum is on its bound
             else
                 @test cor ≈ _arc2_num(nr["cor"]) atol = 1e-5  # H2: interior, cor = -0.784
             end
@@ -342,10 +342,10 @@ end
     n = length(data.y)
     Xμ = hcat(ones(n), data.x); Xψ = ones(n, 1)
     phy = augmented_phy(nwk)
-    Q, gidx, G = _D._locscale_phylo_setup(phy, data.sp)
-    P = _D.prior_precision(Q, _D._ls_inv2x2(_D._glsp_sep_Λ(fit.theta[4:5])))
-    r = _D._glsp_joint_reml_nll(Val(:gaussian_mean), data.y, Xμ, Xψ, gidx, G, P,
-                                _D._ls_canonical_Zeta(n), _D._ls_canonical_Zpsi(n),
+    Q, gidx, G = _D_REML_PHYLO._locscale_phylo_setup(phy, data.sp)
+    P = _D_REML_PHYLO.prior_precision(Q, _D_REML_PHYLO._ls_inv2x2(_D_REML_PHYLO._glsp_sep_Λ(fit.theta[4:5])))
+    r = _D_REML_PHYLO._glsp_joint_reml_nll(Val(:gaussian_mean), data.y, Xμ, Xψ, gidx, G, P,
+                                _D_REML_PHYLO._ls_canonical_Zeta(n), _D_REML_PHYLO._ls_canonical_Zpsi(n),
                                 zeros(3), zeros(2G))
     @test loglik(fit) ≈ -r[1] atol = 1e-8
     @test fit.theta[1:3] ≈ r[2] atol = 1e-6
@@ -373,12 +373,12 @@ const _ARC2_H2_SEP_FORM = bf(@formula(y ~ x + phylo(1 | sp)), @formula(sigma ~ z
     data, nwk = _arc2_boundary_fixture("H2")
     n = length(data.y)
     Xμ = hcat(ones(n), data.x); Xψ = hcat(ones(n), data.z)
-    Q, gidx, G = _D._locscale_phylo_setup(augmented_phy(nwk), data.sp)
-    Zη, Zψ = _D._ls_canonical_Zeta(n), _D._ls_canonical_Zpsi(n)
+    Q, gidx, G = _D_REML_PHYLO._locscale_phylo_setup(augmented_phy(nwk), data.sp)
+    Zη, Zψ = _D_REML_PHYLO._ls_canonical_Zeta(n), _D_REML_PHYLO._ls_canonical_Zpsi(n)
     θml = _ARC2_H2_SEP_ML
-    rf = _D._glsp_joint_reml_fit(Val(:gaussian_mean), data.y, Xμ, Xψ, gidx, G, Q, Zη, Zψ,
-                                 _D._glsp_sep_Λ,
-                                 [[log(0.3), log(0.3)], _D._glsp_reml_start(θml[5:6], 1:2)],
+    rf = _D_REML_PHYLO._glsp_joint_reml_fit(Val(:gaussian_mean), data.y, Xμ, Xψ, gidx, G, Q, Zη, Zψ,
+                                 _D_REML_PHYLO._glsp_sep_Λ,
+                                 [[log(0.3), log(0.3)], _D_REML_PHYLO._glsp_reml_start(θml[5:6], 1:2)],
                                  θml[1:4]; se = true, logsd_idx = (1, 2))
     @test rf.converged
     @test isfinite(rf.reml_nll)
@@ -394,8 +394,8 @@ const _ARC2_H2_SEP_FORM = bf(@formula(y ~ x + phylo(1 | sp)), @formula(sigma ~ z
     # solve does converge, it must land on the SAME optimum the warm-started
     # retry reports below — i.e. re-evaluation at the optimum is correct
     # regardless of which start got there.
-    P = _D.prior_precision(Q, _D._ls_inv2x2(_D._glsp_sep_Λ(rf.v)))
-    cold = _D._glsp_joint_reml_nll(Val(:gaussian_mean), data.y, Xμ, Xψ, gidx, G, P, Zη, Zψ,
+    P = _D_REML_PHYLO.prior_precision(Q, _D_REML_PHYLO._ls_inv2x2(_D_REML_PHYLO._glsp_sep_Λ(rf.v)))
+    cold = _D_REML_PHYLO._glsp_joint_reml_nll(Val(:gaussian_mean), data.y, Xμ, Xψ, gidx, G, P, Zη, Zψ,
                                     θml[1:4], zeros(2G))
     if cold[5]
         @test cold[1] ≈ rf.reml_nll atol = 1e-6
@@ -404,7 +404,7 @@ const _ARC2_H2_SEP_FORM = bf(@formula(y ~ x + phylo(1 | sp)), @formula(sigma ~ z
         @info "cold Newton solve did not converge at the H2 separate-block optimum (retry path exercised)"
     end
     # The reported value is the restricted NLL there, solved from a warm start.
-    r = _D._glsp_joint_reml_nll(Val(:gaussian_mean), data.y, Xμ, Xψ, gidx, G, P, Zη, Zψ,
+    r = _D_REML_PHYLO._glsp_joint_reml_nll(Val(:gaussian_mean), data.y, Xμ, Xψ, gidx, G, P, Zη, Zψ,
                                 rf.β, zeros(2G))
     @test r[5]
     @test rf.reml_nll ≈ r[1] atol = 1e-8
@@ -434,9 +434,9 @@ function _arc2_zero_signal(seed)
 end
 function _arc2_nllR(data, phy, Λ, Zη, Zψ)
     n = length(data.y)
-    Q, gidx, G = _D._locscale_phylo_setup(phy, data.sp)
-    P = _D.prior_precision(Q, _D._ls_inv2x2(Λ))
-    r = _D._glsp_joint_reml_nll(Val(:gaussian_mean), data.y, hcat(ones(n), data.x),
+    Q, gidx, G = _D_REML_PHYLO._locscale_phylo_setup(phy, data.sp)
+    P = _D_REML_PHYLO.prior_precision(Q, _D_REML_PHYLO._ls_inv2x2(Λ))
+    r = _D_REML_PHYLO._glsp_joint_reml_nll(Val(:gaussian_mean), data.y, hcat(ones(n), data.x),
                                 ones(n, 1), gidx, G, P, Zη, Zψ, zeros(3), zeros(2G))
     @assert r[5]
     return r[1]
@@ -456,8 +456,8 @@ end
         @test DRModels._converged_nondegenerate(fit)
         @test convergence_status(fit) === :degenerate
         @test exp(coef(fit, :resd_sigma)[1]) < 1e-3
-        Zη, Zψ = _D._glsp_asym_loadings(n)
-        sup = -_arc2_nllR(data, phy, _D._glsp_asym_Λ(-20.0), Zη, Zψ)
+        Zη, Zψ = _D_REML_PHYLO._glsp_asym_loadings(n)
+        sup = -_arc2_nllR(data, phy, _D_REML_PHYLO._glsp_asym_Λ(-20.0), Zη, Zψ)
         @test loglik(fit) ≈ sup atol = 1e-6
         @test loglik(fit) <= sup + 1e-8
         @test all(isnan, vcov(fit)[end, :])  # no Wald curvature on the boundary
@@ -469,8 +469,8 @@ end
               method = :REML, phylo_coupled = true)
     @test DRModels._converged_nondegenerate(fit)   # FX3b: as above
     @test fit.scales[:lambda_sd_mu][1] < 1e-3 && fit.scales[:lambda_sd_sigma][1] < 1e-3
-    sup = -_arc2_nllR(data, phy, _D._glsp_coupled_Λ([-20.0, 0.0, -20.0]),
-                      _D._ls_canonical_Zeta(n), _D._ls_canonical_Zpsi(n))
+    sup = -_arc2_nllR(data, phy, _D_REML_PHYLO._glsp_coupled_Λ([-20.0, 0.0, -20.0]),
+                      _D_REML_PHYLO._ls_canonical_Zeta(n), _D_REML_PHYLO._ls_canonical_Zpsi(n))
     @test loglik(fit) ≈ sup atol = 1e-6
 end
 
@@ -489,8 +489,8 @@ end
     sd = exp(coef(fit, :resd_sigma)[1])
     @test 0 <= lo < sd < hi < Inf
     phy = augmented_phy(nwk)
-    Zη, Zψ = _D._glsp_asym_loadings(n)
-    nllR(s) = _arc2_nllR(data, phy, _D._glsp_asym_Λ(log(s)), Zη, Zψ)
+    Zη, Zψ = _D_REML_PHYLO._glsp_asym_loadings(n)
+    nllR(s) = _arc2_nllR(data, phy, _D_REML_PHYLO._glsp_asym_Λ(log(s)), Zη, Zψ)
     @test -nllR(sd) ≈ loglik(fit) atol = 1e-8
     @test nllR(hi) - nllR(sd) ≈ thr atol = 1e-4
     if lo > 0
@@ -514,8 +514,8 @@ end
     fs = drm(_ARC2_FORMS["mu_sigma"][1], Gaussian(); data = ds, tree = phy_s,
              method = :REML, profile_ci = true)
     v̂ = fs.theta[4:5]
-    Zc = (_D._ls_canonical_Zeta(ns), _D._ls_canonical_Zpsi(ns))
-    nllS(v) = _arc2_nllR(ds, phy_s, _D._glsp_sep_Λ(v), Zc...)
+    Zc = (_D_REML_PHYLO._ls_canonical_Zeta(ns), _D_REML_PHYLO._ls_canonical_Zpsi(ns))
+    nllS(v) = _arc2_nllR(ds, phy_s, _D_REML_PHYLO._glsp_sep_Λ(v), Zc...)
     base = nllS(v̂)
     for (key, j) in ((:profile_ci_sd_mu, 1), (:profile_ci_sd_sigma, 2))
         l, u = fs.scales[key]
