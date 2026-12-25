@@ -74,7 +74,32 @@ struct AugmentedPhy{T}
     leaf_names::Vector{String}
     branch_lengths::Vector{T}
     root_index::Int
+    function AugmentedPhy{T}(p, n, Q, indices, names, lengths, root) where {T}
+        p isa Integer && !(p isa Bool) && n isa Integer && !(n isa Bool) && 1 <= p <= n <= typemax(Int) ||
+            throw(ArgumentError("AugmentedPhy requires 1 <= n_leaves <= n_total"))
+        root isa Integer && !(root isa Bool) && 1 <= root <= n || throw(ArgumentError("AugmentedPhy root_index is outside 1:n_total"))
+        Q isa AbstractMatrix && size(Q) == (n, n) || throw(ArgumentError("Q_topology must be n_total by n_total"))
+        indices isa AbstractVector && length(indices) == p || throw(ArgumentError("leaf_indices must contain n_leaves entries"))
+        all(i -> i isa Integer && !(i isa Bool) && 1 <= i <= n, indices) || throw(ArgumentError("leaf index outside 1:n_total"))
+        length(unique(indices)) == p || throw(ArgumentError("leaf_indices must be unique"))
+        n == 1 || !(root in indices) || throw(ArgumentError("the root cannot also be a leaf in a multi-node tree"))
+        names isa AbstractVector{<:AbstractString} || throw(ArgumentError("leaf_names must be a vector of strings"))
+        checked_names = _phy_validate_leaf_names(names, Int(p))
+        lengths isa AbstractVector && (length(lengths) == n - 1 || (n == 1 && length(lengths) == 1)) ||
+            throw(ArgumentError("branch_lengths must contain n_total - 1 edges"))
+        all(b -> b isa Real && !(b isa Bool) && isfinite(b) && b > 0 && isfinite(inv(b)), lengths) ||
+            throw(ArgumentError("branch lengths must be positive with finite reciprocals"))
+        matrix = convert(SparseMatrixCSC{T,Int}, Q)
+        branches = convert(Vector{T}, lengths)
+        all(isfinite, nonzeros(matrix)) || throw(ArgumentError("Q_topology must contain only finite entries"))
+        issymmetric(matrix) || throw(ArgumentError("Q_topology must be symmetric"))
+        all(b -> isfinite(b) && b > 0 && isfinite(inv(b)), branches) || throw(ArgumentError("branch lengths are outside the representable range"))
+        new{T}(Int(p), Int(n), matrix, convert(Vector{Int}, indices), checked_names, branches, Int(root))
+    end
 end
+
+AugmentedPhy(p::Int, n::Int, Q::SparseMatrixCSC{T,Int}, indices::Vector{Int}, names::Vector{String}, lengths::Vector{T}, root::Int) where {T} =
+    AugmentedPhy{T}(p, n, Q, indices, names, lengths, root)
 
 # ---------------------------------------------------------------------------
 # Newick parsing
@@ -123,8 +148,11 @@ function _parse_number!(c::_NewickCursor)
             break
         end
     end
-    j == c.i && error("expected number at position $(c.i)")
-    val = parse(Float64, c.s[c.i:prevind(c.s, j)])
+    j == c.i && throw(ArgumentError("expected Newick branch length at position $(c.i)"))
+    token = c.s[c.i:prevind(c.s, j)]
+    val = tryparse(Float64, token)
+    val !== nothing && isfinite(val) && val >= 0 || throw(ArgumentError(
+        "invalid Newick branch length '$token' at position $(c.i): expected a finite nonnegative number"))
     c.i = j
     return val
 end
@@ -340,10 +368,16 @@ function _phy_validate_topology(parent::Vector{Int}, is_leaf::Vector{Bool};
 end
 
 function _phy_topology_precision(edges::AbstractVector{<:Tuple}, n_total::Int)
+    n_total > 0 || throw(ArgumentError("n_total must be positive"))
     I = Int[]; J = Int[]; V = Float64[]
     branch_lengths = Float64[]
-    for (parent, child, length) in edges
-        b = _phy_branch_length(length, "edge $parent -> $child")
+    for edge in edges
+        length(edge) == 3 || throw(ArgumentError("each topology edge must contain parent, child, and length"))
+        parent, child, branch = edge
+        all(i -> i isa Integer && !(i isa Bool) && 1 <= i <= n_total, (parent, child)) ||
+            throw(ArgumentError("topology edge indices must lie in 1:n_total"))
+        parent != child || throw(ArgumentError("phylogenetic edges cannot be self edges"))
+        b = _phy_branch_length(branch, "edge $parent -> $child")
         inv_b = inv(b)
         push!(branch_lengths, b)
         push!(I, parent); push!(J, parent); push!(V, inv_b)
@@ -387,6 +421,7 @@ nnz(phy.Q_topology)          # 13  (5 diagonal + 8 off-diagonal entries)
 """
 function augmented_phy(newick::AbstractString)
     s = String(newick)
+    isempty(strip(s)) && throw(ArgumentError("Newick string must not be empty"))
     occursin('\0', s) && throw(ArgumentError(
         "Newick strings cannot contain literal NUL bytes"))
     c = _NewickCursor(s, firstindex(s))
@@ -555,12 +590,19 @@ tests. Do NOT call it on the real workload; the entire point of
 `AugmentedPhy` is to avoid materialising Σ_phy.
 """
 function sigma_phy_dense(phy::AugmentedPhy; σ²_phy::Real = 1.0)
-    p = phy.n_leaves
-    keep = setdiff(1:phy.n_total, [phy.root_index])
-    Q_cond = Matrix(phy.Q_topology[keep, keep])
-    Σ_full = inv(Symmetric(Q_cond))
-    leaf_pos = [findfirst(==(phy.leaf_indices[t]), keep) for t in 1:p]
-    return σ²_phy .* Σ_full[leaf_pos, leaf_pos]
+    !(σ²_phy isa Bool) && isfinite(σ²_phy) && σ²_phy >= 0 ||
+        throw(ArgumentError("σ²_phy must be finite and nonnegative"))
+    Q, leaf_pos, _ = augmented_tree_precision(phy)
+    Q_cond = Matrix(Q)
+    Σ_full = try
+        inv(Symmetric(Q_cond))
+    catch err
+        err isa SingularException || rethrow()
+        throw(ArgumentError("root-conditioned topology precision is singular"))
+    end
+    result = σ²_phy .* Σ_full[leaf_pos, leaf_pos]
+    all(isfinite, result) || throw(ArgumentError("phylogenetic covariance contains non-finite values"))
+    return result
 end
 
 """
@@ -576,7 +618,9 @@ uniform — the goal is a representative sparse-tree topology, not an
 ultrametric one.
 """
 function random_balanced_tree(p::Integer; branch_length::Real = 0.1)
-    p > 0 || error("p must be > 0; got $p")
+    !(p isa Bool) && 2 <= p <= typemax(Int) ÷ 2 || throw(ArgumentError("balanced trees require at least two leaves and representable node ids"))
+    branch_length = _phy_branch_length(branch_length, "balanced tree")
+    p = Int(p)
     edges = Tuple{Int,Int,Float64}[]
     current_level = collect(1:p)
     next_id = p + 1
@@ -613,8 +657,9 @@ generator is useful for testing scaling across tree shapes. All branch lengths e
 `branch_length`.
 """
 function random_caterpillar_tree(p::Integer; branch_length::Real = 0.1)
-    p > 0 || error("p must be > 0; got $p")
-    b = Float64(branch_length)
+    !(p isa Bool) && 1 <= p <= typemax(Int) ÷ 2 || throw(ArgumentError("caterpillar trees require positive p and representable node ids"))
+    p = Int(p)
+    b = _phy_branch_length(branch_length, "caterpillar tree")
     if p == 1
         # Degenerate: a single leaf is its own root (n_total = 1, no edges).
         # make_phy is bypassed here, so check the branch length it would check.
@@ -648,6 +693,8 @@ the end-to-end O(p) Gaussian path feeds DIRECTLY as `Qₖ`, bypassing the dense
 leaf-correlation inversion.
 """
 function augmented_tree_precision(phy::AugmentedPhy)
+    _phy_check_state(phy)
+    phy.n_total > 1 || throw(ArgumentError("root conditioning requires at least one non-root leaf"))
     keep = setdiff(1:phy.n_total, [phy.root_index])
     q = length(keep)
     Q = phy.Q_topology[keep, keep]
@@ -686,8 +733,22 @@ function phylo_tree_height(phy::AugmentedPhy)
     return maximum(_phylo_tip_depths(phy))
 end
 
+# Arrays inside an immutable AugmentedPhy can still be mutated after construction.
+function _phy_check_state(phy::AugmentedPhy)
+    n = phy.n_total
+    size(phy.Q_topology) == (n, n) || throw(ArgumentError("Q_topology dimensions do not match n_total"))
+    length(phy.leaf_indices) == phy.n_leaves || throw(ArgumentError("leaf_indices length does not match n_leaves"))
+    all(i -> 1 <= i <= n && (n == 1 || i != phy.root_index), phy.leaf_indices) ||
+        throw(ArgumentError("invalid leaf index in augmented topology"))
+    allunique(phy.leaf_indices) || throw(ArgumentError("leaf_indices must be unique"))
+    all(isfinite, nonzeros(phy.Q_topology)) || throw(ArgumentError("Q_topology contains non-finite entries"))
+    issymmetric(phy.Q_topology) || throw(ArgumentError("Q_topology must remain symmetric"))
+    return nothing
+end
+
 # Root-to-tip path length of every leaf, in leaf order (`1:phy.n_leaves`).
 function _phylo_tip_depths(phy::AugmentedPhy)
+    _phy_check_state(phy)
     Q = phy.Q_topology
     n = phy.n_total
     depth = fill(-1.0, n)
@@ -703,13 +764,15 @@ function _phylo_tip_depths(phy::AugmentedPhy)
             qij = nonzeros(Q)[k]
             qij == 0 && continue
             len = -1.0 / qij            # off-diagonal is -1/branch_length
-            len > 0 || continue
+            isfinite(len) && len > 0 || throw(ArgumentError("invalid off-diagonal topology precision at ($i, $j)"))
             if depth[j] < 0
                 depth[j] = depth[i] + len
+                isfinite(depth[j]) || throw(ArgumentError("root-to-tip path length overflow at node $j"))
                 push!(queue, j)
             end
         end
     end
+    length(queue) == n || throw(ArgumentError("topology precision is disconnected from the root"))
     return [depth[phy.leaf_indices[t]] for t in 1:phy.n_leaves]
 end
 

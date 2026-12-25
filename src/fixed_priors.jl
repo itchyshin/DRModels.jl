@@ -3,6 +3,35 @@ using SpecialFunctions: loggamma
 "Supertype of supported distributional-model prior specifications."
 abstract type AbstractDrmPrior end
 
+function _prior_name(x, field)
+    x isa Union{Symbol,AbstractString} || throw(ArgumentError("prior $field must be a string or symbol"))
+    s = String(x)
+    !isempty(strip(s)) && !occursin('\0', s) || throw(ArgumentError("prior $field must be a nonempty valid name"))
+    return s
+end
+
+function _prior_float(x, field)
+    x isa Real && !(x isa Bool) && isfinite(x) || throw(ArgumentError("prior $field must be a finite real number"))
+    y = Float64(x)
+    isfinite(y) || throw(ArgumentError("prior $field is outside the Float64 range"))
+    return y
+end
+
+function _prior_index(i)
+    i isa Integer && !(i isa Bool) && 1 <= i <= typemax(Int) ||
+        throw(ArgumentError("prior index must be a positive representable integer"))
+    return Int(i)
+end
+
+@inline function _prior_theta(theta, index)
+    i = _prior_index(index)
+    theta isa AbstractVector && checkbounds(Bool, theta, i) ||
+        throw(ArgumentError("prior index $i is outside the parameter vector"))
+    x = theta[i]
+    x isa Real && isfinite(x) || throw(ArgumentError("prior parameter at index $i must be finite"))
+    return x
+end
+
 "A normal, Student-t, or ridge penalty on coefficients of one distributional predictor."
 struct FixedPrior <: AbstractDrmPrior
     kind::Symbol
@@ -13,6 +42,29 @@ struct FixedPrior <: AbstractDrmPrior
     precision::Float64
     constant::Float64
     df::Union{Nothing,Float64}
+    function FixedPrior(kind, dpar, coef, intercept, mean, precision, constant, df)
+        kind isa Symbol && kind in (:normal, :ridge, :student_t) || throw(ArgumentError("unsupported fixed prior kind $kind"))
+        d = Symbol(_prior_name(dpar, "dpar"))
+        c = _prior_name(coef, "coefficient")
+        inc = intercept === nothing ? nothing : Symbol(_prior_name(intercept, "intercept"))
+        if c == "all"
+            inc in (:include, :exclude) || throw(ArgumentError("coef = all requires intercept = include or exclude"))
+        else
+            inc === nothing || throw(ArgumentError("intercept is only valid with coef = all"))
+        end
+        m = _prior_float(mean, "mean")
+        w = _prior_float(precision, "precision")
+        k = _prior_float(constant, "constant")
+        w >= 0 && (kind === :ridge || w > 0) || throw(ArgumentError("prior precision must be positive except for zero ridge penalties"))
+        if kind === :student_t
+            ν = _prior_float(df, "degrees of freedom")
+            ν > 0 || throw(ArgumentError("Student-t degrees of freedom must be positive"))
+        else
+            df === nothing || throw(ArgumentError("degrees of freedom are only valid for a Student-t prior"))
+            ν = nothing
+        end
+        new(kind, d, c, inc, m, w, k, ν)
+    end
 end
 
 # Preserve the internal constructor used by existing normal/ridge and SD-prior
@@ -30,6 +82,18 @@ struct SDGammaPrior <: AbstractDrmPrior
     coef::String
     shape::Float64
     rate::Float64
+    function SDGammaPrior(dpar, group, coef, shape, rate)
+        d = Symbol(_prior_name(dpar, "dpar"))
+        g = _prior_name(group, "group")
+        c = _prior_name(coef, "coefficient")
+        d === :mu || throw(ArgumentError("SD Gamma prior requires dpar=mu"))
+        c == "(Intercept)" || throw(ArgumentError("SD Gamma prior supports only coefficient (Intercept)"))
+        a = _prior_float(shape, "SD Gamma shape")
+        b = _prior_float(rate, "SD Gamma rate")
+        a > 1 || throw(ArgumentError("SD Gamma prior shape must be greater than 1"))
+        b > 0 || throw(ArgumentError("SD Gamma prior rate must be positive"))
+        new(d, g, c, a, b)
+    end
 end
 
 "A Gamma density with respect to the natural residual SD of a Gaussian model."
@@ -37,6 +101,15 @@ struct ResidualSDGammaPrior <: AbstractDrmPrior
     mean::Float64
     shape::Float64
     rate::Float64
+    function ResidualSDGammaPrior(mean, shape, rate)
+        μ = _prior_float(mean, "residual SD Gamma mean")
+        a = _prior_float(shape, "residual SD Gamma shape")
+        b = _prior_float(rate, "residual SD Gamma rate")
+        μ > 0 || throw(ArgumentError("residual SD Gamma mean must be positive"))
+        a > 1 || throw(ArgumentError("residual SD Gamma shape must be greater than 1"))
+        b > 0 || throw(ArgumentError("residual SD Gamma rate must be positive"))
+        new(μ, a, b)
+    end
 end
 
 function _residual_sd_gamma_prior(mean, shape)
@@ -44,7 +117,7 @@ function _residual_sd_gamma_prior(mean, shape)
         throw(ArgumentError("residual SD Gamma mean must be finite and positive"))
     shape isa Real && isfinite(shape) && shape > 1 ||
         throw(ArgumentError("residual SD Gamma shape must be finite and greater than 1"))
-    μ, a = Float64(mean), Float64(shape)
+    μ, a = _prior_float(mean, "residual SD Gamma mean"), _prior_float(shape, "residual SD Gamma shape")
     rate = a / μ
     isfinite(rate) && rate > 0 ||
         throw(ArgumentError("residual SD Gamma rate must be finite and positive"))
@@ -53,11 +126,11 @@ end
 
 """"`drm_prior_residual_sd_gamma(; dpar=:sigma, coef="(Intercept)", shape, rate)` specifies a Gamma density on the natural residual SD."""
 function drm_prior_residual_sd_gamma(; dpar=:sigma, coef="(Intercept)", shape, rate)
-    Symbol(dpar) === :sigma || throw(ArgumentError("residual SD Gamma prior requires dpar=sigma"))
-    String(coef) == "(Intercept)" || throw(ArgumentError("residual SD Gamma prior supports only coef=(Intercept)"))
+    Symbol(_prior_name(dpar, "dpar")) === :sigma || throw(ArgumentError("residual SD Gamma prior requires dpar=sigma"))
+    _prior_name(coef, "coefficient") == "(Intercept)" || throw(ArgumentError("residual SD Gamma prior supports only coef=(Intercept)"))
     rate isa Real && isfinite(rate) && rate > 0 || throw(ArgumentError("residual SD Gamma rate must be finite and positive"))
     shape isa Real && isfinite(shape) && shape > 1 || throw(ArgumentError("residual SD Gamma shape must exceed 1"))
-    a, b = Float64(shape), Float64(rate)
+    a, b = _prior_float(shape, "residual SD Gamma shape"), _prior_float(rate, "residual SD Gamma rate")
     mean = a / b
     isfinite(a) && a > 1 && isfinite(b) && b > 0 && isfinite(mean) && mean > 0 ||
         throw(ArgumentError("residual SD Gamma parameters are outside the representable range"))
@@ -66,13 +139,13 @@ end
 
 """`drm_prior_sd_gamma(; dpar=:mu, group, coef="(Intercept)", shape, rate)` specifies a Gamma density on the natural random-intercept SD (shape > 1, rate > 0)."""
 function drm_prior_sd_gamma(; dpar=:mu, group, coef="(Intercept)", shape, rate)
-    d = Symbol(dpar); g = String(group); c = String(coef)
+    d = Symbol(_prior_name(dpar, "dpar")); g = _prior_name(group, "group"); c = _prior_name(coef, "coefficient")
     d === :mu || throw(ArgumentError("SD Gamma prior requires dpar=mu"))
     isempty(g) && throw(ArgumentError("SD Gamma prior requires an exact group name"))
     c == "(Intercept)" || throw(ArgumentError("SD Gamma prior supports only coefficient (Intercept)"))
     shape isa Real && isfinite(shape) && shape > 1 || throw(ArgumentError("SD Gamma prior shape must be finite and greater than 1"))
     rate isa Real && isfinite(rate) && rate > 0 || throw(ArgumentError("SD Gamma prior rate must be finite and positive"))
-    a = Float64(shape); b = Float64(rate)
+    a = _prior_float(shape, "SD Gamma shape"); b = _prior_float(rate, "SD Gamma rate")
     isfinite(a) && isfinite(b) && a > 1 && b > 0 || throw(ArgumentError("SD Gamma prior parameters are outside the representable range"))
     return SDGammaPrior(d, g, c, a, b)
 end
@@ -87,7 +160,8 @@ function _resolve_sd_prior(priors, grp, index)
     isempty(p.group) && throw(ArgumentError("SD Gamma prior requires an exact group name"))
     isfinite(p.shape) && p.shape > 1 || throw(ArgumentError("SD Gamma prior shape must be finite and greater than 1"))
     isfinite(p.rate) && p.rate > 0 || throw(ArgumentError("SD Gamma prior rate must be finite and positive"))
-    grp !== nothing && p.group == String(grp) || throw(ArgumentError("SD Gamma prior group $(p.group) does not match the unique Gaussian mean random intercept"))
+    grp !== nothing && p.group == _prior_name(grp, "group") || throw(ArgumentError("SD Gamma prior group $(p.group) does not match the unique Gaussian mean random intercept"))
+    _prior_index(index)
     return (class=:random_effect_sd, dpar=:mu, group=p.group, block=:iid_intercept,
             coef=p.coef, scale=:sd, shape=p.shape, rate=p.rate, index=index)
 end
@@ -95,16 +169,19 @@ end
 # Resolve by group identity, not prior-list order. Reuse the single-target
 # validator so constructor bypasses receive the same checks as the q1 route.
 function _resolve_sd_priors(priors, groups, first_index)
-    length(unique(groups)) == length(groups) || throw(ArgumentError("ambiguous repeated random-intercept group"))
+    group_names = [_prior_name(g, "group") for g in groups]
+    length(unique(group_names)) == length(group_names) || throw(ArgumentError("ambiguous repeated random-intercept group"))
     rows = NamedTuple[]
     seen = Set{String}()
     for p in priors
         p isa SDGammaPrior || continue
         p.group in seen && throw(ArgumentError("duplicate SD Gamma prior for $(p.group)"))
         push!(seen, p.group)
-        i = findfirst(g -> String(g) == p.group, groups)
+        i = findfirst(==(p.group), group_names)
         i === nothing && throw(ArgumentError("SD Gamma prior group $(p.group) does not match a Gaussian mean random intercept"))
-        push!(rows, _resolve_sd_prior([p], groups[i], first_index + i - 1))
+        start = _prior_index(first_index)
+        start <= typemax(Int) - (i - 1) || throw(ArgumentError("SD Gamma prior index overflows Int"))
+        push!(rows, _resolve_sd_prior([p], group_names[i], start + (i - 1)))
     end
     rows
 end
@@ -118,6 +195,7 @@ function _resolve_residual_correlation_prior(priors, index::Int)
         p.coef == "(Intercept)" && isempty(p.group) && isempty(p.from_coef) && isempty(p.to_coef) ||
         throw(ArgumentError("the bivariate residual route requires a constant rho12 natural-correlation LKJ target"))
     isfinite(p.eta) && p.eta > 1 || throw(ArgumentError("LKJ eta must be finite and greater than 1"))
+    _prior_index(index)
     guard = DRM_RHO12_PRIOR_GUARD
     log_normalizer = _lkj_log_normalizer(p.eta, guard)
     return (class=:residual_correlation, dpar=:rho12, block=:bivariate_residual,
@@ -127,16 +205,25 @@ function _resolve_residual_correlation_prior(priors, index::Int)
 end
 
 function _residual_correlation_prior_value(row, theta)
-    rho = row.guard * tanh(theta[row.index])
+    rho = row.guard * tanh(_prior_theta(theta, row.index))
     return _lkj_negative_log_prior(row.eta, rho, row.guard)
 end
 
-_sd_prior_value(row, theta) = row.rate * exp(theta[row.index]) - (row.shape - 1) * theta[row.index] - row.shape * log(row.rate) + loggamma(row.shape)
+function _sd_prior_value(row, theta)
+    x = _prior_theta(theta, row.index)
+    row.shape isa Real && isfinite(row.shape) && row.shape > 1 || throw(ArgumentError("SD Gamma shape must be finite and greater than 1"))
+    row.rate isa Real && isfinite(row.rate) && row.rate > 0 || throw(ArgumentError("SD Gamma rate must be finite and positive"))
+    value = row.rate * exp(x) - (row.shape - 1) * x - row.shape * log(row.rate) + loggamma(row.shape)
+    isnan(value) && throw(DomainError(x, "SD Gamma penalty is undefined at this parameter"))
+    return value
+end
 
 function _fixed_prior(kind, dpar, coef, intercept, mean, precision, constant; df=nothing)
-    d = Symbol(dpar); c = String(coef)
-    isempty(c) && throw(ArgumentError("prior coefficient must not be empty"))
-    inc = intercept === nothing ? nothing : Symbol(intercept)
+    d = Symbol(_prior_name(dpar, "dpar")); c = _prior_name(coef, "coefficient")
+    inc = intercept === nothing ? nothing : Symbol(_prior_name(intercept, "intercept"))
+    mean = _prior_float(mean, "mean")
+    precision = _prior_float(precision, "precision")
+    constant = _prior_float(constant, "constant")
     if c == "all"
         inc in (:include, :exclude) || throw(ArgumentError("coef = all requires intercept = include or exclude"))
     elseif inc !== nothing
@@ -157,7 +244,7 @@ end
 """`drm_prior_normal(; dpar, coef, mean=0, sd, intercept=nothing)` specifies a normal coefficient density."""
 function drm_prior_normal(; dpar, coef, mean=0, sd, intercept=nothing)
     sd isa Real && isfinite(sd) && sd > 0 || throw(ArgumentError("normal prior sd must be finite and positive"))
-    precision = inv(Float64(sd)^2)
+    precision = inv(_prior_float(sd, "normal sd")^2)
     isfinite(precision) && precision > 0 || throw(ArgumentError("normal prior sd is outside the representable precision range"))
     _fixed_prior(:normal, dpar, coef, intercept, mean, precision, log(sd) + 0.5log(2π))
 end
@@ -173,11 +260,12 @@ function drm_prior_student_t(; dpar, coef, location=0, scale, df, intercept=noth
         throw(ArgumentError("Student-t prior scale must be finite and positive"))
     df isa Real && isfinite(df) && df > 0 ||
         throw(ArgumentError("Student-t prior degrees of freedom must be finite and positive"))
-    s = Float64(scale); ν = Float64(df)
+    s = _prior_float(scale, "Student-t scale"); ν = _prior_float(df, "Student-t degrees of freedom")
+    ν > 0 || throw(ArgumentError("Student-t degrees of freedom are outside the representable range"))
     precision = inv(s^2)
     isfinite(precision) && precision > 0 ||
         throw(ArgumentError("Student-t prior scale is outside the representable precision range"))
-    isfinite(location) || throw(ArgumentError("Student-t prior location must be finite"))
+    location = _prior_float(location, "Student-t location")
     normalizer = log(s) + 0.5 * log(ν * π) + loggamma(ν / 2) - loggamma((ν + 1) / 2)
     isfinite(normalizer) || throw(ArgumentError("Student-t prior normalizer is not finite"))
     _fixed_prior(:student_t, dpar, coef, intercept, location, precision, normalizer; df=ν)
@@ -190,12 +278,24 @@ function _resolve_fixed_priors(priors, names, intercepts)
     priors isa AbstractVector && all(_is_coefficient_prior, priors) || throw(ArgumentError("priors must be created by drm_priors"))
     blocks = Dict(names); offsets = Dict{Symbol,Int}(); offset = 0
     for (d, n) in names
+        d isa Symbol || throw(ArgumentError("prior design dpar must be a symbol"))
+        _prior_name(d, "dpar")
+        haskey(offsets, d) && throw(ArgumentError("duplicate prior design block $d"))
+        n isa AbstractVector || throw(ArgumentError("prior design coefficient names must be a vector"))
+        for name in n
+            _prior_name(name, "coefficient")
+        end
         offsets[d] = offset; offset += length(n)
     end
     rows = NamedTuple[]; seen = Set{Tuple{Symbol,Int}}()
     for prior in priors
         haskey(blocks, prior.dpar) || throw(ArgumentError("unknown prior dpar $(prior.dpar)"))
-        nms = blocks[prior.dpar]; iint = get(intercepts, prior.dpar, nothing)
+        nms = [_prior_name(name, "coefficient") for name in blocks[prior.dpar]]
+        iint = get(intercepts, prior.dpar, nothing)
+        if iint !== nothing
+            iint isa Integer && !(iint isa Bool) && 1 <= iint <= length(nms) ||
+                throw(ArgumentError("invalid intercept index for $(prior.dpar)"))
+        end
         idx = prior.coef == "all" ? [i for i in eachindex(nms) if prior.intercept === :include || i != iint] : findall(==(prior.coef), nms)
         isempty(idx) && throw(ArgumentError("prior selection $(prior.dpar):$(prior.coef) matched no coefficient"))
         prior.coef == "all" || length(idx) == 1 ||
@@ -215,15 +315,24 @@ function _resolve_fixed_priors(priors, names, intercepts)
 end
 
 function _fixed_prior_value(rows, theta)
-    sum((r.kind === :residual_sd_gamma ?
-         r.rate * exp(theta[r.index]) - (r.shape - 1) * theta[r.index] -
-             r.shape * log(r.rate) + loggamma(r.shape) :
-         r.kind === :student_t ?
-         r.constant + 0.5 * (r.df + 1) * log1p(r.precision * (theta[r.index] - r.mean)^2 / r.df) :
-         # A zero-precision (lambda = 0 ridge) row contributes exactly its constant: skip the
-         # quadratic so a large finite coefficient cannot give 0 * Inf = NaN (W14D-01-F3).
-         (r.precision == 0 ? r.constant : 0.5 * r.precision * (theta[r.index] - r.mean)^2 + r.constant) for r in rows);
-        init=zero(eltype(theta)))
+    theta isa AbstractVector || throw(ArgumentError("prior parameters must be a vector"))
+    sum((_fixed_prior_row_value(r, theta) for r in rows); init=zero(eltype(theta)))
+end
+
+@inline function _fixed_prior_row_value(r, theta)
+    r.kind === :residual_sd_gamma && return _sd_prior_value(r, theta)
+    x = _prior_theta(theta, r.index)
+    r.kind isa Symbol && r.kind in (:normal, :ridge, :student_t) || throw(ArgumentError("unsupported fixed prior kind $(r.kind)"))
+    all(v -> v isa Real && !(v isa Bool) && isfinite(v), (r.mean, r.constant, r.precision)) &&
+        (r.kind === :ridge ? r.precision >= 0 : r.precision > 0) ||
+        throw(ArgumentError("fixed prior parameters must be finite with positive precision except for zero ridge penalties"))
+    if r.kind === :student_t
+        r.df isa Real && isfinite(r.df) && r.df > 0 && r.precision > 0 ||
+            throw(ArgumentError("Student-t prior requires positive finite precision and degrees of freedom"))
+        return r.constant + 0.5 * (r.df + 1) * log1p(r.precision * (x - r.mean)^2 / r.df)
+    end
+    # Skip the quadratic for zero ridge precision, even for very large finite x.
+    return r.precision == 0 ? r.constant : 0.5 * r.precision * (x - r.mean)^2 + r.constant
 end
 
 function _resolve_residual_sd_prior(priors, names)
@@ -235,6 +344,7 @@ function _resolve_residual_sd_prior(priors, names)
         throw(ArgumentError("residual SD Gamma priors require an intercept-only Gaussian sigma model"))
     offsets = Dict{Symbol,Int}(); offset = 0
     for (d, nms) in names
+        haskey(offsets, d) && throw(ArgumentError("duplicate residual SD prior design block $d"))
         offsets[d] = offset
         offset += length(nms)
     end
@@ -248,16 +358,24 @@ end
 function _resolve_residual_sd_priors(priors, names, intercepts)
     row = _resolve_residual_sd_prior(priors, names)
     row === nothing && return NamedTuple[]
-    get(intercepts, :sigma, nothing) == 1 || throw(ArgumentError("residual SD Gamma prior requires a sigma intercept"))
+    i = get(intercepts, :sigma, nothing)
+    i isa Integer && !(i isa Bool) && i == 1 || throw(ArgumentError("residual SD Gamma prior requires a sigma intercept"))
     return [row]
 end
 
-_prior_gradient(row, theta) = row.kind === :student_t ?
-    (row.df + 1) * row.precision * (theta[row.index] - row.mean) /
-        (row.df + row.precision * (theta[row.index] - row.mean)^2) :
-    row.kind === :residual_sd_gamma ?
-    row.rate * exp(theta[row.index]) - (row.shape - 1) :
-    row.precision * (theta[row.index] - row.mean)
+function _prior_gradient(row, theta)
+    x = _prior_theta(theta, row.index)
+    row.kind isa Symbol && row.kind in (:normal, :ridge, :student_t, :residual_sd_gamma) ||
+        throw(ArgumentError("unsupported fixed prior kind $(row.kind)"))
+    if row.kind === :student_t
+        δ = x - row.mean
+        return (row.df + 1) * row.precision * δ / (row.df + row.precision * δ^2)
+    elseif row.kind === :residual_sd_gamma
+        return row.rate * exp(x) - (row.shape - 1)
+    end
+    row.precision == 0 && return zero(x * row.precision)
+    return row.precision * (x - row.mean)
+end
 
 # Inspect the applied StatsModels terms, rather than guessing intercepts from
 # factor columns or substrings in their labels.
@@ -311,6 +429,8 @@ see the prior guide for supported distributions, selectors, and scale convention
 """
 function _resolve_priors_native(f, fam; data, priors)
     table_rows = Tables.istable(priors) ? _parse_prior_table(priors) : nothing
+    table_rows !== nothing || (priors isa AbstractVector && all(p -> p isa AbstractDrmPrior, priors)) ||
+        throw(ArgumentError("priors must be created by drm_priors or supplied as a prior table"))
     sd_intent = table_rows !== nothing && any(r -> r.class == "ranef_sd", table_rows)
     residual_sd_intent = table_rows === nothing ?
         (priors isa AbstractVector && any(p -> p isa ResidualSDGammaPrior, priors)) :
