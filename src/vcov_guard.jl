@@ -54,6 +54,16 @@ Relative tolerance below which a Hessian eigenvalue counts as numerically zero.
 # is 0.73 orders, comfortable but not enormous.
 const _VCOV_RTOL = 3e-8
 
+# Check before symmetrising: broadcasting a singleton row against its transpose
+# can manufacture a square matrix from a nonsquare input.
+function _require_square_vcov_block(M::AbstractMatrix, label::AbstractString,
+                                    context::AbstractString = "")
+    m, n = size(M)
+    m == n && return nothing
+    ctx = isempty(context) ? "" : " ($(context))"
+    throw(DimensionMismatch("$label$ctx must be square; got a $(m)×$(n) matrix."))
+end
+
 """
     _vcov_from_hessian(H; context = "")
 
@@ -94,6 +104,7 @@ of the data (see `_flat_units_free`). That step can only remove flags and warnin
 """
 function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "",
                             flag_flat::Bool = true)
+    _require_square_vcov_block(H, "Hessian", context)
     Hs = Matrix(H)
     Hs = Matrix(Symmetric(_sym_mid.(Hs, Hs')))
     isempty(Hs) && return Hs
@@ -512,6 +523,11 @@ end
 # is held fixed: it adds nothing to the covariance of β̂, and its own row stays NaN.
 function _joint_vcov(Vβ::AbstractMatrix, J::AbstractMatrix, Vθ::AbstractMatrix)
     p, k = size(J)
+    # Singleton covariance blocks would otherwise broadcast across parameters.
+    size(Vβ) == (p, p) || throw(DimensionMismatch(
+        "Vβ must be $(p)×$(p) for a Jacobian with $p rows; got $(size(Vβ))."))
+    size(Vθ) == (k, k) || throw(DimensionMismatch(
+        "Vθ must be $(k)×$(k) for a Jacobian with $k columns; got $(size(Vθ))."))
     keep = setdiff(1:k, _flagged_coords(Vθ))
     all(isfinite, @view Vθ[keep, keep]) || (keep = collect(1:k))
     Jk = J[:, keep]
@@ -849,6 +865,9 @@ end
 # on a flagged coordinate gets NaN; a row that does not keeps its variance, because
 # `0 * NaN` must not remove it. With no flagged coordinate this is the plain product.
 function _delta_variances(X::AbstractMatrix, V::AbstractMatrix)
+    _require_square_vcov_block(V, "Delta-method covariance V")
+    size(X, 2) == size(V, 1) || throw(DimensionMismatch(
+        "Delta-method design X has $(size(X, 2)) columns but covariance V has $(size(V, 1)) coordinates."))
     flagged = _flagged_coords(V)
     isempty(flagged) && return vec(sum((X * V) .* X; dims = 2))
     keep = setdiff(axes(V, 1), flagged)
@@ -874,6 +893,8 @@ throwing (owner decision 14: NaN-predictor fits rely on it).
 """
 function _vcov_from_hessian_checked(H::AbstractMatrix, data_finite::Bool;
                                     context::AbstractString = "")
+    # A malformed block is not a degenerate optimum, even when it contains NaN.
+    _require_square_vcov_block(H, "Hessian", context)
     hf = all(isfinite, H)
     (hf || !data_finite) && return (_vcov_from_hessian(H; context = context), hf)
     @warn "The Hessian is not finite at the optimum (a scale parameter has run off " *
@@ -893,6 +914,7 @@ Only a matrix that is not numerically positive definite is passed to
 [`_vcov_from_hessian`](@ref), which warns and falls back.
 """
 function _vcov_from_gram(G::AbstractMatrix; context::AbstractString = "")
+    _require_square_vcov_block(G, "Gram matrix", context)
     Gm = Matrix(G); Gs = Matrix(Symmetric(_sym_mid.(Gm, Gm')))
     all(isfinite, Gs) || return _vcov_from_hessian(Gs; context = context)
     F = cholesky(Symmetric(Gs); check = false)
@@ -980,6 +1002,7 @@ NaN-vcov convention of the other guarded Hessian helpers) rather than crashing i
 Hessian (e.g. NaN in a predictor) must keep throwing.
 """
 function _vcov_from_fd_hessian(H::AbstractMatrix; context::AbstractString = "")
+    _require_square_vcov_block(H, "Finite-difference Hessian", context)
     all(isfinite, H) || return fill(NaN, size(H)...)
     return _vcov_from_hessian(H; context = context)
 end
