@@ -247,7 +247,11 @@ function _drm_student_fit(f::DrmFormula, fam::Student; data, g_tol::Real = 1e-8,
     y, Xμ, nmμ = _design(f.response, fixed_mu, data)
     _, Xσ, nmσ = _design(f.response, get(rhs, :sigma, ConstantTerm(1)), data)
     _, Xν, nmν = _design(f.response, get(rhs, :nu, ConstantTerm(1)), data)
-    if laplace && !(length(re) == 1 && _re_kind(re[1][1])[1] in (:intercept, :slope))
+    # Independent intercepts and slopes `(1 | g) + (0 + x | g)` are fitted by this Laplace approximation
+    # already and the fit says so (`fit.marginal === :Laplace`), so naming it asks for the same fit.
+    # A bootstrap refit repeats the stored `marginal` and needs this.
+    if laplace && !(length(re) == 1 && _re_kind(re[1][1])[1] in (:intercept, :slope)) &&
+       !(length(re) > 1 && _has_indep_slopes(re))
         throw(ArgumentError("marginal = :Laplace is not available for Student() with " *
             (isempty(re) ? "no random effect (fixed-effects-only)" :
              length(re) > 1 ? "crossed/multiple random effects (already fitted by Laplace by default)" :
