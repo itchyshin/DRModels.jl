@@ -80,4 +80,44 @@ end
                          obs_cumlogit3(d.y, 2), prior_cov(C, 4))
         j3_check("cumulative_phylo", fit; dense_se = th -> dense_laplace_se(th, spec))
     end
+    @testset "ordinary Laplace Poisson (ordinary_laplace.jl)" begin
+        d = j3_data("ordinary_poisson"; numeric = [:x, :y])
+        fit = drm(bf(@formula(y ~ x + (1 | g))), Poisson(); data = d, marginal = :Laplace)
+        gi, Gg = j3_levels(d.g)
+        spec = DenseSpec(2, hcat(ones(length(d.y)), d.x), indicator(gi, Gg), obs_poisson(d.y),
+                         prior_iid([Gg], [3]))
+        j3_check("ordinary_poisson", fit; dense_se = th -> dense_laplace_se(th, spec))
+    end
+    @testset "ordinary Laplace NB2 (ordinary_laplace.jl, scale kernel)" begin
+        d = j3_data("ordinary_nb2"; numeric = [:x, :y])
+        fit = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), NegBinomial2();
+                  data = d, marginal = :Laplace)
+        gi, Gg = j3_levels(d.g)
+        spec = DenseSpec(2, hcat(ones(length(d.y)), d.x), indicator(gi, Gg), obs_nb2(d.y, 3),
+                         prior_iid([Gg], [4]))
+        j3_check("ordinary_nb2", fit; dense_se = th -> dense_laplace_se(th, spec))
+    end
+    # Gaussian phylo mean, ML and REML (location_only.jl), on simulated data and ape::carnivora.
+    # theta has all four entries under REML too: the two mean SEs are the joint ones, as drmTMB's.
+    for (route, response, covariate, method) in
+        (("gaussian_phylo", :y, :x, :ML), ("carnivora_ml", :lSB, :lSW, :ML),
+         ("carnivora_reml", :lSB, :lSW, :REML))
+        @testset "Gaussian phylo mean, $method: $route" begin
+            raw = j3_data(route; numeric = [response, covariate])
+            d = (; y = raw[response], x = raw[covariate], species = raw.species)
+            fit = drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ 1)), Gaussian();
+                      data = d, tree = j3_tree(route), method)
+            C, tips = j3_cov(route); sidx = [findfirst(==(s), tips) for s in d.species]
+            X = hcat(ones(length(d.y)), d.x)
+            dense(t) = dense_gaussian_phylo_nll(t, d.y, X, C[sidx, sidx]; reml = method === :REML)
+            dense_se(th) = sqrt.(diag(inv(Symmetric(ForwardDiff.hessian(dense, th)))))
+            j3_check(route, fit; dense_se)
+            # The stored score is exact at the optimum and away from it (refs #1091; under REML it
+            # was a finite difference inside the optimiser and absent from the fit).
+            for θ in (copy(fit.theta), fit.theta .+ [0.05, -0.02, 0.1, -0.08])
+                g = zeros(4); fit.nllgrad(g, θ)
+                @test g ≈ ForwardDiff.gradient(dense, θ) atol = 1e-6 rtol = 1e-7
+            end
+        end
+    end
 end
