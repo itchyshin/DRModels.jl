@@ -5537,8 +5537,22 @@ Returns a `NamedTuple` and logs a short report:
 A non-`ok` result is informative, not an error: a model sitting on a variance
 boundary (Watanabe-singular) can be the data's MLE, with valid Wald SEs on the
 remaining directions — see [`confint`](@ref).
+
+Pass `rho_boundary` (strictly between 0 and 1) or `sd_boundary` (strictly
+positive) to append a report-only check for correlations or random-effect
+standard deviations, respectively. These checks do not change convergence
+classification, `ok`, or warnings. Both thresholds must be finite.
 """
-function check_drm(fit::DrmFit; grad_tol::Real=1e-3)
+function check_drm(fit::DrmFit; grad_tol::Real=1e-3,
+                   rho_boundary::Union{Nothing,Real}=nothing,
+                   sd_boundary::Union{Nothing,Real}=nothing)
+    if rho_boundary !== nothing && !(isfinite(rho_boundary) && 0 < rho_boundary < 1)
+        throw(ArgumentError("rho_boundary must be finite and strictly between 0 and 1"))
+    end
+    if sd_boundary !== nothing && !(isfinite(sd_boundary) && sd_boundary > 0)
+        throw(ArgumentError("sd_boundary must be finite and strictly positive"))
+    end
+
     grad = _check_max_abs_grad(fit)
     mag = grad.magnitude
     V = fit.vcov
@@ -5626,5 +5640,37 @@ function check_drm(fit::DrmFit; grad_tol::Real=1e-3)
         "data log-likelihood; the penalty is `fit.phylo_penalty`. `lrtest`/`anova` across " *
         "penalized fits are refused; AIC/BIC and likelihood-ratio comparisons require " *
         "unpenalized refits."
+    if rho_boundary !== nothing
+        vals = vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit))
+        checked = !isempty(vals)
+        finite = all(isfinite, vals)
+        max_abs_rho = checked && finite ? maximum(abs, vals) : NaN
+        at_boundary = checked && (!finite || max_abs_rho > rho_boundary)
+        rho_check = (; threshold = Float64(rho_boundary), checked, max_abs_rho, at_boundary)
+        report = merge(report, (; rho_boundary_check = rho_check))
+    end
+    if sd_boundary !== nothing
+        sds = try
+            re_sd(fit)
+        catch err
+            err isa ArgumentError || rethrow()
+            nothing
+        end
+        ref_scale = 1.0
+        if fit.family isa Union{Gaussian,Student,SkewNormal} && haskey(fit.obs, :mu)
+            response_sd = std(fit.obs[:mu])
+            if isfinite(response_sd) && response_sd > 0
+                ref_scale = response_sd
+            end
+        end
+        checked = sds !== nothing && !isempty(sds)
+        scaled = checked ? [sd / ref_scale for sd in values(sds)] : Float64[]
+        finite = all(isfinite, scaled)
+        min_scaled_sd = checked && finite ? minimum(scaled) : NaN
+        at_boundary = checked && (!finite || any(<=(0.0), scaled) || min_scaled_sd < sd_boundary)
+        sd_check = (; threshold = Float64(sd_boundary), checked, min_scaled_sd,
+                    reference_scale = ref_scale, at_boundary)
+        report = merge(report, (; sd_boundary_check = sd_check))
+    end
     return report
 end
