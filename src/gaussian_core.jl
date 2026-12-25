@@ -3226,7 +3226,9 @@ and one `sd()` formula each for the intercept and the slope keeps them as well. 
 `animal(1 | g)` fit without an `sd()` formula does not, so the default throws there and
 `re = :zero` gives the population value.
 The coupled location-scale fits of NegBinomial2 and Gamma, with `(1 | p | g)` on both
-the mean and `sigma`, keep them too.
+the mean and `sigma`, keep them too, and so does a BetaBinomial fit with an `sd(g)` formula on its
+mean `(1 | g)` or `(0 + x | g)`. A `marginal = :VA` fit (Poisson, Binomial, NegBinomial2, Gamma,
+Beta) keeps the mean of each group's fitted normal approximation, which is also its mode.
 
 **Rows.** Only the rows used in the fit are returned, as in drmTMB: a row whose
 response is missing (`missing` / `NaN`) is not in the vector, so `length(fitted(fit))

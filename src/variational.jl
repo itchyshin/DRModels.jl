@@ -430,6 +430,16 @@ function _va_inner_converged(ρ::AbstractVector{<:Real}, route::AbstractString)
     return false
 end
 
+# Fitted-row record for `fitted(fit)` (the conditional default, #1792). The group mode of a
+# VA fit is the mean m_g (= the mode) of its Gaussian q(b_g) at θ̂. The stored means stay
+# at the population value. An inner solve that is not stationary has no fitted mode, so
+# the conditional default then refuses, as on the quadrature routes.
+function _record_cond_fit_va!(scales::AbstractDict, modes, gidx, inner_ok::Bool)
+    inner_ok && return _record_cond_fit!(scales, modes[gidx])
+    scales[:cond_fit_failed] = [1.0]
+    return scales
+end
+
 # Closed-form Poisson random-intercept VA fit. Same call shape as
 # `_fit_poisson_ranef`; returns a `DrmFit` whose `loglik` field carries the
 # **ELBO** (a lower bound), not the exact marginal log-likelihood. `va_inner`
@@ -450,8 +460,9 @@ function _fit_poisson_ranef_va(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol;
     lfsum = sum(lf)                                       # Σ log y_i!  (θ-free constant)
 
     # nll(θ) = −ELBO(θ, m*(θ), s*(θ)), with the inner (m,s) profiled per group.
-    # Passing `dec` (a length-G vector) also records each group's inner ρ (#965).
-    function nll(θ, dec = nothing)
+    # Passing `dec` (a length-G vector) also records each group's inner ρ (#965), and
+    # `modes` its variational mean m (#1792).
+    function nll(θ, dec = nothing, modes = nothing)
         βμ = θ[1:pμ]; logσ = θ[pμ+1]
         σ2 = exp(2 * logσ); τ = one(eltype(θ)) / σ2
         η0 = Xμ * βμ
@@ -463,6 +474,7 @@ function _fit_poisson_ranef_va(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol;
             Ag = convert(eltype(θ), A[g])
             m, s, ρ = _poisson_va_inner(Ag, S, τ; ik...)
             dec === nothing || (dec[g] = ρ)
+            modes === nothing || (modes[g] = m)
             # E_q[Σ log p] = Σ y_i·η0_i + A_g·m − e^{m+s/2}·S − (Σ log y_i! handled globally)
             yη0 = sum(y[i] * η0[i] for i in idx)
             Eqlp = yη0 + Ag * m - exp(m + s / 2) * S
@@ -489,9 +501,11 @@ function _fit_poisson_ranef_va(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol;
     scales = Dict{Symbol,Vector{Float64}}()
     # One more Float64 evaluation at θ̂ gives the ELBO and each group's inner ρ; a
     # group whose inner solve is not stationary makes the fit not converged (#965).
-    dec = zeros(G)
-    ll = -nll(θ̂, dec)
-    conv = _va_inner_converged(dec, "_fit_poisson_ranef_va") && opt_converged
+    dec = zeros(G); modes = zeros(G)
+    ll = -nll(θ̂, dec, modes)
+    inner_ok = _va_inner_converged(dec, "_fit_poisson_ranef_va")
+    conv = inner_ok && opt_converged
+    _record_cond_fit_va!(scales, modes, gidx, inner_ok)   # fitted-row modes for `fitted(fit)` (#1792)
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
     return _withnll(DrmFit(fam, blocks, names, θ̂, V, ll, n, conv, means, obs, scales), nll)
 end
@@ -604,7 +618,7 @@ function _fit_binomial_ranef_va(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp, 
     # log C(n_i, s_i): b- and θ-free constant, summed once.
     lcoef = sum(_logfactorial(nint[i]) - _logfactorial(sint[i]) - _logfactorial(nint[i] - sint[i]) for i in 1:n)
 
-    function nll(θ, dec = nothing)               # `dec`: record each group's inner ρ (#965)
+    function nll(θ, dec = nothing, modes = nothing)   # record each group's inner ρ (#965) and mean m (#1792)
         βμ = θ[1:pμ]; logσ = θ[pμ+1]
         σ2 = exp(2 * logσ); τ = one(eltype(θ)) / σ2
         η0 = Xμ * βμ
@@ -616,6 +630,7 @@ function _fit_binomial_ranef_va(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp, 
             nidx = @view nint[idx]
             m, sg, ρ = _binom_va_inner(η0idx, sidx, nidx, τ, z, lwπ; ik...)
             dec === nothing || (dec[g] = ρ)
+            modes === nothing || (modes[g] = m)
             elbo += _binom_va_group_elbo(m, log(sg), η0idx, sidx, nidx, τ, z, lwπ)
         end
         return -(elbo + lcoef)
@@ -635,9 +650,11 @@ function _fit_binomial_ranef_va(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp, 
     scales = Dict(:trials => Float64.(nint))
     # One more Float64 evaluation at θ̂ gives the ELBO and each group's inner ρ; a
     # group whose inner solve is not stationary makes the fit not converged (#965).
-    dec = zeros(G)
-    ll = -nll(θ̂, dec)
-    conv = _va_inner_converged(dec, "_fit_binomial_ranef_va") && opt_converged
+    dec = zeros(G); modes = zeros(G)
+    ll = -nll(θ̂, dec, modes)
+    inner_ok = _va_inner_converged(dec, "_fit_binomial_ranef_va")
+    conv = inner_ok && opt_converged
+    _record_cond_fit_va!(scales, modes, gidx, inner_ok)   # fitted-row modes for `fitted(fit)` (#1792)
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
     return _withnll(DrmFit(fam, blocks, names, θ̂, V, ll, n, conv, means, obs, scales), nll)
 end
@@ -808,7 +825,7 @@ function _fit_nb2_ranef_va(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ, 
     lwπ = log.(w) .- 0.5 * log(π)                      # log w − ½ log π
     lfsum = sum(_logfactorial(yint[i]) for i in 1:n)   # Σ log y_i!: b-/θ-free constant
 
-    function nll(θ, dec = nothing)               # `dec`: record each group's inner ρ (#965)
+    function nll(θ, dec = nothing, modes = nothing)   # record each group's inner ρ (#965) and mean m (#1792)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; logσ = θ[pμ+pσ+1]
         σ2 = exp(2 * logσ); τ = one(eltype(θ)) / σ2
         η0 = Xμ * βμ
@@ -823,6 +840,7 @@ function _fit_nb2_ranef_va(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ, 
             rsize = exp(-2 * ησ[idx[1]])      # ψ = log σ; NB2 size = 1/σ² = exp(−2ψ) (drmTMB)
             m, sg, ρ = _nb2_va_inner(η0idx, yidx, rsize, τ, z, lwπ; ik...)
             dec === nothing || (dec[g] = ρ)
+            modes === nothing || (modes[g] = m)
             elbo += _nb2_va_group_elbo(m, log(sg), η0idx, yidx, rsize, τ, z, lwπ) +
                     _nb2_group_const(yidx, rsize)
         end
@@ -845,9 +863,11 @@ function _fit_nb2_ranef_va(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ, 
     scales = Dict(:sigma => _va_scored_sigma(Xσ, θ̂[(pμ+1):(pμ+pσ)], 20.0, "_fit_nb2_ranef_va"))   # #999
     # One more Float64 evaluation at θ̂ gives the ELBO and each group's inner ρ; a
     # group whose inner solve is not stationary makes the fit not converged (#965).
-    dec = zeros(G)
-    ll = -nll(θ̂, dec)
-    conv = _va_inner_converged(dec, "_fit_nb2_ranef_va") && opt_converged
+    dec = zeros(G); modes = zeros(G)
+    ll = -nll(θ̂, dec, modes)
+    inner_ok = _va_inner_converged(dec, "_fit_nb2_ranef_va")
+    conv = inner_ok && opt_converged
+    _record_cond_fit_va!(scales, modes, gidx, inner_ok)   # fitted-row modes for `fitted(fit)` (#1792)
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
     return _withnll(DrmFit(fam, blocks, names, θ̂, V, ll, n, conv, means, obs, scales), nll)
 end
@@ -988,7 +1008,7 @@ function _fit_gamma_ranef_va(fam::Gamma, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, 
     z, w = _gauss_hermite(12)
     lwπ = log.(w) .- 0.5 * log(π)                      # log w − ½ log π
 
-    function nll(θ, dec = nothing)               # `dec`: record each group's inner ρ (#965)
+    function nll(θ, dec = nothing, modes = nothing)   # record each group's inner ρ (#965) and mean m (#1792)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; logσb = θ[pμ+pσ+1]
         σ2 = exp(2 * logσb); τ = one(eltype(θ)) / σ2
         η0 = Xμ * βμ
@@ -1004,6 +1024,7 @@ function _fit_gamma_ranef_va(fam::Gamma, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, 
             α = exp(-2 * ησ[idx[1]])
             m, sg, ρ = _gamma_va_inner(η0idx, yidx, lyidx, α, τ, z, lwπ; ik...)
             dec === nothing || (dec[g] = ρ)
+            modes === nothing || (modes[g] = m)
             elbo += _gamma_va_group_elbo(m, log(sg), η0idx, yidx, lyidx, α, τ, z, lwπ) +
                     _gamma_group_const(lyidx, α)
         end
@@ -1026,9 +1047,11 @@ function _fit_gamma_ranef_va(fam::Gamma, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, 
     scales = Dict(:sigma => _va_scored_sigma(Xσ, θ̂[(pμ+1):(pμ+pσ)], 15.0, "_fit_gamma_ranef_va"))   # #999
     # One more Float64 evaluation at θ̂ gives the ELBO and each group's inner ρ; a
     # group whose inner solve is not stationary makes the fit not converged (#965).
-    dec = zeros(G)
-    ll = -nll(θ̂, dec)
-    conv = _va_inner_converged(dec, "_fit_gamma_ranef_va") && opt_converged
+    dec = zeros(G); modes = zeros(G)
+    ll = -nll(θ̂, dec, modes)
+    inner_ok = _va_inner_converged(dec, "_fit_gamma_ranef_va")
+    conv = inner_ok && opt_converged
+    _record_cond_fit_va!(scales, modes, gidx, inner_ok)   # fitted-row modes for `fitted(fit)` (#1792)
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
     return _withnll(DrmFit(fam, blocks, names, θ̂, V, ll, n, conv, means, obs, scales), nll)
 end
@@ -1176,7 +1199,7 @@ function _fit_beta_ranef_va(fam::Beta, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_
     z, w = _gauss_hermite(12)
     lwπ = log.(w) .- 0.5 * log(π)                      # log w − ½ log π
 
-    function nll(θ, dec = nothing)               # `dec`: record each group's inner ρ (#965)
+    function nll(θ, dec = nothing, modes = nothing)   # record each group's inner ρ (#965) and mean m (#1792)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; logσb = θ[pμ+pσ+1]
         σ2 = exp(2 * logσb); τ = one(eltype(θ)) / σ2
         η0 = Xμ * βμ
@@ -1193,6 +1216,7 @@ function _fit_beta_ranef_va(fam::Beta, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_
             ȳg = sum(@view y[idx]) / length(idx)
             m, sg, ρ = _beta_va_inner(η0idx, lyidx, l1myidx, φ, τ, ȳg, z, lwπ; ik...)
             dec === nothing || (dec[g] = ρ)
+            modes === nothing || (modes[g] = m)
             elbo += _beta_va_group_elbo(m, log(sg), η0idx, lyidx, l1myidx, φ, τ, z, lwπ) +
                     _beta_group_const(lyidx, l1myidx, φ)
         end
@@ -1215,9 +1239,11 @@ function _fit_beta_ranef_va(fam::Beta, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_
     scales = Dict(:sigma => _va_scored_sigma(Xσ, θ̂[(pμ+1):(pμ+pσ)], 15.0, "_fit_beta_ranef_va"))   # #999
     # One more Float64 evaluation at θ̂ gives the ELBO and each group's inner ρ; a
     # group whose inner solve is not stationary makes the fit not converged (#965).
-    dec = zeros(G)
-    ll = -nll(θ̂, dec)
-    conv = _va_inner_converged(dec, "_fit_beta_ranef_va") && opt_converged
+    dec = zeros(G); modes = zeros(G)
+    ll = -nll(θ̂, dec, modes)
+    inner_ok = _va_inner_converged(dec, "_fit_beta_ranef_va")
+    conv = inner_ok && opt_converged
+    _record_cond_fit_va!(scales, modes, gidx, inner_ok)   # fitted-row modes for `fitted(fit)` (#1792)
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
     return _withnll(DrmFit(fam, blocks, names, θ̂, V, ll, n, conv, means, obs, scales), nll)
 end

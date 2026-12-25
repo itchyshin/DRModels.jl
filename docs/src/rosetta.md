@@ -213,7 +213,9 @@ distributional parameters:
   Poisson, zero-inflated NB2 and zero-truncated NB2 fits with one `(1 | g)` and the
   `CumulativeLogit` fit with `(1 | g) + (0 + x | g)`: `fitted(fit)` is
   `(1 - zi) * mu`, `mu / (1 - P(0))` or the expected category score, with the modes
-  in `mu` or in the linear predictor, as drmTMB's `fitted()`. The Gamma
+  in `mu` or in the linear predictor, as drmTMB's `fitted()`. So do a BetaBinomial fit with an
+  `sd(g)` formula on its mean random effect, and a `marginal = :VA` fit, whose modes are the
+  means of the fitted normal approximations. The Gamma
   `animal(1 + x | g)` fit with `sigma ~ 1` and one `sd()` formula each for the intercept
   and the slope keeps them as well (see
   [Fitted means for a Gamma animal model](#Fitted-means-for-a-Gamma-animal-model)).

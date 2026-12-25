@@ -488,7 +488,7 @@ function _fit_betabinomial_sd_regression(fam::BetaBinomial, successes, trials,
             Lg = reshape([sd_group[gi]], 1, 1)
             value, bhat = _aghq_group_logint(ll, members[gi], eta_mu,
                 Zre, Lg, rule, @view(bcache[:, gi]))
-            bcache[1, gi] = isfinite(bhat[1]) ? bhat[1] : 0.0
+            _aghq_update_cache!(bcache, gi, bhat)   # counts a reset mode for `_record_cond_fit_aghq!`
             total += value
         end
         return -total
@@ -513,6 +513,7 @@ function _fit_betabinomial_sd_regression(fam::BetaBinomial, successes, trials,
                   :sd_group => sd_group, :sd => sd_group[gidx],
                   :sd_group_index => Float64.(gidx), :trials => Float64.(nint),
                   :aghq_nodes => [Float64(nAGQ)])
+    _record_cond_fit_aghq!(scales, nll, theta_hat, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)` (#1792)
     return _withiterations(_withnll(DrmFit(fam, blocks, names, theta_hat, V,
         -nll(theta_hat), n, Optim.converged(result), means, observed, scales), nll),
         Optim.iterations(result))

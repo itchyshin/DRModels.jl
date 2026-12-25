@@ -100,6 +100,10 @@ it. Exists so downstream code never has to grep or re-parse formula text.
 Returns an empty vector for a model with no structured markers, and for a fit
 whose formula was not retained.
 
+drmTMB counts rows differently. It returns one row per fitted block, with the parameters of that
+block in the list column `dpars`. So one `phylo` block that links `mu` and `sigma` is one row in
+drmTMB and two rows here, as in the example.
+
 # Example
 ```julia
 structured_effects(fit)
