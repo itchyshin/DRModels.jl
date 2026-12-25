@@ -196,8 +196,8 @@ end
 # REML integrates the fixed effects out of the likelihood of the used cells, so it needs X_o, the
 # fixed-effect design on the rows that carry an observed, positively weighted cell of this response,
 # to have full column rank (the restricted likelihood contains logdet(X_o' V^-1 X_o)). X_o can lose rank
-# when a column is constant or aliased on those rows only (a factor level, or a covariate, that is
-# present only in rows whose response is missing but kept by `miss_control(response = "include")`, or
+# when a column is constant or aliased on those rows only (a covariate that varies only in rows whose
+# response is missing but kept by `miss_control(response = "include")`, or a factor level present
 # only in rows with weight 0). Refuse by name instead of failing in a factorisation. A response with
 # fewer observed cells than columns is refused earlier, for ML as well, in `_biv_residual_designs`.
 # The rank is judged after scaling every column to unit norm, so columns on very different scales
@@ -220,6 +220,9 @@ end
 _join_names(v) = join(string.("`", v, "`"), ", ")
 
 function _check_reml_observed_design(X::AbstractMatrix, names, obs, pw, resp::Symbol, yname)
+    # A row whose level of a factor occurs in no observed row has a NaN design row; it is not observed.
+    known = [all(isfinite, x) for x in eachrow(X)]
+    X, obs, pw = X[known, :], obs[known], pw[known]
     used = obs .& (pw .> 0)
     Xo = X[used, :]
     p = size(Xo, 2)
@@ -252,18 +255,13 @@ function _check_reml_observed_design(X::AbstractMatrix, names, obs, pw, resp::Sy
          "so taking rows with a missing response out of the data cannot help: " * join(parts, "; ") * ".",
          uppercasefirst(join(adv, ", ")) * ".")
     elseif obs_deficient && kept > 0
-        # Lost only among the observed rows. A factor level whose rows all have a missing response disappears
-        # when those rows are taken out; any other column stays constant or aliased there. A column that is
-        # independent on the observed rows and lost only because rows with weight 0 are not used is a third cause.
+        # Lost only among the observed rows: constant or aliased there, or independent there and lost only
+        # because rows with weight 0 are not used. (A factor level seen only in rows with a missing response
+        # is no column of the design, so it cannot be a cause.)
         lost_obs = Set(_lost_index(X[obs, :]))
         w0 = [j for j in lostj if zero_w > 0 && !(j in lost_obs)]
-        isfac(j) = !(j in w0) && occursin(": ", names[j]) && allzero(j, obs) && !allzero(j, :) && all(v -> v == 0 || v == 1, @view X[:, j])
-        fac = [names[j] for j in lostj if isfac(j)]
-        oth = [names[j] for j in lostj if !(j in w0) && !isfac(j)]
+        oth = [names[j] for j in lostj if !(j in w0)]
         adv = String[]
-        isempty(fac) || push!(adv, "for $(_join_names(fac)) (a factor level seen only in rows with a missing response), " *
-             "take the rows with a missing response out of `data` (the default `miss_control(response = \"drop\")` " *
-             "does this, and the level is then removed), or recode the level")
         isempty(oth) || push!(adv, "for $(_join_names(oth)) (constant or aliased on the rows that carry a `$yname` value), " *
              "taking the rows with a missing response out of `data` does not help because the column stays constant or " *
              "aliased on the rows that remain, so remove or recode the term")
@@ -389,11 +387,13 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     jac_ml = W1 == W2 ? W1 * (lu1 + lu2) : W1 * lu1 + W2 * lu2   # -loglik(theta) = internal objective + jac_ml
     jac_reml = jac_ml - (p1 * lu1 + p2 * lu2)     # the same for the restricted objective
     # An unobserved cell is 0 here and its row and column of S_i^-1 are 0, so it never enters a sum.
+    # Its design row is left at 0 too: it is NaN when the row has a factor level that no observed row
+    # of that response has (such a level is not in the design).
     Y = hcat(ifelse.(obs1, (y1 - X1 * β1) ./ s1, 0.0), ifelse.(obs2, (y2 - X2 * β2) ./ s2, 0.0))
     Xi = [begin
               M = zeros(2, pβ)
-              M[1, 1:p1] .= X1[i, :]
-              M[2, (p1+1):pβ] .= X2[i, :]
+              obs1[i] && (M[1, 1:p1] .= X1[i, :])
+              obs2[i] && (M[2, (p1+1):pβ] .= X2[i, :])
               M
           end for i in 1:n]
     const_2pi = 0.5 * (W1 + W2) * log(2π)
@@ -666,7 +666,9 @@ function _biv_re_redraw(fit::DrmFit, data)
     fixed, _ = _bivariate_q4_marker(rhs)
     dd = _biv_residual_designs(fit.formula, fixed, data)
     cf(k) = fit.theta[last(first(b for b in fit.blocks if first(b) === k))]
-    same(a, b) = length(a) == length(b) && all(i -> abs(a[i] - b[i]) <= 1e-8 * max(1.0, abs(b[i])), eachindex(b))
+    same(a, b) = length(a) == length(b) && all(eachindex(b)) do i
+        isequal(a[i], b[i]) || abs(a[i] - b[i]) <= 1e-8 * max(1.0, abs(b[i]))   # NaN: no design row, see the fitter
+    end
     (same(dd.X1 * cf(:mu1), mu1) && same(dd.X2 * cf(:mu2), mu2) &&
      same(exp.(dd.Xs1 * cf(:sigma1)), σ1) && same(exp.(dd.Xs2 * cf(:sigma2)), σ2) &&
      same(RHO_GUARD .* tanh.(dd.Xr * cf(:rho12)), ρ)) || throw(ArgumentError(

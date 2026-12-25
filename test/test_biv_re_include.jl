@@ -171,7 +171,8 @@ end
 
 # The ways the observed-row design X_o can lose rank under REML, each refused by name (an ArgumentError
 # that names REML, the response, the aliased columns and what to do), never a raw factorisation error:
-#   (a) a factor level seen only in rows whose response is missing but kept (include),
+#   (a) not one of them: a factor level seen only in rows whose response is missing but kept (include) is
+#       no column of the design, and the fit goes ahead,
 #   (b) a covariate constant among the observed rows of mu2 (the mu1 case is the testset above),
 #   (c) a factor level whose rows all have weight 0,
 #   (d) fewer observed cells than columns (refused earlier, for ML as well).
@@ -185,42 +186,27 @@ end
         sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
     refused(f, d; kw...) = (try drm(f, Gaussian(); data = d, method = :REML, kw...); nothing catch e e end)
 
-    @testset "(a) a factor level only in rows with a missing response" begin
+    @testset "(a) a factor level only in rows with a missing response is no column of the design" begin
+        # The level `c` of `fz` occurs only where y1m is missing. The mean of y1 is not defined there and
+        # no likelihood term needs it, so the design of mu1 has no column for it and the fit goes ahead.
         fz = [miss1[i] ? "c" : (iseven(i) ? "a" : "b") for i in 1:n]
         d = merge(d0, (; fz))
-        f = mk(@formula(y1m ~ x1 + fz + (1 | p | g)))
-        err = refused(f, d; missing = inc)
-        @test err isa ArgumentError
-        msg = err isa ArgumentError ? err.msg : sprint(showerror, err)
-        for s in ("method = :REML", "full-rank fixed-effect design among the observed rows", "`mu1` has rank 3 for 4 columns",
-                  "fz: c", "rows with a missing `y1m` stay in the fit", "miss_control(response = \"include\")",
-                  "method = :ML", "out of `data`", "the default `miss_control(response = \"drop\")`", "the level is then removed")
-            @test occursin(s, msg)
+        f() = mk(@formula(y1m ~ x1 + fz + (1 | p | g)))
+        fab = [iseven(i) ? "a" : "b" for i in 1:n]            # the same data with `c` recoded
+        for method in (:ML, :REML)
+            fit = drm(f(), Gaussian(); data = d, missing = inc, method)
+            recoded = drm(f(), Gaussian(); data = merge(d0, (; fz = fab)), missing = inc, method)
+            @test fit.converged && length(coef(fit, :mu1)) == 3
+            @test loglikelihood(fit) ≈ loglikelihood(recoded) atol = 1e-9
+            @test coef(fit) ≈ coef(recoded) rtol = 1e-9
+            @test findall(isnan, fit.means[:mu1]) == findall(miss1) && !any(isnan, fit.means[:mu2])
         end
-        @test !occursin("already rank deficient", msg)           # the cause is the kept rows, not the full data
-        @test !occursin("keeps the factor levels of the full data and does not", msg)
-        @test occursin("a factor level seen only in rows with a missing response", msg)
-        @test !occursin("does not help", msg)                   # removing the rows is the right advice for a factor level
-        # taking those rows out of `data` removes the level, and the fit works
-        keep = findall(!, miss1)
-        dsub = NamedTuple{keys(d)}(map(c -> c[keep], values(d)))
-        fsub = mk(@formula(y1m ~ x1 + fz + (1 | p | g)))          # a new formula; a reused one gives the same fit, see below
-        fit = drm(fsub, Gaussian(); data = dsub, missing = inc, method = :REML)
-        @test fit.converged && isfinite(loglikelihood(fit))
-        # `miss_control(response = "drop")` removes the level, so REML fits. A formula object reused after a
-        # fit on the same data has no stale levels either: each fit works on its own copy of the formula, so
-        # the reused object gives the same fit as a fresh one.
-        fdrop = drm(mk(@formula(y1m ~ x1 + fz + (1 | p | g))), Gaussian(); data = d, method = :REML)
+        # The default policy drops those rows; a formula object used before gives the same fit as a new one.
+        fdrop = drm(f(), Gaussian(); data = d, method = :REML)
         @test fdrop.converged && length(coef(fdrop, :mu1)) == 3
-        freuse = mk(@formula(y1m ~ x1 + fz + (1 | p | g)))
-        drm(freuse, Gaussian(); data = d, method = :ML, missing = inc)            # first fit, three levels
-        freused = drm(freuse, Gaussian(); data = d, method = :REML)
-        @test freused.converged
-        @test abs(loglikelihood(freused) - loglikelihood(fdrop)) < 1e-10
-        @test maximum(abs.(coef(freused) .- coef(fdrop))) < 1e-10
-        # ML is not refused by this check
-        errml = try drm(f, Gaussian(); data = d, method = :ML, missing = inc); nothing catch e e end
-        @test errml === nothing || !occursin("full-rank", sprint(showerror, errml))
+        freuse = f()
+        drm(freuse, Gaussian(); data = d, method = :ML, missing = inc)
+        @test coef(drm(freuse, Gaussian(); data = d, method = :REML)) == coef(fdrop)
     end
 
     @testset "(b) mu2: a covariate constant among the observed rows of y2m" begin
@@ -332,23 +318,22 @@ end
         @test isfinite(loglikelihood(drm(mk(@formula(y1m ~ x1 + fa + fb + (1 | p | g))), Gaussian(); data = dcell, missing = inc, method = :REML)))
         @test isfinite(loglikelihood(drm(mk(@formula(y1m ~ x1 + fa * fb + (1 | p | g))), Gaussian(); data = dcell, missing = inc, method = :ML)))
 
-        # a level seen only in rows with a missing response (fz: c) next to a level whose rows all have weight 0 (fz: b):
-        # each is named with its own cause and its own advice
-        fzm = [miss1[i] ? "c" : (iseven(i) ? "a" : "b") for i in 1:n]
-        dm = merge(d0, (; fz = fzm))
+        # A covariate constant on the observed rows (zobs) next to a level whose rows all have weight 0 (fz: b):
+        # each is named with its own cause and its own advice.
+        fzm = [iseven(i) ? "a" : "b" for i in 1:n]
+        dm = merge(d0, (; fz = fzm, zobs = Float64.(miss1)))
         wm = [fzm[i] == "b" ? 0.0 : 1.0 for i in 1:n]
-        fm() = mk(@formula(y1m ~ x1 + fz + (1 | p | g)))
+        fm() = mk(@formula(y1m ~ x1 + zobs + fz + (1 | p | g)))
         errm = refused(fm(), dm; weights = wm, missing = inc)
         msgm = errm isa ArgumentError ? errm.msg : sprint(showerror, errm)
-        @test errm isa ArgumentError && occursin("`fz: c` (a factor level seen only in rows with a missing response), take the rows", msgm)
+        @test errm isa ArgumentError && occursin("`zobs` (constant or aliased on the rows that carry a `y1m` value)", msgm)
         @test occursin("`fz: b` (lost only because rows with weight 0 are not used), give those rows a positive weight", msgm)
-        @test !occursin("`fz: b` (a factor level seen only", msgm) && !occursin("`fz: c` (lost only because", msgm)
+        @test !occursin("`fz: b` (constant or aliased", msgm) && !occursin("`zobs` (lost only because", msgm)
         # following only one of the two pieces of advice is refused again; following both fits
-        keep = findall(!, miss1)
-        dk = NamedTuple{keys(dm)}(map(c -> c[keep], values(dm)))
-        @test refused(fm(), dm; weights = ones(n), missing = inc) isa ArgumentError             # weights fixed, level c still lost
-        @test refused(fm(), dk; weights = wm[keep], missing = inc) isa ArgumentError            # rows out, level b still weight 0
-        fixed = drm(fm(), Gaussian(); data = dk, weights = ones(length(keep)), missing = inc, method = :REML)
+        fn() = mk(@formula(y1m ~ x1 + fz + (1 | p | g)))                                       # zobs removed
+        @test refused(fm(), dm; weights = ones(n), missing = inc) isa ArgumentError
+        @test refused(fn(), dm; weights = wm, missing = inc) isa ArgumentError
+        fixed = drm(fn(), Gaussian(); data = dm, weights = ones(n), missing = inc, method = :REML)
         @test fixed.converged && isfinite(loglikelihood(fixed))
     end
 

@@ -129,14 +129,14 @@ end
 end
 
 @testset "a failing start does not lose the fit" begin
-    # ss16.csv (60 rows, 12 unbalanced groups): one or two of the three starts stop with an assertion
-    # from the line search (two on Julia 1.13.3, one on 1.10.12). Before, the first failure aborted the whole fit although drmTMB fits the data
-    # (logLik -150.7103) and the third start reaches the same optimum.
+    # ss16.csv (60 rows, 12 unbalanced groups), on which the line search meets points the objective cannot
+    # evaluate. An objective that returned `Inf` there lost one or two of the three starts to an assertion;
+    # drmTMB fits the data (logLik -150.7103).
     d = _bsr_data("ss16.csv")
     ref = _BSR_REF_STARTS["ss16"]
     one(name) = only(r for r in ref if r[1] == name)
     rows(prefixes...) = [r for r in ref if any(p -> startswith(r[1], p), prefixes)]
-    fit = @test_logs (:warn, r"[12] of 3 starts of the bivariate sigma random-effect fit stopped with a numerical error \(AssertionError\)") match_mode = :any drm(_BSR_F0, Gaussian(); data = d)
+    fit = with_logger(() -> drm(_BSR_F0, Gaussian(); data = d), NullLogger())
     @test fit.converged
     @test abs(fit.loglik - one("logLik")[2]) <= 1e-4
     @test fit.nobs == Int(one("nobs")[2])
@@ -158,46 +158,27 @@ end
     @test !DRModels._biv_re_start_failure(BoundsError([1], 2))
 end
 
-@testset "all starts failing: the error carries the error of every start" begin
-    # Two identical responses make every start stop in the line search (an assertion on a non-finite
-    # value). No test hook is needed: this is a real data set on which the route cannot fit.
-    d = _bsr_data("ss16.csv")
-    d2 = merge(d, (; y2 = copy(d.y1)))
-    err = try
-        with_logger(NullLogger()) do
-            drm(_BSR_F0, Gaussian(); data = d2)
-        end
-        nothing
-    catch e
-        e
-    end
+@testset "starts that fail: one warning, quiet inside refits, and an error only when all of them fail" begin
+    # The start loop on its own, with a stand-in optimiser: no data set fails on demand on every Julia.
+    obj(x) = sum(abs2, x)
+    O = DRModels.Optim
+    good(x0) = O.optimize(obj, x0, O.LBFGS(), O.Options(); autodiff = :forward)
+    best(run) = DRModels._biv_sigma_re_best_start(run, obj)
+    one_fails = ((sd, cr),) -> cr > 0 ? throw(AssertionError("isfinite(phi_c)")) : good([sd, cr])
+    r = @test_logs (:warn, r"1 of 3 starts of the bivariate sigma random-effect fit stopped with a numerical error \(AssertionError\)") best(one_fails)
+    @test maximum(abs, O.minimizer(r)) < 1e-6
+    @test_logs DRModels._without_boundary_warnings(() -> best(one_fails))      # bootstrap and profile refits
+    @test_logs best(((sd, cr),) -> good([sd, cr]))                              # nothing failed, nothing said
+    err = try best(((sd, cr),) -> throw(DomainError(cr, "log"))); nothing catch e; e end
     @test err isa ArgumentError
     msg = sprint(showerror, err)
     @test occursin("all 3 starts of the bivariate sigma random-effect fit failed", msg)
     @test length(collect(eachmatch(r"Start [123] \(", msg))) == 3       # one error per start, not only the first
     @test occursin("Start 1 (0.2 / 0.0): ", msg) && occursin("Start 3 (0.1 / -0.99): ", msg)
-    @test !occursin("the first error was", msg)
-end
-
-@testset "the start-failure warning is quiet inside refits (bootstrap, profile)" begin
-    d = _bsr_data("ss16.csv")
-    start_warnings(f) = begin
-        logger = Test.TestLogger(min_level = Logging.Warn)
-        with_logger(f, logger)
-        return count(l -> occursin("starts of the bivariate sigma", l.message), logger.logs)
-    end
-    # The Hessian warning at the boundary is a different warning and is not silenced by this switch.
-    # A plain fit warns about the failed starts (tested above); the same fit under the switch that
-    # bootstrap and profile refits use does not.
-    @test start_warnings(() -> drm(_BSR_F0, Gaussian(); data = d)) == 1
-    @test start_warnings(() -> DRModels._without_boundary_warnings(() -> drm(_BSR_F0, Gaussian(); data = d))) == 0
-    # A bootstrap on the same data repeats no start-failure warning. With this seed one to three
-    # replicate starts fail on Julia 1.10.12 and on 1.13.3 when the switch is off, so the check is
-    # not vacuous.
-    fit = with_logger(NullLogger()) do
-        drm(_BSR_F0, Gaussian(); data = d)
-    end
-    @test start_warnings(() -> DRModels.bootstrap_result(fit; data = d, B = 4, rng = StableRNG(5))) == 0
+    # a start that ends on the rejection value has not found a likelihood
+    @test_throws ArgumentError DRModels._biv_sigma_re_best_start(((sd, cr),) -> good([sd, cr]), x -> DRModels._BIV_RE_REJECT)
+    # a programming error is not a failed start
+    @test_throws MethodError best(((sd, cr),) -> sin("x"))
 end
 
 @testset "the refusal text names the supported shapes" begin
