@@ -114,7 +114,7 @@ if (nzchar(suppressWarnings(Sys.setlocale("LC_COLLATE", "en_US.UTF-8")))) {
 } else {
   message("NOT CHECKED: level order in an English locale (en_US.UTF-8 is not installed)")
 }
-Sys.setlocale("LC_COLLATE", "C")
+invisible(Sys.setlocale("LC_COLLATE", "C"))
 stopifnot(identical(mean_names(y ~ x + f, d_text), c("(Intercept)", "x", "fapple", "fcherry")))
 d_text$f <- factor(d_text$f, levels = c("apple", "Banana", "cherry"))
 stopifnot(identical(mean_names(y ~ x + f, d_text), from_apple))

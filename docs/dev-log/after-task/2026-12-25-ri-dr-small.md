@@ -62,7 +62,12 @@ On Totoro, one thread, `--check-bounds=yes`, one process per file, Julia 1.10.12
   `test_univariate_response_include.jl` after its change;
 - `test_609_varying_scale.jl`, `test_twin_gap_609.jl`, `test_985_reference_docs_blocks.jl`, `test_api_stability.jl`.
 
-With R 4.6.1 and drmTMB 0.9.0 (`5adfdaf9b`): `test/glm_api_parity_1829.R` passed; the ten Pearson fixtures were
+After the review, again on both versions: `test_glm_api_parity_1829.jl` with its two new cases, the guard, and
+`test_985_reference_docs_blocks.jl` pass. The guard was also run on the test folders of trial merges with six other
+local branches: it passes on five and reports the one file of `claude/dr-repairs` named in section 10.
+
+With R 4.6.1 and drmTMB 0.9.0 (`5adfdaf9b`): `test/glm_api_parity_1829.R` passed, before and after the review changes
+(the level order in the `en_US` and `C` locales included); the ten Pearson fixtures were
 written with largest gradient 2.2e-9; the seven #609 leaves passed.
 
 ## 6. Tests of the Tests
