@@ -113,15 +113,21 @@ _c1508_routes() = [
     end
 
     @testset "Student: start 1 includes the second start of the default fit (#937)" begin
-        # A response with normal errors: the degrees of freedom run off to the normal limit on the
-        # first run, so the default fit makes its second start.
-        f = bf(@formula(y ~ age + (1 | Seed)), @formula(sigma ~ age), @formula(nu ~ 1))
-        base = _c1508_quiet(() -> drm(f, Student(); data = _C1508))
-        ms = _c1508_quiet(() -> drm(f, Student(); data = _C1508, control = DRMControl(multi_start = 2)))
+        # lme4's sleepstudy: the first run slides to the normal limit (logLik -891.91) and the second
+        # start finds the heavy-tailed optimum (-887.51), so leaving it out of start 1 shows here.
+        lines = [replace.(split(l, ','), '"' => "") for l in
+                 readlines(joinpath(@__DIR__, "fixtures", "lme4", "sleepstudy.csv"))]
+        col(name) = (j = findfirst(==(name), lines[1]); [String(l[j]) for l in lines[2:end]])
+        sleep = (; Reaction = parse.(Float64, col("Reaction")), Days = parse.(Float64, col("Days")),
+                   Subject = col("Subject"))
+        f = bf(@formula(Reaction ~ Days + (1 | Subject)), @formula(sigma ~ Days), @formula(nu ~ 1))
+        base = _c1508_quiet(() -> drm(f, Student(); data = sleep))
+        @test _c1508_ll(base) > -887.6
+        ms = _c1508_quiet(() -> drm(f, Student(); data = sleep, control = DRMControl(multi_start = 2)))
         @test isapprox(control_info(ms).start_logliks[1], _c1508_ll(base); atol = 1e-9)
         @test control_info(ms).kept_start != 1 || ms.theta == base.theta
         # a requested cap is honoured: one run, no second start
-        capped = _c1508_quiet(() -> drm(f, Student(); data = _C1508, control = DRMControl(maxit = 2)))
+        capped = _c1508_quiet(() -> drm(f, Student(); data = sleep, control = DRMControl(maxit = 2)))
         @test only(control_info(capped).optimizer_runs).iterations <= 2
         @test _c1508_ll(capped) < _c1508_ll(base)
     end
