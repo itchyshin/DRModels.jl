@@ -102,7 +102,8 @@ end
 # invertible — the (I⊗L) factors cancel exactly), so `S` and `β̂` are
 # unchanged in exact arithmetic; only `û` needs the final un-whitening
 # `u = (I ⊗ L)v`, done in-place at the end exactly as
-# `coevo_marginal_cov` un-whitens its own mode.
+# `coevo_marginal_cov` un-whitens its own mode. The code whitens with
+# `W = _q2_whitening_root(L, D)`, which is `L` or a rotation of it (#1785).
 # ---------------------------------------------------------------------------
 function _q2_profile_and_schur(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
                                Λ::AbstractMatrix, D::AbstractMatrix,
@@ -134,7 +135,8 @@ function _q2_profile_and_schur(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
 
     Iq = Matrix{Float64}(I, q, q)
     Pw   = prior_precision(Q_cond, Iq)             # Q ⊗ I (never Λ⁻¹)
-    H_uu = coevo_Huu(prob, Pw, L' * Dinv * L)      # whitened H̃_uu, cf. `coevo_marginal_cov`
+    W    = _q2_whitening_root(L, D)                # W W' = Λ, for either trait order
+    H_uu = coevo_Huu(prob, Pw, W' * Dinv * W)      # whitened H̃_uu, cf. `coevo_marginal_cov`
     # Defence in depth (#503), matching the `ch_S` pattern below. The real guard
     # is `_q2_lambda_admissible`; this catches anything that reaches here anyway.
     chH  = cholesky(Symmetric(H_uu); check = false)
@@ -144,13 +146,13 @@ function _q2_profile_and_schur(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
                 ch_S = cholesky(Sz; check = false), ok = false)
     end
 
-    LtDinv = L' * Dinv
-    H_ub = zeros(nu, nbeta)     # whitened cross block H̃_ub = (I⊗L)'H_ub
+    WtDinv = W' * Dinv
+    H_ub = zeros(nu, nbeta)     # whitened cross block H̃_ub = (I⊗W)'H_ub
     @inbounds for i in eachindex(prob.leaf_node)
         t = prob.leaf_node[i]; base = q * (t - 1)
         Xi = @view prob.X[i, :]
         for a in 1:q, ap in 1:q
-            dv = LtDinv[a, ap]
+            dv = WtDinv[a, ap]
             offap = (ap - 1) * k
             for c in 1:k
                 H_ub[base + a, offap + c] += dv * Xi[c]
@@ -164,19 +166,19 @@ function _q2_profile_and_schur(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     end
     # S = H_bb − H̃_ub'H̃_uu⁻¹H̃_ub, evaluated as the residual sum of squares of the
     # least-squares problem that `C` solves: prior part C'(Q⊗I)C plus data part
-    # Σᵢ Rᵢ'D⁻¹Rᵢ, with Rᵢ = Xᵢ⊗I − (I⊗L)C at row i's node. The subtraction loses about
+    # Σᵢ Rᵢ'D⁻¹Rᵢ, with Rᵢ = Xᵢ⊗I − (I⊗W)C at row i's node. The subtraction loses about
     # eps·Λₐₐ/Dₐₐ in relative terms (0.1 log-likelihood units at a ratio of 1e14); here an
     # error in `C` enters only squared (#1785).
-    LC = Matrix{Float64}(undef, nu, nbeta)       # (I ⊗ L) C
+    WC = Matrix{Float64}(undef, nu, nbeta)       # (I ⊗ W) C
     @inbounds for j in 1:nbeta, t in 1:prob.N, a in 1:q
         base = q * (t - 1)
         s = 0.0
-        for b in 1:a
-            s += L[a, b] * C[base + b, j]
+        for b in 1:q
+            s += W[a, b] * C[base + b, j]
         end
-        LC[base + a, j] = s
+        WC[base + a, j] = s
     end
-    R = [-LC[q .* (prob.leaf_node .- 1) .+ a, :] for a in 1:q]
+    R = [-WC[q .* (prob.leaf_node .- 1) .+ a, :] for a in 1:q]
     for a in 1:q
         R[a][:, (a - 1) * k .+ (1:k)] .+= prob.X
     end
@@ -189,17 +191,17 @@ function _q2_profile_and_schur(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     # Exact joint Newton step from (u0 = 0, beta0 = β0): jn(u, beta_mu) is
     # exactly quadratic at fixed (Λ, D), so this lands exactly on the joint
     # mode regardless of β0 — see the file header. Carried out in the
-    # whitened v-space throughout (g_u whitened to g̃_u = (I⊗L)'g_u, exactly
+    # whitened v-space throughout (g_u whitened to g̃_u = (I⊗W)'g_u, exactly
     # `coevo_marginal_cov`'s rhs-whitening loop), then û is un-whitened once
     # at the end.
     rhs0   = coevo_rhs(prob, β0, Dinv)          # g_u = -rhs0, ORIGINAL u-space
     g_u    = -rhs0
-    g_uw   = similar(g_u)                        # g̃_u = (I ⊗ L)' g_u  (L' upper)
+    g_uw   = similar(g_u)                        # g̃_u = (I ⊗ W)' g_u
     @inbounds for t in 1:prob.N, a in 1:q
         base = q * (t - 1)
         s = 0.0
-        for b in a:q
-            s += L[b, a] * g_u[base + b]
+        for b in 1:q
+            s += W[b, a] * g_u[base + b]
         end
         g_uw[base + a] = s
     end
@@ -215,12 +217,12 @@ function _q2_profile_and_schur(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     Δβ    = -(ch_S \ rhs_β)
     β̂     = β0 .+ reshape(Δβ, k, q)
     v̂     = -(chH \ (g_uw .+ H_ub * Δβ))          # whitened mode
-    û     = similar(v̂)                            # un-whiten: u = (I ⊗ L) v
+    û     = similar(v̂)                            # un-whiten: u = (I ⊗ W) v
     @inbounds for t in 1:prob.N, a in 1:q
         base = q * (t - 1)
         s = 0.0
-        for b in 1:a
-            s += L[a, b] * v̂[base + b]
+        for b in 1:q
+            s += W[a, b] * v̂[base + b]
         end
         û[base + a] = s
     end

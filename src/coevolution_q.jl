@@ -301,7 +301,8 @@ length-q vector of residual SDs. Rejected q2 covariance states return `-Inf` and
 Numerics (#857 site K). `Λ⁻¹` is never formed. With `L L' = Λ` and whitened
 effects `v = (I ⊗ L⁻¹) u`, the prior is `v'(Q ⊗ I)v`, the Hessian is
 `H̃ = Q ⊗ I + Σₜ cₜ eₜeₜ' ⊗ L'D⁻¹L`, and the `Σ log Lᵢᵢ` terms of `logdet H_uu`
-and `logdet P` cancel analytically, so
+and `logdet P` cancel analytically (for two traits, `L` is first rotated to the upper
+triangular root when trait 2 has the larger variance relative to its residual), so
 `ℓ = −jn − ½ logdet H̃ + ½ q logdet(Q_cond)`. The last term is exact and fixed by
 the tree, so it is factored once per problem (cached on `prob`, checked against
 `Q_cond` element by element). It replaced `½ logdet(Q ⊗ I + ε I ⊗ L'L)`, the
@@ -346,6 +347,18 @@ function _coevo_logdet_Q(prob::CoevoProblem, Q_cond::SparseMatrixCSC)
     return ld
 end
 
+# A square root `W` of Λ (`W W' = L L' = Λ`) for whitening the two-trait model. With the
+# lower factor `L`, `W'D⁻¹W` is graded when trait 1 has the larger Λₐₐ/Dₐₐ. When trait 2
+# has it and the traits are correlated, both columns of `L` are large in row 2, `L'D⁻¹L`
+# is almost rank 1, and rounding loses its small eigenvalue (5e-3 log-likelihood units at
+# a ratio of 1e14). Then rotate `L` to the upper triangular root, which is what the lower
+# factor would be with the traits in the other order (#1785). No step subtracts.
+function _q2_whitening_root(L::Matrix{Float64}, D::AbstractMatrix)
+    h = hypot(L[2, 1], L[2, 2])
+    h * sqrt(D[1, 1]) > L[1, 1] * sqrt(D[2, 2]) || return L
+    return [L[1, 1] * (L[2, 2] / h) L[1, 1] * (L[2, 1] / h); 0.0 h]
+end
+
 function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
                             β::AbstractMatrix, chΛ::Cholesky, D::AbstractMatrix)
     q = prob.q
@@ -366,7 +379,8 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     Pw = prior_precision(Q_cond, Iq)              # Q ⊗ I (full axis blocks)
     Li = inv(LowerTriangular(L))
     P = prior_precision(Q_cond, Matrix(Li' * Li)) # Q ⊗ Λ⁻¹, returned only (API)
-    H = coevo_Huu(prob, Pw, L' * Dinv * L)        # whitened H̃
+    W = q == 2 ? _q2_whitening_root(L, D) : L     # W W' = Λ
+    H = coevo_Huu(prob, Pw, W' * Dinv * W)        # whitened H̃
     # #503 (follow-up): this was `cholesky(Symmetric(H))`, unguarded, behind the
     # comment "PD: P + PSD data term, root-conditioned". PD by construction in
     # exact arithmetic -- but H inherits inv(Λ), and at extreme Λ it lands on the
@@ -382,23 +396,22 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     chH = cholesky(Symmetric(H); check = false)
     issuccess(chH) || return (-Inf, zeros(size(H, 1)), chH, P)
     rhs = coevo_rhs(prob, β, Dinv)
-    Lt = L'
     rhsw = similar(rhs)
-    @inbounds for t in 1:prob.N, a in 1:q         # rhs̃ = (I ⊗ L') rhs  (L' upper)
+    @inbounds for t in 1:prob.N, a in 1:q         # rhs̃ = (I ⊗ W') rhs
         base = q * (t - 1)
         s = 0.0
-        for b in a:q
-            s += L[b, a] * rhs[base + b]
+        for b in 1:q
+            s += W[b, a] * rhs[base + b]
         end
         rhsw[base + a] = s
     end
     v̂ = chH \ rhsw                                # whitened conjugate mode
     û = similar(v̂)
-    @inbounds for t in 1:prob.N, a in 1:q         # û = (I ⊗ L) v̂  (L lower)
+    @inbounds for t in 1:prob.N, a in 1:q         # û = (I ⊗ W) v̂
         base = q * (t - 1)
         s = 0.0
-        for b in 1:a
-            s += L[a, b] * v̂[base + b]
+        for b in 1:q
+            s += W[a, b] * v̂[base + b]
         end
         û[base + a] = s
     end
@@ -420,11 +433,11 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     logdetD = logdet(Symmetric(D))
     jn = quad_prior + quad_data + 0.5 * n * (q * log(2π) + logdetD)
 
-    logdetH = logdet(chH)                         # logdet H̃ (Σ log Lᵢᵢ cancels)
+    logdetH = logdet(chH)                         # logdet H̃ (log det W cancels)
     # logdet P = logdet(Q ⊗ Λ⁻¹) = q logdet Q + N logdet Λ⁻¹, and the whitened form
     # drops the Λ part (it cancels against logdet H_uu's), leaving q logdet(Q_cond):
     # exact, and fixed by the tree, so it is factored once per problem. This replaces a
-    # per-call factorisation of Q ⊗ I + 1e-10 I ⊗ L'L, which carried the ridge's bias
+    # per-call factorisation of Q ⊗ I + 1e-10 I ⊗ W'W, which carried the ridge's bias
     # (about 1e-10 relative in ℓ) and rounding noise into the finite-difference gradient.
     ldQ = _coevo_logdet_Q(prob, Q_cond)
     local logdetP
@@ -433,11 +446,11 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     else
         # Q_cond is not positive definite: keep the historical ridged per-call
         # factorisation, and the explicit -Inf barrier when it fails.
-        # (I⊗L')(P + εI)(I⊗L) = Q ⊗ I + ε I ⊗ L'L: the historical ridge, whitened.
+        # (I⊗W')(P + εI)(I⊗W) = Q ⊗ I + ε I ⊗ W'W: the historical ridge, whitened.
         # Pw stores every q×q diagonal block in full (prior_precision), so add the
         # ridge straight into its nonzeros: the block's q rows are contiguous.
         Pr = copy(Pw)
-        ridge = 1e-10 * (Lt * L)
+        ridge = 1e-10 * (W' * W)
         rv = rowvals(Pr); nz = nonzeros(Pr)
         @inbounds for t in 1:prob.N, b in 1:q
             r = nzrange(Pr, q * (t - 1) + b)

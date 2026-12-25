@@ -63,9 +63,11 @@ end
     )
 
     @testset "REML and ML equal the dense calculation at extreme variance ratios" begin
-        for (prob, Q) in problems, r in (0.0, 0.9),
-            (a, b) in ((2e6, 1e-6), (1e8, 1e-11), (1.0, 1e-11), (1e-11, 1e-11),
-                       (1e12, 1.0), (1e12, 1e-11), (1e14, 1.0), (1e14, 1e14))
+        pairs = ((2e6, 1e-6), (1e8, 1e-11), (1.0, 1e-11), (1e10, 1.0), (1e12, 1.0),
+                 (1e12, 1e-11), (1e14, 1.0), (1e14, 1e-11), (1e14, 1e10), (1e16, 1.0))
+        # Either trait may have the larger variance.
+        for (prob, Q) in problems, r in (0.0, 0.9, -0.98),
+            (a, b) in (pairs..., reverse.(pairs)..., (1e-11, 1e-11), (1e14, 1e14))
             L = [sqrt(a) 0.0; r*sqrt(b) sqrt(b * (1 - r^2))]
             Λ = L * L'
             chΛ = Cholesky(LowerTriangular(copy(L)))
