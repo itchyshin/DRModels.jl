@@ -31,4 +31,36 @@ end
     @test se_nb[1:3] ≈ se_po atol = 1e-3
     @test !isfinite(se_nb[4])   # log-dispersion at the Poisson limit
     @test !any(isnan, fit_nb.vcov[1:3, 1:3])
+
+    # Twin contract (#1072 / drmTMB #1535 / #1554): NB2 at the Poisson limit is
+    # `:boundary` (checked before the Hessian), not `:degenerate`; `is_converged` is false.
+    @test convergence_status(fit_nb) === :boundary
+    @test !is_converged(fit_nb)
+    @test check_drm(fit_nb).convergence_status === :boundary
+end
+
+@testset "#1072 NB2 Poisson-limit boundary twin predicates (refs #1072, #1430)" begin
+    # 1. Helper predicate: small log(sigma) with large mu (excess sigma^2 * mu >= 1e-3)
+    #    is real overdispersion, NOT the Poisson limit.
+    X1 = ones(20, 1)
+    @test !DRModels._nb2_poisson_limit_undetermined(X1, fill(-8.5, 20), fill(21.0, 20))
+    # Same log(sigma) with moderate mu (excess < 1e-3) IS at the Poisson limit.
+    @test DRModels._nb2_poisson_limit_undetermined(X1, fill(-8.5, 20), fill(2.0, 20))
+    # 2. sigma ~ group where one group is at the Poisson limit leaves that group's
+    #    sigma column undetermined -> boundary.
+    Xgrp = vcat(hcat(ones(10), zeros(10)), hcat(ones(10), ones(10)))
+    eta_sig_grp = vcat(fill(-1.0, 10), fill(-12.0, 10))
+    eta_mu_grp = fill(1.0, 20)
+    @test DRModels._nb2_poisson_limit_undetermined(Xgrp, eta_sig_grp, eta_mu_grp)
+    # 3. Continuous sigma predictor with only a few rows at the limit still determines
+    #    all columns -> NOT boundary.
+    Xcont = hcat(ones(20), collect(range(-1.0, 1.0; length = 20)))
+    eta_sig_cont = vcat(fill(-12.0, 3), fill(-1.0, 17))
+    @test !DRModels._nb2_poisson_limit_undetermined(Xcont, eta_sig_cont, eta_mu_grp)
+    # 4. Rank-deficient fixed-effect design stays :degenerate even at the Poisson limit.
+    bl = _bladdercancer_data()
+    bl_alias = (; number = bl.number, tumorsize = bl.tumorsize, time = bl.time, time2 = 2.0 .* bl.time)
+    fit_alias = drm(bf(@formula(number ~ 1 + tumorsize + time + time2)), NegBinomial2(); data = bl_alias)
+    @test convergence_status(fit_alias) === :degenerate
+    @test !is_converged(fit_alias)
 end
