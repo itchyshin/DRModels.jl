@@ -19,7 +19,9 @@ Base.getindex(v::ExceedanceVector, i::Int) = v.values[i]
 """
     exceedance(fit; threshold, newdata=nothing, lower_tail=false, response=nothing)
     exceedance(fit, threshold; newdata=nothing, lower_tail=false, response=nothing)
-    exceedance(fit, threshold, newdata, lower_tail=false, response=nothing)
+    exceedance(fit, threshold, newdata; lower_tail=false, response=nothing)
+    exceedance(fit, threshold, newdata, lower_tail; response=nothing)
+    exceedance(fit, threshold, newdata, lower_tail, response)
 
 `Pr(Y > threshold)` for a univariate `Gaussian()` fit, the same call as
 drmTMB's `exceedance(object, threshold, newdata, lower.tail, response)`.
@@ -41,13 +43,23 @@ exceedance(fit, 1.0)
 ```
 """
 function exceedance(fit::DrmFit, threshold::Real, newdata,
-                    lower_tail::Bool=false, response=nothing)
+                    lower_tail::Bool, response)
     mu, sigma = _exceedance_gaussian_parameters(fit, newdata, response)
     values = Vector{Float64}(undef, length(mu))
     for i in eachindex(mu)
         values[i] = _exceedance_probability(threshold, mu[i], sigma[i], lower_tail)
     end
     return ExceedanceVector(values, false)
+end
+
+function exceedance(fit::DrmFit, threshold::Real, newdata,
+                    lower_tail::Bool; response=nothing)
+    return exceedance(fit, threshold, newdata, lower_tail, response)
+end
+
+function exceedance(fit::DrmFit, threshold::Real, newdata;
+                    lower_tail::Bool=false, response=nothing)
+    return exceedance(fit, threshold, newdata, lower_tail, response)
 end
 
 function exceedance(fit::DrmFit, threshold::Real; newdata=nothing,

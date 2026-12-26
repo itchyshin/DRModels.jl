@@ -26,7 +26,8 @@ end
 
 """
     fitted_distribution(fit; newdata=nothing, response=nothing)
-    fitted_distribution(fit, newdata, response=nothing)
+    fitted_distribution(fit, newdata; response=nothing)
+    fitted_distribution(fit, newdata, response)
 
 Population-level fitted distribution of a univariate `Gaussian()` model, in
 the fields documented for drmTMB's `fitted_distribution()`:
@@ -57,7 +58,7 @@ fd.params.mu
 fd.p(data.y)
 ```
 """
-function fitted_distribution(fit::DrmFit, newdata, response=nothing)
+function fitted_distribution(fit::DrmFit, newdata, response)
     mu, sigma = _fitted_gaussian_parameters(fit, newdata, response)
     params = (mu = mu, sigma = sigma)
     dens = x -> _fitted_normal_map(mu, sigma, x, pdf)
@@ -66,6 +67,10 @@ function fitted_distribution(fit::DrmFit, newdata, response=nothing)
     qfun = x -> _fitted_normal_map(mu, sigma, x, quantile)
     return FittedDistribution(
         "gaussian", "reference", false, false, Float64[], params, dens, cdfun, qfun)
+end
+
+function fitted_distribution(fit::DrmFit, newdata; response=nothing)
+    return fitted_distribution(fit, newdata, response)
 end
 
 function fitted_distribution(fit::DrmFit; newdata=nothing, response=nothing)
