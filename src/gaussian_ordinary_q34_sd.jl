@@ -40,6 +40,23 @@ function _q34_corr_from_theta(θ::AbstractVector, q::Int = Int((1 + sqrt(1 + 8 *
     return Lc * Lc'
 end
 
+# Issue #1931: when a correlated block `(1 + x | g)` has a slope column named `intercept`,
+# `members = [:intercept, :intercept]` contains `:intercept` twice. Refuse any `sd()` target
+# whose `coef(m)` matches more than one entry in `members` instead of silently binding the
+# same SD formula to both the random intercept and the slope SD.
+function _check_sd_block_member_ambiguity(grp::Symbol, members, chosen, prefix::AbstractString)
+    for m in chosen
+        m isa Symbol || continue
+        count(==(m), members) > 1 || continue
+        term = "(1 + $(join(members[2:end], " + ")) | $grp)"
+        throw(ArgumentError(
+            "$prefix: ambiguous `sd($grp, coef($m))` target: random-effect block `$term` " *
+            "has both a random intercept and a slope column named `$m`, so `coef($m)` matches " *
+            "more than one coefficient. Rename the slope column so `coef($m)` identifies one " *
+            "coefficient unambiguously."))
+    end
+end
+
 function _drm_gaussian_ordinary_q34_sd(f::DrmFormula, fam::Gaussian, sdpp, re, multi,
                                        structured, structured_sigma, sigma_re, metav,
                                        has_missing_response, y, Xμ, Xσ, nmμ, nmσ, data,
@@ -72,6 +89,7 @@ function _drm_gaussian_ordinary_q34_sd(f::DrmFormula, fam::Gaussian, sdpp, re, m
     all(m -> m isa Symbol && m in members, chosen) || throw(ArgumentError(
         "drm: every `sd($grp, coef(…))` target in a correlated block must name a block " *
         "coefficient exactly (one of $(join(members, ", ")))."))
+    _check_sd_block_member_ambiguity(grp, members, chosen, "drm")
     length(unique(chosen)) == length(chosen) || throw(ArgumentError(
         "drm: each coefficient of the block takes at most one `sd($grp, coef(…))` formula."))
     allowed = Set(vcat([:mu, :sigma], [item.key for item in targets]))

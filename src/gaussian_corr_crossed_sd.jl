@@ -131,6 +131,7 @@ function _drm_gaussian_corr_crossed(f::DrmFormula, fam::Gaussian, split, re, sdp
                 "name one of its coefficients ($(join(members, ", ")))."))
         union!(used, hit_idx)
         chosen = [item.target.member for item in block_targets]
+        _check_sd_block_member_ambiguity(grp, members, chosen, "drm")
         length(unique(chosen)) == length(chosen) || throw(ArgumentError(
             "drm: each coefficient of the block takes at most one `sd($grp, coef(…))` formula."))
         gidx, G = _group_index(getproperty(data, grp); col = grp)
