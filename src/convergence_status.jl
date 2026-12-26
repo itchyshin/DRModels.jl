@@ -793,13 +793,14 @@ end
 #
 # `gradient` and `hessian` belong to the summed negative log-likelihood at `θ` and return
 # `nothing` when they cannot be computed. The Hessian is the expensive part, so it is asked
-# for only when the earlier checks pass; the Newton step needs it at a boundary too. `Λ` is the random-effect covariance; one too close
-# to singular (`_q2_lambda_admissible`) counts as an optimiser failure, as on the `drm`
+# for only when the earlier checks pass; the Newton step needs it at a boundary too. `Λ` is
+# the random-effect covariance; one too close to singular (`Λ_admissible = false`, by default
+# `_q2_lambda_admissible(Λ)`) counts as an optimiser failure, as on the `drm`
 # routes (#509).
 function _engine_fit_status(gradient, hessian, θ::AbstractVector; optimizer_ok::Bool,
-                            loglik::Real, Λ::AbstractMatrix, rho12 = Float64[])
-    finished = optimizer_ok && isfinite(loglik) && all(isfinite, θ) &&
-        _q2_lambda_admissible(Λ)
+                            loglik::Real, Λ::AbstractMatrix, rho12 = Float64[],
+                            Λ_admissible::Bool = _q2_lambda_admissible(Λ))
+    finished = optimizer_ok && isfinite(loglik) && all(isfinite, θ) && Λ_admissible
     finished || return :not_converged
     g = gradient(θ)
     (g === nothing || !all(isfinite, g)) && return :not_converged
