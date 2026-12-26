@@ -8,10 +8,11 @@
 # coefficient recovery |est - truth| < 1.0 (G = 30 levels, loose, no calibration
 # claim); fit sits at an optimum of the oracle surface (+/- 0.05 steps).
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function _gq2_fixture(; G = 30, m = 12, seed = 20261107)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     R = 0.4 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     s = collect(range(0.7, 1.6; length = G))
     C = Matrix(Diagonal(s) * R * Diagonal(s))

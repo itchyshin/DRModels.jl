@@ -3489,7 +3489,8 @@ function _fitted_mean(fit::DrmFit, mu = fit.means[:mu]; sigma = nothing)
 end
 
 """
-    residuals(fit; type = :response, rng = Random.default_rng(), re = :conditional)
+    residuals(fit; type = :response, rng = Random.default_rng(),
+              re = :conditional, quantile_reference = :marginal)
 
 Model residuals. `type` selects the kind:
 
@@ -3498,10 +3499,10 @@ Model residuals. `type` selects the kind:
   [`fitted`](@ref): with the default `re = :conditional` the fitted random-effect modes
   are removed (as drmTMB's `residuals()` does), and `re = :zero` gives the population-level
   residuals `y − Xβ̂` that `residuals(fit)` returned before the default changed. A fit with
-  a missing response has `nobs` residuals, not one per input row, for both types
-  (`type = :quantile` also returns the used rows only). `re` applies to
-  `type = :response` only; `type = :quantile` with any `re` other than the default throws an
-  `ArgumentError`.
+  a missing response has `nobs` residuals, not one per input row, for all types
+  (`type = :quantile` and `type = :pearson` also return the used rows only). `re` applies to
+  `type = :response` only; `type = :quantile` and `type = :pearson` with any `re` other than
+  the default throw an `ArgumentError`.
 - `:quantile` — standardised residuals. Outside `temporal()` fits these are
   randomized quantile residuals (Dunn & Smyth; DHARMa / glmmTMB style): for
   observation `i` with reference distribution `F_i`, `r_i = Φ⁻¹(u_i)`, where
@@ -3597,16 +3598,24 @@ The per-family parameter → distribution map lives in `_conditional_dist`
 
 `type = :pearson` returns `(y − E[Y]) / √Var[Y]` with the mean and variance of the fitted
 distribution of each observation, as drmTMB's `residuals(fit, type = "pearson")`. It is
-implemented for fixed-effect Gaussian, Poisson, NegBinomial2, Gamma, Beta, LogNormal and
-Binomial fits (`LogNormal()` uses the log-scale `(log y − μ̂) / σ̂`; `Binomial()` uses the
-proportion scale `(ŷ − p̂) / √(p̂(1 − p̂) / n)`, as drmTMB). Any other family
-or route (random effects, structured or temporal terms, zero inflation, hurdles,
-Student, ordinal, bivariate) throws an
-`ArgumentError` that names it, because drmTMB's definition differs or has not been
-checked there. A diagonal `meta_V(v)` without a random effect is a fixed-effect fit and is
-supported. The result has one entry per kept row, as for `:response` and `:quantile` and as in
-drmTMB: rows dropped for a missing response are not returned.
-`type = :response` and `type = :quantile` are unchanged.
+implemented for fixed-effect fits of the families for which drmTMB defines it: Gaussian,
+Student, SkewNormal, LogNormal, Gamma, Tweedie, Beta, ZeroOneBeta, Binomial, BetaBinomial,
+CumulativeLogit, Poisson, NegBinomial2 and TruncatedNegBinomial2, with zero-inflation
+(`zi`) and hurdle (`hu`) parts included in the mean and variance. Four families follow
+drmTMB's own scale:
+
+- `Student()`: `(y − μ̂) / σ̂` with `σ̂` the fitted t scale, not the SD `σ̂√(ν̂ / (ν̂ − 2))`;
+- `LogNormal()`: `(log y − μ̂) / σ̂` on the log scale;
+- `Binomial()` and `BetaBinomial()`: the proportion of successes minus `p̂`, over the SD of
+  that proportion;
+- `CumulativeLogit()`: the category number `1, …, K` as a score, minus its fitted mean, over
+  its fitted SD.
+
+`TruncatedPoisson()` (drmTMB has no such residual), bivariate fits, random effects and
+structured or temporal terms throw an `ArgumentError` that names the family. A diagonal
+`meta_V(v)` without a random effect is a fixed-effect fit and is supported. The result has
+one entry per kept row, as for `:response` and `:quantile` and as in drmTMB: rows dropped for
+a missing response are not returned.
 
 `temporal()` fits (as drmTMB's Pearson residuals; for AR1 and OU, drmTMB's
 quantile residuals are the same numbers):
@@ -3668,6 +3677,11 @@ function residuals(fit::DrmFit; type::Symbol = :response, rng = Random.default_r
         _is_temporal_fit(fit) && return _on_used_rows(fit, _temporal_conditional_residuals(fit))
         return _quantile_residuals(_used_rows_view(fit), rng; reference = quantile_reference)
     elseif type === :pearson
+        re === :conditional || throw(ArgumentError(
+            "residuals: `re = :$re` only applies to `type = :response`; Pearson residuals are " *
+            "fixed-effect only and do not take a random-effect level (leave `re` at its default)."))
+        quantile_reference === :marginal || throw(ArgumentError(
+            "residuals: `quantile_reference = :$quantile_reference` only applies to `type = :quantile`."))
         return _pearson_residuals(_used_rows_view(fit))
     else
         throw(ArgumentError("residuals: `type` must be :response, :quantile or :pearson (got :$type)"))
