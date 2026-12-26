@@ -3817,8 +3817,9 @@ or formula columns of different lengths, is an `ArgumentError`.
 A grouping column in `newdata` (the labels `g` of `(1 | g)`, `phylo(1 | g)` and the other
 random or structured terms) does not change the prediction: a fitted group gets the same
 value as no group. A missing label, or a level that was not fitted, is an `ArgumentError`,
-as in drmTMB; a level is fitted when it is on a row the fit used, so a tree tip without data
-is not. Leave the column out to predict for a new group. Only the grouping columns of the
+as in drmTMB; a level is fitted when it is on a row the fit used, so a tree tip or a row of
+an `animal()` or `relmat()` matrix without data is not. Labels are compared by their text, so
+`"3"` is the integer group `3`. Leave the column out to predict for a new group. Only the grouping columns of the
 predicted parameter are checked. A column that is also a predictor, such as a numeric `year`
 in `y ~ year + (1 | year)`, may hold new values. Univariate returns a vector; bivariate
 returns `Dict(:mu1 => …, :mu2 => …)`. In-sample, `predict(fit, data) ≈ fitted(fit; re = :zero)`
@@ -4422,8 +4423,8 @@ end
 Population-level prediction of **every** distributional parameter at `newdata`
 (a NamedTuple / column table), with random / structured effects set to zero
 (exactly like [`predict`](@ref): the average group, not an average over groups).
-A missing or unfitted level in the grouping column of any parameter is refused, as in
-`predict`. The returned `Dict` has one entry per
+A missing or unfitted level in the grouping column of any parameter, or of an
+`sd(group) ~ …` formula, is refused, as in `predict`. The returned `Dict` has one entry per
 distributional parameter the model carries — always `:mu` and (when the family
 uses it) `:sigma`, plus any family extras present (`:nu`, `:zi`, `:hu`, `:zoi`,
 `:coi`; a ZeroOneBeta fit always returns `:zoi` and `:coi`, intercept-only when no
@@ -4664,6 +4665,8 @@ directly with `predict_parameters(fit, prediction_grid(...))`.
   * if `reference[col]` is any other `AbstractArray` → its `first` element;
   * otherwise → the value itself (already a scalar).
   Held columns are broadcast to the product length.
+  Leave out the grouping columns of random and structured terms: the mean of a numeric
+  group id is not a fitted group, and `predict` refuses it.
 - `n::Int = 50`: reserved for future default-range generation; currently unused
   (every swept predictor supplies its own explicit values via `kwargs`).
 - `kwargs...`: each `predictor = values` gives a vector/range of values to sweep

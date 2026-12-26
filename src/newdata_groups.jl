@@ -22,6 +22,16 @@ function _group_columns(rhs)
     return unique(out)
 end
 
+# The same for the formula stored under `key` in `f.forms`. An `sd(g, …) ~ …` formula also has the
+# grouping column `g`, which need not be in a random term: `sd(pair, phylogenetic_interaction)`.
+function _group_columns(f, key::Symbol, rhs)
+    out = _group_columns(rhs)
+    f isa DrmFormula || return out
+    append!(out, (item.target.group for item in _sd_target_parts(f) if item.key === key))
+    startswith(String(key), "sdphy_") && push!(out, Symbol(chopprefix(String(key), "sdphy_")))
+    return unique(out)
+end
+
 # Columns the fixed-effect terms of one right-hand side read.
 function _fixed_columns(rhs)
     fixed = filter(t -> !_rhs_has_random_term(t), _rhs_terms(rhs))
@@ -35,7 +45,7 @@ function _record_group_levels!(f, data)
     hasproperty(f, :schema_cache) && hasproperty(f, :forms) || return nothing
     try
         cols = Tables.columntable(data)
-        groups = unique(Symbol[g for (_, rhs) in f.forms for g in _group_columns(rhs) if haskey(cols, g)])
+        groups = unique(Symbol[g for (p, rhs) in f.forms for g in _group_columns(f, p, rhs) if haskey(cols, g)])
         isempty(groups) && return nothing
         levels(rows) = Dict{Symbol,Any}(g => unique(cols[g][rows]) for g in groups)
         f.schema_cache[][_GROUP_LEVELS_KEY] = map(levels, _used_row_masks(f, cols))
@@ -63,13 +73,14 @@ function _check_newdata_groups(fit::DrmFit, newdata, dpars = nothing; context::A
     levels = _partly_observed_fit(fit) ? known.partial : known.complete
     for (p, rhs) in f.forms
         dpars === nothing || p in dpars || continue
-        for g in _group_columns(rhs)
+        for g in _group_columns(f, p, rhs)
             haskey(levels, g) || continue
             col = _maybe_table_column(newdata, g)
             col === nothing && continue                  # left out: the population-level value
             labels = col isa AbstractVector ? col : [col]
             _newdata_column_is_predictor(f, p, g, labels) && continue
-            _refuse_unfitted_groups(g, p, labels, levels[g], context)
+            label = f isa DrmFormula ? something(_sd_formula_label(f, p), p) : p
+            _refuse_unfitted_groups(g, label, labels, levels[g], context)
         end
     end
     return nothing
@@ -87,12 +98,24 @@ function _newdata_column_is_predictor(f, p::Symbol, g::Symbol, labels)
            all(v -> v isa Real && !_is_missing_cell(v), labels)
 end
 
-function _refuse_unfitted_groups(g::Symbol, p::Symbol, labels, fitted, context::AbstractString)
+# The text of a label, as drmTMB compares labels (`drm_id_labels`): ids that `newdata` holds as text
+# match integer ids. A whole number has one spelling, also when it was written as `1e+05`.
+_group_label(v) = string(v)
+_group_label(v::Bool) = string(v)
+_group_label(v::Real) = isinteger(v) && abs(v) < 2.0^53 ? string(Int(v)) : string(v)
+function _group_label(v::AbstractString)
+    occursin(r"^[-+]?[0-9.]+[eE][-+]?[0-9]+$", v) || return String(v)
+    x = tryparse(Float64, v)
+    return x === nothing || !isfinite(x) ? String(v) : _group_label(x)
+end
+
+function _refuse_unfitted_groups(g::Symbol, p, labels, fitted, context::AbstractString)
     hint = "Use fitted levels, or leave `$g` out of `newdata` for the population-level prediction."
     any(_is_missing_cell, labels) && throw(ArgumentError(
         "$context: `newdata` column `$g`, a grouping column of `$p`, contains missing or non-finite values. $hint"))
     known = Set{Any}(fitted)
-    unseen = unique(filter(v -> !(v in known), labels))
+    texts = Set{String}(_group_label.(fitted))
+    unseen = unique(filter(v -> !(v in known || _group_label(v) in texts), labels))
     isempty(unseen) && return nothing
     shown(v) = join(string.(first(v, 10)), ", ") * (length(v) > 10 ? ", … ($(length(v)) in all)" : "")
     throw(ArgumentError("$context: `newdata` column `$g`, a grouping column of `$p`, contains level(s) " *

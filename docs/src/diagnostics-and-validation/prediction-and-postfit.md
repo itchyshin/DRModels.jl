@@ -75,7 +75,9 @@ predict(site_fit, (; x = [0.0]))
 ```
 
 - Only the grouping columns of the parameter being predicted are checked: `mu` for
-  `predict`, and every parameter for `predict_parameters`.
+  `predict`, and every parameter for `predict_parameters`, with the group of an
+  `sd(g) ~ z` formula.
+- Labels are compared by their text, so `"3"` is the integer group `3`.
 - Only levels on rows the fit used count. A site whose responses are all missing, or a tree
   tip without data, was not fitted.
 - A grouping column that is also a predictor, such as a numeric `year` in
@@ -136,6 +138,9 @@ holds everything else at a reference value, then composes straight into
 grid = prediction_grid((; x = dat.x), x = range(-2, 2; length = 5))
 predict_parameters(fit, grid)[:sigma]   # σ̂ rising across the x sweep
 ```
+
+Leave grouping columns out of the reference table. A numeric group id would be held at its
+mean, which is not a fitted group, so the prediction stops.
 
 ## In-sample fitted parameters
 
