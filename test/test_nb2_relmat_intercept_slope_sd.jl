@@ -160,11 +160,12 @@ end
     @test fitted(fit; re = :zero) ≈ exp.(Xmu * beta) atol = 1e-8
     pp = predict_parameters(fit, data)
     @test pp[:mu] ≈ fitted(fit; re = :zero) atol = 1e-10
-    # New data: unseen group label, new x values; random effects at zero.
-    nd = (; x = [-0.7, 0.0, 0.5, 1.1], g = fill("never_seen", 4),
+    # New data: no group column, new x values; random effects at zero.
+    nd = (; x = [-0.7, 0.0, 0.5, 1.1],
           z0 = zeros(4), z1 = zeros(4))
     expected = exp.(hcat(ones(4), nd.x) * beta)
     @test predict(fit, nd) ≈ expected atol = 1e-10
+    @test_throws "never_seen not seen" predict(fit, merge(nd, (; g = fill("never_seen", 4))))   # #1564
     @test predict(fit, nd; type = :link) ≈ log.(expected) atol = 1e-10
     @test predict_parameters(fit, nd)[:mu] ≈ expected atol = 1e-10
     # An existing group level gives the same population-level answer.

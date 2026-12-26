@@ -51,12 +51,40 @@ restores the fitted levels. A fixed-effect level the model never saw is an error
 that names the column, the level and the fitted levels (drmTMB: "unknown factor
 level"); it is never silently coded as the reference level.
 
-**Grouping columns** (the site / group ID in a `(1 | g)` term) are not part of the
-fixed-effect design for population-level `predict`: labels are ignored and an
-unseen site or integer group code is allowed, with every random effect set to
-zero (see [`predict`](@ref) docstring). A site the model did see gets this same
-population-level value, so there is no warning for either. For values that include
-the fitted group effects, call `predict(fit)` without `newdata`.
+**Grouping columns** (the site or group ID in a `(1 | g)` or `phylo(1 | g)` term) do not
+change a prediction at new data, because every random effect is set to zero. A site the
+model did see gets the same population-level value as no site at all. A missing label, or a
+site that was not fitted, is an error that names the column, the level and the fitted
+levels, as in drmTMB:
+
+```@example postfit
+site = repeat(["A", "B", "C", "D"], inner = 125)
+site_dat = (; y = dat.y .+ repeat([-0.6, -0.2, 0.2, 0.6], inner = 125), x = dat.x, site)
+site_fit = drm(bf(@formula(y ~ 1 + x + (1 | site)), @formula(sigma ~ 1 + x)), Gaussian(); data = site_dat)
+try
+    predict(site_fit, (; x = [0.0], site = ["E"]))
+catch err
+    println(err.msg)
+end
+```
+
+To predict for a new site, leave the column out:
+
+```@example postfit
+predict(site_fit, (; x = [0.0]))
+```
+
+- Only the grouping columns of the parameter being predicted are checked: `mu` for
+  `predict`, and every parameter for `predict_parameters`.
+- Only levels on rows the fit used count. A site whose responses are all missing, or a tree
+  tip without data, was not fitted.
+- A grouping column that is also a predictor, such as a numeric `year` in
+  `y ~ year + (1 | year)`, may hold new values. So may a column of numbers that another
+  parameter uses as a number, because one table serves every parameter.
+- With an `sd(g) ~ z` formula, `predict_parameters` treats each row as its own group when
+  the grouping column is left out.
+
+For values that include the fitted group effects, call `predict(fit)` without `newdata`.
 
 ### Standard errors (the delta method)
 

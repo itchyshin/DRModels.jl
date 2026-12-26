@@ -218,7 +218,8 @@ The packages differ in these additional ways:
   conditional on the fitted random-effect modes.
 
 For non-temporal fits, `simulate(fit; newdata)` stays population level (random
-effects at zero) in DRModels.jl, whatever `re` says. This `newdata` simulation
+effects at zero) in DRModels.jl, whatever `re` says, and does not check the levels of a
+grouping column (`predict` does). This `newdata` simulation
 route is Julia-only; drmTMB does not accept `newdata` for simulation. Temporal
 fits in DRModels.jl reject `newdata`.
 

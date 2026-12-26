@@ -176,6 +176,7 @@ include("chibar.jl")             # chi-bar-square boundary p-values for variance
 include("bridge.jl")
 include("introspection.jl")     # A4d-2: profile_targets + structured_effects (drmTMB post-fit inventories)
 include("missing_data.jl")       # #49: documented listwise-deletion preprocessing (no engine change)
+include("newdata_groups.jl")     # #1564: predict(fit, newdata) refuses a group that was not fitted
 include("joint_missing_predictor.jl") # #563: prepared exact joint-model prototypes
 include("joint_missing_uncertainty.jl") # #563: native-shaped imputation summaries
 include("joint_missing_two_predictor.jl") # #563: exact two-Gaussian prepared kernel

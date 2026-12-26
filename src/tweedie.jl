@@ -1062,7 +1062,7 @@ function _tweedie_restore_full_relmat_sd_outputs!(fit::DrmFit{Tweedie},
     group = target.target.group
     labels = getproperty(data, group)
     _, group_index, kernel_variance = _tweedie_relmat_cov_setup(K, labels)
-    sd_rows = predict_parameters(fit, data)[:sd]
+    sd_rows = _predict_parameters_zero_re(fit, data)[:sd]
     sd_group = Float64[
         sd_rows[findfirst(==(g), group_index)] for g in 1:length(kernel_variance)
     ]
@@ -1486,6 +1486,13 @@ delta-method standard errors. Without `K`, only the SD multiplier is returned.
 function predict_parameters(fit::DrmFit{Tweedie}, newdata;
                             type::Symbol = :response, se::Bool = false,
                             K = nothing)
+    _check_newdata_groups(fit, newdata; context = "predict_parameters")
+    return _predict_parameters_zero_re(fit, newdata; type, se, K)
+end
+
+function _predict_parameters_zero_re(fit::DrmFit{Tweedie}, newdata;
+                                     type::Symbol = :response, se::Bool = false,
+                                     K = nothing)
     f = fit.formula
     f === nothing && throw(ArgumentError(
         "predict_parameters: this fit did not retain its formula"))
@@ -1518,9 +1525,9 @@ function predict_parameters(fit::DrmFit{Tweedie}, newdata;
                 "predict_parameters: Tweedie SD prediction requires one random-effect target"))
             target = only(targets)
             grp = target.target.group
-            hasproperty(nd, grp) || throw(ArgumentError(
-                "predict_parameters: newdata must contain the random-effect grouping column `$grp`"))
-            gidx, G = _group_index(getproperty(nd, grp))
+            K === nothing || hasproperty(nd, grp) || throw(ArgumentError(
+                "predict_parameters: newdata must contain the random-effect grouping column `$grp` when `K` is given"))
+            gidx, G = _newdata_group_index(nd, grp)
             Zg, nmsd = _sd_group_design(f.response, target.rhs, ndr, gidx, G, grp;
                 schema_cache = f.schema_cache, schema_key = target.key,
                 store_schema = false)
