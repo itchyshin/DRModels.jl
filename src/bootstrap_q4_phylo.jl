@@ -56,7 +56,9 @@ The interval is the honest report at a boundary: when a scale axis carries no
 phylogenetic signal its SD collapses and the percentile interval includes ~0,
 where the Hessian-based SE / profile is undefined. `data` must be the table the
 fit was estimated on (the covariate / grouping columns are reused; the two
-response columns are overwritten per replicate).
+response columns are overwritten per replicate). If `drm` (or `drm_listwise`)
+dropped rows with missing values when fitting the model, passing the original
+table works and drops the same rows to match `fit`.
 
 With `failures = :warn` (default) failed refits are dropped and reported in
 `failures`; `failures = :error` rethrows on the first failure.
@@ -100,6 +102,12 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
     ρ = Vector{Float64}(fit.scales[:rho12])
     n = length(μ1f)
 
+    obs1 = hasproperty(re, :prob) ? BitVector(re.prob.obs1) : BitVector(.!isnan.(fit.obs[:mu1]))
+    obs2 = hasproperty(re, :prob) ? BitVector(re.prob.obs2) : BitVector(.!isnan.(fit.obs[:mu2]))
+    fit_has_partial = !(all(obs1) && all(obs2))
+    cols0 = _q4_bootstrap_align_data(fit, form, data, obs1, obs2)
+    refit_missing = fit_has_partial ? miss_control(response = "include") : nothing
+
     # leaf → augmented-node position, EXACTLY as the fit extracted its BLUPs
     # (gaussian_bivariate.jl) — guarantees consistency with this re.Q_cond.
     keep = setdiff(1:phy.n_total, [phy.root_index])
@@ -113,7 +121,6 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
         "(an axis has collapsed), so the replicate random effects are drawn from " *
         "Σ_a + $(prior_ridge)·I. The added ridge is absolute, not relative to the " *
         "scale of the data; it is returned as `prior_ridge`."
-    cols0 = Tables.columntable(data)
 
     axes = (:sd_mu1, :sd_mu2, :sd_sigma1, :sd_sigma2)
     # the 6 unique among-axis correlations (axis order mu1=1, mu2=2, σ1=3, σ2=4)
@@ -143,11 +150,18 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
             e2 = randn(rr, n)
             y1 = μ1 .+ σ1 .* e1
             y2 = μ2 .+ σ2 .* (ρ .* e1 .+ sqrt.(max.(1 .- ρ .^ 2, 0.0)) .* e2)
+            if fit_has_partial
+                for i in 1:n
+                    obs1[i] || (y1[i] = NaN)
+                    obs2[i] || (y2[i] = NaN)
+                end
+            end
             datab = merge(cols0,
                           NamedTuple{(form.response1, form.response2)}((y1, y2)))
             fitb = drm(form, fam; data = datab, tree = phy,
                        q4_g_tol = q4_g_tol, q4_iterations = q4_iterations,
-                       q4_vcov = false, method = fit.estim_method)
+                       q4_vcov = false, method = fit.estim_method,
+                       missing = refit_missing)
             # FX3b: keep boundary draws; #1570 binomial separation geometry
             if check_converged && !_bootstrap_refit_ok(fitb)
                 messages[b] = _BOOTSTRAP_UNCONVERGED
@@ -278,4 +292,98 @@ function _q4_re_prior_chol(Q_cond, Σa::AbstractMatrix)
     end
     error("bootstrap_sigma_a: could not form a positive-definite tip-RE prior " *
           "precision from Σ_a (an axis is fully collapsed); try fewer axes")
+end
+
+# Align `data` to the rows `fit` was estimated on (#1932). When `drm` (or
+# `drm_listwise`) dropped rows with missing responses, predictors, or grouping
+# labels, passing the original table to `bootstrap_sigma_a` previously left
+# `cols0` longer than the simulated `y1`/`y2` (length `n`), producing a ragged
+# table that made every replicate refit fail.
+function _q4_bootstrap_align_data(fit::DrmFit, form::BivariateDrmFormula, data,
+                                  obs1::AbstractVector{Bool}, obs2::AbstractVector{Bool})
+    Tables.istable(data) || throw(ArgumentError(
+        "bootstrap_sigma_a: `data` must be a Tables.jl-compatible column table " *
+        "(e.g. a NamedTuple of vectors or a DataFrame)."))
+    cols = Tables.columntable(data)
+    _require_formula_column_lengths(form, cols; context = "bootstrap_sigma_a")
+
+    re = fit.ranef
+    phy = re.phy
+    species = collect(Int, re.species)
+    n = length(species)
+    grp = hasproperty(re, :group) ? Symbol(re.group) : nothing
+    preds = _predictor_columns(form)
+
+    n_data = if haskey(cols, form.response1)
+        length(cols[form.response1])
+    elseif haskey(cols, form.response2)
+        length(cols[form.response2])
+    elseif grp !== nothing && haskey(cols, grp)
+        length(cols[grp])
+    elseif !isempty(cols)
+        length(first(cols))
+    else
+        0
+    end
+
+    if n_data < n
+        throw(ArgumentError(
+            "bootstrap_sigma_a: `data` has $n_data rows, but `fit` was estimated on $n rows; " *
+            "pass the same `data` table used to fit the model."))
+    end
+
+    # When the fit kept partially observed response rows (`miss_control(response = "include")`),
+    # only rows with missing predictors or grouping labels were dropped; otherwise incomplete
+    # response rows were dropped too (default `miss_control(response = "drop")` / `drm_listwise`).
+    fit_has_partial = !(all(obs1) && all(obs2))
+    check_cols = Symbol[]
+    append!(check_cols, preds)
+    grp !== nothing && push!(check_cols, grp)
+    if !fit_has_partial
+        push!(check_cols, form.response1, form.response2)
+    end
+    unique!(check_cols)
+
+    for c in check_cols
+        haskey(cols, c) || continue
+        col = cols[c]
+        col isa AbstractVector || continue
+        length(col) == n_data || throw(ArgumentError(
+            "bootstrap_sigma_a: column `$c` has $(length(col)) value(s), expected $n_data; " *
+            "every column the formula uses must have one value per row."))
+    end
+
+    keep = trues(n_data)
+    for c in check_cols
+        haskey(cols, c) || continue
+        col = cols[c]
+        col isa AbstractVector || continue
+        for (i, v) in enumerate(col)
+            _is_missing_cell(v) && (keep[i] = false)
+        end
+    end
+
+    n_keep = count(keep)
+    if n_keep != n
+        kind = fit_has_partial ? "rows with complete predictors/grouping" : "complete rows"
+        throw(ArgumentError(
+            "bootstrap_sigma_a: `data` has $n_data rows ($n_keep $kind for this formula), " *
+            "but `fit` was estimated on $n rows; pass the same `data` table used to fit the model."))
+    end
+
+    cols0 = n_keep == n_data ?
+        NamedTuple{keys(cols)}(map(_narrow_nomissing, values(cols))) :
+        _subset_rows_narrowed(cols, keep)
+
+    if grp !== nothing
+        haskey(cols0, grp) || throw(ArgumentError(
+            "bootstrap_sigma_a: grouping column `$grp` is not in `data`."))
+        sp_data = _phylo_species_index(phy, cols0[grp])
+        sp_data == species || throw(ArgumentError(
+            "bootstrap_sigma_a: the grouping column `$grp` in `data` does not match the " *
+            "species sequence `fit` was estimated on; pass the same `data` table used to " *
+            "fit the model."))
+    end
+
+    return cols0
 end
