@@ -150,7 +150,7 @@ function centile_data(fit::DrmFit, data; covariate,
     xs = _centile_focal_values(cols[covariate], n)
     reference = (; (k => _centile_reference(cols[k]) for k in predictors if k !== covariate)...)
     grid = prediction_grid(reference; (covariate => xs,)...)
-    pars = predict_parameters(fit, grid)
+    pars = _predict_parameters_zero_re(fit, grid)   # the grid is built here; its group column is a filler
     m = length(xs)
     value = Vector{Float64}(undef, m * length(prob))
     for (j, p) in enumerate(prob), i in 1:m

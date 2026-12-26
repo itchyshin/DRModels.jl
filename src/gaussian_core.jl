@@ -1216,6 +1216,7 @@ function _record_factor_levels!(f, data)
     end
     _record_poly_bases!(f, data)
     _record_predictor_digest!(f, data)   # #1562
+    _record_group_levels!(f, data)       # #1564
     return nothing
 end
 
@@ -2877,7 +2878,7 @@ function _full_means_and_scales(fit::DrmFit, data)
     end
 
     if fit.family isa ZeroOneBeta
-        params = predict_parameters(fit, data; type = :link)
+        params = _predict_parameters_zero_re(fit, data; type = :link)
         βmu = _logistic.(clamp.(params[:mu], -30.0, 30.0))
         zoi = _logistic.(clamp.(params[:zoi], -30.0, 30.0))
         coi = _logistic.(clamp.(params[:coi], -30.0, 30.0))
@@ -2890,7 +2891,7 @@ function _full_means_and_scales(fit::DrmFit, data)
         return Dict(:mu => (1 .- zoi) .* βmu .+ zoi .* coi), scales
     end
 
-    params = predict_parameters(fit, data)
+    params = _predict_parameters_zero_re(fit, data)
     means = Dict(:mu => params[:mu])
 
     scales = Dict{Symbol,Vector{Float64}}()
@@ -3813,11 +3814,16 @@ per response for a bivariate fit. A bivariate `LogNormal` fit follows the same
 rule: `type = :response` is the log-scale `μ`, as in drmTMB.
 A `newdata` of single values, `(; x = 0.5)`, is one row. When other columns are vectors,
 a predictor given as a single value is an `ArgumentError`, and any other single value is
-ignored. An empty `newdata`, or formula columns of different lengths, is an `ArgumentError`.
-Grouping columns in `newdata` (the `(1 | g)` labels) are **ignored** for
-population-level prediction: every row gets the fixed-effect linear predictor
-with random effects at zero, so an unseen site ID or integer group code is
-allowed and is **not** an error. Univariate returns a vector; bivariate
+ignored, except that a grouping label is checked as described next. An empty `newdata`,
+or formula columns of different lengths, is an `ArgumentError`.
+A grouping column in `newdata` (the labels `g` of `(1 | g)`, `phylo(1 | g)` and the other
+random or structured terms) does not change the prediction: a fitted group gets the same
+value as no group. A missing label, or a level that was not fitted, is an `ArgumentError`,
+as in drmTMB; a level is fitted when it is on a row the fit used, so a tree tip or a row of
+an `animal()` or `relmat()` matrix without data is not. Labels are compared by their text, so
+`"3"` is the integer group `3`. Leave the column out to predict for a new group. Only the grouping columns of the
+predicted parameter are checked. A column that is also a predictor, such as a numeric `year`
+in `y ~ year + (1 | year)`, may hold new values. Univariate returns a vector; bivariate
 returns `Dict(:mu1 => …, :mu2 => …)`. In-sample, `predict(fit, data) ≈ fitted(fit; re = :zero)`
 on the fixed-effect and ordinary `(1 | g)` routes of the GLM-type families
 (Gaussian, Poisson, NegBinomial2, Gamma, Beta, Binomial); for the other families
@@ -3844,7 +3850,7 @@ Fixed-effect factor columns in `newdata` are coded with the levels and contrasts
 of the fitted data (`drm` records them), so `newdata` may hold any subset of the
 fitted levels, in any order, even one row. A fixed-effect level that was not
 fitted is an `ArgumentError` naming the column, the level and the fitted levels,
-as in drmTMB (grouping columns for random intercepts are not checked; see above).
+as in drmTMB.
 
 `se = false` (default) is the point prediction above. `se = true` adds
 **delta-method standard errors** for the mean (the glmmTMB `se.fit` convention;
@@ -3859,6 +3865,11 @@ response scale multiplies by the inverse-link derivative `|dμ/dη|` at `η̂`
 (identity → 1, exp → `exp(η)`, logistic → `μ(1−μ)`). It carries the uncertainty
 in `β̂` only; the random-effect variance is not added.
 """
+function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = false)
+    _check_newdata_groups(fit, newdata, _predicted_dpars(fit, type); context = "predict")
+    return _predict_zero_re(fit, newdata; type, se)
+end
+
 # Row count of a table prepared by `_predict_prepare_newdata`: its columns have one length.
 _predict_table_nrows(nd::NamedTuple) = isempty(nd) ? 0 : length(first(nd))
 
@@ -4003,7 +4014,9 @@ function _predict_fitted_rows(fit::DrmFit, mu, type::Symbol)
     return eta
 end
 
-function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = false)
+# `predict(fit, newdata)` without the check of the grouping columns. The package calls this on
+# the rows of the fit (which may hold a group whose responses are all missing).
+function _predict_zero_re(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = false)
     se && _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("predict: standard errors are not qualified for $(_prior_kind_label(fit)) fits"))
     f = fit.formula
     f === nothing && error("predict: this fit did not retain its formula")
@@ -4015,7 +4028,7 @@ function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = fals
     elseif type === :median
         fit.family isa LogNormal || throw(ArgumentError(
             "predict: `type = :median` is defined for LogNormal fits only"))
-        out = predict(fit, newdata; type = :link, se)
+        out = _predict_zero_re(fit, newdata; type = :link, se)
         if f isa BivariateDrmFormula   # one vector per response (Dict)
             se || return Dict(k => exp.(v) for (k, v) in out)
             return (; prediction = Dict(k => exp.(v) for (k, v) in out.prediction),
@@ -4109,12 +4122,12 @@ function _predict_mean(fit::DrmFit, newdata)
     if fit.family isa CumulativeLogit
         # expected category score at `newdata` (drmTMB `ordinal_expected_score()`): the
         # intercept-free `Xβ̂` from `predict(type = :link)` and the fitted cutpoints.
-        η = predict(fit, newdata; type = :link)
+        η = _predict_zero_re(fit, newdata; type = :link)
         δ = coef(fit, :cutpoints)
         cuts = cumsum(vcat(δ[1], exp.(δ[2:end])))
         return _cumulative_score(η, cuts, length(δ) + 1)
     end
-    pp = predict_parameters(fit, newdata)
+    pp = _predict_parameters_zero_re(fit, newdata)
     if fit.family isa ZeroOneBeta
         return (1 .- pp[:zoi]) .* pp[:mu] .+ pp[:zoi] .* pp[:coi]
     end
@@ -4412,14 +4425,16 @@ end
 Population-level prediction of **every** distributional parameter at `newdata`
 (a NamedTuple / column table), with random / structured effects set to zero
 (exactly like [`predict`](@ref): the average group, not an average over groups).
-The returned `Dict` has one entry per
+A missing or unfitted level in the grouping column of any parameter, or of an
+`sd(group) ~ …` formula, is refused, as in `predict`. The returned `Dict` has one entry per
 distributional parameter the model carries — always `:mu` and (when the family
 uses it) `:sigma`, plus any family extras present (`:nu`, `:zi`, `:hu`, `:zoi`,
 `:coi`; a ZeroOneBeta fit always returns `:zoi` and `:coi`, intercept-only when no
 formula was written for them). For supported Binomial, BetaBinomial, Poisson, NB2, zero-truncated NB2, Gamma, Beta,
 Student, or Tweedie random-effect SD fits with `sd(group) ~ …`, it also contains
 `:sd`: the random-effect SD evaluated for
-each row's group, repeated for rows in the same group.
+each row's group, repeated for rows in the same group. If `newdata` leaves the grouping
+column out, each row is its own group.
 
 `type = :response` (default) applies each parameter's inverse link. Student
 `nu` returns the full degrees of freedom `2 + exp(η)`; SkewNormal `nu` returns
@@ -4460,6 +4475,13 @@ predict_parameters(fit, data; type = :link)[:mu]   # == Xβ̂ (predict link scal
 """
 function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
                             se::Bool = false)
+    _check_newdata_groups(fit, newdata; context = "predict_parameters")
+    return _predict_parameters_zero_re(fit, newdata; type, se)
+end
+
+# `predict_parameters(fit, newdata)` without the check of the grouping columns, as `_predict_zero_re`.
+function _predict_parameters_zero_re(fit::DrmFit, newdata; type::Symbol = :response,
+                                     se::Bool = false)
     se && _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("predict_parameters: standard errors are not qualified for $(_prior_kind_label(fit)) fits"))
     f = fit.formula
     f === nothing && error("predict_parameters: this fit did not retain its formula")
@@ -4505,9 +4527,7 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
                 "predict_parameters: could not resolve SD block `$p` to one random-effect target"))
             target = only(matches)
             grp, srhs = target.target.group, target.rhs
-            hasproperty(nd, grp) || throw(ArgumentError(
-                "predict_parameters: newdata must contain the random-effect grouping column `$grp`"))
-            gidx, G = _group_index(getproperty(nd, grp))
+            gidx, G = _newdata_group_index(nd, grp)
             Zg, nmsd = _sd_group_design(f.response, srhs, ndr, gidx, G, grp;
                                         schema_cache = f.schema_cache, schema_key = target.key,
                                         store_schema = false)
@@ -4540,9 +4560,7 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
             length(targets) == 1 || throw(ArgumentError(
                 "predict_parameters: could not resolve phylogenetic SD block `$p` to one target"))
             grp, srhs = only(targets)
-            hasproperty(nd, grp) || throw(ArgumentError(
-                "predict_parameters: newdata must contain the phylogenetic grouping column `$grp`"))
-            gidx, G = _group_index(getproperty(nd, grp))
+            gidx, G = _newdata_group_index(nd, grp)
             Zg, nmsd = _sd_group_design(f.response, srhs, ndr, gidx, G, grp;
                                         schema_cache = f.schema_cache,
                                         schema_key = :sd_phylo, store_schema = false)
@@ -4649,6 +4667,8 @@ directly with `predict_parameters(fit, prediction_grid(...))`.
   * if `reference[col]` is any other `AbstractArray` → its `first` element;
   * otherwise → the value itself (already a scalar).
   Held columns are broadcast to the product length.
+  Leave out the grouping columns of random and structured terms: the mean of a numeric
+  group id is not a fitted group, and `predict` refuses it.
 - `n::Int = 50`: reserved for future default-range generation; currently unused
   (every swept predictor supplies its own explicit values via `kwargs`).
 - `kwargs...`: each `predictor = values` gives a vector/range of values to sweep
@@ -4829,7 +4849,8 @@ ys = simulate(fit; newdata = (x = [0.0, 1.0],))  # one row per `newdata` row
 
 `newdata` (optional) is a NamedTuple / column table. Draws are population-level
 (random / structured effects set to zero per `re`), one row per `newdata` row,
-using [`predict_parameters`](@ref). Omit `newdata` to use the training design
+using [`predict_parameters`](@ref); a grouping column is not used and its levels are not
+checked. Omit `newdata` to use the training design
 (or `re = :zero` without `data` when random effects should be set to zero).
 Temporal fits refuse `newdata`.
 """
@@ -5031,7 +5052,7 @@ function _fit_for_simulate_newdata(fit::DrmFit, newdata)
     _is_temporal_fit(fit) && throw(ArgumentError(
         "simulate: `newdata` is not supported for temporal() fits"))
     fit.formula === nothing && error("simulate: this fit did not retain its formula")
-    pp = predict_parameters(fit, newdata)
+    pp = _predict_parameters_zero_re(fit, newdata)
     n = length(first(values(pp)))
     n > 0 || throw(ArgumentError("simulate: `newdata` has no rows"))
     means = Dict{Symbol,Vector{Float64}}()

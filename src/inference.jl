@@ -2792,7 +2792,7 @@ end
 function _scales_on_data_rows(fit::DrmFit, data)
     (data === nothing || fit.formula === nothing) && return fit
     pp = try
-        predict_parameters(fit, data)
+        _predict_parameters_zero_re(fit, data)
     catch e
         e isa InterruptException && rethrow()
         return fit
@@ -2962,7 +2962,7 @@ function _binomial_mesh_sd_marginal_simulator(fit::DrmFit, data, mesh_metadata)
     qchol = cholesky(Symmetric(precision); check = false)
     issuccess(qchol) || throw(ArgumentError(
         "bootstrap: stored mesh precision is not positive definite."))
-    eta_fixed = predict(fit, data; type = :link)
+    eta_fixed = _predict_zero_re(fit, data; type = :link)
     length(eta_fixed) == length(row_sd) || throw(ArgumentError(
         "bootstrap: mesh fixed predictions and SD rows do not align."))
     return function (rng)
@@ -3063,7 +3063,7 @@ function _binomial_sd_marginal_simulator(fit::DrmFit, data, re;
             "bootstrap: fitted SD target identities do not match the animal/IID formulas"))
         sd_animal = _binomial_sd_scale(Wa * coef(fit, animal_block))
         sd_iid = _binomial_sd_scale(Wi * coef(fit, iid_block))
-        eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+        eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
         length(eta_fixed) == fit.nobs || throw(ArgumentError(
             "bootstrap: fixed Binomial predictions do not match fitted response rows"))
         return function (rng)
@@ -3117,7 +3117,7 @@ function _binomial_sd_marginal_simulator(fit::DrmFit, data, re;
             "bootstrap: IID SD design does not match fitted block `$iid_block`"))
         sd_rel = _binomial_sd_scale(Wr * coef(fit, rel_block))
         sd_iid = _binomial_sd_scale(Wi * coef(fit, iid_block))
-        eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+        eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
         length(eta_fixed) == fit.nobs || throw(ArgumentError(
             "bootstrap: fixed Binomial predictions do not match fitted response rows"))
         return function (rng)
@@ -3188,7 +3188,7 @@ function _binomial_sd_marginal_simulator(fit::DrmFit, data, re;
         names == _block_coefnames(fit, :sd) || throw(ArgumentError(
             "bootstrap: the structured SD design columns do not match fitted block `:sd`"))
         group_sd = _binomial_structured_sd_group_scale(Zg, coef(fit, :sd))
-        eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+        eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
         length(eta_fixed) == length(gidx) == fit.nobs || throw(ArgumentError(
             "bootstrap: Binomial structured prediction, grouping, and fitted response lengths do not match"))
         return function (rng)
@@ -3363,7 +3363,7 @@ function _binomial_sd_marginal_simulator(fit::DrmFit, data, re;
     end
 
     eta_fixed = try
-        Vector{Float64}(predict(fit, data; type = :link))
+        Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     catch err
         throw(ArgumentError("bootstrap: cannot build the fixed Binomial link prediction: $(sprint(showerror, err))"))
     end
@@ -3483,7 +3483,7 @@ function _binomial_phylo_interaction_sd_marginal_simulator(fit::DrmFit, data,
     names == _block_coefnames(fit, block) || throw(ArgumentError(
         "bootstrap: phylogenetic-interaction SD design differs from the fitted coefficient schema"))
     sd_pair = _binomial_sd_scale(Zpair * coef(fit, block))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs || throw(ArgumentError(
         "bootstrap: fixed Binomial predictions do not match fitted responses"))
     re_design = if marker.slope === nothing
@@ -3544,7 +3544,7 @@ function _poisson_structured_sd_marginal_simulator(
     sd_group = exp.(Zg * coef(fit, :sd))
     loading = fitted_animal_slope === nothing ? ones(Float64, length(gidx)) :
         _poisson_animal_slope_loading(data, fitted_animal_slope, length(gidx))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs == length(gidx) || throw(ArgumentError(
         "bootstrap: Poisson $(matrix_name) prediction, grouping, and fitted response lengths do not match"))
     return function (rng)
@@ -3657,7 +3657,7 @@ function _gamma_structured_sd_marginal_simulator(fit::DrmFit, data, matrix;
                 "bootstrap: Gamma animal slope predictor `$animal_slope` must be finite numeric values with one value per response"))
         Float64.(raw)
     end
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs == length(gidx) || throw(ArgumentError(
         "bootstrap: Gamma structured prediction, grouping, and fitted response lengths do not match"))
     return function (rng)
@@ -3709,7 +3709,7 @@ function _gamma_animal_intercept_slope_sd_marginal_simulator(fit::DrmFit,
     x = getproperty(data, slope)
     x isa AbstractVector{<:Real} && length(x) == fit.nobs && all(isfinite, x) ||
         throw(ArgumentError("bootstrap: Gamma animal slope must be finite numeric values with one value per response"))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     return function (rng)
         b0 = scales[1] .* (factor.L * randn(rng, G))
         b1 = scales[2] .* (factor.L * randn(rng, G))
@@ -3768,7 +3768,7 @@ function _structured_q2_sd_marginal_simulator(fit::DrmFit, data, matrix;
     x = getproperty(data, slope)
     x isa AbstractVector{<:Real} && all(isfinite, x) || throw(ArgumentError(
         "bootstrap: $(label) slope must be finite numeric values with one value per response"))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == length(gidx) == length(x) || throw(ArgumentError(
         "bootstrap: $(label) prediction, grouping and slope lengths do not match"))
     xf = Float64.(x)
@@ -3869,7 +3869,7 @@ function _gamma_phylo_sd_marginal_simulator(fit::DrmFit, data, tree)
         "bootstrap: Gamma phylogenetic SD design does not match observed groups"))
     Ztip = Zgroup[tip_group, :]
     tip_sd = exp.(Ztip * coef(fit, :sd_phylo))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs == length(row_tip) || throw(ArgumentError(
         "bootstrap: Gamma phylogenetic prediction, grouping, and fitted response lengths do not match"))
     return function (rng)
@@ -3922,7 +3922,7 @@ function _negbin2_hu_sd_marginal_simulator(fit::DrmFit, data, re)
                 "bootstrap: hurdle NB2 random-slope predictor `$slope` must be finite numeric values with one value per response"))
         Float64.(raw)
     end
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == length(gidx) == fit.nobs || throw(ArgumentError(
         "bootstrap: hurdle NB2 prediction, grouping, and fitted response lengths do not match"))
     return function (rng)
@@ -3970,7 +3970,7 @@ function _beta_animal_sd_marginal_simulator(fit::DrmFit, data, matrix)
     size(Wsd, 1) == G || throw(ArgumentError(
         "bootstrap: Beta animal SD design must have one row per animal group"))
     sd_group = exp.(Wsd * coef(fit, :sd))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     return function (rng)
         u = sd_group .* (factor.L * randn(rng, G))
         mu_star = 1 ./ (1 .+ exp.(-clamp.(eta_fixed .+ u[gidx], -30.0, 30.0)))
@@ -4014,7 +4014,7 @@ function _negbin2_animal_sd_precision_marginal_simulator(fit::DrmFit, data, Ainv
     size(Wsd, 1) == G || throw(ArgumentError(
         "bootstrap: NB2 animal SD design must have one row per animal group"))
     sd_group = exp.(Wsd * coef(fit, :sd))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs == length(gidx) || throw(ArgumentError(
         "bootstrap: NB2 fitted prediction and animal grouping lengths do not match"))
     return function (rng)
@@ -4203,7 +4203,7 @@ end
 function _ordinary_fresh_draw(fit::DrmFit, data, obs, draw_re)
     if fit.family isa Gaussian
         mu_fixed = try
-            v = Vector{Float64}(predict(fit, data))
+            v = Vector{Float64}(_predict_zero_re(fit, data))
             length(v) == length(fit.means[:mu]) ? v : nothing
         catch e
             e isa InterruptException && rethrow()
@@ -4219,7 +4219,7 @@ function _ordinary_fresh_draw(fit::DrmFit, data, obs, draw_re)
         end
     end
     eta_fixed = try
-        Vector{Float64}(predict(fit, data; type = :link))
+        Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     catch e
         e isa InterruptException && rethrow()
         nothing
@@ -4696,7 +4696,7 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     # directly instead of inferring it. Fall back to `means[:mu]` only if `predict`
     # is unavailable, and refuse rather than guess if that is also unusable.
     mu_fixed = try
-        v = Vector{Float64}(predict(fit, data))
+        v = Vector{Float64}(_predict_zero_re(fit, data))
         length(v) == length(fit.means[:mu]) ? v : nothing
     catch err
         err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
@@ -4734,7 +4734,7 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     # mu = ...)` reuses the verified per-family draw at the new mean rather than
     # duplicating it here.
     eta_fixed = try
-        Vector{Float64}(predict(fit, data; type = :link))
+        Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     catch err
         err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         nothing
