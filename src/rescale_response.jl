@@ -22,6 +22,55 @@
 const _RESCALE_WINDOW = (1e-2, 1e2)
 const _RESCALE_SCALE_KEYS = (:sigma, :nu, :cond_fit_eta_re)
 
+# Plans and recorded layouts ultimately operate on Float64 coefficients.
+# Reject a scale that is finite in its source type but not representable here.
+function _y_rescale_scale(s)
+    (s isa Real && !(s isa Bool)) || return nothing
+    x = Float64(s)
+    return isfinite(x) && x > 0 ? x : nothing
+end
+
+# Preserve the ordinary std path and its window-boundary behaviour. For
+# extreme magnitudes, centre first and compute the spread in bounded units.
+# Subtracting an anchor also avoids losing a small spread to a rounded mean.
+function _y_rescale_spread(y)
+    length(y) >= 3 && all(v -> v isa Real && isfinite(v), y) || return nothing
+    # Compute the span in Float64, not in the source integer or Float32 type.
+    if !(eltype(y) <: Float64)
+        y = Float64.(y)
+        all(isfinite, y) || return nothing
+    end
+    lo, hi = extrema(y)
+    lo == hi && return nothing
+    a = max(abs(lo), abs(hi))
+    span = hi - lo
+    if isfinite(span) && span >= sqrt(floatmin(Float64)) &&
+       a <= sqrt(floatmax(Float64) / length(y)) && span > sqrt(eps(Float64)) * a
+        s = std(y)
+        isfinite(s) && s > 0 && return s
+    end
+    # A finite span permits subtraction before division, even for adjacent
+    # large floats. Opposite extreme signs can overflow the subtraction.
+    if isfinite(span)
+        z = (y .- lo) ./ span
+        return _y_rescale_scale(std(z) * span)
+    end
+    return _y_rescale_scale(std(y ./ a) * a)
+end
+
+# Validate the two disjoint coordinate sets before an indexed transformation.
+function _y_rescale_indices_ok(mu_idx, shift_idx, p)
+    seen = falses(p)
+    for idx in (mu_idx, shift_idx)
+        idx isa AbstractVector{<:Integer} && !(eltype(idx) <: Bool) || return false
+        for j in idx
+            (!(j isa Bool) && 1 <= j <= p && !seen[j]) || return false
+            seen[j] = true
+        end
+    end
+    return true
+end
+
 # A control scope keeps the ordinary path, with one exception (#1508): `maxit`, `start` or
 # `multi_start` on a Gaussian model with one `(1 | g)`, no weights and no explicit optimizer.
 # The default call fits that model on y / s, and the first start of `multi_start` has to be
@@ -47,9 +96,19 @@ function _y_rescale_start(sc, start)
     r === nothing && return copy(start)
     haskey(r, :mu_idx) || error("drm: internal error: `start` reached a fitter that did not " *
                                 "report its layout for the rescaled response")
+    haskey(r, :shift_idx) || error("drm: internal error: incomplete rescaled response layout")
+    s = _y_rescale_scale(r.s)
+    s === nothing && throw(ArgumentError("drm: response scale must be finite and positive"))
     x = Vector{Float64}(start)
-    x[r.shift_idx] .-= log(r.s)
-    x[r.mu_idx] ./= r.s
+    _y_rescale_indices_ok(r.mu_idx, r.shift_idx, length(x)) ||
+        throw(DimensionMismatch("drm: rescaled response layout does not match start"))
+    x[r.shift_idx] .-= log(s)
+    for j in r.mu_idx
+        v = x[j]
+        x[j] = v / s
+        (isfinite(x[j]) && (iszero(v) || !iszero(x[j]))) ||
+            throw(ArgumentError("drm: mean start is not representable on the rescaled response scale"))
+    end
     return x
 end
 
@@ -60,20 +119,22 @@ end
 # the record is cleared and `nothing` is returned, so the caller fits the original data
 # under the same scope, as the default call does.
 function _y_rescale_scoped(body, plan)
+    s = _y_rescale_scale(plan.s)
+    s === nothing && return nothing
     sc = _active_control_scope()
     sc === nothing && return body()
-    sc.rescale = (; s = plan.s)
+    sc.rescale = (; s)
     try
         fit_r = body()
         r = sc.rescale
         if fit_r !== nothing && haskey(r, :mu_idx) && _y_rescale_layout_matches(fit_r, r)
-            nls = fit_r.nobs * log(plan.s)
+            nls = fit_r.nobs * log(s)
             ustart = sc.control.start
             sc.start_nll = sc.start_nll .+ nls
             for (i, run) in enumerate(sc.optimizer_runs)
                 x = collect(run.start)
-                x[r.mu_idx] .*= plan.s
-                x[r.shift_idx] .+= log(plan.s)
+                x[r.mu_idx] .*= s
+                x[r.shift_idx] .+= log(s)
                 given = ustart !== nothing && run.stage === :start && run.start_index == 1
                 sc.optimizer_runs[i] = merge(run, (; start = Tuple(given ? ustart : x),
                                                    objective = run.objective + nls))
@@ -91,12 +152,12 @@ end
 
 # Did the fitter report the layout that `_y_rescale_restore` read off the fit?
 function _y_rescale_layout_matches(fit, r)
-    blocks = Dict(fit.blocks); names = Dict(fit.coefnames)
-    haskey(blocks, :resd) || return false
-    j0 = findfirst(==("(Intercept)"), names[:sigma])
-    j0 === nothing && return false
-    return r.mu_idx == collect(blocks[:mu]) &&
-           r.shift_idx == [first(blocks[:sigma]) + j0 - 1, first(blocks[:resd])]
+    haskey(r, :mu_idx) && haskey(r, :shift_idx) || return false
+    layout = _y_rescale_restore_layout(fit)
+    # The scoped path is restricted to the single-random-intercept model.
+    layout !== nothing && length(layout.shift_idx) == 2 || return false
+    _y_rescale_indices_ok(r.mu_idx, r.shift_idx, length(fit.theta)) || return false
+    return r.mu_idx == layout.mu_idx && r.shift_idx == layout.shift_idx
 end
 
 # The data with `y / s` and the scale, or `nothing` when the slice does not apply.
@@ -131,13 +192,64 @@ function _y_rescale_plan(f::DrmFormula, fam, kwargs, allowed::Tuple)
         (raw isa AbstractVector && all(v -> v isa Real && isfinite(v), raw) && length(raw) >= 3) ||
             return nothing
         yv = Float64.(raw)
-        s = std(yv)
-        (isfinite(s) && s > 0) || return nothing
+        # The conversion itself can erase a finite, nonzero wider observation.
+        any(i -> !iszero(raw[i]) && iszero(yv[i]), eachindex(raw, yv)) && return nothing
+        s = _y_rescale_spread(yv)
+        s === nothing && return nothing
         _RESCALE_WINDOW[1] <= s <= _RESCALE_WINDOW[2] && return nothing
-        return (; s, data = _replace_table_column(data, f.response, yv ./ s))
+        scaled = yv ./ s
+        # Never silently turn a finite observation into Inf or erase a
+        # nonzero observation through underflow in the scale-only map.
+        all(isfinite, scaled) || return nothing
+        any(i -> !iszero(yv[i]) && iszero(scaled[i]), eachindex(yv, scaled)) && return nothing
+        return (; s, data = _replace_table_column(data, f.response, scaled))
     catch _e
         _e isa InterruptException && rethrow()
         return nothing
+    end
+end
+
+# Check the complete coefficient layout before indexing theta or vcov. A
+# duplicated or overlapping block must not silently transform a coordinate twice.
+function _y_rescale_restore_layout(fit)
+    p = length(fit.theta)
+    size(fit.vcov) == (p, p) || return nothing
+    blocks = Dict(fit.blocks); names = Dict(fit.coefnames)
+    length(blocks) == length(fit.blocks) || return nothing
+    length(names) == length(fit.coefnames) || return nothing
+    haskey(blocks, :mu) && haskey(blocks, :sigma) && haskey(names, :sigma) || return nothing
+    seen = falses(p)
+    for (k, rng) in fit.blocks
+        k in (:mu, :sigma, :nu, :resd) || return nothing
+        haskey(names, k) && length(names[k]) != length(rng) && return nothing
+        for j in rng
+            (j isa Integer && !(j isa Bool) && 1 <= j <= p && !seen[j]) || return nothing
+            seen[j] = true
+        end
+    end
+    all(seen) || return nothing
+    haskey(blocks, :resd) && length(blocks[:resd]) != 1 && return nothing
+    j0 = findfirst(==("(Intercept)"), names[:sigma])
+    j0 === nothing && return nothing
+    count(==("(Intercept)"), names[:sigma]) == 1 || return nothing
+    mu_idx = collect(blocks[:mu])
+    shift_idx = Int[blocks[:sigma][j0]]
+    haskey(blocks, :resd) && push!(shift_idx, first(blocks[:resd]))
+    return (; mu_idx, shift_idx)
+end
+
+# Apply the two diagonal factors separately. Forming s^2 first can overflow
+# or underflow even when the final covariance is representable (including 0).
+_y_rescale_covariance(V, mscale) = (V .* mscale) .* transpose(mscale)
+
+# Existing NaN covariance entries are intentional for aliased coordinates.
+# A multiplicative map must also preserve nonzero values. Additive log-scale
+# shifts, in contrast, may legitimately produce an exact zero.
+function _y_rescale_representable(before, after; multiplicative = true)
+    axes(before) == axes(after) || return false
+    return all(eachindex(before, after)) do i
+        a, b = before[i], after[i]
+        !isfinite(a) || (isfinite(b) && (!multiplicative || iszero(a) || !iszero(b)))
     end
 end
 
@@ -146,27 +258,21 @@ end
 function _y_rescale_restore(fit, plan)
     fit isa DrmFit || return nothing
     # The rows fitted, not the rows given: a row with a missing predictor is dropped.
-    s, n = plan.s, fit.nobs
+    s = _y_rescale_scale(plan.s)
+    s === nothing && return nothing
+    n = fit.nobs
+    n >= 0 || return nothing
     ls = log(s)
-    names = Dict(fit.coefnames)
-    blocks = Dict(fit.blocks)
-    haskey(blocks, :mu) || return nothing
-    all(b -> first(b) in (:mu, :sigma, :nu, :resd), fit.blocks) || return nothing
-    haskey(blocks, :sigma) && haskey(names, :sigma) || return nothing
-    j0 = findfirst(==("(Intercept)"), names[:sigma])
-    j0 === nothing && return nothing
+    layout = _y_rescale_restore_layout(fit)
+    layout === nothing && return nothing
     all(k -> k in _RESCALE_SCALE_KEYS, keys(fit.scales)) || return nothing
     all(==(:mu), keys(fit.means)) && all(==(:mu), keys(fit.obs)) || return nothing
     (fit.ranef === nothing || (fit.ranef isa AbstractDict &&
         all(v -> v isa AbstractVector{<:Real}, values(fit.ranef)))) || return nothing
-    (haskey(blocks, :resd) ? length(blocks[:resd]) == 1 : true) || return nothing
-    (fit.estim_method === :ML && fit.nllgrad === nothing && length(fit.theta) == length(fit.vcov[:, 1])) ||
-        return nothing
+    (fit.estim_method === :ML && fit.nllgrad === nothing) || return nothing
 
     p = length(fit.theta)
-    mu_idx = collect(blocks[:mu])
-    shift_idx = Int[first(blocks[:sigma]) + j0 - 1]
-    haskey(blocks, :resd) && push!(shift_idx, first(blocks[:resd]))
+    mu_idx, shift_idx = layout.mu_idx, layout.shift_idx
     mscale = ones(p); mscale[mu_idx] .= s            # theta = M theta* (on the mean block) ...
     to_orig(θs) = begin
         θ = collect(θs) .* mscale
@@ -174,22 +280,36 @@ function _y_rescale_restore(fit, plan)
         θ
     end
     to_int(θ) = begin
-        θs = collect(θ)
+        length(θ) == p || throw(DimensionMismatch("drm: expected $p rescaled coefficients"))
+        # Division promotes integer inputs while retaining AD scalar types.
+        θs = collect(θ) ./ mscale
         θs[shift_idx] .-= ls
-        θs ./ mscale
+        θs
     end
     nll_s = fit.nll
     nll = nll_s === nothing ? nothing : (θ -> nll_s(to_int(θ)) + n * ls)
     θ = to_orig(fit.theta)
-    V = _derived_vcov(v -> v .* (mscale * mscale'), fit.vcov, 1:p)
+    _y_rescale_representable(fit.theta, θ; multiplicative = false) || return nothing
+    _y_rescale_representable(view(fit.theta, mu_idx), view(θ, mu_idx)) || return nothing
+    V = _derived_vcov(v -> _y_rescale_covariance(v, mscale), fit.vcov, 1:p)
+    _y_rescale_representable(fit.vcov, V) || return nothing
     scl(d) = Dict{Symbol,Vector{Float64}}(k => (k === :nu ? copy(v) : v .* s) for (k, v) in d)
     means = Dict{Symbol,Vector{Float64}}(k => v .* s for (k, v) in fit.means)
     obs = Dict{Symbol,Vector{Float64}}(k => v .* s for (k, v) in fit.obs)
     ranef = fit.ranef === nothing ? nothing :
             Dict{Symbol,Vector{Float64}}(k => v .* s for (k, v) in fit.ranef)
-    out = DrmFit(fit.family, fit.blocks, fit.coefnames, θ, V, fit.loglik - n * ls, fit.nobs,
-        fit.converged, means, obs, scl(fit.scales), fit.formula, nll, fit.nllgrad, ranef,
-        fit.estim_method, fit.reml_loglik, fit.ml_loglik - n * ls, fit.marginal,
+    scales = scl(fit.scales)
+    for (before, after) in ((fit.means, means), (fit.obs, obs), (fit.scales, scales), (fit.ranef, ranef))
+        before === nothing && continue
+        all(k -> _y_rescale_representable(before[k], after[k]), keys(before)) || return nothing
+    end
+    loglik = fit.loglik - n * ls
+    ml_loglik = fit.ml_loglik - n * ls
+    isfinite(fit.loglik) && !isfinite(loglik) && return nothing
+    isfinite(fit.ml_loglik) && !isfinite(ml_loglik) && return nothing
+    out = DrmFit(fit.family, fit.blocks, fit.coefnames, θ, V, loglik, fit.nobs,
+        fit.converged, means, obs, scales, fit.formula, nll, fit.nllgrad, ranef,
+        fit.estim_method, fit.reml_loglik, ml_loglik, fit.marginal,
         fit.phylo_penalty, fit.penalty, fit.iterations, fit.phylo_scale, fit.control_info,
         fit.uncertainty, fit.geometry)
     # The rank finding is keyed by `theta`, which is a new vector here.

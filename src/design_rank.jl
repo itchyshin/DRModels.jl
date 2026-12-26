@@ -27,40 +27,59 @@ const _DESIGN_RANK_RTOL = 1e-10
 `aliased` names the columns that are linear combinations of the columns before
 them, so the reported name is the later duplicate (`z`, not the intercept).
 """
-function _design_rank(X::AbstractMatrix{<:Real}, names::AbstractVector{<:AbstractString})
+function _design_rank(X::AbstractMatrix{<:Union{Missing,Real}}, names::AbstractVector{<:AbstractString})
     n, p = size(X)
-    (p == 0 || n == 0 || !all(isfinite, X)) && return nothing
-    # W7D-W16-F1: rank of the column-normalised design, so rescaling a predictor
-    # (units) cannot make an orthogonal intercept look aliased. Zero columns stay zero.
-    # Divide by the largest entry first so the norm cannot overflow (1e308) or underflow.
+    length(names) == p || throw(DimensionMismatch("design has $p columns but $(length(names)) coefficient names"))
+    (p == 0 || n == 0 || !all(x -> !ismissing(x) && isfinite(x), X)) && return nothing
+    # W7D-W16-F1: normalise before taking norms. In particular, do not lose
+    # an entire finite BigFloat column when converting it to Float64.
     Xn = Matrix{Float64}(X)
-    for j in 1:p
-        mj = maximum(abs, view(Xn, :, j))
-        mj > 0 || continue
-        Xn[:, j] ./= mj
-        Xn[:, j] ./= norm(view(Xn, :, j))
+    for (j, srcj) in enumerate(axes(X, 2))
+        col = view(Xn, :, j)
+        mj = maximum(abs, col)
+        if !isfinite(mj) || (mj < floatmin(Float64) && any(!iszero, view(X, :, srcj)))
+            # Only unusual, wider-than-Float64 inputs need the wider arithmetic.
+            # Convert before abs so typemin of a signed integer is safe too.
+            wide = BigFloat.(view(X, :, srcj))
+            m = maximum(abs, wide)
+            (isfinite(m) && m > 0) || return nothing
+            for (i, x) in enumerate(wide)
+                col[i] = Float64(x / m)
+            end
+        else
+            iszero(mj) && continue
+            col ./= mj
+        end
+        d = norm(col)
+        (isfinite(d) && d > 0) || return nothing
+        col ./= d
     end
-    R = abs.(diag(qr(Xn, ColumnNorm()).R))
+    F = qr(Xn, ColumnNorm())
+    R = abs.(diag(F.R))
     rk = count(>(_DESIGN_RANK_RTOL * R[1]), R)
     rk >= p && return nothing
-    # Aliased names: modified Gram-Schmidt in column order.
+    # Reorthogonalise in column order: a nearly dependent earlier column
+    # can otherwise leave a spurious residual on a later exact alias.
     Q = Vector{Vector{Float64}}()
     aliased = String[]
+    labels = collect(names)
     for j in 1:p
         v = Xn[:, j]; nv = norm(v)
-        for q in Q
-            v .-= dot(q, v) .* q
+        for _ in 1:2
+            for q in Q
+                v .-= dot(q, v) .* q
+            end
         end
-        if norm(v) <= _DESIGN_RANK_RTOL * nv || nv == 0
-            push!(aliased, String(names[j]))
+        residual = norm(v)
+        if residual <= _DESIGN_RANK_RTOL * nv || iszero(nv)
+            push!(aliased, String(labels[j]))
         else
-            push!(Q, v ./ norm(v))
+            push!(Q, v ./ residual)
         end
     end
-    # The two counts agree for any sane design; fall back to the pivot order if not.
+    # Keep the pivoted QR authoritative at the numerical rank threshold.
     if length(aliased) != p - rk
-        piv = qr(Xn, ColumnNorm()).p
-        aliased = String.(names[sort(piv[rk+1:end])])
+        aliased = String.(labels[sort(F.p[rk+1:end])])
     end
     return (rank = rk, ncol = p, aliased = aliased)
 end
@@ -91,14 +110,14 @@ entry wrapper (`_apply_design_rank`) and warns once. Clears any stale record
 from an earlier fit on the same task first.
 """
 function _check_fixed_design_rank(designs...)
+    # Clear before inspecting any design, including when validation throws.
+    delete!(task_local_storage(), _DESIGN_RANK_KEY)
     found = NamedTuple[]
     for (param, X, nms) in designs
         r = _design_rank(X, nms)
         r === nothing || push!(found, (param = param, r...))
     end
-    if isempty(found)
-        delete!(task_local_storage(), _DESIGN_RANK_KEY)
-    else
+    if !isempty(found)
         task_local_storage(_DESIGN_RANK_KEY, found)
         @warn _design_rank_message(found) aliased_blocks = found
     end
@@ -131,6 +150,7 @@ function _precheck_design_rank(f, fam, data)
                 allow_labelled_intercept_slope = true))
             fixed, _ = _extract_offset(fixed)
             _, X, nms = _design(f.response, fixed, data)
+            length(nms) == size(X, 2) || return nothing
             push!(designs, (p, Matrix{Float64}(X), String.(nms)))
         end
     catch err
@@ -196,11 +216,13 @@ end
 function _aliased_coords(fit, found)
     idx = Int[]
     V = fit.vcov
-    for ((p, rng), (_, nms)) in zip(fit.blocks, fit.coefnames)
+    names = Dict(fit.coefnames)
+    for (p, rng) in fit.blocks
         i = findfirst(b -> b.param === p, found)
-        i === nothing && continue
-        for (k, nm) in enumerate(nms)
-            if nm in found[i].aliased && k <= length(rng) && last(rng) <= size(V, 1)
+        (i === nothing || !haskey(names, p)) && continue
+        for (k, nm) in enumerate(names[p])
+            if nm in found[i].aliased && k <= length(rng) &&
+               last(rng) <= size(V, 1) && checkbounds(Bool, V, rng[k], rng[k])
                 push!(idx, rng[k])
             end
         end
