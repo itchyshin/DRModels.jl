@@ -137,8 +137,10 @@ function _require_finite_predictors(values, names; context::AbstractString, obse
         return nothing
     end
     values === nothing && return nothing
-    values isa AbstractMatrix || throw(ArgumentError(
-        "$context: predictors must be a vector or matrix"))
+    # A table of predictor columns is checked cell by cell (it was accepted before #1902).
+    values isa AbstractMatrix || Tables.istable(values) || throw(ArgumentError(
+        "$context: predictors must be a vector, a matrix or a table"))
+    values isa AbstractMatrix || (values = _finite_table_values(values))
     observed = _finite_observed_mask(observed, size(values, 1), context)
     ncol = size(values, 2)
     for (column, j) in enumerate(axes(values, 2))
@@ -222,7 +224,7 @@ function _require_finite_array(values, argument; context::AbstractString="drm",
             _finite_skip_position(observed, position) && continue
             x = values[i]
             bad = _input_offender(x; allow_missing=false)
-            if bad === nothing && kind != "predictor" && !(x isa Real)
+            if bad === nothing && kind != "predictor" && !(x isa Union{Real,AbstractArray})
                 bad = repr(x)
             end
             bad === nothing && continue
@@ -239,7 +241,9 @@ function _require_finite_array(values, argument; context::AbstractString="drm",
         _finite_skip_position(observed, position) && continue
         x = values[I]
         bad = _input_offender(x; allow_missing=false)
-        if bad === nothing && kind != "predictor" && !(x isa Real)
+        # A nested element (coords given as a vector of vectors) is left to the caller,
+        # whose message names the shape it expects.
+        if bad === nothing && kind != "predictor" && !(x isa Union{Real,AbstractArray})
             bad = repr(x)
         end
         bad === nothing && continue
