@@ -226,6 +226,10 @@ Everything else about the call — the `bf(...)` formulas, the family, the data 
 stays the same; only how the random effects are integrated out changes.
 `method = :VA` on non-Gaussian families is rejected with a pointer to `marginal`.
 
+`fitted(fit)` and `residuals(fit)` of a VA fit include the group effects, as on the default route:
+the effect of group `g` is the mean `m` of its fitted `q`. `fit.means[:mu]` and
+`fitted(fit; re = :zero)` are the population values, with every group effect at zero.
+
 ## How to assess the approximation
 
 The Experimental `(1 | g)` path is checked against three mathematical

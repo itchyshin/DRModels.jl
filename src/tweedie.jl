@@ -1459,6 +1459,7 @@ function _fit_tweedie_relmat_sd_laplace(fam, y, Xmu, Xsigma, Xnu, Zg,
         :marginal_sd_group => marginal_sd_group,
         :marginal_sd => marginal_sd_group[gidx],
         :sd_group_index => Float64.(gidx))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _record_cond_fit!(scales, final_b[gidx])   # fitted-row modes for `fitted(fit)` and `predict(fit)`
     _warn_at_clamp("Tweedie", ["log sigma" => ([theta_hat[pmu + 1]], -15.0, 15.0),
         "power (logit scale)" => ([theta_hat[pmu + 2]], -12.0, 12.0)])
@@ -1573,6 +1574,7 @@ function _predict_parameters_zero_re(fit::DrmFit{Tweedie}, newdata;
         value = type === :link ? eta : _param_response(fit.family, p, eta)
         if se
             se_value = _delta_se(Xp, view(V, r, r), eta, type, fit.family, p)
+            _blank_clamped_se!(se_value, fit, p, eta, type, :predict_parameters)   # #1796
             out[p] = (; value, se = se_value)
         else
             out[p] = value
@@ -1652,6 +1654,7 @@ function _fit_tweedie_sd_regression(fam::Tweedie, y, Xmu, Xsigma, Xnu, loading, 
                   :nu => _reported_tweedie_power(Xnu * theta_hat[(i1+1):i2]),
                   :sd_group => sd_group, :sd => sd_group[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xsigma * theta_hat[(pmu+1):i1], -15.0, 15.0),
                                "power (logit scale)" => (Xnu * theta_hat[(i1+1):i2], -12.0, 12.0)])
     return _withiterations(_withnll(DrmFit(fam, blocks, names, theta_hat, V,
@@ -1704,6 +1707,7 @@ function _fit_tweedie(fam::Tweedie, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol; o
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))   # response-scale μ̂
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # scored values (#1795)
                   :nu => _reported_tweedie_power(Xν * θ̂[(i1+1):i2]))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # #959
                                "power (logit scale)" => (Xν * θ̂[(i1+1):i2], -12.0, 12.0)])
     return _withiterations(
@@ -1769,6 +1773,7 @@ function _fit_tweedie_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # scored values (#1795)
                   :nu => _reported_tweedie_power(Xν * θ̂[(i1+1):i2]))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # #959
                                "power (logit scale)" => (Xν * θ̂[(i1+1):i2], -12.0, 12.0)])
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
@@ -1820,6 +1825,7 @@ function _fit_tweedie_slope_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, xs, gidx, G, n
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # scored values (#1795)
                   :nu => _reported_tweedie_power(Xν * θ̂[(i1+1):i2]))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # #959
                                "power (logit scale)" => (Xν * θ̂[(i1+1):i2], -12.0, 12.0)])
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
