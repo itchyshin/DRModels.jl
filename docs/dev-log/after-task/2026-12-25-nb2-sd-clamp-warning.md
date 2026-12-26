@@ -34,4 +34,14 @@ correlated `(1 + x | g)` formulas with `sd(...)`. Each of the 10 fits past a lim
   limit there is -15 and 15 (read only). Not changed here.
 - NB2 `(1 + x | g)` without an `sd(...)` formula uses quadrature with a guard at -20 and 20. One of 4 Poisson data sets ended at
   -16.2 with `converged` true and no message about the Poisson limit. Not changed here.
+- NB2 models on the mean that do have an `sd(...)` formula but use another fitter. A second review found this; these runs, on Julia 1.13,
+  used underdispersed counts and counts that are zero apart from three values of 100. None gave a message that names the limit:
+  - `(1 | g)` or `(0 + x | g)` with one `sd(...)` formula (`_fit_negbin2_sd_regression`, guard at -20 and 20): ended at -18.2, 557.7
+    and 2335.7 with `converged` true, and no message at all with `se = false`. The review saw -21.7 to -43.8 on other data.
+  - The same with `hu` (`_fit_negbin2_hu_sd_regression`, clamp at -20 and 20): ended at -51489 and -23.1.
+  - Models fitted in `src/indep_slopes_laplace.jl` (clamp at -10 and 10): `(1 | g) + (0 + x | g)` or `(1 | g) + (1 | h)` with only one
+    `sd(...)` formula, `(1 | g) + (0 + x | h)` with two, and independent effects with `marginal = :Laplace`. They ended between -9.0 and
+    -14.0 (three of the five inside the clamp, but below the -8 that the unclamped NB2 routes treat as the Poisson limit) and
+    between 22.1 and 24.7, with only the general Hessian message.
+- So #959 stays open for these NB2 routes and the two without an `sd(...)` formula above.
 - The full suite, the docs build and other operating systems.
