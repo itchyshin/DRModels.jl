@@ -35,22 +35,18 @@ const _VARIANCE_BOUNDARY_RATIO = 1e-3
 # Task-local switch so bootstrap / profile REFITS (which routinely land on the same
 # boundary as the base fit) do not repeat the warning B times.
 function _without_boundary_warnings(f)
-    tls = task_local_storage()
-    old = get(tls, :drm_quiet_boundary, false)
-    tls[:drm_quiet_boundary] = true
-    try
-        return f()
-    finally
-        tls[:drm_quiet_boundary] = old
-    end
+    return task_local_storage(f, :drm_quiet_boundary, true)
 end
 
 # rms of a BLUP vector, or `nothing` when it is not a plain finite numeric vector.
 function _blup_rms(b)
     b isa AbstractVector{<:Real} || return nothing
     isempty(b) && return nothing
-    all(isfinite, b) || return nothing
-    return sqrt(sum(abs2, b) / length(b))
+    # Scale before squaring to avoid overflow and underflow in response units.
+    scale = maximum(x -> abs(float(x)), b)
+    isfinite(scale) || return nothing
+    iszero(scale) && return scale
+    return scale * sqrt(sum(x -> abs2(x / scale), b) / length(b))
 end
 
 """
@@ -80,8 +76,10 @@ Fields of the result:
 - `structured_ratios` — those ratios, one per component.
 - `one_obs_per_group` — some component has exactly one BLUP per observation, so
   σ_a and σ_e are separated only by the covariance structure `A`, not by replicates.
+- `ratio` — included only for a custom finite, positive cutoff.
 """
 function _variance_boundary(fit::DrmFit; ratio::Real = _VARIANCE_BOUNDARY_RATIO)
+    isfinite(ratio) && ratio > 0 || throw(ArgumentError("ratio must be finite and positive"))
     fit.family isa Gaussian || return nothing
     have = Dict(p => r for (p, r) in fit.blocks)
     # Residual log σ: homoscedastic only (`sigma ~ 1`, or the dedicated :resid block).
@@ -114,20 +112,22 @@ function _variance_boundary(fit::DrmFit; ratio::Real = _VARIANCE_BOUNDARY_RATIO)
     end
     isempty(comps) && return nothing
 
-    tot_struct = sqrt(sum(abs2, rms))
+    tot_struct = foldl(hypot, rms)
     resid_ratio = tot_struct > 0 ? σe / tot_struct : Inf
     sratios = Dict{Symbol,Float64}()
     for (k, c) in enumerate(comps)
-        other = sqrt(σe^2 + sum(abs2, rms) - rms[k]^2)
+        # Subtracting the dominant component's square loses small residuals.
+        other = foldl(hypot, (rms[j] for j in eachindex(rms) if j != k); init = σe)
         sratios[c] = other > 0 ? rms[k] / other : Inf
     end
-    return (
+    result = (
         residual_at_boundary = isfinite(resid_ratio) && resid_ratio < ratio,
         residual_ratio = resid_ratio,
         structured_at_boundary = [c for c in comps if sratios[c] < ratio],
         structured_ratios = sratios,
         one_obs_per_group = any(==(fit.nobs), ngroups),
     )
+    return ratio == _VARIANCE_BOUNDARY_RATIO ? result : (; result..., ratio)
 end
 
 # A boundary diagnostic must never break a fit, but a failure inside it must not
@@ -153,7 +153,8 @@ const _CLAMP_ACTIVE_TOL = 1e-3   # on the clamped (log / logit) scale
     _warn_at_clamp(route, checks) -> Vector{String}
 
 `checks` is a list of `label => (values, lo, hi)`: the fitted values of a
-parameter (or linear predictor) that the objective clamps to `[lo, hi]`. Warns
+parameter (or linear predictor) that the objective clamps to finite bounds
+`lo ≤ hi`. Ignores non-finite fitted values and reports both ends when hit. Warns
 once, naming every check whose values reach a bound (within
 `_CLAMP_ACTIVE_TOL`), and returns those labels. Silent inside bootstrap /
 profile refits (`_without_boundary_warnings`).
@@ -161,14 +162,18 @@ profile refits (`_without_boundary_warnings`).
 function _warn_at_clamp(route::AbstractString, checks)
     hits = String[]
     for (label, (vals, lo, hi)) in checks
+        isfinite(lo) && isfinite(hi) && lo <= hi ||
+            throw(ArgumentError("$route: $label clamp requires finite bounds with lo ≤ hi"))
         v = filter(isfinite, collect(Float64, vals))
         isempty(v) && continue
-        at_lo = minimum(v) <= lo + _CLAMP_ACTIVE_TOL
-        at_hi = maximum(v) >= hi - _CLAMP_ACTIVE_TOL
+        low, high = extrema(v)
+        at_lo = low <= lo + _CLAMP_ACTIVE_TOL
+        at_hi = high >= hi - _CLAMP_ACTIVE_TOL
         (at_lo || at_hi) || continue
-        push!(hits, string(label, " at its ", at_lo ? "lower" : "upper", " clamp ",
-                           at_lo ? lo : hi, " (fitted range ", round(minimum(v); sigdigits = 4),
-                           " to ", round(maximum(v); sigdigits = 4), ")"))
+        bound = at_lo ? "lower clamp $lo" : "upper clamp $hi"
+        at_lo && at_hi && (bound *= " and upper clamp $hi")
+        push!(hits, string(label, " at its ", bound, " (fitted range ",
+                           round(low; sigdigits = 4), " to ", round(high; sigdigits = 4), ")"))
     end
     isempty(hits) && return hits
     get(task_local_storage(), :drm_quiet_boundary, false) === true && return hits
@@ -249,7 +254,7 @@ function _warn_laplace_clamp(fit::DrmFit; logsigma = nothing)
     if any(hit -> startswith(hit, "random-effect log SD at its "), hits)
         r = _block_range(fit, :resd)
         wall = [x for x in fit.theta[r]
-                if x <= -8.0 + _CLAMP_ACTIVE_TOL || x >= 3.0 - _CLAMP_ACTIVE_TOL]
+                if isfinite(x) && (x <= -8.0 + _CLAMP_ACTIVE_TOL || x >= 3.0 - _CLAMP_ACTIVE_TOL)]
         if !isempty(wall)
             # Record this mapped outer-optimizer bound separately from the
             # inner conditional-mode wall, which has no outer theta index.
@@ -291,7 +296,14 @@ end
 function _variance_boundary_message(vb)
     (vb.residual_at_boundary || !isempty(vb.structured_at_boundary)) || return nothing
     io = IOBuffer()
-    if vb.residual_at_boundary
+    custom = hasproperty(vb, :ratio)
+    if custom
+        # A user-selected cutoff alone does not imply a zero-variance MLE.
+        vb.residual_at_boundary && println(io, "Residual σ is below the boundary cut ",
+            vb.ratio, " (SD ratio ", vb.residual_ratio, ").")
+        isempty(vb.structured_at_boundary) || println(io, "Structured SD ratio below the boundary cut ",
+            vb.ratio, " for ", join(string.(vb.structured_at_boundary), ", "), ".")
+    elseif vb.residual_at_boundary
         println(io, "Residual σ is at its lower boundary (σ̂ is ", @sprintf("%.1e", vb.residual_ratio),
                 " × the SD of the random-effect BLUPs; boundary cut 1e-3): the structured term absorbs ",
                 "essentially all the variance (variance share ≈ 1).")
@@ -301,9 +313,10 @@ function _variance_boundary_message(vb)
                 "between engines (e.g. drmTMB vs DRModels.jl) while μ̂, loglik and the structured SD agree. ",
                 "Its Wald SE is not meaningful. Compare μ, loglik and the structured SD, not σ.")
     end
-    if !isempty(vb.structured_at_boundary)
+    if !custom && !isempty(vb.structured_at_boundary)
         println(io, "Structured SD at its lower boundary for ", join(string.(vb.structured_at_boundary), ", "),
-                ": the grouped / phylogenetic variance is estimated as 0 relative to the residual, so its ",
+                " (boundary cut 1e-3): the grouped / phylogenetic variance is estimated as 0 ",
+                "relative to the other components, so its ",
                 "SE (and any heritability / repeatability built on it) is not meaningful.")
     end
     if vb.one_obs_per_group
