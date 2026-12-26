@@ -41,30 +41,75 @@
 # method can find a mode that does not exist; the fix belongs in the prior /
 # objective, not the globalization.
 
-include(joinpath(@__DIR__, "sparse_aug_plsm.jl"))
+using LinearAlgebra, SparseArrays, Statistics, Printf, Random
+using DRModels: AugProblem, build_Huu, joint_grad, joint_nll, sparse_pd_chol,
+                make_problem, random_balanced_tree, sigma_phy_dense, RHO_GUARD,
+                prior_precision, estep_mode
 
-# `gen(p)` needs make_problem / random_balanced_tree / sigma_phy_dense, which
-# live in the fit stack that sparse_aug_plsm.jl does NOT pull in. We bring them
-# in via fit_q4_sparse_tmb.jl (the same include diag2.jl uses); it transitively
-# re-includes sparse_aug_plsm.jl, which is harmless (Julia just redefines).
-include(joinpath(@__DIR__, "fit_q4_sparse_tmb.jl"))
+function _tr_vector(x, n, name)
+    x isa AbstractVector{<:Real} && length(x) == n ||
+        throw(ArgumentError("$name must be a real vector of length $n"))
+    all(isfinite, x) || throw(DomainError(name, "$name must be finite"))
+end
 
-using LinearAlgebra, SparseArrays, Statistics, Printf
+function _tr_factor(prob, P, u, β)
+    H = build_Huu(prob, P, u, β)
+    all(isfinite, nonzeros(H)) || throw(DomainError(:H, "non-finite E-step Hessian"))
+    ch, λ = sparse_pd_chol(H)
+    return H, ch, λ
+end
 
-# -----------------------------------------------------------------------------
-# Trust-region mode finder.
-# -----------------------------------------------------------------------------
-function estep_trustregion(prob::AugProblem, P::SparseMatrixCSC, β;
+"""
+    estep_trustregion(prob, P, β; u0=nothing, n_newton=300, tol=1e-8,
+                      Δ0=1.0, Δmax=1e6, η=1e-4)
+
+Minimise the joint negative log-density. Return the last accepted state, its
+regularised Cholesky factor and its unregularised Hessian. A stalled search or
+iteration limit can return before convergence. Check `norm(joint_grad(prob, P, u, β)) < tol`.
+`maxiter` and `Δ_max` are aliases for `n_newton` and `Δmax`.
+"""
+function estep_trustregion(prob::AugProblem, P, β;
                            u0=nothing, n_newton=300, tol=1e-8,
-                           Δ0=1.0, Δmax=1e6, η=1e-4)
+                           Δ0=1.0, Δmax=1e6, η=1e-4,
+                           maxiter=n_newton, Δ_max=Δmax)
     nu = 4 * prob.n_total
-    u = u0 === nothing ? zeros(nu) : copy(u0)
-    Δ = Δ0
+    P isa SparseMatrixCSC{<:Real} && size(P) == (nu, nu) ||
+        throw(ArgumentError("P must be a real sparse $nu × $nu matrix"))
+    P = convert(SparseMatrixCSC{Float64,Int}, P)
+    all(isfinite, nonzeros(P)) || throw(DomainError(:P, "P must be finite"))
+    # The joint kernels index these arrays under @inbounds.
+    rows = length(prob.leaf_node)
+    all(y -> length(y) == rows, (prob.y1, prob.y2, prob.obs1, prob.obs2)) ||
+        throw(ArgumentError("responses and masks must match the number of observations"))
+    all(i -> 1 <= i <= prob.n_total, prob.leaf_node) ||
+        throw(ArgumentError("leaf_node contains an invalid node index"))
+    for (name, X) in ((:mu1, prob.X1), (:mu2, prob.X2), (:s1, prob.Xs1),
+                      (:s2, prob.Xs2), (:rho, prob.Xr))
+        size(X, 1) == rows || throw(ArgumentError("wrong row count for $name design"))
+        hasproperty(β, name) || throw(ArgumentError("β must contain $name"))
+        _tr_vector(getproperty(β, name), size(X, 2), "β.$name")
+        all(isfinite, X) || throw(DomainError(name, "non-finite design for $name"))
+    end
+    all(isfinite, prob.y1) && all(isfinite, prob.y2) ||
+        throw(DomainError(:y, "responses must be finite"))
+    u0 === nothing || _tr_vector(u0, nu, "u0")
+    u = u0 === nothing ? zeros(nu) : Vector{Float64}(u0)
+    maxiter isa Integer && !(maxiter isa Bool) && maxiter >= 1 ||
+        throw(ArgumentError("maxiter (n_newton) must be a positive integer"))
+    tol isa Real && isfinite(tol) && tol > 0 ||
+        throw(ArgumentError("tol must be finite and positive"))
+    Δ0 isa Real && Δ_max isa Real && 0 < Float64(Δ0) && Δ0 <= Δ_max && isfinite(Float64(Δ_max)) ||
+        throw(ArgumentError("require finite radii 0 < Δ0 ≤ Δ_max (Δmax)"))
+    η isa Real && isfinite(η) && 0 <= η < 1 ||
+        throw(ArgumentError("η must be in [0, 1)"))
+    Δ = Float64(Δ0)
 
-    g = joint_grad(prob, P, u, β)
     f = joint_nll(prob, P, u, β)
+    isfinite(f) || throw(DomainError(f, "non-finite initial joint negative log-density"))
+    g = joint_grad(prob, P, u, β)
+    all(isfinite, g) || throw(DomainError(:g, "non-finite initial gradient"))
 
-    for _ in 1:n_newton
+    for _ in 1:maxiter
         # Converged?
         norm(g) < tol && break
 
@@ -81,10 +126,10 @@ function estep_trustregion(prob::AugProblem, P::SparseMatrixCSC, β;
         # faithful goodness-of-fit and the radius logic actually constrains the
         # step. We solve once per accepted point and reuse s/H/λ across the cheap
         # radius sub-iterations below.
-        H = build_Huu(prob, P, u, β)
-        ch, λ = sparse_pd_chol(H)
+        H, ch, λ = _tr_factor(prob, P, u, β)
         s_full = ch \ g
         ns_full = norm(s_full)
+        isfinite(ns_full) || throw(DomainError(ns_full, "non-finite Newton step"))
 
         # Inner loop: clip to Delta, test rho, accept or shrink. g/H/s_full are
         # fixed here (same u) — only Delta and the clip change, so each pass is a
@@ -101,7 +146,7 @@ function estep_trustregion(prob::AugProblem, P::SparseMatrixCSC, β;
             end
 
             unew = u .- s
-            fnew = joint_nll(prob, P, unew, β)
+            fnew = all(isfinite, unew) ? joint_nll(prob, P, unew, β) : Inf
             actual = f - fnew
             # Predicted reduction from the REGULARIZED convex model B = H + λI
             # that produced s:  m(0) - m(-s) = g'·s - 0.5 s'·B·s, with
@@ -110,67 +155,55 @@ function estep_trustregion(prob::AugProblem, P::SparseMatrixCSC, β;
             Bs = H * s .+ λ .* s
             predicted = dot(g, s) - 0.5 * dot(s, Bs)
 
-            # Guard a degenerate / non-positive model: treat as a failed step so
-            # we shrink rather than divide by ~0 (or by a negative predicted).
-            if !(predicted > 0) || !isfinite(fnew)
-                ρ = -Inf
-            else
-                ρ = actual / predicted
+            ρ = isfinite(fnew) && isfinite(predicted) && predicted > 0 ?
+                actual / predicted : -Inf
+            isfinite(ρ) || (ρ = -Inf)
+            if ρ > η
+                gnew = joint_grad(prob, P, unew, β)
+                all(isfinite, gnew) || (ρ = -Inf)
             end
 
-            # Radius update.
-            if ρ < 0.25
+            # A rejected step must shrink even when η exceeds 0.25.
+            if ρ < 0.25 || ρ <= η
                 Δ /= 4
             elseif ρ > 0.75 && on_boundary
-                Δ = min(2Δ, Δmax)
+                Δ = min(2Δ, Float64(Δ_max))
             end
 
-            # Acceptance: genuine decrease.
             if ρ > η
-                u = unew
-                f = fnew
-                g = joint_grad(prob, P, u, β)
+                u, f, g = unew, fnew, gnew
                 accepted = true
                 break
             end
-
-            # Rejected: Delta already shrunk above; retry the clip. Bail if the
-            # region has collapsed (can't make progress) — treat as converged at
-            # this point so we don't spin uselessly.
             Δ < 1e-14 && break
         end
 
-        # If the whole inner loop failed to find an acceptable step and the
-        # region collapsed, we are stuck at u — stop (gradient test above will
-        # report the true ||grad||).
-        if !accepted && Δ < 1e-14
-            break
-        end
+        # Exhaustion is a stall, not evidence of a small gradient.
+        accepted || break
     end
 
-    H = build_Huu(prob, P, u, β)
-    ch, _ = sparse_pd_chol(H)
+    H, ch, _ = _tr_factor(prob, P, u, β)
     return u, ch, H
 end
 
 # =============================================================================
-# Test harness — gen(p), Λ0, βt, Λt copied verbatim from diag2.jl.
+# Test harness — gen(p), Λ0, βt, Λt adapted from diag2.jl.
 # =============================================================================
 const βt = (mu1=[1.0, 0.5], mu2=[-0.3, 0.4], s1=[-0.4], s2=[-0.5], rho=[0.3])
 const Λt = Matrix(Symmetric([0.25 0.10 0.05 0.0; 0.10 0.25 0.0 0.04; 0.05 0.0 0.09 0.02; 0.0 0.04 0.02 0.09]))
 const Λ0 = Matrix(Symmetric(0.3 * I(4) + 0.03 * (ones(4, 4) - I(4))))
 function gen(p; seed=1)
-    Random.seed!(seed)
+    rng = Random.Xoshiro(seed)
     n = p
     phy = random_balanced_tree(p; branch_length=0.2)
     Σ_phy = sigma_phy_dense(phy; σ²_phy=1.0)
-    x1 = randn(n)
+    x1 = randn(rng, n)
     X1 = hcat(ones(n), x1)
     X2 = hcat(ones(n), x1)
     Xs1 = reshape(ones(n), n, 1)
     Xs2 = reshape(ones(n), n, 1)
     Xr = reshape(ones(n), n, 1)
-    U = cholesky(Λt).L * randn(4, p) * cholesky(Symmetric(Σ_phy)).U
+    U = cholesky(Λt).L * randn(rng, 4, p) * cholesky(Symmetric(Σ_phy)).U
     y1 = zeros(n)
     y2 = zeros(n)
     for i in 1:n
@@ -179,7 +212,7 @@ function gen(p; seed=1)
         s1 = exp(dot(Xs1[i, :], βt.s1) + U[3, i])
         s2 = exp(dot(Xs2[i, :], βt.s2) + U[4, i])
         ρ = RHO_GUARD * tanh(dot(Xr[i, :], βt.rho))
-        e = cholesky([s1^2 ρ*s1*s2; ρ*s1*s2 s2^2]).L * randn(2)
+        e = cholesky([s1^2 ρ*s1*s2; ρ*s1*s2 s2^2]).L * randn(rng, 2)
         y1[i] = m1 + e[1]
         y2[i] = m2 + e[2]
     end
@@ -215,4 +248,6 @@ function run_tests()
     println("=== done ===")
 end
 
-run_tests()
+if abspath(PROGRAM_FILE) == @__FILE__
+    run_tests()
+end
