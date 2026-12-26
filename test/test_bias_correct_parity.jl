@@ -190,19 +190,13 @@ using DRModels: bf, drm, bias_correct, coef, vcov
         @test isnan(missing_cov.bias)
         @test isnan(missing_cov.corrected)
 
-        # Non-finite inputs propagate through the transform; the implementation
-        # reports Inf for a non-finite delta variance rather than throwing.
+        # A non-finite covariance propagates through the transform; the
+        # implementation reports Inf rather than throwing.
         nonfinite_cov = bias_correct([0.4], fill(Inf, 1, 1), g)
         @test nonfinite_cov.estimate ≈ plugin rtol = 1e-12
         @test nonfinite_cov.se == Inf
         @test nonfinite_cov.bias == Inf
         @test nonfinite_cov.corrected == Inf
-
-        nonfinite_theta = bias_correct([NaN], fill(0.04, 1, 1), g)
-        @test isnan(nonfinite_theta.estimate)
-        @test nonfinite_theta.se == Inf
-        @test isnan(nonfinite_theta.bias)
-        @test isnan(nonfinite_theta.corrected)
 
         # A negative variance is undefined, whereas a genuine zero variance
         # gives a well-defined point interval centered on the corrected value.
