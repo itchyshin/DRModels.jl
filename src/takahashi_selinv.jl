@@ -49,6 +49,16 @@
     return -1
 end
 
+# Both recursions visit each column once, before reading its diagonal.
+@inline function _selinv_invdiag(rowval, Lvals, cs, ce, j)
+    (ce >= cs && rowval[cs] == j) || throw(ArgumentError(
+        "takahashi_selinv / takahashi_diag: missing Cholesky diagonal in column $j"))
+    d = Lvals[cs]
+    (isfinite(d) && d > 0.0) || throw(ArgumentError(
+        "takahashi_selinv / takahashi_diag: Cholesky diagonal in column $j must be finite and strictly positive, got $d"))
+    return 1.0 / d
+end
+
 # Shared Takahashi recursion, reused by takahashi_selinv and takahashi_diag.
 # Returns the selected-inverse values `Zvals` aligned to the
 # CSC structure of `L = sparse(ch.L)` (permuted ordering; column `j`'s diagonal is
@@ -56,16 +66,18 @@ end
 # arrays and permutation to map back to the original ordering. Cost is
 # `Θ(Σⱼ|L[:,j]|²)` (see the WHY block above), NOT `O(nnz(L))`; the
 # `L + Lᵀ` pattern entries are exact regardless of that cost.
-function _selinv_zvals(ch::SparseArrays.CHOLMOD.Factor{Float64}; per_pair::Bool = false,
-                       strict_order::Bool = false)
+function _selinv_zvals(ch::SparseArrays.CHOLMOD.Factor{Float64,Ti}; per_pair::Bool = false,
+                       strict_order::Bool = false) where {Ti}
     # A factor from `cholesky(Q; check = false)` that failed has no valid L; the
     # recursion would return Inf/-Inf entries as if they were Q⁻¹.
     issuccess(ch) || throw(ArgumentError(
         "takahashi_selinv / takahashi_diag need a successful Cholesky factor; " *
         "the matrix is not positive definite"))
+    n = size(ch, 1)
+    # Avoid extracting L or the permutation from an order-zero factor.
+    n == 0 && return (Float64[], Ti[1], Ti[], Ti[], 0)
     L = sparse(ch.L)
     perm = ch.p
-    n = size(L, 1)
     colptr = L.colptr
     rowval = L.rowval
     Lvals = L.nzval
@@ -99,7 +111,7 @@ function _selinv_zvals(ch::SparseArrays.CHOLMOD.Factor{Float64}; per_pair::Bool 
 
     @inbounds for j in n:-1:1
         cs = colptr[j]; ce = colptr[j + 1] - 1
-        invLjj = 1.0 / Lvals[cs]
+        invLjj = _selinv_invdiag(rowval, Lvals, cs, ce, j)
         m = ce - cs
 
         if m == 0
@@ -185,7 +197,7 @@ end
 function _selinv_zvals_per_pair!(Zvals, colptr, rowval, Lvals, n)
     @inbounds for j in n:-1:1
         cs = colptr[j]; ce = colptr[j + 1] - 1
-        invLjj = 1.0 / Lvals[cs]
+        invLjj = _selinv_invdiag(rowval, Lvals, cs, ce, j)
         for off_r in ce:-1:(cs + 1)
             r = rowval[off_r]
             s = 0.0
