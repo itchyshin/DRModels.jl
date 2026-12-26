@@ -100,13 +100,13 @@ end
 
 # The text of a label, as drmTMB compares labels (`drm_id_labels`): ids that `newdata` holds as text
 # match integer ids. A whole number has one spelling, also when it was written as `1e+05`.
-_group_label(v) = string(v)
-_group_label(v::Bool) = string(v)
-_group_label(v::Real) = isinteger(v) && abs(v) < 2.0^53 ? string(Int(v)) : string(v)
-function _group_label(v::AbstractString)
+_newdata_group_label(v) = string(v)
+_newdata_group_label(v::Bool) = string(v)
+_newdata_group_label(v::Real) = isinteger(v) && abs(v) < 2.0^53 ? string(Int(v)) : string(v)
+function _newdata_group_label(v::AbstractString)
     occursin(r"^[-+]?[0-9.]+[eE][-+]?[0-9]+$", v) || return String(v)
     x = tryparse(Float64, v)
-    return x === nothing || !isfinite(x) ? String(v) : _group_label(x)
+    return x === nothing || !isfinite(x) ? String(v) : _newdata_group_label(x)
 end
 
 function _refuse_unfitted_groups(g::Symbol, p, labels, fitted, context::AbstractString)
@@ -114,8 +114,8 @@ function _refuse_unfitted_groups(g::Symbol, p, labels, fitted, context::Abstract
     any(_is_missing_cell, labels) && throw(ArgumentError(
         "$context: `newdata` column `$g`, a grouping column of `$p`, contains missing or non-finite values. $hint"))
     known = Set{Any}(fitted)
-    texts = Set{String}(_group_label.(fitted))
-    unseen = unique(filter(v -> !(v in known || _group_label(v) in texts), labels))
+    texts = Set{String}(_newdata_group_label.(fitted))
+    unseen = unique(filter(v -> !(v in known || _newdata_group_label(v) in texts), labels))
     isempty(unseen) && return nothing
     shown(v) = join(string.(first(v, 10)), ", ") * (length(v) > 10 ? ", … ($(length(v)) in all)" : "")
     throw(ArgumentError("$context: `newdata` column `$g`, a grouping column of `$p`, contains level(s) " *

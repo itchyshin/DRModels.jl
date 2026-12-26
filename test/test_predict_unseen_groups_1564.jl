@@ -73,8 +73,8 @@ end
         @test _refuses(() -> predict(fit, (; x = zeros(length(g)), g)), "level(s) $shown not seen")
     end
     # A whole number has one spelling, also when R wrote it as 1e+05.
-    @test DRModels._group_label.((100000, 1.0e5, "1e+05", "100000")) == ntuple(_ -> "100000", 4)
-    @test DRModels._group_label.((2.5, "2.5", "3.0", "s1", :s1)) == ("2.5", "2.5", "3.0", "s1", "s1")
+    @test DRModels._newdata_group_label.((100000, 1.0e5, "1e+05", "100000")) == ntuple(_ -> "100000", 4)
+    @test DRModels._newdata_group_label.((2.5, "2.5", "3.0", "s1", :s1)) == ("2.5", "2.5", "3.0", "s1", "s1")
 end
 
 @testset "every family that takes (1 | g)" begin
