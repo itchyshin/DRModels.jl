@@ -41,7 +41,10 @@
 using Distributions: Chisq, ccdf
 
 """
-    chibar_pvalue(stat::Real, q::Integer = 1) -> Float64
+    chibar_pvalue(stat::Real, q::Integer)
+    chibar_pvalue(stat::Real; q::Integer = 1)
+    chibar_pvalue(stats::AbstractArray{<:Real}, q::Integer)
+    chibar_pvalue(stats::AbstractArray{<:Real}; q::Integer = 1)
 
 Chi-bar-square (χ̄²) boundary-corrected upper-tail p-value for a likelihood-ratio
 statistic `stat = 2·(ℓ_full − ℓ_reduced)` that tests `q` **variance components =
@@ -49,6 +52,10 @@ statistic `stat = 2·(ℓ_full − ℓ_reduced)` that tests `q` **variance compo
 **boundary** problem and the naive `χ²(q)` reference distribution is wrong (and
 conservative); the correct null is a mixture of `χ²` distributions (Self & Liang
 1987; Stram & Lee 1994).
+
+Pass `q` positionally or by keyword. Arrays return one p-value per element
+with the same shape. `NaN` remains `NaN`. Even for an empty array, `q` must
+be 1 or 2.
 
 Supported `q`:
 
@@ -85,15 +92,32 @@ chibar_pvalue(stat, 1)              # 0.5 * P(χ²₁ > 3.5)
 chibar_pvalue(stat, 1) ≈ 0.5 * ccdf(Distributions.Chisq(1), stat)   # true
 chibar_pvalue(0.0, 1) == 0.5        # boundary point mass
 chibar_pvalue(0.0, 2) == 0.75
+chibar_pvalue([-1.0, 0.0, stat, NaN]; q = 2)
 ```
 """
-function chibar_pvalue(stat::Real, q::Integer = 1)
-    s = max(float(stat), 0.0)               # boundary clamp (see docstring)
-    if q == 1
-        return 0.5 * ccdf(Chisq(1), s)
-    elseif q == 2
-        return 0.5 * ccdf(Chisq(1), s) + 0.25 * ccdf(Chisq(2), s)
-    else
+function chibar_pvalue(stat::Real, q::Integer)
+    _check_chibar_q(q)
+    return _chibar_tail(stat, q)
+end
+
+chibar_pvalue(stat::Real; q::Integer = 1) = chibar_pvalue(stat, q)
+
+function chibar_pvalue(stats::AbstractArray{<:Real}, q::Integer)
+    _check_chibar_q(q)
+    return map(stat -> _chibar_tail(stat, q), stats)
+end
+
+chibar_pvalue(stats::AbstractArray{<:Real}; q::Integer = 1) = chibar_pvalue(stats, q)
+
+function _chibar_tail(stat::Real, q::Integer)
+    isnan(stat) && return NaN
+    s = max(float(stat), 0.0)
+    p = 0.5 * ccdf(Chisq(1), s)
+    return q == 1 ? p : p + 0.25 * ccdf(Chisq(2), s)
+end
+
+function _check_chibar_q(q::Integer)
+    if q != 1 && q != 2
         throw(ArgumentError(
             "chibar_pvalue: only q = 1 or q = 2 boundary parameters are supported " *
             "(got q = $q). For q = 1 the mixture is 0.5·χ²(0)+0.5·χ²(1); for q = 2 " *
@@ -117,6 +141,7 @@ function _chibar_shifted_pvalue(stat::Real, q::Integer, r::Integer)
 end
 
 """
+    lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit, q::Integer) -> NamedTuple
     lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1) -> NamedTuple
 
 Boundary-corrected likelihood-ratio test for `q` **variance components = 0**,
@@ -127,7 +152,7 @@ with those `q` variance components removed (e.g. dropping a random effect
 variance-component tests — this uses the chi-bar-square mixture appropriate to
 a parameter on the boundary of its space.
 
-Returns a `NamedTuple` `(; statistic, q, pvalue, pvalue_naive)`:
+Returns a `NamedTuple` `(; statistic, q, pvalue, pvalue_naive, df)`:
 
 - `statistic = 2 · (loglik(fit_full) − loglik(fit_reduced))` — the LR statistic.
 - `q` — the number of boundary variance components tested (the mixture order).
@@ -140,6 +165,9 @@ Returns a `NamedTuple` `(; statistic, q, pvalue, pvalue_naive)`:
 - `pvalue_naive = ccdf(Chisq(r + q), max(statistic, 0))` — the naive
   `χ²(r + q)` p-value (`χ²(q)` when `r = 0`). Always `pvalue ≤ pvalue_naive`
   (the boundary correction is less conservative than that chi-square).
+
+- `df = dof(fit_full) − dof(fit_reduced)` counts all restrictions, including
+  any regular restrictions in addition to the `q` boundary components.
 
 # Assumptions
 Same as [`chibar_pvalue`](@ref): the `q` dropped parameters are variances tested
@@ -192,6 +220,7 @@ full    = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), Gaussian(); da
 reduced = drm(bf(@formula(y ~ x),           @formula(sigma ~ 1)), Gaussian(); data)
 
 t = lrt_boundary(full, reduced; q = 1)
+t.df               # 1 for this comparison
 t.statistic        # 2·(ℓ_full − ℓ_reduced)
 t.pvalue           # χ̄²: 0.5·P(χ²₁ > stat)   — correct for the boundary
 t.pvalue_naive     # χ²(1): P(χ²₁ > stat)     — conservative (≈ 2× too large)
@@ -218,5 +247,8 @@ function lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1)
     # r regular restrictions plus q boundary restrictions (Self & Liang).
     pvalue = _chibar_shifted_pvalue(statistic, q, Δdof - q)
     pvalue_naive = ccdf(Chisq(Δdof), max(statistic, 0.0))
-    return (; statistic, q, pvalue, pvalue_naive)
+    return (; statistic, q, pvalue, pvalue_naive, df = Δdof)
 end
+
+lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit, q::Integer) =
+    lrt_boundary(fit_full, fit_reduced; q = q)
