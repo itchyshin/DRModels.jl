@@ -108,9 +108,9 @@ end
 @testset "spatial kernel audit: bivariate q=4 spatial agrees with drmTMB at the optimum" begin
     # R/drmTMB is already at its optimum (r_tight_ll.txt: re-optimising with tolerances of 1e-15
     # moves its loglik by <= 3e-7). These fits use
-    # `q4_g_tol = 1e-6`; with the default `q4_f_reltol` they stop on a relative objective change of 1e-7
-    # and so can sit up to ~1.2e-3 below the optimum on these flat ridges (1.10.12: 1.18e-3 on q4c,
-    # which broke an earlier 1e-3 bound). With `q4_f_reltol = 1e-12` it reaches R to <= 4e-5.
+    # `q4_g_tol = 1e-6`; with `q4_f_reltol = 1e-7`, the default until #1798, they stop on that relative
+    # objective change and so can sit up to ~1.2e-3 below the optimum on these flat ridges (1.10.12: 1.18e-3 on q4c,
+    # which broke an earlier 1e-3 bound). With `q4_f_reltol = 1e-12`, the default now, it reaches R to <= 4e-5.
     for tag in ("q4a", "q4b", "q4c")
         fx = _ska_load(tag); @test fx.r_conv == "0"
         r_tight = parse(Float64, strip(read(joinpath(_SKA_DIR, tag, "r_tight_ll.txt"), String)))
@@ -123,13 +123,13 @@ end
         @test c.cor <= 5e-3
         @test abs(r.ll - r_tight) <= 1e-4
         @test r.fit.ranef.spatial_range == med
-        # Default `q4_f_reltol` (1e-7) can stop on a flat ridge below the R optimum; where it
+        # `q4_f_reltol = 1e-7`, the former default, can stop on a flat ridge below the R optimum; where it
         # stops (and the resulting SE agreement with R) depends on last-bit arithmetic and the
         # CPU target (#1339: q4c hits 0.003232 loglik gap and 0.01739 se_units on Julia 1.13.3
         # znver5). Do not assert close agreement with R for that stop, only convergence, that the
         # fit does not sit above the re-optimised R optimum (r_tight_ll.txt), and a loose floor
-        # (three times the worst recorded gap) so that a badly stopped default fit still fails.
-        r0 = _ska_fit(fx, true); @test r0.fit.converged
+        # (three times the worst recorded gap) so that a badly stopped fit still fails.
+        r0 = _ska_fit(fx, true; q4_f_reltol = 1e-7); @test r0.fit.converged
         @test r0.ll <= r_tight + 1e-8
         @test r0.ll >= r_tight - 1e-2
     end
