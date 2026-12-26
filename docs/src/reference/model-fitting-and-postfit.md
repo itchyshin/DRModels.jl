@@ -22,6 +22,31 @@ control_info
 DRMControlReport
 ```
 
+`gradient(fit)` and `hessian(fit)` return the gradient and Hessian of the negative
+log-likelihood the optimiser minimised, in `coef(fit)` order (see
+[Convergence](../model-guides/convergence.md)).
+
+```@docs
+gradient
+hessian
+```
+
+## Fixed-effect priors
+
+Priors are built with `drm_priors` and passed to `drm`; `resolve_priors` shows how
+each prior maps onto a coefficient before fitting. See [Fixed-effect priors](../priors.md)
+for worked examples.
+
+```@docs
+AbstractDrmPrior
+drm_priors
+drm_prior_normal
+drm_prior_ridge
+drm_prior_sd_gamma
+resolve_priors
+drm_resolve_priors
+```
+
 ## Coefficients and (co)variance
 
 ```@docs
@@ -30,6 +55,7 @@ re_sd
 vc
 coeftable
 coef
+coefnames
 vcov
 nobs
 ```
@@ -58,6 +84,10 @@ predict
 predict_parameters
 marginal_parameters
 prediction_grid
+fitted_distribution
+FittedDistribution
+exceedance
+ExceedanceVector
 simulate
 fitted
 residuals
@@ -254,6 +284,8 @@ converged
 deviance
 dof_residual
 r2_constant_sigma
+objective_at
+drm_provenance
 ```
 
 ## Fit summaries and route inventories
@@ -321,6 +353,7 @@ is the post-fit summary.
 
 ```@docs
 associate_pairs
+biv_associate
 latent_normal
 association
 ```
@@ -347,6 +380,10 @@ coverage, and the dependence it reports is a latent-scale scalar correlation
 (`fit.rho_latent`), not a `rho12` formula. [`mf_coef`](@ref) is the tidy
 coefficient table; the other `mf_*` helpers live beside it in the module.
 
+```@docs
+rho_latent
+```
+
 ## Engine constructors (q=4 and coevolution)
 
 `AugProblem`, `make_problem`, and `fit_q4_sparse_tmb` are low-level exported
@@ -368,6 +405,12 @@ builds that problem and its root-conditioned precision from a phylogeny.
 `fit_q4_sparse_tmb(prob, Q_cond; θ0 = ..., ...)` runs sparse q=4 optimisation.
 Starting values must be supplied as either `θ0` (the full parameter vector)
 or `β0` (the mean coefficients).
+
+`fit_q4_sparse_tmb`, `fit_q4_sparse_fisherz`, `fit_coevolution` and
+`fit_coevolution_q2_residual` return a `NamedTuple`. Its `converged` is the raw optimiser
+flag; its `status` applies the rules of [`convergence_status`](@ref), so
+`fit.status === :converged` means what `is_converged(fit)` means for a `drm` fit. The
+check needs a finite-difference Hessian; `check_status = false` skips it.
 
 The documented q=4 marginal evaluator and general-q coevolution bindings are
 listed below.

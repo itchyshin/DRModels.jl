@@ -43,21 +43,25 @@ function _fit_meta_gaussian(fam::Gaussian, y, Xμ, Xσ, vv, nmμ, nmσ, g_tol; r
         ημ = Xμ * βμ; ησ = Xσ * βσ                 # ησ = log σ_i
         s = zero(eltype(θ))
         @inbounds for i in 1:n
+            wi = pw === nothing ? 1.0 : pw[i]
+            iszero(wi) && continue
             var = vv[i] + exp(2 * ησ[i])           # known sampling var + heterogeneity σ²
             r = y[i] - ημ[i]
-            s += (pw === nothing ? 1.0 : pw[i]) * (log(var) + r * r / var)
+            s += wi * (log(var) + r * r / var)
         end
         return 0.5 * s + 0.5 * sw * log(2π)
     end
     βμ0 = Xμ \ y
     # REML (opt-in): drmTMB puts β_μ in TMB's random block with a flat prior, so the
     # Laplace step is exact for this Gaussian-linear mean and
-    #   nll_REML = nll_ML + ½ logdet(Xμ′Ω⁻¹Xμ) − ½ pμ log(2π),   Ω = diag(vᵢ + σᵢ²),
-    # constants included, so the reported logLik is drmTMB's REML logLik.
+    #   nll_REML = nll_ML + ½ logdet(Xμ′ diag(wᵢ/Ωᵢ) Xμ) − ½ pμ log(2π),   Ωᵢ = vᵢ + σᵢ²,
+    # constants included, so the reported logLik is drmTMB's REML logLik. wᵢ is the prior
+    # row weight (1 when none): weights enter the restriction as wᵢ/Ωᵢ (checked against
+    # drmTMB 0.8.1 for continuous and integer weights).
     function nll_reml(θ)
         T = eltype(θ)
         ησ = Xσ * θ[pμ+1:pμ+pσ]
-        w = [1 / (vv[i] + exp(2 * ησ[i])) for i in 1:n]
+        w = [(pw === nothing ? 1.0 : pw[i]) / (vv[i] + exp(2 * ησ[i])) for i in 1:n]
         XtWX = Symmetric(Matrix{T}(Xμ' * (w .* Xμ)))
         return _reml_add_restriction(nll(θ), XtWX, pμ)
     end
@@ -67,13 +71,17 @@ function _fit_meta_gaussian(fam::Gaussian, y, Xμ, Xσ, vv, nmμ, nmσ, g_tol; r
     θ0[pμ+1] = log(std(y - Xμ * βμ0) / 2 + eps())   # σ below the total residual sd
     res = Optim.optimize(nll_opt, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     θ̂ = Optim.minimizer(res)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll_opt, θ̂))
+    H = ForwardDiff.hessian(nll_opt, θ̂)
+    V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll_opt, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     names = [:mu => nmμ, :sigma => nmσ]
     means = Dict(:mu => Xμ * θ̂[1:pμ])
     obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => sqrt.(vv .+ exp.(2 .* (Xσ * θ̂[(pμ+1):(pμ+pσ)]))))  # √(v + σ²)
-    fit = _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll)
+    fit = _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales),
+                   reml ? _reml_fit_nll(nll_reml, nll) : nll)
     return reml ? _withreml(fit, -nll_reml(θ̂), -nll(θ̂)) : fit
 end
 
@@ -213,7 +221,10 @@ function _fit_meta_gaussian_re(fam::Gaussian, y, Xμ, Xσ, vv, comps, nmμ, nmσ
     θ0[(pμ+pσ+1):end] .= log(s0 + eps())
     res = Optim.optimize(nll_opt, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     θ̂ = Optim.minimizer(res)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll_opt, θ̂))
+    H = ForwardDiff.hessian(nll_opt, θ̂)
+    V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll_opt, θ̂))
 
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+K)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(c[4]) for c in comps]]
@@ -231,10 +242,10 @@ function _fit_meta_gaussian_re(fam::Gaussian, y, Xμ, Xσ, vv, comps, nmμ, nmσ
         _record_cond_fit!(scales, sum(u[cols[k]] for k in 1:K))
         Dict(Symbol(comps[k][4]) => u[(offs[k]+1):offs[k+1]] for k in 1:K)
     end
-    # `converged` is the GRADIENT criterion (the #609 lesson: Optim's OR of the
-    # x/f/g criteria can report a flat-but-unfinished run as converged).
-    converged = drm_optim_converged(res)
+    # `converged` is a stationarity criterion (the #609 lesson: Optim's OR of the
+    # x/f/g criteria can report a flat-but-unfinished run as converged), in SE units (#1050).
+    converged = opt_converged
     fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged,
-        means, obs, scales), nll), blup)
+        means, obs, scales), reml ? _reml_fit_nll(nll_reml, nll) : nll), blup)
     return reml ? _withreml(fit, -nll_reml(θ̂), -nll(θ̂)) : fit
 end

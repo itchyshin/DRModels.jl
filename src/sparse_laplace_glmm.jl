@@ -187,6 +187,10 @@ const _SE_MODE_TOL_USED = Ref(NaN)
 # nonzero on a known run-off, so a family whose inner fits use `se = false`
 # cannot pass by construction (the Tweedie crossed route).
 const _CROSSED_NUISANCE_BOX_REFITS = Ref(0)
+# Attempts of the lower-side re-fit (log-dispersion left past its lower clamp by a
+# first pass that did not converge). Kept apart from the upper-side counter so
+# the tests that assert "no box re-fit" on fits that stay inside the box are unaffected.
+const _CROSSED_NUISANCE_LOWER_REFITS = Ref(0)
 
 function _finite_hessian_from_gradient(grad!, x; require_pd::Bool = true,
                                        context::AbstractString = "Laplace",
@@ -342,8 +346,9 @@ end
 # [-8, 3] (the clamps of `_crossed_mean_laplace_nuisance_fg` / `aux_from`). Bounding only the
 # upper side is not enough: the collapsed log SDs then run off downwards (to ~ -1e9 on the
 # #1088 sets) and the search misses an interior SD. Returns the Optim result, or `nothing`.
-function _crossed_nuisance_box_refit(nll, grad!, θ0, pμ::Int, disp_bound::Real, g_tol)
-    _CROSSED_NUISANCE_BOX_REFITS[] += 1
+function _crossed_nuisance_box_refit(nll, grad!, θ0, pμ::Int, disp_bound::Real, g_tol;
+                                     counter = _CROSSED_NUISANCE_BOX_REFITS)
+    counter[] += 1
     np = length(θ0)
     lo = fill(-Inf, np); hi = fill(Inf, np)
     lo[pμ+1] = -disp_bound; hi[pμ+1] = disp_bound
@@ -437,7 +442,8 @@ function _laplace_boundary_polish(nll, grad!, θ̂, nllhat; iterations::Int = 10
         θnew = vcat(Optim.minimizer(resv), floor_sd)
         nnew = nll(θnew)
         (isfinite(nnew) && nnew < nllhat) ? (θnew, nnew) : (θ̂, nllhat)
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
         (θ̂, nllhat)
     end
 end
@@ -918,6 +924,34 @@ function _fit_poisson_relmat_laplace(fam::Poisson, y, Xμ, C, labels, nmμ, grp,
                                         reml = reml)
 end
 
+# Second L-BFGS pass of the structured Poisson sparse-Laplace fit, from the first stop `res_fast`.
+# Polish with the analytic gradient: a finite-difference gradient of this flat objective can
+# fall under g_tol at the BackTracking stop and end the polish at iteration 0 (sp_poisson_s2:
+# analytic |g| 6e-5 there, intercept 2.5e-4 off). Keep it only if it does not raise the
+# objective. On a zero-SD boundary fixture (test_bootstrap_*_structured, branch_length = 0.2)
+# its first L-BFGS step runs log SD far into the flat region and ends at a higher nll; there,
+# fall back to the earlier finite-difference polish, so boundary fits behave as before.
+# The same fallback runs when the analytic polish throws (a failed inner solve returns a NaN
+# gradient, which the default line search rejects with an error). `res_fast` is returned only
+# when the finite-difference polish throws as well.
+function _poisson_laplace_polish(nll, grad!, res_fast, g_tol, polish_iterations)
+    θp = Optim.minimizer(res_fast)
+    opts = Optim.Options(g_tol = g_tol, iterations = polish_iterations)
+    rp = try
+        Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θp), θp, Optim.LBFGS(), opts)
+    catch err
+        err isa InterruptException && rethrow(err)
+        nothing
+    end
+    rp !== nothing && Optim.minimum(rp) <= Optim.minimum(res_fast) && return rp
+    return try
+        Optim.optimize(nll, θp, Optim.LBFGS(), opts)
+    catch err
+        err isa InterruptException && rethrow(err)
+        res_fast
+    end
+end
+
 # Shared body: Poisson sparse-Laplace fit for an arbitrary precision `Q` and
 # observation→latent map `leaf_node`. Driven by the tree route
 # (`_fit_poisson_phylo_laplace`) and the general-covariance route
@@ -977,16 +1011,8 @@ function _fit_poisson_general_laplace(fam::Poisson, y, Xμ, Q, leaf_node, nmμ, 
     od = Optim.OnceDifferentiable(nll, grad!, θ0)
     method = Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking())
     res_fast = Optim.optimize(od, θ0, method, Optim.Options(g_tol = g_tol, iterations = 250))
-    res = if polish_iterations > 0
-        try
-            Optim.optimize(nll, Optim.minimizer(res_fast), Optim.LBFGS(),
-                           Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
-            res_fast
-        end
-    else
-        res_fast
-    end
+    res = polish_iterations > 0 ?
+        _poisson_laplace_polish(nll, grad!, res_fast, g_tol, polish_iterations) : res_fast
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)
     θ̂, nllhat = _laplace_boundary_polish(nll, grad!, θ̂, nllhat)   # issue #422
@@ -1024,11 +1050,12 @@ function _fit_poisson_general_laplace(fam::Poisson, y, Xμ, Q, leaf_node, nmμ, 
     grad_fn = θ -> (g = zeros(length(θ)); grad!(g, θ); g)
     θ̂, conv, ml_nll, reml_nll, _ =
         _glsp_reml_refit_clean(nll, grad_fn, θ̂, pμ; ml_converged = converged)
+    reml_obj, reml_grad! = _glsp_reml_objective_and_gradient(nll, grad_fn, pμ)
     V = _glsp_reml_vcov(grad_fn, θ̂, pμ)
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ]))
     record_modes && _record_laplace_modes!(scales, mode_at, θ̂, last_b, leaf_node)   # at the REML θ̂
     fit = DrmFit(fam, blocks, names, θ̂, Matrix(V), -ml_nll, n, conv, means, obs, scales)
-    return _withreml(_withnll(fit, nll, grad!), -reml_nll, -ml_nll)
+    return _withreml(_withnll(fit, reml_obj, reml_grad!), -reml_nll, -ml_nll)
 end
 
 function _phylo_mean_mode(kind, aux, η0, leaf_node, Q, logσ; b0 = nothing,
@@ -1282,13 +1309,20 @@ function _fit_general_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, Q,
     od = Optim.OnceDifferentiable(nll, grad!, θ0)
     method = Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking())
     res_fast = Optim.optimize(od, θ0, method, Optim.Options(g_tol = g_tol, iterations = 250))
+    # #1069: an NB2 fit that ended at the lower dispersion clamp is re-run once from an
+    # interior start (a no-op for every other kernel)
+    res_fast = _nb2_laplace_refit(kind, res_fast, nll, θ0, (pμ+1):(pμ+1), nothing; warm = last_b) do θs
+        Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θs), θs, method,
+                       Optim.Options(g_tol = g_tol, iterations = 250))
+    end
     res = if polish_iterations > 0
         try
             θp = Optim.minimizer(res_fast)
             odp = Optim.OnceDifferentiable(nll, grad!, θp)
             Optim.optimize(odp, θp, Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -1489,13 +1523,20 @@ function _fit_phylo_mean_laplace_hetero(fam, kind, aux_from, n::Int, Xμ, Xσ,
     od = Optim.OnceDifferentiable(nll, grad!, θ0)
     method = Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking())
     res_fast = Optim.optimize(od, θ0, method, Optim.Options(g_tol = g_tol, iterations = 250))
+    # #1069: an NB2 fit whose every row ended at the lower dispersion clamp is re-run
+    # once from an interior start (a no-op for every other kernel)
+    res_fast = _nb2_laplace_refit(kind, res_fast, nll, θ0, (pμ+1):(pμ+pσ), Xσ; warm = last_b) do θs
+        Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θs), θs, method,
+                       Optim.Options(g_tol = g_tol, iterations = 250))
+    end
     res = if polish_iterations > 0
         try
             θp = Optim.minimizer(res_fast)
             odp = Optim.OnceDifferentiable(nll, grad!, θp)
             Optim.optimize(odp, θp, Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -1545,11 +1586,11 @@ end
 function _phylo_mean_laplace_fg(kind, aux, n::Int, Xμ, leaf_node, Q, logdetQ, θ;
                                 grad::Bool = false, b0 = nothing,
                                 newton_tol::Real = 1e-10, newton_maxiter::Int = 60,
-                                raw_scales::Bool = false)
+                                raw_scales::Bool = false, offset = nothing)
     pμ = length(θ) - 1
     βμ = θ[1:pμ]
     logσ = raw_scales ? θ[pμ+1] : clamp(θ[pμ+1], -8.0, 3.0)   # see `_poisson_phylo_laplace_fg`
-    η0 = Xμ * βμ
+    η0 = _eta_with_offset(Xμ, βμ, offset)       # #1337: offset at coefficient 1
     b, ch, _, ok = _phylo_mean_mode(kind, aux, η0, leaf_node, Q, logσ; b0 = b0,
                                     tol = newton_tol, maxiter = newton_maxiter)
     if !ok
@@ -1666,7 +1707,8 @@ function _fit_phylo_mean_laplace(fam, kind, aux, n::Int, Xμ, labels, tree, nmμ
             odp = Optim.OnceDifferentiable(nll, grad!, θp)
             Optim.optimize(odp, θp, Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -2732,7 +2774,8 @@ function _fit_poisson_crossed_intercepts_laplace(fam::Poisson, y, Xμ, gidx, G, 
         try
             Optim.optimize(nll, Optim.minimizer(res_fast), Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -2808,10 +2851,12 @@ function _fit_poisson_crossed_laplace(fam::Poisson, y, Xμ, comps, nmμ, g_tol; 
     # from the O(nnz) Takahashi selected inverse (#326) instead of a dense Hinv.
     offs = cumsum([0; Gks])
     obscol = Matrix{Int}(undef, n, K)
+    obsw = Matrix{Float64}(undef, n, K)   # zᵢₖ, the loading of row i on its column for k
     @inbounds for k in 1:K
-        gidx_k = comps[k][2]
+        w_k = comps[k][1]; gidx_k = comps[k][2]
         for i in 1:n
             obscol[i, k] = offs[k] + gidx_k[i]
+            obsw[i, k] = w_k[i]
         end
     end
 
@@ -2870,8 +2915,9 @@ function _fit_poisson_crossed_laplace(fam::Poisson, y, Xμ, comps, nmμ, g_tol; 
             lever = Vector{Float64}(undef, n)
             @inbounds for i in 1:n
                 acc = 0.0
+                # zᵢ' H⁻¹ zᵢ = Σ zᵢₖ zᵢₗ S[.,.]: a random-slope loading is not 1 (W12D-06-F1)
                 for k in 1:K, l in 1:K
-                    acc += S[obscol[i, k], obscol[i, l]]
+                    acc += obsw[i, k] * S[obscol[i, k], obscol[i, l]] * obsw[i, l]
                 end
                 lever[i] = acc
             end
@@ -2930,7 +2976,8 @@ function _fit_poisson_crossed_laplace(fam::Poisson, y, Xμ, comps, nmμ, g_tol; 
             odp = Optim.OnceDifferentiable(nll, grad!, θp)
             Optim.optimize(odp, θp, Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -3846,9 +3893,12 @@ _clamped_logsd_coords(θ, ks; lo::Real = -8.0, hi::Real = 3.0, tol::Real = 1e-3)
 # coordinates (a clamped log SD) reported as NaN.
 function _vcov_with_fixed_coords(Hfree, n::Int, free, fixed; context::AbstractString = "",
                                  lo::Real = -8.0, hi::Real = 3.0)
-    V = fill(NaN, n, n)
-    all(isfinite, Hfree) || return V
-    V[free, free] .= _vcov_from_fd_hessian(Hfree; context = context)
+    all(isfinite, Hfree) || return fill(NaN, n, n)
+    V = _derived_vcov(_vcov_from_fd_hessian(Hfree; context = context), free) do v
+        out = fill(NaN, n, n)
+        out[free, free] .= v
+        out
+    end
     get(task_local_storage(), :drm_quiet_boundary, false) === true ||
         @warn("$context vcov: random-effect log SD coordinate(s) $(collect(fixed)) sit at the " *
               "clamp [$(lo), $(hi)], so the Hessian is flat there. They are treated as fixed " *
@@ -3970,7 +4020,8 @@ function _fit_crossed_mean_laplace(fam, kind, aux, n::Int, Xμ, gidx, G, hidx, H
         try
             Optim.optimize(nll, Optim.minimizer(res_fast), Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -4163,13 +4214,20 @@ function _fit_crossed_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, gi
         Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()) :
         Optim.LBFGS(alphaguess = alphaguess, linesearch = Optim.LineSearches.BackTracking())
     res_fast = Optim.optimize(od, θ0, method, Optim.Options(g_tol = g_tol, iterations = 250))
+    # #1069: an NB2 fit that ended at the lower dispersion clamp is re-run once from an
+    # interior start (a no-op for every other kernel)
+    res_fast = _nb2_laplace_refit(kind, res_fast, nll, θ0, (pμ+1):(pμ+1), nothing; warm = last_b) do θs
+        Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θs), θs, method,
+                       Optim.Options(g_tol = g_tol, iterations = 250))
+    end
     res = if polish_iterations > 0
         try
             θp = Optim.minimizer(res_fast)
             odp = Optim.OnceDifferentiable(nll, grad!, θp)
             Optim.optimize(odp, θp, Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -4180,6 +4238,40 @@ function _fit_crossed_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, gi
     # the re-fit is adopted only if it strictly lowers the objective. Fits that stay inside
     # the box take exactly the path they took before.
     disp_bound = _dispersion_clamp(kind)
+    # A first pass that ends with a log SD at (or past) its lower clamp -8 can be a run-off
+    # rather than a boundary optimum: from the default start both SDs can shrink together
+    # along a ridge and overshoot to the clamp, where the gradient in log SD vanishes (Gamma
+    # (1|g)+(1|h) on the parity scorecard's main2 data ended 0.198 logLik below drmTMB). Like
+    # the #1088 re-fit below, re-fit once from log SD = -2 for both terms and adopt the re-fit
+    # only if it strictly lowers the objective; otherwise the inner-mode warm start is restored.
+    # Fits with no log SD at the lower clamp take exactly the path they took before.
+    if recover_runoff && !isempty(_clamped_logsd_coords(θ̂, (pμ + 2):(pμ + 3); hi = Inf))
+        nll_low = nll(θ̂)
+        b_keep = copy(last_b)
+        θr0 = copy(θ0)
+        θr0[pμ+2] = -2.0
+        θr0[pμ+3] = -2.0
+        rlow = try
+            r = Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θr0), θr0, method,
+                               Optim.Options(g_tol = g_tol, iterations = 250))
+            if polish_iterations > 0
+                θp = Optim.minimizer(r)
+                r = Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θp), θp, Optim.LBFGS(),
+                                   Optim.Options(g_tol = g_tol, iterations = polish_iterations))
+            end
+            r
+        catch err
+            err isa InterruptException && rethrow()
+            nothing
+        end
+        θrl = rlow === nothing ? nothing : copy(Optim.minimizer(rlow))
+        if θrl !== nothing && isfinite(nll(θrl)) && nll(θrl) < nll_low
+            res = rlow
+            θ̂ = θrl
+        else
+            last_b .= b_keep
+        end
+    end
     if recover_runoff && _nuisance_runoff(θ̂, pμ, disp_bound) !== nothing
         nll_runoff = nll(θ̂)
         rec = _crossed_nuisance_box_refit(nll, grad!, θ0, pμ, disp_bound, g_tol)
@@ -4188,6 +4280,35 @@ function _fit_crossed_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, gi
             if isfinite(nll(θrec)) && nll(θrec) < nll_runoff
                 res = rec
                 θ̂ = θrec
+            end
+        end
+    end
+    # Lower-side run-off of the log-dispersion. LBFGS's first, unscaled step can throw log sigma
+    # far below its lower clamp (NB2 / Gamma / Beta: size, shape, precision past exp(2 * bound),
+    # the no-dispersion limit), e.g. from -0.2 to -6.5, -17 or -40 on small NB2 data sets (n about
+    # 50-150). Below the clamp the objective is flat in log sigma but the analytic gradient is not
+    # zero, so the next line searches fail and the fit stops, not converged, at the best point of
+    # the flat region, up to 7.6 log-likelihood below the interior optimum drmTMB finds. Only a
+    # first pass that did NOT meet the gradient test and ended past the lower clamp is re-fitted,
+    # inside the box (same Fminbox re-fit as above) and the re-fit is adopted only if it strictly
+    # lowers the objective; every fit that met the test, or ended inside the clamp, is untouched.
+    if recover_runoff && θ̂[pμ+1] < -disp_bound - 1e-6
+        g_low = zeros(length(θ̂))
+        grad!(g_low, θ̂)
+        nll_low = nll(θ̂)
+        if !_laplace_outer_converged(res, nll_low, g_low, θ̂, n, g_tol)
+            b_keep = copy(last_b)
+            rec = _crossed_nuisance_box_refit(nll, grad!, θ0, pμ, disp_bound, g_tol;
+                                              counter = _CROSSED_NUISANCE_LOWER_REFITS)
+            θrec = rec === nothing ? nothing : copy(Optim.minimizer(rec))
+            # A re-fit that ends on the edge of the box is no estimate either (a separated mean
+            # coefficient then runs off on the flat likelihood and would pass the gradient test).
+            if θrec !== nothing && θrec[pμ+1] > -disp_bound + 1e-2 &&
+               isfinite(nll(θrec)) && nll(θrec) < nll_low
+                res = rec
+                θ̂ = θrec
+            else
+                last_b .= b_keep
             end
         end
     end
@@ -4559,7 +4680,10 @@ function _fit_nb2_crossed_aghq(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; se::B
         lconst = [loggamma(yint[i] + r) - loggamma(r) - _logfactorial(yint[i]) for i in eachindex(yint)]
         return (y = Float64.(yint), size = r, lconst = lconst)
     end
-    lap = _fit_nb2_crossed_laplace(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; se = false)
+    # The Laplace fit is only the start; its clamp / Poisson-limit warnings would repeat
+    # the AGHQ fit's own (#1072), so it runs silent.
+    lap = _without_boundary_warnings(() ->
+        _fit_nb2_crossed_laplace(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; se = false))
     return _fit_crossed_mean_aghq_nuisance(fam, Val(:nb2_fixed), aux_from, length(y), Xμ, comps,
                                            nmμ, nmσ, g_tol;
                                            θ0 = _crossed_aghq_nuisance_start(lap, size(Xμ, 2)),

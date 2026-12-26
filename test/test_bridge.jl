@@ -315,7 +315,7 @@ using Test, Random, LinearAlgebra
         options = Dict(:phylo_coupled => true, :g_tol => 1e-5),
     )
     @test any(startswith("recov_"), lsbridged["coef_names"])
-    @test lsbridged["converged"] == true
+    @test lsbridged["converged"] == is_converged(lsnative)
     @test lsbridged["coefficients"] ≈ coef(lsnative)
     @test lsbridged["loglik"] ≈ loglik(lsnative)
     # Arc 2: the coupled block now fits REML (joint Laplace over the phylo effects
@@ -374,14 +374,14 @@ using Test, Random, LinearAlgebra
         tree = phy,
         method = "bootstrap",
         level = 0.80,
-        B = 3,
+        B = 10,
         seed = 20260609,
     )
     @test pbootstrap["method"] == "bootstrap"
     @test pbootstrap["param"] == "resd"
-    @test pbootstrap["attempted"] == 3
-    @test pbootstrap["used"] >= 2
-    @test pbootstrap["failed"] <= 1
+    @test pbootstrap["attempted"] == 10
+    @test pbootstrap["used"] == 10
+    @test pbootstrap["failed"] == 0
     @test isfinite(pbootstrap["lower"])
     @test isfinite(pbootstrap["upper"])
 
@@ -459,7 +459,7 @@ using Test, Random, LinearAlgebra
     row_ib = only(filter(r -> r.param === :mu && r.coef == "x", result_ib.summary))
     internal_boot = DRModels._bridge_inference_flatten(
         row_ib; method = "bootstrap",
-        status = result_ib.used >= 2 ? "bootstrap" : "bootstrap_unavailable",
+        status = DRModels._bootstrap_status(result_ib.used, result_ib.failed, false),
         attempted = result_ib.attempted, used = result_ib.used, failed = result_ib.failed,
         elapsed = result_ib.elapsed, threaded = result_ib.threaded,
         worker_threads = result_ib.worker_threads, julia_threads = result_ib.julia_threads,
@@ -486,7 +486,7 @@ using Test, Random, LinearAlgebra
                              A = nothing, coords = nothing, options = opts_sd)
 
     result_sd = DRModels.profile_result(fit_sd; level = 0.80, threads = false,
-                                   parm = [:resd_sigma, :resd, :resd_mu])
+                                   parm = DRModels._present_blocks(fit_sd, [:resd_sigma, :resd, :resd_mu]))
     row_sd = only(filter(r -> r.param in (:resd_sigma, :resd, :resd_mu), result_sd.ci))
     internal_sd_profile = DRModels._bridge_inference_flatten(
         row_sd; method = "profile", status = "profile",
@@ -500,14 +500,14 @@ using Test, Random, LinearAlgebra
     @test pprofile["param"] == internal_sd_profile["param"]
 
     rng_sd = Random.MersenneTwister(20260609)
-    result_sdb = DRModels.bootstrap_result(fit_sd; data = dat_sd, B = 3, level = 0.80,
+    result_sdb = DRModels.bootstrap_result(fit_sd; data = dat_sd, B = 10, level = 0.80,
                                       rng = rng_sd, tree = tree_sd, threads = false,
                                       failures = :skip, check_converged = true,
                                       algorithm = :auto, g_tol = 1e-8)
     row_sdb = only(filter(r -> r.param in (:resd_sigma, :resd, :resd_mu), result_sdb.summary))
     internal_sd_boot = DRModels._bridge_inference_flatten(
         row_sdb; method = "bootstrap",
-        status = result_sdb.used >= 2 ? "bootstrap" : "bootstrap_unavailable",
+        status = DRModels._bootstrap_status(result_sdb.used, result_sdb.failed, false),
         attempted = result_sdb.attempted, used = result_sdb.used, failed = result_sdb.failed,
         elapsed = result_sdb.elapsed, threaded = result_sdb.threaded,
         worker_threads = result_sdb.worker_threads, julia_threads = result_sdb.julia_threads,

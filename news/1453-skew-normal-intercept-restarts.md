@@ -1,0 +1,1 @@
+- `SkewNormal()` with one `(1 | g)` term could stop at slant 0, which is the Gaussian fit, when a better fit existed. Whether it did depended on the units of `y`. The route now also starts from slants +2 and -2 and keeps the fit with the highest log-likelihood, so slant, log-likelihood and standard errors can change for these models (refs #1453).

@@ -47,6 +47,24 @@ not actually nested, or one did not converge) is still returned as-is, but the
 p-value clamps the statistic at zero (so `pvalue` stays in `[0, 1]`); inspect
 `statistic` directly in that case.
 
+Before forming the statistic, `lrtest` refuses pairs whose REML fixed-effect structures
+differ, that carry a sentinel log-likelihood, use different marginal approximations
+(`:LA` vs `:Laplace` vs `:VA`), include a penalized MAP fit, or were estimated on
+different observation rows (not only a different `nobs`; #1053). A fit that did not pass
+the shared convergence checks still returns a p-value but emits a **warning** naming the
+fit (#1002); inspect [`convergence_status`](@ref) before relying on the result.
+`lrtest` and [`lrt_boundary`](@ref) also refuse two fits from different families
+(an `ArgumentError`), unless the reduced family is a special case of the full one:
+`Poisson` in `NegBinomial2`, `TruncatedPoisson` in `TruncatedNegBinomial2`, `Gaussian`
+in `Student` or `SkewNormal`, logit `Binomial` in `BetaBinomial`, `Beta` in `ZeroOneBeta`
+and `Gamma` in `Tweedie`. A `Gaussian` fit against a `LogNormal` fit, for example, is
+refused: the two are different models of the same rows, not nested ones (#1002). Apart
+from `SkewNormal`, these nests put the extra parameter at the edge of its range, so the
+plain `χ²` p-value is conservative there, as described below for `Poisson` in
+`NegBinomial2`. Two `Binomial` fits with different links are not checked.
+`lrt_boundary` does not verify that `q` matches the number of variance-component
+parameters that differ (#1002).
+
 !!! warning "Variance components and Poisson ⊂ NB2 are a boundary null"
     The `χ²(dof)` reference is only valid when the extra parameters in `full` are
     interior (regular). When `full` adds a **variance component** that `reduced`
@@ -119,6 +137,15 @@ on the same kind of data (2.2% and 4.5% in 1000 data sets each), and the
 statistics agree with lme4 to 1e-8.
 `lrt_boundary` is the separate function that applies the 50:50 or the two-
 independent-components mixture to a pair you name yourself.
+`lrtest` refuses two fits estimated with different prior `weights` (an
+`ArgumentError`): the statistic is only defined when both models use the same
+weighted likelihood. `nothing` and an all-ones vector count as the same
+unweighted likelihood. Refit both with the same `weights`, or none.
+`lrtest` also refuses two fits that used different values of a predictor they share
+(an `ArgumentError`): both models must be fitted to the same table. A predictor that was
+centred or rescaled between the two fits counts as different, even when the two models
+span the same space. Rows that a fit drops for a missing value are not compared.
+Grouping columns are not checked.
 
 References: Self, S. G. and Liang, K.-Y. (1987), Asymptotic properties of maximum
 likelihood estimators and likelihood ratio tests under nonstandard conditions,
@@ -143,17 +170,20 @@ t.pvalue       # < 0.05 when x is truly predictive
 """
 function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
     _reml_compare_guard(reduced, full, "lrtest")
+    _prior_weights_compare_guard(reduced, full, "lrtest")
     _sentinel_compare_guard(reduced, full, "lrtest")
     _marginal_compare_guard(reduced, full, "lrtest")
     _map_compare_guard(reduced, full, "lrtest")
     _nobs_compare_guard(reduced, full, "lrtest")
+    _predictor_compare_guard(reduced, full, "lrtest")
+    _family_compare_guard(reduced, full, "lrtest")
     _unconverged_compare_warn(reduced, full, "lrtest")
     Δdof = dof(full) - dof(reduced)
     Δdof > 0 || throw(ArgumentError(
         "lrtest: `full` must have more parameters than `reduced` " *
         "(dof(full) = $(dof(full)), dof(reduced) = $(dof(reduced)); " *
         "did you pass the arguments as (reduced, full)?)"))
-    statistic = 2 * (loglik(full) - loglik(reduced))
+    statistic = 2 * (full.loglik - reduced.loglik)   # failed fits were refused above
     if mixture
         # `:variance` is the one-SD count gate; `:family` is Poisson ⊂ NegBinomial2.
         # The negative-statistic refusal stays ahead of the label check so a
@@ -161,7 +191,7 @@ function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
         gate = _single_variance_boundary_guard(reduced, full, Δdof)
         # A clearly negative statistic means `reduced` fits better: the pair is not
         # nested or a fit did not converge. The mixture would report p = 0.5 for it.
-        scale = max(1.0, abs(loglik(full)), abs(loglik(reduced)))
+        scale = max(1.0, abs(full.loglik), abs(reduced.loglik))
         statistic < -1e-6 * scale && throw(ArgumentError(
             "lrtest: `mixture = true` got a negative statistic ($statistic): `reduced` " *
             "fits clearly better than `full`, so the pair is not nested or a fit did " *
@@ -493,7 +523,8 @@ function _formula_resd_keys(fit::DrmFit)
             allow_relmat_slope = true, allow_relmat_intercept_slope = true,
             allow_spatial_slope = true, allow_spatial_intercept_slope = true,
             allow_temporal = true)
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return nothing
     end
     _, re, _, structured, structured_slope, _, animal_slope = split
@@ -503,7 +534,8 @@ function _formula_resd_keys(fit::DrmFit)
     for (lhs, grp) in re
         kind_var = try
             _re_kind(lhs)
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
             continue
         end
         kind, var = kind_var
@@ -554,7 +586,8 @@ function _bare_sd_intercept_group(fit::DrmFit, block::AbstractString)
     local re, structured
     try
         _, re, _, structured = _split_ranef(mu)
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return nothing
     end
     if block == "sd_phylo"
@@ -589,7 +622,7 @@ function _matching_variance_labels_guard(reduced::DrmFit, full::DrmFit)
         "Call `lrtest(reduced, full)` for the plain test, or use a parametric bootstrap."))
 end
 
-# A fit stranded on the failed-objective sentinel plateau (loglik <= -1e15, see
+# A fit stranded on the failed-objective sentinel plateau (`fit.failed`, see
 # `_sentinel_loglik`) has a meaningless likelihood: an LR statistic built from it is
 # ~1e18 and its p-value 0 or 1, an AIC ~2e18. Comparison verbs refuse it, like the
 # REML/VA refusals; information criteria return NaN with a warning.
@@ -611,6 +644,23 @@ function _sentinel_infocrit_nan(fit::DrmFit, which::AbstractString)
     return true
 end
 
+# #1542 / #1543: a fit that did not converge, or is degenerate, can still store a finite
+# log-likelihood. The accessors keep that number and warn. A `:boundary` fit (a variance
+# at zero, say) is a normal result, so it is quiet, as in `_unconverged_compare_warn`.
+# Each public accessor calls this once; internal callers read `fit.loglik` or
+# `_aic_value` / `_bic_value`, because the status can cost a Hessian evaluation
+# (`se = false`).
+function _unconverged_infocrit_warn(fit::DrmFit, which::AbstractString)
+    fit.failed && return nothing
+    get(task_local_storage(), :drm_quiet_boundary, false) === true && return nothing
+    status = convergence_status(fit)
+    status in (:converged, :boundary) && return nothing
+    @warn "$which: the fit is not usable for model comparison (convergence_status = $status). " *
+          "The value is returned for inspection only. Check `convergence_status(fit)` before " *
+          "ranking models."
+    return nothing
+end
+
 # Block symbols that carry a VARIANCE COMPONENT (random-effect SDs, Cholesky
 # covariance entries, group-level covariances). Dropping one of these between
 # `reduced` and `full` puts the tested null value (variance = 0) on the BOUNDARY of
@@ -622,7 +672,7 @@ end
 # fit's boundary variance components correctly (#639) — the per-parameter naming
 # gap only affected `_fixed_effect_structure` (:mu1/:mu2/… vs the univariate :mu).
 const _VARIANCE_COMPONENT_BLOCKS =
-    (:resd, :resid, :recov, :phylocov, :resd_mu, :resd_sigma, :sd, :sd_phylo)
+    (:resd, :resid, :recov, :phylocov, _BIV_RE_GROUP_BLOCK, :resd_mu, :resd_sigma, :sd, :sd_phylo)
 
 # Variance-component block symbols present in `fit` (with a non-empty range).
 function _variance_component_blocks(fit::DrmFit)
@@ -639,6 +689,47 @@ function _family_boundary_nest(reduced_fam, full_fam)
 end
 _family_boundary_nest(reduced::DrmFit, full::DrmFit) =
     _family_boundary_nest(reduced.family, full.family)
+
+# Family guard (#1002): two fits from different families are fits of different models.
+# Their likelihood-ratio statistic has a χ² (or chi-bar-square) reference only when the
+# reduced family is a special case of the full one. These are the true nests among the
+# exported families (each checked on simulated data: the full fit reaches the reduced
+# log-likelihood when the data come from the reduced family). Any other pair, for
+# example Gaussian against LogNormal, is refused. drmTMB's `anova` has no family check.
+const _NESTED_FAMILY_PAIRS = (
+    (:Poisson, :NegBinomial2),                     # sigma -> 0
+    (:TruncatedPoisson, :TruncatedNegBinomial2),   # sigma -> 0
+    (:Gaussian, :Student),                         # nu -> Inf
+    (:Gaussian, :SkewNormal),                      # skewness 0, an interior value
+    (:Binomial, :BetaBinomial),                    # sigma -> 0 (logit link)
+    (:Beta, :ZeroOneBeta),                         # zoi -> 0, on data inside (0, 1)
+    (:Gamma, :Tweedie),                            # power -> 2
+)
+
+function _family_nested(reduced_fam, full_fam)
+    kr, kf = nameof(typeof(reduced_fam)), nameof(typeof(full_fam))
+    kr === kf && return true
+    (kr, kf) in _NESTED_FAMILY_PAIRS || return false
+    # BetaBinomial has the logit link only, so a probit or cloglog Binomial is not inside it.
+    return !(reduced_fam isa Binomial) || reduced_fam.link === :logit
+end
+
+function _family_compare_guard(reduced::DrmFit, full::DrmFit, verb::AbstractString)
+    _family_nested(reduced.family, full.family) && return nothing
+    nr, nf = _family_name(reduced.family), _family_name(full.family)
+    rf = reduced.family
+    rf isa Binomial && full.family isa BetaBinomial && throw(ArgumentError(
+        "$verb: the two fits use different families and links, so they are not nested. " *
+        "BetaBinomial (the full fit) uses the logit link and the reduced Binomial fit " *
+        "uses the $(rf.link) link. Refit the Binomial with the logit link."))
+    swap = _family_nested(full.family, reduced.family) ?
+        "The nesting runs the other way: pass the $nf fit as the reduced model. " : ""
+    throw(ArgumentError(
+        "$verb: the two fits use different families ($nr for the reduced fit, $nf for " *
+        "the full fit), and $nr is not a special case of $nf. The models are not nested, " *
+        "so the likelihood-ratio statistic has no reference distribution. $(swap)" *
+        "Refit both models with the same family, or compare the two fits with `aic` or `bic`."))
+end
 
 # Boundary caveat (issue #304, family-dispersion #1115): when `full` carries a
 # variance-component block that `reduced` does not, OR when the pair is Poisson
@@ -659,6 +750,33 @@ function _boundary_vc_warn(reduced::DrmFit, full::DrmFit, verb::AbstractString)
             "(conservative: too large, so the test loses power); the correct reference " *
             "is a chi-bar-square mixture. Use `lrt_boundary(full, reduced; q = <#components>)` " *
             "(or a parametric bootstrap) for a boundary-correct p-value.")
+        return nothing
+    end
+    # Same block set, but `full` adds SD parameter(s) inside a block `reduced`
+    # already has: `(1 | g)` against `(1 | g) + (1 | h)` (both `:resd`), or a
+    # second group in an `:sd` block. That is the same boundary null (audit
+    # D12-F2; drmTMB's anova detects the added SD by label).
+    added_sd = typeof(reduced.family) == typeof(full.family) ?
+        _sd_and_correlation_counts(full)[1] - _sd_and_correlation_counts(reduced)[1] : 0
+    if added_sd > 0
+        # Offer `mixture = true` only for a pair that it accepts.
+        mixture_ok = try
+            _single_variance_boundary_guard(reduced, full, dof(full) - dof(reduced)) === :variance
+        catch err
+            err isa ArgumentError || rethrow()
+            false
+        end
+        remedy = mixture_ok ?
+            "Use `lrtest(reduced, full; mixture = true)` (one added SD), " :
+            "Use "
+        @warn(
+            "$verb: `full` adds $(added_sd) standard-deviation parameter(s) inside " *
+            "variance-component block(s) that `reduced` already has, so this compares a " *
+            "variance component against 0 — a BOUNDARY null. The reported " *
+            "χ²($(dof(full) - dof(reduced))) p-value is INVALID there (conservative: too " *
+            "large, so the test loses power); the correct reference is a chi-bar-square " *
+            "mixture. $(remedy)`lrt_boundary(full, reduced; q = <#components>)`, or a " *
+            "parametric bootstrap for a boundary-correct p-value.")
         return nothing
     end
     nest = _family_boundary_nest(reduced, full)
@@ -737,6 +855,29 @@ function _reml_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
     return nothing
 end
 
+# Prior-weights guard (#1557, drmTMB #1888): row log-likelihood multipliers must
+# match across both fits. `nothing` and an all-ones vector are treated as the
+# same (unweighted) likelihood, mirroring drmTMB's `anova` refusal.
+function _canonical_compare_weights(w)
+    w === nothing && return nothing
+    all(==(1.0), w) && return nothing
+    return Vector{Float64}(w)
+end
+
+function _prior_weights_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
+    wa = _canonical_compare_weights(weights(a))
+    wb = _canonical_compare_weights(weights(b))
+    wa == wb && return nothing
+    detail = (wa === nothing || wb === nothing) ?
+        "one fit used prior `weights` and the other did not" :
+        "the prior `weights` vectors differ"
+    throw(ArgumentError(
+        "$verb: cannot compare fits estimated with different prior weights — " *
+        "$detail. The likelihood-ratio statistic is only defined when both models " *
+        "use the same weighted likelihood. Refit both with the same `weights` " *
+        "(or omit `weights` on both)."))
+end
+
 # Penalized-MAP guard (A4c): a penalized fit is a maximum-a-posteriori estimate,
 # so its variance components are deliberately shrunk toward zero. The likelihood
 # ratio of two such fits does not have the usual chi-square reference
@@ -803,16 +944,34 @@ function _nobs_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
         "`update` does not guarantee. Refit both on the same rows."))
 end
 
-# Convergence caveat (#1002): a finite log-likelihood from a fit whose optimiser
-# reported `converged = false` is still compared (the sentinel guard refuses the
+# Predictor-values guard (#1562): the same responses with different values of a predictor
+# both fits use (for example a perturbed `x`) make the LR statistic meaningless, even
+# when `nobs` and the observed responses agree.
+function _predictor_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
+    pa = _predictor_digest(a)
+    pb = _predictor_digest(b)
+    (pa === nothing || pb === nothing) && return nothing
+    differ = sort!([c for c in keys(pa) if haskey(pb, c) && pa[c] != pb[c]])
+    isempty(differ) && return nothing
+    throw(ArgumentError(
+        "$verb: the two fits used different values of the predictor(s) " *
+        "$(join(differ, ", ")). A likelihood-ratio comparison requires both models to be " *
+        "fitted to the same table. This includes a predictor that was centred or rescaled " *
+        "between the two fits; give the changed version its own column name, or refit both " *
+        "models to one table."))
+end
+
+# Convergence caveat (#1002): a finite log-likelihood from a fit that failed the
+# shared convergence checks is still compared (the sentinel guard refuses the
 # plateau), but its LR statistic can be off in either direction. Warn, naming the
-# fit. A boundary fit (a variance pinned at its floor) has its own status from
-# `convergence_status` and is not "unconverged", so it is skipped here.
+# fit. A `:boundary` fit that passed its stationarity check has its own status
+# and is not an unconverged fit, so it is skipped here (projected KKT is used
+# only for true active optimizer bounds).
 function _unconverged_compare_warn(reduced::DrmFit, full::DrmFit, verb::AbstractString)
     bad = String[nm for (nm, f) in (("reduced", reduced), ("full", full))
-                 if !f.converged && convergence_status(f) !== :boundary]
+                 if !(convergence_status(f) in (:converged, :boundary))]
     isempty(bad) && return nothing
-    @warn "$verb: the $(join(bad, " and ")) fit did not converge (`converged = false`). " *
+    @warn "$verb: the $(join(bad, " and ")) fit did not converge (failed the shared convergence checks). " *
           "The likelihood-ratio statistic may be wrong in either direction; refit " *
           "(different start values, optimiser, or tolerance) before relying on the p-value."
     return nothing
@@ -844,7 +1003,7 @@ end
 # pair is a random-effect-free fit (exact log-likelihood) against a non-VA fit,
 # e.g. the fixed-effects model against a `marginal = :Laplace` random intercept.
 function _marginal_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
-    a.marginal === b.marginal && return nothing
+    a.marginal === b.marginal && a.marginal !== :VA && return nothing
     no_va = a.marginal !== :VA && b.marginal !== :VA
     no_va && (_fit_is_re_free(a) || _fit_is_re_free(b)) && return nothing
     reason = if !no_va
@@ -911,13 +1070,19 @@ end
 """
     weights(fit::DrmFit) -> Union{Vector{Float64}, Nothing}
 
-Prior (per-observation) weights the fit was made with, from
+A copy of the prior (per-observation) weights the fit was made with, from
 `drm(...; weights = w)`, or `nothing` when no weights were given. Extends
 `StatsAPI.weights`.
 
-The weights multiply each row's log-likelihood (drmTMB semantics), so
-`loglik`, `aic`, `bic`, profiles and likelihood-ratio tests use the weighted
-likelihood. `nobs(fit)` still counts rows, zero-weight rows included.
+The weights multiply each row's log-likelihood (drmTMB semantics). They are
+**prior** weights, **not** frequency weights: doubling every weight doubles the
+log-likelihood like re-weighting the objective, but it does **not** change
+[`nobs`](@ref). [`nobs`](@ref) counts every row, zero-weight rows included.
+[`bic`](@ref) uses the number of rows with weight `> 0`, so a zero-weight row
+changes `bic` without changing `nobs`. A fit with `weights = 2` and a
+row-replicated dataset can share `loglik` and [`aic`](@ref) and still differ
+in `bic` (drmTMB #1863, #1878). [`aicc`](@ref) keeps using `nobs`. `loglik`,
+profiles and likelihood-ratio tests use the same weighted likelihood.
 
 Prior weights are implemented on the fixed-effect ML routes of the univariate
 families, on Gaussian and Poisson with one `(1 | g)`, on Gaussian `meta_V(v)`,
@@ -935,18 +1100,29 @@ fitw = drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1)), Gaussian(); data, weigh
 weights(fitw) == w
 ```
 """
-weights(fit::DrmFit) = fit.control_info === nothing ? nothing : fit.control_info.weights
+function weights(fit::DrmFit)
+    w = fit.control_info === nothing ? nothing : fit.control_info.weights
+    return w === nothing ? nothing : copy(w)
+end
 
 """
     update(fit::DrmFit, formula, args...; data, kwargs...) -> DrmFit
+    update(fit::DrmFit; data, kwargs...) -> DrmFit
 
-Refit `fit` with a new `formula` (a [`bf`](@ref) bundle), reusing the fitted
-family and every estimation option the fit stores:
+Refit `fit` with a new `formula` (a [`bf`](@ref) bundle), or with its own
+stored formula when `formula` is omitted, reusing the fitted family and every
+estimation option the fit stores:
 
 - `method` — `:REML` when `fit.estim_method === :REML` (the default `:ML` is
   `drm`'s own default and is not repeated);
-- `marginal` — when it is not the default `:LA`;
-- `penalty` — the stored [`drm_phylo_penalty`](@ref) specification of a `:MAP` fit.
+- `marginal` — when it is not the default `:LA`. It is dropped, with `nAGQ`, when the
+  new formula leaves no random effect for it to integrate: no random term at all, or, for
+  `Gaussian()`, none on `sigma` (every other Gaussian likelihood is exact). An explicit
+  `marginal =` is always passed on;
+- `penalty` — the stored [`drm_phylo_penalty`](@ref) specification of a `:MAP` fit;
+- `nAGQ` — when the fit stores the quadrature count on a route whose public
+  method accepts that keyword (Poisson `(1 | g)` with `marginal = :AGHQ`, and
+  the SD-regression routes that already record it).
 
 Explicit keywords override those stored options (`update(fit, formula; data,
 method = :ML)` refits a REML seed by maximum likelihood). Changing `method`
@@ -957,10 +1133,18 @@ unnamed extra positional argument is an error: a keyword-only refit would
 otherwise drop it and silently ignore the value.
 
 Prior `weights`: if the seed fit has weights, `update` requires an explicit `weights =`
-keyword and passes it to `drm`. Use `weights = weights(fit)` with the same `data`; use
-`weights = nothing` to refit unweighted on purpose. If rows with a missing response were
-dropped from the seed fit, `weights(fit)` has one entry per kept row and is shorter than
-`data`, so pass the original full-length weight vector (one per row of `data`) instead.
+keyword and passes it to `drm`. The recommended form is one weight per row of `data`: keep
+your original weight vector and pass it, or pass new weights for new `data`; use
+`weights = nothing` to refit unweighted on purpose. When no row was dropped from the seed
+fit, `weights = weights(fit)` is that vector, but only for the same `data` in the same row order
+(for reordered or subset `data` it would pair the weights with the wrong rows). If rows with a
+missing value were dropped, `weights(fit)` has one entry per kept row and is shorter than `data`, so it is not one
+weight per row of `data`; pass the original vector instead.
+
+A non-default `control` must be passed again (`control =` the same settings, or
+`control = nothing` for the default control). A fit whose only non-default
+setting is `se = false` may repeat that with `se = false`. A default control,
+including a fit that only set prior `weights`, is left as it is.
 
 `data` must be supplied. A `DrmFit` does not retain its observations, nor the
 options that were only arguments to the original `drm` call: `K`, `A`, `tree`,
@@ -973,9 +1157,20 @@ full    = drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1 + x)), Gaussian(); data
 # Drop x everywhere, keeping the same Gaussian family and the seed estimator:
 reduced = update(full, bf(@formula(y ~ 1), @formula(sigma ~ 1)); data = data)
 length(coef(reduced)) < length(coef(full))   # fewer parameters
+# Refit on new data with the stored formula (no formula argument):
+refit = update(full; data = newdata)
 ```
 """
-function update(fit::DrmFit, formula, args...; data, kwargs...)
+function update(fit::DrmFit; kwargs...)
+    # `data` goes with the other keywords, so leaving it out gives the error of the method below.
+    return update(fit, fit.formula; kwargs...)
+end
+
+function update(fit::DrmFit, formula, args...; data = nothing, kwargs...)
+    data === nothing && throw(ArgumentError(
+        "update: pass `data =` with the table used to fit the model " *
+        "(and `tree` / `K` / `A` / `coords` for structured random effects when needed). " *
+        "The fit object does not retain observations."))
     isempty(args) || throw(ArgumentError(
         "update requires named arguments. Pass values as `data = ...`, " *
         "`method = ...`, or another named argument; an unnamed extra is dropped " *
@@ -992,12 +1187,26 @@ function update(fit::DrmFit, formula, args...; data, kwargs...)
     # says which weights to use: `weights = weights(fit)` for the same rows, new weights for
     # new rows, or `weights = nothing` to drop them on purpose.
     haskey(kwargs, :weights) || weights(fit) === nothing || throw(ArgumentError(
-        "update: the fit was made with prior `weights`; pass `weights = weights(fit)` (same rows), " *
-        "new weights for the new `data`, or `weights = nothing` to refit unweighted on purpose. " *
-        "It is never refitted unweighted silently. If rows with a missing response were dropped from " *
-        "the fit, `weights(fit)` has one entry per KEPT row and is shorter than `data`: pass the " *
-        "original full-length weight vector (one per row of `data`) instead."))
+        "update: the fit was made with prior `weights`; pass `weights =` explicitly: one weight per " *
+        "row of `data` (recommended), or `weights = nothing` to refit unweighted on purpose. " *
+        "It is never refitted unweighted silently. When no row was dropped from the fit, " *
+        "`weights = weights(fit)` is that vector, but only for the same `data` in the same row order " *
+        "(for reordered or subset `data` it would pair the weights with the wrong rows). " *
+        "If rows with a missing value were dropped, " *
+        "`weights(fit)` has one entry per KEPT row and is shorter than `data`: pass the " *
+        "original vector (one per row of `data`) instead."))
+    # #1377: a non-default control is not replayed. `se = false` on a route that
+    # has an `se` keyword is stored as `DRMControl(se = false)`; repeating `se =`
+    # is the restatement. Any other non-default field needs `control =`.
+    dropped = _update_dropped_control(fit, kwargs)
+    dropped === nothing || throw(ArgumentError(
+        "update: the fit was made with a non-default `control` ($dropped). " *
+        "Pass `control =` again, or `control = nothing` to refit with the default control. " *
+        "A fit whose only non-default setting is `se = false` can repeat that with `se = false`."))
     stored = _update_stored_options(fit)
+    if _marginal_not_needed(formula, fit.family)
+        stored = Base.structdiff(stored, NamedTuple{(:marginal, :nAGQ)})
+    end
     # A caller who changes the estimator does not want the old MAP penalty.
     # Passing `penalty` explicitly still overrides that drop.
     caller_method = get(kwargs, :method, nothing)
@@ -1018,6 +1227,19 @@ function update(fit::DrmFit, formula, args...; data, kwargs...)
         return _with_prior_table_input(refit, fit.penalty.input_table)
     end
     return refit
+end
+
+# A formula with no random effect left to approximate: replaying the seed fit's
+# `marginal = :Laplace` / `:AGHQ` / `:VA` would only be refused by the family's route.
+# Gaussian has a closed-form likelihood unless `sigma` carries a random effect, and its
+# non-default marginals cover that shape only.
+function _marginal_not_needed(formula, family)
+    formula isa DrmFormula || return false
+    random(rhs) = any(t -> t isa FunctionTerm &&
+        (t.f === (|) || _is_structured_or_temporal_marker(t)), _rhs_terms(rhs))
+    forms = family isa Gaussian ? [p for p in formula.forms if first(p) === :sigma] : formula.forms
+    return !any(p -> random(last(p)), forms) &&
+        (family isa Gaussian || isempty(_sd_parts(formula)) && isempty(_sdphylo_parts(formula)))
 end
 
 # Estimation options `DrmFit` actually stores. `:ML` and `:LA` are `drm`
@@ -1041,5 +1263,26 @@ function _update_stored_options(fit::DrmFit)
         push!(kw, :penalty => fit.penalty)
     end
     fit.marginal === :LA || push!(kw, :marginal => fit.marginal)
+    nagq = _stored_nagq(fit)
+    nagq === nothing || push!(kw, :nAGQ => nagq)
     return NamedTuple(kw)
+end
+
+# True when every field of `a` equals the corresponding field of `b`.
+function _drmcontrol_same(a::DRMControl, b::DRMControl)
+    return a.maxit === b.maxit && a.start == b.start && a.multi_start == b.multi_start &&
+        a.se == b.se && a.seed == b.seed && a.jitter == b.jitter && a.optimizer === b.optimizer
+end
+
+# The non-default control `update` would drop, or `nothing` when the refit may proceed.
+function _update_dropped_control(fit::DrmFit, kwargs)
+    info = fit.control_info
+    info === nothing && return nothing
+    c = info.control
+    _drmcontrol_same(c, DRMControl()) && return nothing
+    haskey(kwargs, :control) && return nothing
+    if _drmcontrol_same(c, DRMControl(se = false)) && haskey(kwargs, :se)
+        return nothing
+    end
+    return c
 end

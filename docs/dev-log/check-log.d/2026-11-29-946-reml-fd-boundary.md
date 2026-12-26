@@ -1,0 +1,1 @@
+| 2026-11-29 | **q=2 REML FD zero-fill status** (#946) | `test/test_946_reml_fd_boundary.jl` | ✅ non-finite probe → `:boundary`; finite probe stays `:converged` / `:not_converged`; raw `fit.converged` unchanged | Shannon |

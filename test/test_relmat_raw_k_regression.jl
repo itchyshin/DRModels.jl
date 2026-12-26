@@ -48,7 +48,11 @@ function _raw_k_dense_oracle(family::Symbol, y, Xmu, beta, aux, sd, gidx, K)
         norm(g, Inf) < 1e-11 && break
         step = Symmetric(DRModels.ForwardDiff.hessian(joint, mode)) \ g
         t = 1.0
-        while t > 1e-12 && joint(mode .- t .* step) > joint(mode)
+        # Accept a step that does not raise `joint` beyond floating-point noise: near the
+        # mode the true decrease (about g^2/H) is below one ulp of the objective, and a
+        # strict comparison then rejects every Newton step.
+        f0 = joint(mode)
+        while t > 1e-12 && joint(mode .- t .* step) > f0 + 8 * eps(abs(f0))
             t /= 2
         end
         mode = mode .- t .* step

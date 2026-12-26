@@ -2,18 +2,14 @@
 # (λ = exp(Xμβ)); no residual dispersion parameter (see the negative-binomial
 # family for overdispersed counts). Fixed and random effects, maximum likelihood.
 # Mirrors drmTMB's
-# `poisson`. The log-pmf is written out explicitly (y·log λ − λ − log y!) so the
-# fit needs no `Distributions.Poisson` — that name is left to Distributions.
+# `poisson`. The log-pmf is written out explicitly (y·log λ − λ − log y!). The family
+# marker `Poisson()` is `Distributions.Poisson` (see `distribution_families.jl`, #1534).
 
 """
     Poisson()
 
 Poisson response family for counts: log link on the mean `μ` (so `μ` coefficients
 act on `log λ`). No residual scale parameter. Mirrors `drmTMB`'s `poisson` family.
-
-!!! note
-    `DRModels.Poisson` shadows `Distributions.Poisson`; if you need the distribution
-    too (e.g. to simulate), qualify it as `Distributions.Poisson`.
 
 ```julia
 fit = drm(bf(@formula(y ~ x)), Poisson(); data = dat)
@@ -119,7 +115,7 @@ returning an ML fit. REML
 log-likelihoods are not comparable across different fixed-effect structures, so
 do not use them for model selection over `μ`.
 """
-struct Poisson end
+Poisson
 
 using SpecialFunctions: loggamma
 
@@ -142,7 +138,8 @@ drmTMB. Every univariate family applies it on the fixed-effects mean (for
 with random effects: `Poisson()` with one ordinary `(1 | g)` (`marginal = :LA`,
 `:AGHQ` or `:Laplace`); `NegBinomial2()` with `zi`/`hu` and with one ordinary
 `(1 | g)` (`:LA` or `:Laplace`); `Gamma()` and `Beta()` with one `(1 | g)` under
-`marginal = :Laplace`. Every other route raises an `ArgumentError` that names
+`marginal = :Laplace`; `Student()`, `LogNormal()`, `Tweedie()` and `ZeroOneBeta()` with one
+ordinary `(1 | g)` (`:LA` or `:Laplace`). Every other route raises an `ArgumentError` that names
 it. An offset in any formula other than the mean (`sigma`, `nu`, `zi`, ...) is
 refused, as drmTMB refuses it. Several `offset(...)` terms are added, as drmTMB
 does with `offset(a) + offset(b)`.
@@ -227,19 +224,42 @@ end
 
 # #938: a route that cannot hold the offset at coefficient 1 refuses it by name,
 # instead of letting `_design` build it as an estimated column.
+# #941 / #1337: refuse an offset unless the mean carries at most one ordinary `(1 | g)`.
+function _refuse_offset_unless_ordinary_intercept!(fam, re, st, mv; isva::Bool = false)
+    st !== nothing && _refuse_offset_route(fam, "a phylogenetic/structured random effect")
+    length(re) > 1 && _refuse_offset_route(fam, "crossed/multiple random effects")
+    if length(re) == 1
+        _re_kind(re[1][1])[1] === :intercept ||
+            _refuse_offset_route(fam, "a random slope on the mean")
+        mv !== nothing && _refuse_offset_route(fam, "`meta_V` on the mean with a random effect")
+        isva && _refuse_offset_route(fam, "`marginal = :VA`")
+    end
+    return nothing
+end
+
 _refuse_offset_route(fam, route) = throw(ArgumentError(
     "$(_family_label(fam)): `offset(...)` in the mean formula is not supported with $route; " *
     "the offset (coefficient fixed at 1) is applied on the fixed-effects mean" *
     (fam isa NegBinomial2 ? ", with `zi`/`hu`, and with one ordinary `(1 | g)` " *
                             "(`marginal = :LA` or `:Laplace`)" :
      (fam isa Gamma || fam isa Beta) ? " and with one ordinary `(1 | g)` under " *
-                                       "`marginal = :Laplace`" : "") *
+                                       "`marginal = :Laplace`" :
+     fam isa Union{Student,LogNormal,Tweedie,ZeroOneBeta} ?
+         " and with one ordinary `(1 | g)`" : "") *
     ". Fit without the offset, or add the term as an ordinary covariate if a free " *
     "slope is intended. See issue #938."))
+
+# #726: drmTMB has no hurdle Poisson; `hu` is refused with drmTMB's wording, before any fitting.
+function _refuse_poisson_hu(f::DrmFormula)
+    any(p -> first(p) === :hu, f.forms) && throw(ArgumentError(
+        "Poisson models only support mu and optional zi. Unsupported parameter: \"hu\"."))
+    return nothing
+end
 
 # FX3b: `se = false` is recorded on the fit (`DrmFit.uncertainty`), so
 # `convergence_status` does not read the skipped (NaN) covariance as a failure.
 @drm_entry function drm(f::DrmFormula, fam::Poisson; se::Bool = true, kwargs...)
+    _refuse_poisson_hu(f)
     return _withuncertainty(_drm_poisson_fit(f, fam; se = se, kwargs...), se)
 end
 
@@ -258,6 +278,10 @@ function _drm_poisson_fit(f::DrmFormula, fam::Poisson; data, tree = nothing, K =
     # than ignoring the request.
     meth = _reject_method_as_marginal(fam, method; allow_reml = true)
     reml = meth === :REML
+    # #1219 / #1508: `maxit` / `start` / `multi_start` with a random intercept are honoured by
+    # the default `(1 | g)` ML fitter only.
+    _ctl_require_default_route(fam, marginal === :LA && nAGQ === nothing && !reml,
+                               "`marginal`, `nAGQ` or `method = :REML`")
     if !isempty(_sd_parts(f)) || !isempty(_sdphylo_parts(f))
         A = _resolve_relatedness_labels(f, data, A, ids; coords = coords)   # #957: match `A` by label (SD routes too)
         coords = _resolve_coords_labels(f, data, coords, ids)   # #957
@@ -279,8 +303,9 @@ function _drm_poisson_fit(f::DrmFormula, fam::Poisson; data, tree = nothing, K =
                                      coords = coords, g_tol = g_tol, se = se, method = method)
 
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
-        drm(f, fam; data = data_observed, tree = tree, K = K, A = A,
-            coords = coords, g_tol = g_tol, se = se, marginal = marginal,
+        K_o, A_o, coords_o = _relatedness_for_observed_rows(f, data, data_observed, K, A, coords, ids)
+        drm(f, fam; data = data_observed, tree = tree, K = K_o, A = A_o,
+            coords = coords_o, g_tol = g_tol, se = se, marginal = marginal,
             method = method, nAGQ = nAGQ_user, ids = ids)
     end
     missing_fit !== nothing && return missing_fit
@@ -457,15 +482,9 @@ function _drm_poisson_fit(f::DrmFormula, fam::Poisson; data, tree = nothing, K =
     isaghq && _aghq_reject(fam, "no random intercept (fixed-effects-only / zi / hu)")
     # No variance component ⇒ nothing for a restricted objective to correct.
     reml && _reject_reml_route(fam, "no random effect (fixed-effects-only / `zi` / `hu`)")
-    haskey(rhs, :zi) && haskey(rhs, :hu) &&
-        error("`zi` and `hu` cannot both be specified (zero-inflation vs hurdle)")
     if haskey(rhs, :zi)                                   # zero-inflated Poisson
         _, Xzi, nmzi = _design(f.response, rhs[:zi], data)
         return _withformula(_fit_poisson_zi(fam, y, Xμ, Xzi, nmμ, nmzi, g_tol; offset = offset_term === nothing ? nothing : off), f)
-    end
-    if haskey(rhs, :hu)                                   # hurdle Poisson
-        _, Xhu, nmhu = _design(f.response, rhs[:hu], data)
-        return _withformula(_fit_poisson_hu(fam, y, Xμ, Xhu, nmμ, nmhu, g_tol), f)
     end
     return _withformula(_fit_poisson(fam, y, Xμ, nmμ, g_tol; offset = off), f)
 end
@@ -981,6 +1000,54 @@ function _poisson_phylo_sd_laplace(y, Xmu, Zobs, leaf_node, Q, logdetQ,
     return total - 0.5 * logdetQ + 0.5 * logdet(ch), b, true
 end
 
+# Value and exact gradient of the SD-regression Laplace objective above (#1073 SE
+# path; scorecard row ph_poisson_sd_z, DRModels.jl#1689). With loading
+# l_i = w_i exp(z_i'α), η_i = η0_i + l_i b[leaf_i] and H = Q + diag(Σ l_i² μ_i), the
+# gradient is the partial at fixed b̂ minus (∂g/∂θ)' H⁻¹ t, where g is the inner
+# gradient and t_l = ½ (H⁻¹)_ll Σ_{i∈l} l_i³ μ_i is the b-derivative of ½ logdet H.
+# The value-based `_finite_hessian` at h = 1e-4 left SEs 1e-4 (relative) from
+# drmTMB on a 120-row tree; differencing this gradient matches to ~1e-7.
+function _poisson_phylo_sd_laplace_fg(y, Xmu, Zobs, leaf_node, Q, logdetQ, theta;
+                                      offset = zeros(length(y)),
+                                      weight = ones(length(y)), tol::Real = 1e-12)
+    pmu, psd, q = size(Xmu, 2), size(Zobs, 2), size(Q, 1)
+    beta = theta[1:pmu]
+    alpha = theta[pmu+1:end]
+    b, ch, ok = _poisson_phylo_sd_mode(y, Xmu, Zobs, leaf_node, Q, beta, alpha;
+                                        offset, weight, b0 = zeros(q), tol = tol,
+                                        maxiter = _SE_MODE_MAXITER)
+    ok || return 1e18, fill(NaN, length(theta)), b, false
+    loading = Float64.(weight) .* exp.(Zobs * alpha)
+    eta0 = Xmu * beta .+ offset
+    mu = exp.(eta0 .+ loading .* b[leaf_node])
+    total = 0.5 * dot(b, Q * b)
+    @inbounds for i in eachindex(y)
+        eta = eta0[i] + loading[i] * b[leaf_node[i]]
+        total += mu[i] - y[i] * eta + _logfactorial(round(Int, y[i]))
+    end
+    value = total - 0.5 * logdetQ + 0.5 * logdet(ch)
+    hd = ch isa SparseArrays.CHOLMOD.Factor ? diag(takahashi_selinv(ch)) : diag(inv(ch))
+    g = zeros(pmu + psd)
+    t = zeros(q)
+    C = zeros(q, pmu + psd)
+    @inbounds for i in eachindex(y)
+        li, l, m = leaf_node[i], loading[i], mu[i]
+        r, lb, half = m - y[i], l * b[li], 0.5 * hd[li] * l^2 * m
+        t[li] += half * l
+        for k in 1:pmu
+            g[k] += Xmu[i, k] * (r + half)
+            C[li, k] += l * m * Xmu[i, k]
+        end
+        for k in 1:psd
+            z = Zobs[i, k]
+            g[pmu+k] += z * (r * lb + half * (2 + lb))
+            C[li, pmu+k] += l * z * (r + m * lb)
+        end
+    end
+    g .-= C' * (ch \ t)
+    return value, g, b, true
+end
+
 function _fit_poisson_phylo_sd_laplace(fam, y, Xmu, Zobs, labels, tree,
                                        nmmu, nmsd, grp, g_tol;
                                        se::Bool = true, maxiter::Int = 250,
@@ -1072,7 +1139,11 @@ function _fit_poisson_structured_sd_laplace(fam, y, Xmu, Zobs, leaf_node, Q,
     gfinal = zeros(length(theta_hat)); grad!(gfinal, theta_hat)
     converged = _laplace_outer_converged(res, nll_hat, gfinal, theta_hat, n, g_tol)
     V = se ? _vcov_from_fd_hessian(
-        _finite_hessian(nll, theta_hat; h = _fd_hessian_step(n));
+        _finite_hessian_from_gradient(
+            _se_grad((theta, tol) -> _poisson_phylo_sd_laplace_fg(
+                y, Xmu, Zobs, leaf_node, Q, logdetQ, theta;
+                offset = off, weight, tol)),
+            theta_hat; require_pd = false, context);
         context = context) :
         fill(NaN, length(theta_hat), length(theta_hat))
     blocks = Pair{Symbol,UnitRange{Int}}[
@@ -1189,8 +1260,12 @@ function _fit_poisson_sd_regression(fam::Poisson, y, Xmu, Zg, gidx, G,
     res = Optim.optimize(nll, theta0, Optim.LBFGS(),
                          Optim.Options(g_tol = g_tol); autodiff = :forward)
     thetahat = Optim.minimizer(res)
-    V = se ? _vcov_from_hessian(ForwardDiff.hessian(nll, thetahat)) :
+    capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !se) ? nothing : ForwardDiff.hessian(nll, thetahat)
+    V = se ? _vcov_from_hessian(H) :
              fill(NaN, length(thetahat), length(thetahat))
+    converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, thetahat))
     blocks = [:mu => 1:pmu, :sd => (pmu+1):(pmu+psd)]
     names = [:mu => nmmu, :sd => nmsd]
     sdgroup = exp.(Zg * thetahat[(pmu+1):end])
@@ -1201,7 +1276,7 @@ function _fit_poisson_sd_regression(fam::Poisson, y, Xmu, Zg, gidx, G,
                   :aghq_nodes => [Float64(nAGQ)])
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, thetahat, V, -nll(thetahat), n,
-                        drm_optim_converged(res), means, obs, scales), nll),
+                        converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -1263,8 +1338,12 @@ function _fit_poisson_zi_sd_regression(fam::Poisson, y, Xmu, Xzi, Zg, w,
     res = Optim.optimize(nll, theta0, Optim.LBFGS(),
                          Optim.Options(g_tol = g_tol); autodiff = :forward)
     theta_hat = Optim.minimizer(res)
-    V = se ? _vcov_from_hessian(ForwardDiff.hessian(nll, theta_hat)) :
+    capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !se) ? nothing : ForwardDiff.hessian(nll, theta_hat)
+    V = se ? _vcov_from_hessian(H) :
              fill(NaN, length(theta_hat), length(theta_hat))
+    converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, theta_hat))
     sd_range = (pmu+pzi+1):(pmu+pzi+psd)
     blocks = [:mu => 1:pmu, :zi => (pmu+1):(pmu+pzi), :sd => sd_range]
     names = [:mu => nmmu, :zi => nmzi, :sd => nmsd]
@@ -1277,7 +1356,7 @@ function _fit_poisson_zi_sd_regression(fam::Poisson, y, Xmu, Xzi, Zg, w,
                   :aghq_nodes => [Float64(nAGQ)])
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, theta_hat, V, -nll(theta_hat), n,
-                        drm_optim_converged(res), means, obs, scales), nll),
+                        converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -1345,8 +1424,9 @@ function _fit_poisson_ranef(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol; rem
     θ0 = zeros(pμ + 1)
     θ0[1] = log(sum(y) / n + eps()) - sum(off) / n
     θ0[pμ+1] = log(0.5)
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); conv = drm_optim_converged(res)
+    res = _ctl_optimize_nll(nll, θ0; g_tol = g_tol, cache = bcache)   # control: maxit / start / multi_start (#1219)
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂)
+    conv = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :resd => (pμ+1):(pμ+1)]
     names = [:mu => nmμ, :resd => [String(grp)]]
     scales = Dict{Symbol,Vector{Float64}}()
@@ -1355,15 +1435,17 @@ function _fit_poisson_ranef(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol; rem
         ml_nll = nll(θ̂)
         θ̂, conv, ml_nll, reml_nll, _ =
             _glsp_reml_refit_clean(nll, grad_fn, θ̂, pμ; ml_converged = conv)
+        reml_obj, reml_grad! = _glsp_reml_objective_and_gradient(nll, grad_fn, pμ)
         # Wald vcov under a restricted objective must be the inverse Hessian OF THAT
         # objective (#310), not the ML observed information.
         V = _glsp_reml_vcov(grad_fn, θ̂, pμ)
         means = Dict(:mu => exp.(Xμ * θ̂[1:pμ] .+ off)); obs = Dict(:mu => Vector{Float64}(y))
         _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
-        fit = _withnll(DrmFit(fam, blocks, names, θ̂, V, -ml_nll, n, conv, means, obs, scales), nll)
+        fit = _withnll(DrmFit(fam, blocks, names, θ̂, V, -ml_nll, n, conv, means, obs, scales),
+                       reml_obj, reml_grad!)
         return _withreml(fit, -reml_nll, -ml_nll)
     end
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    V = _vcov_from_hessian(H)
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ] .+ off)); obs = Dict(:mu => Vector{Float64}(y))   # population λ (b=0), × exposure
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
@@ -1400,7 +1482,8 @@ function _fit_poisson_ranef_aghq(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol
     θ0[1] = log(sum(y) / n + eps()) - sum(off) / n
     θ0[pμ+1] = log(0.5)
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); conv = drm_optim_converged(res)
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂)
+    conv = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     # A penalised objective at the optimum means some group posterior could not be
     # evaluated there (#1063): fail cleanly rather than report a meaningless fit.
     nll̂ = nll(θ̂)
@@ -1410,8 +1493,9 @@ function _fit_poisson_ranef_aghq(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol
         "Use the default marginal = :LA or marginal = :Laplace for this model.")
     blocks = [:mu => 1:pμ, :resd => (pμ+1):(pμ+1)]
     names = [:mu => nmμ, :resd => [String(grp)]]
-    scales = Dict{Symbol,Vector{Float64}}()
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    # #1377: store the node count so `update` and bootstrap refits repeat it.
+    scales = Dict{Symbol,Vector{Float64}}(:aghq_nodes => [Float64(nAGQ)])
+    V = _vcov_from_hessian(H)
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ] .+ off)); obs = Dict(:mu => Vector{Float64}(y))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, conv, means, obs, scales), nll),
@@ -1441,20 +1525,25 @@ function _fit_poisson_corr_ranef(fam::Poisson, y, Xμ, xs, gidx, G, nmμ, grp, g
     θ0[1] = log(sum(y) / n + eps())
     θ0[pμ+1] = log(0.4); θ0[pμ+2] = log(0.4); θ0[pμ+3] = 0.0
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :recov => (pμ+1):(pμ+3)]
     names = [:mu => nmμ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict{Symbol,Vector{Float64}}()
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
 # log-logistic helpers (stable): log π and log(1-π) for π = logistic(η).
 _log_logistic(η) = -log1p(exp(-η))
 _log1m_logistic(η) = -log1p(exp(η))
+# The same pair for a hurdle logit, which is scored unclipped, as drmTMB does (#1794). Below -30 the
+# form that cannot overflow is used; above it the value is bit for bit `_log_logistic`.
+_log_hurdle(η) = η < -30 ? η - log1p(exp(η)) : _log_logistic(η)
+_log1m_hurdle(η) = _log_hurdle(-η)
 # log(exp(a) + exp(b)), numerically stable.
 _logaddexp(a, b) = (m = max(a, b); m + log1p(exp(-abs(a - b))))
 # log(1 - exp(x)) for x ≤ 0, numerically stable (hurdle zero-truncation term).
@@ -1486,58 +1575,29 @@ function _fit_poisson_zi(fam::Poisson, y, Xμ, Xzi, nmμ, nmzi, g_tol; offset = 
     θ0[1] = log((isempty(pos) ? sum(y) / n : sum(pos) / length(pos)) + eps())   # λ from non-zeros
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :zi => (pμ+1):(pμ+pz)]
     names = [:mu => nmμ, :zi => nmzi]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:zi => _logistic.(Xzi * θ̂[(pμ+1):(pμ+pz)]))
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
-# Hurdle Poisson: P(0) = π, P(k>0) = (1-π)·Poisson(k; λ)/(1-e^{-λ}) [zero-truncated],
-# with π = logistic(Xhuᵀβ) the hurdle (zero) probability and λ = exp(Xμᵀβ). All
-# zeros are structural; the positive part is the zero-truncated Poisson.
-function _fit_poisson_hu(fam::Poisson, y, Xμ, Xhu, nmμ, nmhu, g_tol)
-    n = length(y); pμ, ph = size(Xμ, 2), size(Xhu, 2)
-    lf = [_logfactorial(round(Int, yi)) for yi in y]
-    iszero_y = y .== 0
-    w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
-    function nll(θ)
-        βμ = θ[1:pμ]; βh = θ[pμ+1:pμ+ph]
-        ημ = clamp.(Xμ * βμ, -30.0, 30.0); ηh = clamp.(Xhu * βh, -30.0, 30.0)
-        s = zero(eltype(θ))
-        @inbounds for i in 1:n
-            lπ = _log_logistic(ηh[i]); l1mπ = _log1m_logistic(ηh[i])
-            if iszero_y[i]
-                s -= w[i] * (lπ)                                        # log π
-            else
-                λ = exp(ημ[i])
-                lpos = y[i] * ημ[i] - λ - lf[i]                # log Poisson(k; λ)
-                s -= w[i] * (l1mπ + lpos - _log1mexp(-λ))               # − log(1 − e^{-λ})
-            end
-        end
-        return s
-    end
-    pos = y[y.>0]
-    θ0 = zeros(pμ + ph)
-    θ0[1] = log((isempty(pos) ? sum(y) / n : sum(pos) / length(pos)) + eps())   # λ from non-zeros
-    res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
-    blocks = [:mu => 1:pμ, :hu => (pμ+1):(pμ+ph)]
-    names = [:mu => nmμ, :hu => nmhu]
-    means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:hu => _logistic.(Xhu * θ̂[(pμ+1):(pμ+ph)]))
-    return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
-        Optim.iterations(res))
-end
+_refuse_empty_mean(label; random = true) = throw(ArgumentError(
+    "$label: the mean formula has no estimable fixed-effect terms " *
+    "(for example `y ~ 0`, or `y ~ 0 + offset(o)`). Add at least one predictor " *
+    "or an intercept (`y ~ 1`)" * (random ? ", or a random effect such as `(1 | g)`." : ".")))
 
 function _fit_poisson(fam::Poisson, y, Xμ, nmμ, g_tol; offset::AbstractVector{<:Real} = zeros(length(y)))
     n = length(y); pμ = size(Xμ, 2)
+    pμ == 0 && _refuse_empty_mean("Poisson()")   # nothing to estimate, with or without an offset (#1612)
     lf = [_logfactorial(round(Int, yi)) for yi in y]    # constant log y! term
     off = Float64.(offset)
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
@@ -1551,14 +1611,18 @@ function _fit_poisson(fam::Poisson, y, Xμ, nmμ, g_tol; offset::AbstractVector{
     end
     θ0 = zeros(pμ); θ0[1] = log(sum(y) / n + eps()) - (isempty(off) ? 0.0 : sum(off) / n)
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ]; names = [:mu => nmμ]
     means = Dict(:mu => exp.(Xμ * θ̂ .+ off)); obs = Dict(:mu => Vector{Float64}(y))   # response-scale λ
     V, nonexistent = _count_mle_existence_guard(Xμ, y, V, nmμ)   # #1109: detect + warn, SE → Inf
     scales = Dict{Symbol,Vector{Float64}}()
     fit = _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
     return nonexistent ? _withgeometry(fit, :count_mle_nonexistent) : fit
 end
@@ -1643,6 +1707,20 @@ function _q2_joint_precision(Q, rho::Real)
     return [c .* Q (-rho * c) .* Q; (-rho * c) .* Q c .* Q]
 end
 
+# l^2 * mu and l1 * l2 * mu with the loadings scaled by sqrt(mu) first, so a finite curvature is
+# not formed as Inf through an overflowing l^2 (W15D-06-F3). If the scaled form is not finite
+# (rounding at the very edge of the range), fall back to the plain product.
+@inline function _scaled_sq(l, mu)
+    s = l * sqrt(mu)
+    v = s * s
+    return isfinite(v) ? v : l^2 * mu
+end
+@inline function _scaled_prod(l1, l2, mu)
+    sm = sqrt(mu)
+    v = (l1 * sm) * (l2 * sm)
+    return isfinite(v) ? v : l1 * l2 * mu
+end
+
 function _poisson_animal_intercept_slope_mode(y, eta0, load0, load1, gidx, Q;
                                               b0 = nothing, maxiter::Int = 80,
                                               tol::Real = 1e-10, rho::Real = 0.0)
@@ -1669,9 +1747,9 @@ function _poisson_animal_intercept_slope_mode(y, eta0, load0, load1, gidx, Q;
             d1 = mu - y[i]
             grad[gi] += load0[i] * d1
             grad[G + gi] += load1[i] * d1
-            h00[gi] += load0[i]^2 * mu
-            h11[gi] += load1[i]^2 * mu
-            h01[gi] += load0[i] * load1[i] * mu
+            h00[gi] += _scaled_sq(load0[i], mu)
+            h11[gi] += _scaled_sq(load1[i], mu)
+            h01[gi] += _scaled_prod(load0[i], load1[i], mu)
         end
         hessian = Qjoint + [spdiagm(0 => h00) spdiagm(0 => h01);
                             spdiagm(0 => h01) spdiagm(0 => h11)]

@@ -71,7 +71,8 @@ is a plain L-BFGS optimisation with forward-mode autodiff. For identifiability,
     loadings are not separately identified (a flat `λ₁` ridge), but the marginal
     covariance — hence the log-likelihood and `ρ` — is. For Gaussian ×
     non-Gaussian (no free residual variance on the non-Gaussian axis), all
-    parameters are identified.
+    parameters are identified. `drm(bf(...), (Gaussian(), Gaussian()); data = …)`
+    is therefore refused; fit `drm(bf(...), Gaussian(); data = …)` instead.
 
 ## The latent-scale correlation
 
@@ -127,9 +128,8 @@ correlation scale:
   transform keeps the interval inside `(-1, 1)`. Returns `(NaN, NaN)` if the
   Hessian is not invertible.
 
-- **Profile likelihood** re-optimises the model under a soft constraint that
-  fixes `ρ(θ)` at a trial value on the `atanh` scale, and bisects for the values
-  where the deviance rises by the `χ²(1)` quantile. Its calibration is asymptotic;
+- **Profile likelihood** re-optimises the model with `ρ(θ)` held fixed at a
+  trial value on the `atanh` scale, and bisects for the values where the deviance rises by the `χ²(1)` quantile. Its calibration is asymptotic;
   no interval-coverage study establishes superiority over Wald for these routes.
 
 - **Parametric bootstrap** resamples the shared latent and the per-family draws
@@ -218,7 +218,7 @@ dependence-related fields are:
 | `rho_ci_wald`     | Fisher-z Wald interval `(lo, hi)` for `ρ` (or `(NaN, NaN)`). |
 | `rho_ci_profile`  | Profile-likelihood interval (recommended); `(NaN, NaN)` unless `profile = true`. |
 | `rho_ci_boot`     | Parametric-bootstrap interval; `(NaN, NaN)` unless `B > 0`. |
-| `boot_status`     | `"none"` (`B = 0`), `"bootstrap"` (every refit kept), `"bootstrap_incomplete"` (some refits dropped; also warns) or `"bootstrap_unavailable"` (too few draws for an interval). |
+| `boot_status`     | `"none"` (`B = 0`), `"bootstrap"` (every refit kept), `"bootstrap_incomplete"` (some refits dropped; also warns) or `"bootstrap_unavailable"` (fewer than `max(10, B ÷ 2)` refits kept; the interval is `(NaN, NaN)` and a warning gives the counts). |
 | `n_boot_kept`, `n_boot_failed` | Refits kept in / dropped from the percentile interval. |
 
 The fit also returns the fixed effects `β1`/`β2`, the loadings `λ1`/`λ2`, the

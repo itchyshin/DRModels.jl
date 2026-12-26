@@ -1,0 +1,1 @@
+- **The refusal of `maxit`, `start` and `multi_start` on mixed models names its issue (#1219).** `drm` with `DRMControl(maxit, start, multi_start)` on a model with random or structured terms is still refused before fitting; the message and the `DRMControl` help now point to #1219 and say that drmTMB accepts `multi_start` there. No fit changes.

@@ -705,17 +705,29 @@ end
 
 # −2 log-likelihood contribution of one complete series r (occasion order),
 # without the 2π constant.
+# Innovation r_t minus its Durbin–Levinson lag predictor. The predictor is summed first and
+# then subtracted (as drmTMB does), so lag terms that cancel exactly cannot erase r_t
+# through intermediate rounding (W15D-03-F4).
+@inline function _homtoep_innovation(Φ, r, t::Int)
+    pred = zero(promote_type(eltype(Φ), eltype(r)))
+    for j in 1:(t-1)
+        pred += Φ[t-1, j] * r[t-j]
+    end
+    return r[t] - pred
+end
+
 function _homtoep_series(Φ, logv, logσ2, r)
     K = length(r)
     T = promote_type(eltype(Φ), typeof(logσ2), eltype(r))
     tot = zero(T)
     for t in 1:K
-        e = r[t]
-        for j in 1:(t-1)
-            e -= Φ[t-1, j] * r[t-j]
-        end
+        e = _homtoep_innovation(Φ, r, t)
         lv = logσ2 + logv[t]
-        tot += lv + e^2 * exp(-lv)
+        # Standardise before squaring: exp(-lv) can overflow (W15D-03-F3). A zero innovation
+        # over an underflowed SD contributes exactly zero. Both are tested, so that a Dual
+        # zero with a non-zero derivative keeps its curvature term (ForwardDiff 0.10).
+        s = exp(lv / 2)
+        tot += lv + (iszero(e) && iszero(s) ? zero(e) : (e / s)^2)
     end
     return tot
 end
@@ -764,7 +776,11 @@ function _fit_temporal_homtoep(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, tt, lay, 
         best = best === nothing ? res : _better_restart(nll, best, res)
     end
     θ̂ = Optim.minimizer(best)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    H = ForwardDiff.hessian(nll, θ̂)
+    V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(best) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
 
     blocks = [:mu => 1:pμ, :sigma => iσ:iσ, :temporal_pac => iκ]
     names = [:mu => nmμ, :sigma => nmσ, :temporal_pac => ["pac_lag$(m)" for m in 1:(K-1)]]
@@ -775,7 +791,7 @@ function _fit_temporal_homtoep(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, tt, lay, 
             time = tt.time, nseries = S, rows = grows, gaps = [lay.gap[r] for r in grows],
             has_ordinary = false, phylo = nothing, levels = lay.levels,
             occasions = lay.occasions, keep = keep)
-    fit = DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(best), means, obs, scales)
+    fit = DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales)
     # No latent temporal states: the Toeplitz block IS the marginal covariance.
     return _withranef(_withnll(fit, nll), (effects = Dict{Symbol,Vector{Float64}}(), temporal = info))
 end
@@ -874,7 +890,11 @@ function _fit_temporal_gaussian(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, tt, lay,
         best = best === nothing ? res : _better_restart(nll, best, res)
     end
     θ̂ = Optim.minimizer(best)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    H = ForwardDiff.hessian(nll, θ̂)
+    V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(best) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
 
     # Conditional modes at θ̂, temporal effects back in DATA ROW order.
     r̂ = y .- Xμ * θ̂[1:pμ]
@@ -935,7 +955,7 @@ function _fit_temporal_gaussian(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, tt, lay,
         end
     end
     _record_cond_fit!(scales, eta_rows)
-    fit = DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(best), means, obs, scales)
+    fit = DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales)
     return _withranef(_withnll(fit, nll), (effects = effects, temporal = info))
 end
 
@@ -1184,7 +1204,7 @@ end
 # > 0.9999 at every observed lag) or decay × shortest positive gap > 30
 # (correlation < 1e-13 at every observed lag); |φ̂| > 0.999. drmTMB then reports
 # `convergence_status() == "boundary"` (`is_converged` false since FX3b); DRModels.jl
-# warns at fit time and reports the findings in `check_drm(fit).temporal_boundary`.
+# does the same (`_twin_temporal_boundary`), warns at fit time and reports the findings in `check_drm(fit).temporal_boundary`.
 # drmTMB's `drm_inference_at_boundary` also counts its random-effect SD rule
 # (`check_random_effect_sd_boundary`, sd_boundary = 1e-4: the smallest fitted
 # SD — here the process SD, the phylogenetic stable SD or the `(1 | id)` SD —
@@ -1372,12 +1392,9 @@ function _homtoep_whiten(fit::DrmFit)
     r = fit.obs[:mu] .- fit.means[:mu]
     out = similar(r)
     for rows in info.rows
+        rs = r[rows]
         for (t, i) in enumerate(rows)
-            e = r[i]
-            for j in 1:(t-1)
-                e -= Φ[t-1, j] * r[rows[t-j]]
-            end
-            out[i] = e / (σ * exp(logv[t] / 2))
+            out[i] = _homtoep_innovation(Φ, rs, t) / (σ * exp(logv[t] / 2))
         end
     end
     return out

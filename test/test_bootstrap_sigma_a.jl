@@ -31,23 +31,28 @@ import Statistics
               sigma1 = @formula(sigma1 ~ 1 + phylo(1 | species)),
               sigma2 = @formula(sigma2 ~ 1 + phylo(1 | species)),
               rho12 = @formula(rho12 ~ 1))
-    fit = drm(form, Gaussian(); data = dat, tree = phy)
-    @test is_converged(fit)
+    # Tighten q4's optimizer tolerance so this boundary fixture still meets the
+    # all-fit relative-gradient gate. Its among-axis correlation reaches the
+    # boundary, so it must not be described as an interior converged fit.
+    fit = drm(form, Gaussian(); data = dat, tree = phy, q4_g_tol = 1e-5)
+    @test convergence_status(fit) === :boundary
+    @test DRModels._relative_objective_gradient(fit) <= 1e-4
 
     # #1004: with the default `failures = :warn`, dropped refits are not silent. A tight
     # iteration cap makes some replicates fail to converge; the result carries them in
     # `failures` and a warning (from `_finish_bootstrap_status`) names the drop.
     brw = @test_logs (:warn, r"after dropping \d+ of 16 refits") match_mode = :any bootstrap_sigma_a(
-        fit; data = dat, B = 16, rng = MersenneTwister(1), q4_iterations = 40)
+        fit; data = dat, B = 16, rng = MersenneTwister(1), q4_iterations = 70)
     @test brw.failed > 0 && brw.used > 0 && length(brw.failures) == brw.failed
-    @test brw.status == "bootstrap_incomplete"
+    # #1011: below max(10, 16 ÷ 2) retained refits the status says so.
+    @test brw.status == (brw.used >= 10 ? "bootstrap_incomplete" : "bootstrap_unavailable")
 
     sd_fit = sqrt.(max.(diag(vc(fit)[:species]), 0.0))
     br = bootstrap_sigma_a(fit; data = dat, B = 16, rng = MersenneTwister(1))
 
     # shape + naming (loose convergence floor: cross-platform CI-robust; the
     # boundary-separation assertion below is the real correctness check)
-    @test br.used >= 8
+    @test br.used >= 10
     @test length(br.summary) == 4
     @test [r.param for r in br.summary] == [:sd_mu1, :sd_mu2, :sd_sigma1, :sd_sigma2]
 
@@ -66,6 +71,10 @@ import Statistics
     # identified μ1 axis CI (no detectable scale-phylo signal vs a clear signal).
     @test rows[:sd_sigma2].upper < rows[:sd_mu1].lower
     @test rows[:sd_sigma2].lower < 0.3      # collapsed axis: lower end near 0
+
+    # #1852: the SDs whose estimate is outside its own interval or below 1e-4 are named.
+    @test br.estimate_outside_interval == [String(r.param) for r in br.summary
+        if !(r.lower <= r.estimate <= r.upper) || r.estimate < 1e-4]
 
     # among-axis correlation CIs (coevolution_cor with uncertainty)
     @test length(br.cor_summary) == 6

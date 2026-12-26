@@ -262,7 +262,7 @@ using Test, Random, LinearAlgebra, StableRNGs, Statistics, Logging
         @test abs(mean(E[i, s] * E[j, s] for (i, j) in other, s in 1:size(E, 2))) < 0.02
         # drmTMB has no temporal bootstrap and defers σ / lag-correlation
         # intervals: the bootstrap reports the mean coefficients only.
-        bc = quiet(() -> bootstrap_ci(fit; data = d, B = 6, rng = StableRNG(47)))
+        bc = quiet(() -> bootstrap_ci(fit; data = d, B = 10, rng = StableRNG(47)))
         @test length(bc) == 2 && all(r -> r.param === :mu, bc)
         @test all(r -> isfinite(r.lower) && isfinite(r.upper), bc)
         @test [r.estimate for r in bc] ≈ coef(fit, :mu)
@@ -348,7 +348,7 @@ using Test, Random, LinearAlgebra, StableRNGs, Statistics, Logging
         ys = DRModels._simulate_all_rows(fitg; rng = StableRNG(51))
         @test length(ys) == length(d.y) && all(isnan, ys[.!kept]) && all(isfinite, ys[kept])
         @test size(simulate(fitg; rng = StableRNG(51), nsim = 2)) == (nobs(fitg), 2)
-        logs, bc = Test.collect_test_logs(() -> bootstrap_ci(fitg; data = gone, B = 5, rng = StableRNG(52)))
+        logs, bc = Test.collect_test_logs(() -> bootstrap_ci(fitg; data = gone, B = 10, rng = StableRNG(52)))
         @test length(bc) == 2 && all(r -> r.param === :mu, bc)
         @test all(r -> isfinite(r.lower) && isfinite(r.upper), bc)
         @test [r.estimate for r in bc] ≈ coef(fitg, :mu)

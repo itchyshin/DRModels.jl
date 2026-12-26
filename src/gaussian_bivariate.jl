@@ -104,6 +104,7 @@ function bf(; mu1::FormulaTerm, mu2::FormulaTerm, sigma1 = nothing, sigma2 = not
     nu === nothing || push!(forms, :nu => _rhs_or_intercept(nu))
     push!(forms, :rho12 => _rhs_or_intercept(rho12))
     _temporal_check_forms(forms, ())
+    _i_mark_forms!(forms)                         # `I(expr)` terms (i_term.jl)
     return BivariateDrmFormula(_bivariate_response_sym(mu1, :mu1),
                                _bivariate_response_sym(mu2, :mu2), forms)
 end
@@ -111,7 +112,7 @@ end
 """
     drm(formula::BivariateDrmFormula, Gaussian(); data, tree = nothing,
         K = nothing, A = nothing, coords = nothing, g_tol = 1e-8,
-        q4_g_tol = 1e-3, q4_f_reltol = 1e-7, q4_iterations = 300,
+        q4_g_tol = 1e-4, q4_f_reltol = 1e-7, q4_iterations = 300,
         q4_n_newton = 40, q4_vcov = true, method = :ML) -> DrmFit
 
 Fit a bivariate Gaussian distributional regression model.
@@ -120,10 +121,56 @@ With no structured-effect marker, this is the residual-correlation model:
 `mu1`, `mu2`, `sigma1`, `sigma2`, and residual `rho12` each have their own fixed
 effect formula.
 
-`q4_f_reltol` (default `1e-7`) is the relative objective change at which the q=4 ML
-optimiser stops (it ignores `q4_g_tol` near a flat ridge). The default can stop up to
-about `1e-3` in log-likelihood short of the optimum on flat q=4 ridges; use
-`q4_f_reltol = 1e-12` to converge tightly, at a higher run time. REML q=4 ignores it.
+With an ordinary `(1 | p | g)` written in BOTH `mu1` and `mu2` (same label and
+group), this fits a 2x2 group-level covariance (two SDs and a group correlation),
+kept separate from the residual `rho12`; `method = :ML` or `:REML`. It is a
+dense per-group likelihood (own route, file `gaussian_bivariate_re.jl`): `mu1`
+and `mu2` may have different fixed-effect designs, and `sigma1`, `sigma2`, `rho12`
+may have covariates. The group covariance is `fit.ranef.Sigma_g` and its
+log-Cholesky coefficients are the `Sigma_g:L11/L21/L22` entries of the
+`:groupcov` block. `tree`, `K`, `A`, `coords`, and `spatial_range` are refused on
+this route. `fit.means` holds `X b` only (the population level, `fitted(fit; re = :zero)`);
+`fitted(fit)` and `residuals(fit)` are conditional on the fitted group effects, as drmTMB's
+are (the two columns mu1, mu2 are returned as `Dict(:mu1 => ..., :mu2 => ...)`), and
+`residuals(fit; re = :zero)` is `y - X b`. The group effects themselves are in `ranef(fit)`,
+the 2x2 group covariance is also `vc(fit)[:g]`, the two group SDs are
+`re_sd(fit)[:g_mu1]` and `re_sd(fit)[:g_mu2]`, and `predict(fit)` (no new data) gives the
+same values as `fitted(fit)`; `predict(fit, data)` is the population level.
+The fit does not depend on the units of the responses or on a constant added to
+them. Internally each response is centred on its ordinary least-squares fit and
+divided by the root mean square of those residuals; the coefficients, the
+log-likelihood (ML and REML) and the covariance matrix are then transformed back
+exactly. A `sigma1` or `sigma2` formula without an intercept cannot absorb a
+change of units, so that response is centred but not rescaled.
+`convergence_status` judges the gradient of this fit in the same internal units,
+so the status does not depend on the units of the responses either.
+A response that its mean model fits exactly (a constant column, or an exact
+linear function of the predictors) is refused by name: there is no residual or
+group variance to estimate for it.
+The fit keeps the best of three starts for the group covariance (the default,
+group SD 0.5, and group SD 0.2 with correlation +0.99 or -0.99, all in those
+internal units); the default result is kept
+unless another start converged with a log-likelihood higher by more than 1e-6.
+This is not a global search. `bootstrap_*` refits use the same three starts.
+`simulate(fit; data)` and `bootstrap_*` draw fresh group effects from
+`Sigma_g` and need the complete fitting `data` (no rows dropped), in the fitted row
+order. Random effects
+on `sigma1`/`sigma2`, `weights`, `V`, `priors`, and incomplete response rows
+(`miss_control(response = "include")`) are refused. So are data with one row in
+every group unless at least two of `sigma1`, `sigma2` and `rho12` change over rows:
+only the sum of the group covariance and the residual covariance is identified
+there, and a covariate on one of the three is not enough. The covariates must
+also take enough distinct values: `k` distinct rows cannot fix more than `3k`
+variance parameters. Both conditions are needed but may still not be enough
+(for example a `rho12` covariate with no true effect); such a fit runs, so read
+`convergence_status(fit)`. The bivariate `LogNormal` family refuses `(1 | p | g)`.
+
+`q4_g_tol` (default `1e-4`) is the gradient tolerance of the q=4 ML and REML
+optimisers. `q4_f_reltol` (default `1e-7`) is the relative objective change at which the
+q=4 ML optimiser stops (it ignores `q4_g_tol` near a flat ridge). With both defaults a fit
+usually stops within `0.005` in log-likelihood of the optimum, and occasionally further
+away on a flat q=4 ridge; use `q4_g_tol = 1e-5, q4_f_reltol = 1e-12` to converge
+tightly, at about twice the run time. REML q=4 ignores `q4_f_reltol`.
 
 With matching structured markers on `mu1` and `mu2` only, this routes to the
 q=2 exact-Gaussian point-fit cell, `method = :ML` (default) or `method =
@@ -167,15 +214,42 @@ fit = drm(
 @drm_entry function drm(f::BivariateDrmFormula, fam::Gaussian; data, tree = nothing,
              K = nothing, A = nothing, coords = nothing,
              spatial_range = nothing,
-             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-3,
+             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-4,
              q4_f_reltol::Real = 1e-7, q4_iterations::Int = 300, q4_n_newton::Int = 40,
              q4_vcov::Bool = true, method::Symbol = :ML, V = nothing,
-             marginal::Union{Nothing,Symbol} = nothing, missing = nothing)
+             marginal::Union{Nothing,Symbol} = nothing, missing = nothing, priors = nothing)
+    prior_table = priors !== nothing && Tables.istable(priors) ? priors : nothing
+    rho_prior = nothing
+    rho_prior_row = nothing
+    fixed_prior_rows = NamedTuple[]
+    if priors !== nothing
+        method === :ML || throw(ArgumentError("residual rho12 LKJ priors currently require method = :ML"))
+        V === nothing || throw(ArgumentError("residual rho12 LKJ priors are not supported with known sampling covariance `V`"))
+        for response in (f.response1, f.response2)
+            y = _table_column(data, response)
+            all(x -> x isa Real && isfinite(x), y) ||
+                throw(ArgumentError("residual rho12 LKJ priors require complete finite responses"))
+        end
+        n_input = length(_table_column(data, f.response1))
+        data = _drop_missing_predictor_rows(f, data)
+        length(_table_column(data, f.response1)) == n_input ||
+            throw(ArgumentError("residual rho12 LKJ priors require complete predictors"))
+        _ctl_weights_or_nothing(n_input) === nothing ||
+            all(==(1), _ctl_weights(n_input)) ||
+            throw(ArgumentError("residual rho12 LKJ priors require unit weights"))
+        prior_specs, rho_prior_row, fixed_prior_rows = _bivariate_residual_prior_specs(f, data, priors)
+        rho_prior = rho_prior_row === nothing ? nothing :
+            only(filter(p -> p isa CorrelationLKJPrior, prior_specs))
+    end
+    # Match drmTMB's rho12 support only when this explicit prior target is active.
+    # Default fits retain the established Julia RHO_GUARD exactly.
+    rho_guard = rho_prior_row === nothing ? RHO_GUARD : rho_prior_row.guard
     # #1094: this route has no `marginal` integrator choice. Refuse it by name
     # rather than with a bare MethodError; the default `:LA` is a no-op.
     (marginal === nothing || marginal === :LA) ||
         throw(ArgumentError("drm: `marginal = :$marginal` is not supported for the bivariate " *
             "Gaussian route (it has no `marginal` choice; the default `:LA` is the only value accepted)."))
+    _require_no_r_minus_one(f)   # #1349: R's `x - 1` is not 'no intercept' here
     _require_simple_bar_groups(f)   # nested `g / h` and other compound groupings: a named refusal
     _require_formula_column_lengths(f, data)   # #1022: no ragged columns under @inbounds
     data = _drop_missing_predictor_rows(f, data)   # #1089: R's na.omit, with a count
@@ -183,7 +257,31 @@ fit = drm(
     method in (:ML, :REML) ||
         throw(ArgumentError("drm: `method` must be :ML (default) or :REML (got :$method)"))
     rhs = Dict(f.forms)
+    rhs, ordinary_re = _extract_ordinary_biv_re(rhs)   # `(1 | p | g)` on mu1 and mu2
     fixed, structured_marker = _bivariate_q4_marker(rhs)
+    if ordinary_re !== nothing
+        structured_marker === nothing || throw(ArgumentError(
+            "drm: an ordinary `(1 | p | g)` random effect cannot be combined with structured " *
+            "phylo/relmat/animal/spatial markers in the same bivariate model."))
+        V === nothing || throw(ArgumentError(
+            "drm: known sampling covariance `V` is not supported with the bivariate ordinary random-effect route."))
+        for (kw, val) in (:tree => tree, :K => K, :A => A, :coords => coords, :spatial_range => spatial_range)
+            val === nothing || throw(ArgumentError(
+                "drm: `$kw` belongs to the structured (phylo / relmat / animal / spatial) routes and is not " *
+                "used by the bivariate ordinary `(1 | p | g)` random-effect route; remove it " *
+                "(it would be silently ignored here)."))
+        end
+        # the defaults of the signature above (`q4_g_tol` is 1e-4 since the q=4 tolerance change)
+        for (kw, val, dflt) in ((:q4_g_tol, q4_g_tol, 1e-4), (:q4_f_reltol, q4_f_reltol, 1e-7),
+                                (:q4_iterations, q4_iterations, 300), (:q4_n_newton, q4_n_newton, 40),
+                                (:q4_vcov, q4_vcov, true))
+            val == dflt || throw(ArgumentError(
+                "drm: `$kw` tunes the structured q=4 routes and is not used by the bivariate ordinary " *
+                "`(1 | p | g)` random-effect route; remove it (it would be silently ignored here)."))
+        end
+        return _fit_bivariate_ordinary_re(f, fam, data, fixed, ordinary_re;
+                                          g_tol = Float64(g_tol), method = method)
+    end
     (structured_marker !== nothing && structured_marker[1] in (:structured_q2, :structured_q4) &&
      structured_marker[2] === :spatial && K !== nothing && coords !== nothing) &&
         _refuse_spatial_k_and_coords(true)
@@ -207,8 +305,9 @@ fit = drm(
             "package: it is accepted only on the bivariate residual-correlation route, which " *
             "marginalises no random effect and so has nothing for a restricted likelihood to " *
             "correct — use method = :ML."))
-    # FX3b: `q4_vcov = false` is recorded on the fit (`DrmFit.uncertainty`), so
-    # `convergence_status` does not read the skipped (NaN) covariance as a failure.
+    # FX3b: `q4_vcov = false` is recorded on the fit (`DrmFit.uncertainty`) as a
+    # skipped Hessian, so this fit cannot be certified as converged. An earlier
+    # failed gate, such as a nonzero relative gradient, still determines its status.
     if structured_marker !== nothing && structured_marker[1] === :phylo_q4
         return _withuncertainty(_fit_bivariate_q4_phylo(
             f, fam, data, fixed, structured_marker, tree;
@@ -251,7 +350,14 @@ fit = drm(
     # and stays refused: that route marginalises nothing and keeps its permanent
     # scope boundary.
     method === :REML && return _fit_bivariate_residual_reml(f, fam, data, rhs, g_tol)
-    return _fit_bivariate_residual(f, fam, data, rhs, g_tol; V = V)
+    fit = _fit_bivariate_residual(f, fam, data, rhs, g_tol; V = V,
+        rho_prior=rho_prior, rho_guard=rho_guard, fixed_prior_rows=fixed_prior_rows)
+    if priors !== nothing
+        fit = _with_bivariate_prior_table(fit, prior_specs, fixed_prior_rows,
+            rho_prior_row, prior_table)
+        prior_table === nothing || (fit = _with_prior_table_input(fit, prior_table))
+    end
+    return fit
 end
 
 # Finite, data-scaled log-σ seed for a residual-σ intercept. `resid` is the OLS
@@ -299,7 +405,86 @@ function _biv_residual_designs(f::BivariateDrmFormula, rhs, data)
             n, obs1, obs2, n_like, ps, offs)
 end
 
-function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Gaussian, data, rhs, g_tol::Real; V = nothing)
+"""Resolve bivariate fixed-effect priors on `mu1`/`mu2` and an optional residual `rho12` LKJ row."""
+function _resolve_priors_native(f::BivariateDrmFormula, fam::Gaussian; data, priors)
+    table_rows = Tables.istable(priors) ? _parse_prior_table(priors) : nothing
+    specs = if table_rows === nothing
+        priors
+    else
+        all(r -> (r.class == "correlation" && r.dpar == "rho12") ||
+                 (r.class == "fixef" && r.dpar in ("mu1", "mu2")), table_rows) ||
+            throw(ArgumentError("bivariate prior tables support fixed effects on mu1/mu2 and a residual rho12 LKJ prior; residual-SD and other targets are unsupported"))
+        _prior_table_specs(table_rows, String[])
+    end
+    specs isa AbstractVector && all(p -> _is_coefficient_prior(p) ||
+        (p isa CorrelationLKJPrior && p.dpar === :rho12), specs) ||
+        throw(ArgumentError("bivariate priors must be fixed coefficient priors on mu1/mu2 and/or one residual rho12 LKJ prior"))
+    corr_specs = CorrelationLKJPrior[p for p in specs if p isa CorrelationLKJPrior]
+    length(corr_specs) <= 1 || throw(ArgumentError("bivariate residual fits accept at most one rho12 LKJ prior"))
+    all(p -> p.dpar in (:mu1, :mu2), filter(_is_coefficient_prior, specs)) ||
+        throw(ArgumentError("bivariate fixed-effect priors are supported only for mu1 and mu2 coefficients"))
+    rhs = Dict(f.forms)
+    _, ordinary_re = _extract_ordinary_biv_re(rhs)
+    ordinary_re === nothing || throw(ArgumentError(
+        "drm: `priors` is not supported with the bivariate ordinary `(1 | p | g)` random-effect route."))
+    fixed, marker = _bivariate_q4_marker(rhs)
+    marker === nothing || throw(ArgumentError("bivariate prior tables are not supported with structured or phylogenetic effects"))
+    d = _biv_residual_designs(f, rhs, data)
+    if !isempty(corr_specs)
+        length(d.nmr) == 1 && only(d.nmr) == "(Intercept)" ||
+            throw(ArgumentError("residual rho12 LKJ priors currently require a constant rho12 formula (`rho12 ~ 1`)"))
+    end
+    names = Pair{Symbol,Vector{String}}[:mu1=>d.nm1, :mu2=>d.nm2]
+    intercepts = Dict{Symbol,Union{Nothing,Int}}()
+    for (dp, response, nms) in ((:mu1, f.response1, d.nm1), (:mu2, f.response2, d.nm2))
+        applied = apply_schema(FormulaTerm(Term(response), first(_split_ranef(rhs[dp]))),
+            f.schema_cache[][dp], StatisticalModel)
+        intercepts[dp] = StatsModels.hasintercept(applied) ? findfirst(==("(Intercept)"), nms) : nothing
+    end
+    fixed_rows = _resolve_fixed_priors(filter(_is_coefficient_prior, specs), names, intercepts)
+    correlation_rows = isempty(corr_specs) ? NamedTuple[] :
+        [_resolve_residual_correlation_prior(corr_specs, last(d.offs))]
+    return vcat(fixed_rows, correlation_rows)
+end
+
+function _bivariate_residual_prior_specs(f, data, priors)
+    specs = if Tables.istable(priors)
+        rows = _parse_prior_table(priors)
+        _prior_table_specs(rows, String[])
+    else
+        priors
+    end
+    resolved = _resolve_priors_native(f, Gaussian(); data=data, priors=specs)
+    fixed_rows = filter(r -> !hasproperty(r, :class) || r.class === :fixef, resolved)
+    corr_rows = filter(r -> hasproperty(r, :class) && r.class === :residual_correlation, resolved)
+    return specs, isempty(corr_rows) ? nothing : only(corr_rows), fixed_rows
+end
+
+function _with_bivariate_prior_table(fit::DrmFit, specs, fixed_rows, correlation_row, input_table)
+    data_nll = fit.nll
+    fixed_penalty = _fixed_prior_value(fixed_rows, fit.theta)
+    correlation_penalty = correlation_row === nothing ? 0.0 :
+        _residual_correlation_prior_value(correlation_row, fit.theta)
+    kind = isempty(fixed_rows) ? :correlation_priors :
+        correlation_row === nothing ? :fixed_priors : :mixed_priors
+    objective = θ -> data_nll(θ) + _fixed_prior_value(fixed_rows, θ) +
+        (correlation_row === nothing ? zero(eltype(θ)) : _residual_correlation_prior_value(correlation_row, θ))
+    meta = (kind=kind, rows=fixed_rows, correlation_row=correlation_row,
+        data_nll=data_nll, fixed_penalty=fixed_penalty,
+        correlation_penalty=correlation_penalty,
+        log_prior=-(fixed_penalty + correlation_penalty),
+        objective=objective(fit.theta), specs=copy(specs), input_table=input_table)
+    grad! = (g, theta) -> (g .= ForwardDiff.gradient(objective, theta))
+    DrmFit(fit.family, fit.blocks, fit.coefnames, fit.theta, fit.vcov,
+        -data_nll(fit.theta), fit.nobs, fit.converged, fit.means, fit.obs,
+        fit.scales, fit.formula, objective, grad!, fit.ranef, :MAP,
+        fit.reml_loglik, fit.ml_loglik, fit.marginal, fit.phylo_penalty, meta,
+        fit.iterations, fit.phylo_scale, fit.control_info, fit.uncertainty, fit.geometry)
+end
+
+function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Gaussian, data, rhs, g_tol::Real;
+                                 V = nothing, rho_prior=nothing, rho_guard=RHO_GUARD,
+                                 fixed_prior_rows=NamedTuple[])
     d = _biv_residual_designs(f, rhs, data)
     y1, X1, nm1 = d.y1, d.X1, d.nm1
     y2, X2, nm2 = d.y2, d.X2, d.nm2
@@ -333,7 +518,7 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Gaussian, data, rh
         if meta_v === nothing
             @inbounds for i in 1:n
                 if obs1[i] && obs2[i]
-                    ρ = RHO_GUARD * tanh(ηr[i])    # guard ρ off ±1 (tanh saturates to ±1.0 in
+                    ρ = rho_guard * tanh(ηr[i])    # guard ρ off ±1 (tanh saturates to ±1.0 in
                     om = 1 - ρ * ρ                 # Float64 for large η → om=0 → NaN); matches the
                                                    # q4 engine's RHO_GUARD + drmTMB's guarded link
                     z1 = (y1[i] - η1[i]) * exp(-ls1[i])     # standardised residuals
@@ -355,7 +540,7 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Gaussian, data, rh
         else
             @inbounds for i in 1:n
                 if obs1[i] && obs2[i]
-                    ρ = RHO_GUARD * tanh(ηr[i])
+                    ρ = rho_guard * tanh(ηr[i])
                     σ1 = exp(ls1[i]); σ2 = exp(ls2[i])
                     S11 = meta_v.v1[i] + σ1 * σ1
                     S22 = meta_v.v2[i] + σ2 * σ2
@@ -382,6 +567,12 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Gaussian, data, rh
         return s
     end
 
+    correlation_row = rho_prior === nothing ? nothing :
+        _resolve_residual_correlation_prior([rho_prior], last(offs))
+    objective = isempty(fixed_prior_rows) && rho_prior === nothing ? nll :
+        θ -> nll(θ) + _fixed_prior_value(fixed_prior_rows, θ) +
+            (rho_prior === nothing ? zero(eltype(θ)) : _residual_correlation_prior_value(correlation_row, θ))
+
     θ0 = zeros(offs[end])
     X1_obs = Matrix{Float64}(X1[obs1, :])
     X2_obs = Matrix{Float64}(X2[obs2, :])
@@ -402,9 +593,9 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Gaussian, data, rh
     # rho12 block (rng(5)) intentionally left at 0 (atanh scale ⇒ ρ = 0).
     θ0[rng(5)] .= 0.0
 
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    res = Optim.optimize(objective, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     θ̂ = Optim.minimizer(res)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂); context = "bivariate Gaussian")
+    V = _vcov_from_hessian(ForwardDiff.hessian(objective, θ̂); context = "bivariate Gaussian")
 
     blocks = [:mu1 => rng(1), :mu2 => rng(2), :sigma1 => rng(3), :sigma2 => rng(4), :rho12 => rng(5)]
     names = [:mu1 => nm1, :mu2 => nm2, :sigma1 => nms1, :sigma2 => nms2, :rho12 => nmr]
@@ -412,7 +603,8 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Gaussian, data, rh
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
     scales = Dict(:sigma1 => exp.(Xs1 * θ̂[rng(3)]),
                   :sigma2 => exp.(Xs2 * θ̂[rng(4)]),
-                  :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(5)]))   # report the model's guarded ρ
+                  :rho12 => rho_guard .* tanh.(Xr * θ̂[rng(5)]),   # report the model's guarded ρ
+                  :eta_rho12 => Xr * θ̂[rng(5)])          # linear predictor, for rho12(type = :link)
     return _withiterations(
         _withformula(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n_like, Optim.converged(res), means, obs, scales), nll), f),
         Optim.iterations(res))
@@ -582,8 +774,29 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
 
     # Restricted NEGATIVE log-likelihood over phi alone.
     function nll_reml(φ)
-        β, a, b, c, logdetS, H = _profile(φ)
-        return _ml_nll(β, a, b, c, logdetS) + 0.5 * logdet(H) - 0.5 * pβ * log(2π)
+        a, b, c, logdetS = _weights(φ)
+        H, rhsv = _hessian_rhs(a, b, c)
+        # A line-search trial with an extreme log-sigma overflows or underflows the S^-1
+        # weights: H is then non-finite (the solve threw `matrix contains Infs or NaNs`)
+        # or numerically not positive definite (an LU `logdet` threw a DomainError).
+        # Report an infinite objective there; the optimiser sees it through
+        # `_safe_objective` below. H is SPD wherever the objective is defined, so one
+        # Cholesky factor serves the GLS solve and the log-determinant.
+        (all(isfinite, H) && all(isfinite, rhsv)) || return oftype(logdetS, Inf)
+        F = cholesky(Symmetric(H); check = false)
+        issuccess(F) || return oftype(logdetS, Inf)
+        β = F \ rhsv
+        return _ml_nll(β, a, b, c, logdetS) + 0.5 * logdet(F) - 0.5 * pβ * log(2π)
+    end
+
+    # Keep the full ML closure for profile inference, and report stationarity
+    # against the restricted objective over the profiled mean and scale blocks.
+    reml_full_nll(θ) = nll_reml(view(θ, (pβ + 1):length(θ)))
+    function reml_full_grad!(g, θ)
+        fill!(g, 0.0)
+        g[(pβ + 1):end] .= ForwardDiff.gradient(
+            nll_reml, view(θ, (pβ + 1):length(θ)))
+        return g
     end
 
     # Warm start: the ML fitter's own residual-sigma seeds, rho at 0.
@@ -597,7 +810,10 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
     φ0[1] = _seed_ls(y1_obs - X1_obs * β1_ols, y1_obs)
     φ0[ps1+1] = _seed_ls(y2_obs - X2_obs * β2_ols, y2_obs)
 
-    res = Optim.optimize(nll_reml, φ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    # `_safe_objective` maps a non-finite value OR ForwardDiff partial (an overflowing
+    # trial can keep the value finite while its partials overflow) to the finite
+    # sentinel, since HagerZhang asserts finiteness inside its bracketing steps.
+    res = Optim.optimize(_safe_objective(nll_reml), φ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     φ̂ = Optim.minimizer(res)
     β̂, â, b̂, ĉ, logdetŜ, Ĥ = _profile(φ̂)
     θ̂ = vcat(β̂, φ̂)
@@ -608,14 +824,8 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
     Vφ = _vcov_from_hessian(ForwardDiff.hessian(nll_reml, φ̂);
                             context = "bivariate Gaussian REML (variance parameters)")
     G = ForwardDiff.jacobian(φ -> _profile(φ)[1], φ̂)      # d bhat / d phi
-    Vβ = _vcov_from_gram(Matrix(Ĥ); context = "bivariate Gaussian REML (mean GLS)") .+
-         G * Vφ * transpose(G)
-    Cβφ = G * Vφ
-    V = zeros(pβ + pφ, pβ + pφ)
-    V[1:pβ, 1:pβ] .= Vβ
-    V[1:pβ, (pβ+1):(pβ+pφ)] .= Cβφ
-    V[(pβ+1):(pβ+pφ), 1:pβ] .= transpose(Cβφ)
-    V[(pβ+1):(pβ+pφ), (pβ+1):(pβ+pφ)] .= Vφ
+    Vβ = _vcov_from_gram(Matrix(Ĥ); context = "bivariate Gaussian REML (mean GLS)")
+    V = _derived_vcov(v -> _joint_vcov(Vβ, G, v), Vφ, (pβ+1):(pβ+pφ))
 
     reml_ll = -nll_reml(φ̂)
     ml_ll = -_ml_nll(β̂, â, b̂, ĉ, logdetŜ)
@@ -626,7 +836,8 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
     scales = Dict(:sigma1 => exp.(Xs1 * θ̂[rng(3)]),
                   :sigma2 => exp.(Xs2 * θ̂[rng(4)]),
-                  :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(5)]))
+                  :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(5)]),
+                  :eta_rho12 => Xr * θ̂[rng(5)])
 
     # Full-theta PLAIN ML objective for profile intervals, in the same theta
     # layout the ML fitter uses (so downstream inference code sees one layout).
@@ -637,7 +848,9 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
 
     fit = DrmFit(fam, blocks, names, θ̂, V, reml_ll, n_like, Optim.converged(res), means, obs, scales)
     return _withiterations(
-        _withformula(_withreml(_withnll(fit, nll_full), reml_ll, ml_ll), f),
+        _withformula(_withreml(
+        _withnll(fit, _FitObjectiveGradient(reml_full_nll, reml_full_grad!, nll_full)),
+            reml_ll, ml_ll), f),
         Optim.iterations(res))
 end
 
@@ -726,15 +939,20 @@ function _split_bivariate_q4_rhs(rhs, param::Symbol)
     for t in terms
         if t isa FunctionTerm && t.f === (|)
             throw(ArgumentError("bivariate q=4 structured fits support only `phylo`/`relmat`/`animal`/`spatial(1 | group)` markers, not ordinary random effects " *
-                "(`(1 | g)` or `(1 | p | g)` on `$param`). A bivariate Gaussian with ordinary correlated random effects is not supported in DRModels.jl; " *
-                "drmTMB fits it (`drmTMB(bf(mu1 = y1 ~ x + (1|p|g), mu2 = y2 ~ x + (1|p|g), ...), family = biv_gaussian())`)."))
+                "(`(1 | g)` or `(1 | p | g)` on `$param`). For an ordinary bivariate Gaussian fit in DRModels.jl, " *
+                "use the same labelled intercept `(1 | p | g)` in `mu1` and `mu2` only. drmTMB supports ordinary random effects beyond this form."))
         elseif t isa FunctionTerm && t.f === meta_V
             error("bivariate q=4 structured fits do not support `meta_V` markers")
-        elseif t isa FunctionTerm && (t.f === relmat || t.f === animal || t.f === phylo || t.f === spatial)
+        elseif t isa FunctionTerm && _is_structured_or_temporal_marker(t)
             structured === nothing ||
                 error("`$param` contains multiple structured markers; the q=4 front end accepts exactly one structured intercept marker per predictor")
-            grp, tag = _q4_marker_group(t, param)
-            structured = (_structured_marker_kind(t), grp, tag)
+            if t.f === temporal
+                tt = _parse_temporal_term(t)
+                structured = (:temporal, tt.group, nothing)
+            else
+                grp, tag = _q4_marker_group(t, param)
+                structured = (_structured_marker_kind(t), grp, tag)
+            end
         else
             push!(fixed, t)
         end
@@ -774,14 +992,6 @@ function _q4_marker_group(t, param::Symbol)
     return inner.args[2].sym, nothing
 end
 
-function _structured_marker_kind(t)
-    t.f === relmat && return :relmat
-    t.f === animal && return :animal
-    t.f === phylo && return :phylo
-    t.f === spatial && return :spatial
-    error("unsupported structured marker")
-end
-
 # Reorder the ML driver's retained coordinates instead of re-factorizing Λ:
 # rounding can make an extreme log-Cholesky covariance numerically non-PD.
 # Even a failed fit must remain packable so its nonconvergence can be reported.
@@ -793,6 +1003,24 @@ function _q2_structured_theta(fit_q2, k::Int, method::Symbol)
     return vcat(fit_q2.β[:, 1], fit_q2.β[:, 2],
                 log.(fit_q2.σ_res), atanh(fit_q2.rho12 / RHO_GUARD),
                 cov_to_lc(fit_q2.Λ))
+end
+
+# A design is intercept-only when it is a single column of ones.
+_q2_intercept_only(X) = size(X, 2) == 1 && all(isone, X)
+
+# Per-row scales of a q=2 structured fit. For REML, a non-finite finite-difference
+# probe was stored as 0; `convergence_status` reads `:reml_fd_zero_fill` and
+# returns `:boundary` (refs #946).
+function _q2_structured_scales(fit_q2, n::Integer, method::Symbol)
+    scales = Dict(
+        :sigma1 => fill(fit_q2.σ_res[1], n),
+        :sigma2 => fill(fit_q2.σ_res[2], n),
+        :rho12 => fill(fit_q2.rho12, n),
+    )
+    if method === :REML && fit_q2.status === :boundary
+        scales[:reml_fd_zero_fill] = [1.0]
+    end
+    return scales
 end
 
 function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, data,
@@ -809,7 +1037,10 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     _, Xr, nmr = _biv_design(f, f.response1, fixed[:rho12], data, :rho12)
     all(isfinite, y1) && all(isfinite, y2) ||
         throw(ArgumentError("drm: bivariate q=2 structured Julia route currently requires complete responses"))
-    size(Xs1, 2) == 1 && size(Xs2, 2) == 1 && size(Xr, 2) == 1 ||
+    # The likelihood below reads one coefficient per block as a constant, so each design must
+    # be the intercept itself: a single column of ones. A one-column regression
+    # (`sigma1 ~ 0 + x`) has the same column count, so the values are checked too.
+    _q2_intercept_only(Xs1) && _q2_intercept_only(Xs2) && _q2_intercept_only(Xr) ||
         throw(ArgumentError("drm: bivariate q=2 structured Julia route currently supports intercept-only sigma1, sigma2, and rho12 formulas"))
 
     Y = hcat(Vector{Float64}(y1), Vector{Float64}(y2))
@@ -857,12 +1088,12 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     else
         0.0
     end
-    fit_q2 = if method === :REML
+    fit_from(Λstart) = if method === :REML
         fit_coevolution_q2_reml(
             prob,
             Q_cond;
             β0 = β0,
-            Λ0 = Matrix(Symmetric([0.25 0.02; 0.02 0.25])),
+            Λ0 = Λstart,
             σ0 = [std(r1) + eps(), std(r2) + eps()],
             rho0 = ρ0,
             g_tol = g_tol,
@@ -873,12 +1104,28 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             prob,
             Q_cond;
             β0 = β0,
-            Λ0 = Matrix(Symmetric([0.25 0.02; 0.02 0.25])),
+            Λ0 = Λstart,
             σ0 = [std(r1) + eps(), std(r2) + eps()],
             rho0 = ρ0,
             g_tol = g_tol,
             iterations = 300,
+            check_status = false,
         )
+    end
+    fit_q2 = fit_from(Matrix(Symmetric([0.25 0.02; 0.02 0.25])))
+    # Second start on the rank-1 boundary (Cholesky L22 near zero, structured
+    # correlation near +-1, sign taken from the first fit). The q2 likelihood can
+    # be multimodal: on the phylo_t2b scorecard fixture the default start lands
+    # in an interior optimum 1.13 logLik below drmTMB's boundary optimum, which
+    # this start reaches. The second fit is kept only if its objective (ML or
+    # REML, whichever the route maximises) is strictly higher and it is not less
+    # converged, so the result is never worse than the default start alone.
+    s = fit_q2.Λ[1, 2] < 0 ? -1.0 : 1.0
+    Lr = [0.5 0.0; 0.5s 0.005]
+    fit_r1 = fit_from(Matrix(Symmetric(Lr * Lr')))
+    if isfinite(fit_r1.loglik) && fit_r1.loglik > fit_q2.loglik &&
+       (fit_r1.converged || !fit_q2.converged)
+        fit_q2 = fit_r1
     end
 
     k = size(X1, 2)
@@ -950,11 +1197,7 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     end
     means = Dict(:mu1 => X1 * fit_q2.β[:, 1], :mu2 => X2 * fit_q2.β[:, 2])
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
-    scales = Dict(
-        :sigma1 => fill(fit_q2.σ_res[1], length(y1)),
-        :sigma2 => fill(fit_q2.σ_res[2], length(y1)),
-        :rho12 => fill(fit_q2.rho12, length(y1)),
-    )
+    scales = _q2_structured_scales(fit_q2, length(y1), method)
 
     all_blups = reshape(Vector{Float64}(fit_q2.u_hat), 2, prob.N)
     blups = if kind === :phylo
@@ -1168,6 +1411,7 @@ function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             iterations = q4_iterations,
             n_newton = q4_n_newton,
             lc_zero = lc_zero,
+            check_status = false,
         )
     end
 
@@ -1207,6 +1451,7 @@ function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         :sigma1 => exp.(Xs1 * β̂.s1),
         :sigma2 => exp.(Xs2 * β̂.s2),
         :rho12 => RHO_GUARD .* tanh.(Xr * β̂.rho),
+        :eta_rho12 => Xr * β̂.rho,
     )
     _, u_hat, _, _ = marginal_nll(prob, Q_cond, θ̂; n_newton = q4_n_newton)
     blups = reshape(Vector{Float64}(u_hat), 4, prob.n_total)   # 4 × G levels
@@ -1305,6 +1550,7 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
     end
     reml_ll = NaN
     ml_ll = NaN
+    reml_fit = nothing
     if method === :REML
         # REML (Patterson–Thompson): β_μ profiled out via the bordered augmented
         # state; fit_q4_reml warm-starts from an internal ML fit. We rebuild a
@@ -1318,6 +1564,7 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
             n_newton = q4_n_newton,
             lc_zero = lc_zero,
         )
+        reml_fit = rr
         β_reml = (mu1 = rr.beta.mu1, mu2 = rr.beta.mu2,
                   s1 = rr.beta.s1, s2 = rr.beta.s2, rho = rr.beta.rho)
         θ_reml = pack_theta(β_reml, rr.Lambda)   # full 17-vec θ̂ (β + log-Cholesky Λ)
@@ -1335,6 +1582,7 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
             iterations = q4_iterations,
             n_newton = q4_n_newton,
             lc_zero = lc_zero,
+            check_status = false,
         )
     end
 
@@ -1363,6 +1611,35 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
         _, gg, _, _ = marginal_and_exact_grad(prob, Q_cond, Vector{Float64}(θ); n_newton = q4_n_newton)
         copyto!(g, gg)
         return g
+    end
+    fit_nll = if method === :REML
+        p_beta = k1 + k2 + ks1 + ks2
+        function reml_nll(θ)
+            phi = Vector{Float64}(view(θ, (p_beta + 1):length(θ)))
+            return reml_nll_exact(
+                prob, Q_cond, phi; u0 = reml_fit.u_hat,
+                beta0 = reml_fit.beta, n_newton = q4_n_newton)
+        end
+        function reml_nll_grad!(g, θ)
+            fill!(g, 0.0)
+            phi = Vector{Float64}(view(θ, (p_beta + 1):length(θ)))
+            value, phi_gradient, _, _, _, gz = reml_nll_and_exact_grad(
+                prob, Q_cond, phi; u0 = reml_fit.u_hat,
+                beta0 = reml_fit.beta, n_newton = q4_n_newton)
+            if !(isfinite(value) && all(isfinite, phi_gradient) &&
+                 isfinite(gz) && gz < 1e-6)
+                fill!(g, NaN)
+                return g
+            end
+            copyto!(view(g, (p_beta + 1):length(g)), phi_gradient)
+            return g
+        end
+        # Convergence uses the exact profiled REML value and score on the active
+        # (rho, log-Cholesky) coordinates. Calling the wrapper itself still
+        # returns the full ML objective required by profile-likelihood inference.
+        _FitObjectiveGradient(reml_nll, reml_nll_grad!, nll)
+    else
+        nll
     end
     # S5 change (c): compute û at θ̂ ONCE, before the vcov call, and reuse it as
     # a warm u0 for every _q4_fd_vcov perturbed evaluation (moved up from
@@ -1396,6 +1673,7 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
         :sigma1 => exp.(Xs1 * β̂.s1),
         :sigma2 => exp.(Xs2 * β̂.s2),
         :rho12 => RHO_GUARD .* tanh.(Xr * β̂.rho),   # report the model's guarded ρ (engine uses RHO_GUARD)
+        :eta_rho12 => Xr * β̂.rho,
     )
     all_blups = reshape(Vector{Float64}(u_hat), 4, prob.n_total)
     keep = setdiff(1:phy.n_total, [phy.root_index])
@@ -1417,7 +1695,16 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
     q4_converged = r.converged && _q2_lambda_admissible(Matrix{Float64}(r.Λ))
     fit = DrmFit(fam, blocks, names, θ̂, V, r.loglik, length(y1), q4_converged, means, obs, scales)
     fit = method === :REML ? _withreml(fit, reml_ll, ml_ll) : fit
-    return _withranef(_withformula(_withnll(fit, nll, nllgrad!), f), re)
+    if method === :REML
+        # q4_vcov is the ML marginal Hessian at the REML point, not restricted
+        # curvature. Retain its matrix for the existing ML-based inference path,
+        # but fail closed for REML convergence: the restricted Hessian is not
+        # available, so a positive-definite ML matrix cannot certify this fit.
+        fit = _withuncertainty(fit, false)
+        fit = _withgeometry(fit, :reml_curvature_unavailable)
+    end
+    fit_nllgrad! = method === :REML ? nothing : nllgrad!
+    return _withranef(_withformula(_withnll(fit, fit_nll, fit_nllgrad!), f), re)
 end
 
 _as_augmented_phy(tree::AugmentedPhy) = tree

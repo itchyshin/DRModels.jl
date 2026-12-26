@@ -5,6 +5,15 @@ import Distributions
 const _FX6 = joinpath(@__DIR__, "fixtures", "entry_robust")
 _quiet6(f) = Logging.with_logger(f, Logging.NullLogger())
 
+# Same fit with a failed stored log-likelihood (as `_failed_copy` in test_robust_entry_failed_fits.jl).
+function _failed_copy6(f, ll)
+    names = fieldnames(typeof(f))
+    vals = Any[getfield(f, k) for k in names]
+    vals[findfirst(==(:loglik), names)] = ll
+    vals[findfirst(==(:converged), names)] = false
+    return typeof(f).name.wrapper(vals...)
+end
+
 @testset "(a) information criteria and LR guards share loglik()'s failed-fit rule" begin
     g, _ = readdlm(joinpath(_FX6, "gaussian_q2_x1e6_data.csv"), ','; header = true)
     hdr = vec(readdlm(joinpath(_FX6, "gaussian_q2_x1e6_data.csv"), ','; header = true)[2])
@@ -14,6 +23,20 @@ _quiet6(f) = Logging.with_logger(f, Logging.NullLogger())
     fq = _quiet6(() -> drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1),
                              @formula(sd(g, coef(intercept)) ~ z0), @formula(sd(g, coef(x)) ~ z1)),
                           Gaussian(); data = dq))
+    # Whether this fit really fails is rounding noise, not a property of the model. At absurd
+    # parameter values the objective returns a huge negative number, so an optimiser step that
+    # lands there is accepted and the fit runs away; whether a step lands there changes with the
+    # Julia version and the machine. Measured on main ffe6b6f33, 2026-12-09:
+    #   Linux x86-64,  Julia 1.12.6 : runaway in 2 iterations, stored +2.9e63
+    #   Apple Silicon, Julia 1.10.12: runaway in 2 iterations, stored +3.6e76
+    #   Apple Silicon, Julia 1.13.4 : runaway in 5 iterations, stored +9.5e105
+    #   Apple Silicon, Julia 1.12.6 : converges in 55 iterations, logLik -195.63
+    #   macOS x86-64 (Rosetta), Julia 1.12.7: converges in 50 iterations, logLik -195.63
+    # The rule under test needs a failed fit, so where the real fit converged the same fit is
+    # given the documented runaway value instead.
+    if fq.converged && isfinite(fq.loglik) && abs(fq.loglik) < 1e15
+        fq = _failed_copy6(fq, 3.6e76)
+    end
     @test fq.converged == false
     @test abs(fq.loglik) >= 1e15                       # the runaway +3.6e76 stored value
     for f in (aic, bic, aicc, deviance)
@@ -101,6 +124,22 @@ end
     # the advice is true: control = DRMControl(se = false) fits where `se = false` was refused
     fit = _quiet6(() -> drm(bf(@formula(y ~ x + (1 | g))), Gaussian(); data = d, control = DRMControl(se = false)))
     @test fit isa DRModels.DrmFit
+    # refusal does not depend on the response column name (#1443): no offset(...) in the mean
+    dresp = (; resp = copy(y), x, g)
+    msg_resp = _refusal6(bf(@formula(resp ~ x + (1 | g))), Gaussian(), dresp; se = false)
+    @test occursin("does not accept the keyword `se`", msg_resp)
+    @test occursin("control = DRMControl(se = false)", msg_resp)
+    # same refusal with a non-`:y` response and an unrelated covariate offset is not on #1337 path
+    msg_no_off = _refusal6(bf(@formula(resp ~ x + (1 | g)), @formula(sigma ~ 1)), Gaussian(), dresp;
+                            se = false)
+    @test occursin("does not accept the keyword `se`", msg_no_off)
+    # offset + (1 | g) still fits when the response is not named `y` (se stripped on shift path only)
+    offr = randn(StableRNG(23), n)
+    d_off = (; resp = y .+ offr, x, g, offr)
+    fit_off = _quiet6(() -> drm(bf(@formula(resp ~ x + offset(offr) + (1 | g)), @formula(sigma ~ 1)),
+                                Gaussian(); data = d_off, se = false))
+    @test fit_off isa DRModels.DrmFit
+    @test fit_off.converged
 end
 
 using SparseArrays

@@ -3,11 +3,10 @@
 !!! note "Status — Partial"
     Related drmTMB article: [Handling missing data](https://itchyshin.github.io/drmTMB/articles/missing-data.html).
     drmTMB's missing-data routes are much broader than DRModels.jl's today.
-    **In DRModels.jl today:** rows with a missing response are dropped with a
-    warning; `drm_listwise` drops incomplete rows explicitly; and an
-    experimental `mi()` route models one or two missing predictors for a
-    Gaussian response. There is no general multiple imputation and no
-    full-information route for missing responses in bivariate models.
+    DRModels.jl drops rows with a missing response by default.
+    `drm_listwise` drops incomplete rows explicitly. The experimental
+    `mi()` route handles one or two missing predictors for a Gaussian
+    response. Some bivariate fits can retain the measured half of a pair.
 
 Real data sets have gaps. What DRModels.jl does with them depends on whether
 the gap is in the **response** (the variable on the left of `~`) or in a
@@ -35,8 +34,24 @@ fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian();
 coef(fit, :mu)
 ```
 
-For a bivariate model, a row is dropped when either response is missing. That
-discards the observed half of each incomplete pair.
+For a univariate Gaussian model, `missing = miss_control(response = "include")`
+says that these gaps are expected. The estimates are the same and there is no
+warning, but a `missing` predictor is then an error instead of a dropped row.
+`miss_control(response = "drop")` is the default behaviour.
+
+For a bivariate model, the default drops a row when either response
+is missing.
+
+For unweighted fixed-effect bivariate Lognormal and Student-t fits,
+use `missing = miss_control(response = "include")` with the original
+data in both R and Julia. A complete pair contributes the joint
+density. When one response is missing, the measured response
+contributes its marginal density. Use complete predictors and at
+least one complete pair to estimate the residual correlation.
+In Julia, `residuals(fit; type = :response)` returns observed minus fitted
+responses in the `:mu1` and `:mu2` entries. Missing cells remain `NaN`.
+For Lognormal fits, the subtraction uses the original response units.
+The [R and Julia guide](../rosetta.md) also shows a complete-pair filter.
 
 ## Missing predictors
 
@@ -45,8 +60,14 @@ dropped and which columns caused it (R's `na.omit`, as drmTMB does; #1089).
 `nobs(fit)` counts the rows used, and prior `weights` are dropped with their
 rows. A `NaN` predictor is not dropped: it is an input error. A `relmat`,
 `animal` or `spatial` model whose levels the drop would reorder is refused by
-name, because its matrix is matched to the levels by position. You have two
-choices.
+name, because its matrix is matched to the levels by position.
+
+**Missing grouping labels** are handled differently from drmTMB: a `missing`,
+`NaN` or `Inf` in a random-effect grouping column makes `drm` stop with an
+`ArgumentError` (#1112), while drmTMB drops those rows. Drop the rows first with
+`drm_listwise(formula, data)` when you want drmTMB-compatible complete cases.
+
+You have two choices for missing predictors.
 
 **Complete-case analysis.** Either let `drm` drop the rows, as above, or do it
 yourself first. [`drm_listwise`](@ref) removes every row with a missing or

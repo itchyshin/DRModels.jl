@@ -457,7 +457,7 @@ function _fit_binomial_crossed_sd_laplace(fam::Binomial, s, ntr, Xmu, Zg, nmsg,
     names = Pair{Symbol,Vector{String}}[:mu => nmmu,
         target_blocks[1] => nmsg[1], target_blocks[2] => nmsg[2]]
     mu_eta = Xmu * theta_hat[1:pμ]
-    means = Dict(:mu => _logistic.(mu_eta))
+    means = Dict(:mu => _binomial_mean.(Ref(fam), mu_eta))
     obs = Dict(:mu => s ./ ntr)
     tau_g, tau_h, _, _ = scales_at(theta_hat)
     sd_g = _binomial_sd_scale(Zg[1] * theta_hat[group_ranges[1]])
@@ -732,6 +732,10 @@ function _drm_binomial_phylo_interaction_sd_regression(f::DrmFormula,
 end
 
 const _BINOMIAL_Q2_GAMMA_CAP = 10.0
+# The atanh-correlation the animal q2 likelihood uses. The reported correlation (and
+# the simulator, which reads it) must go through the same cap (#1768).
+_binomial_q2_capped_gamma(gamma) =
+    clamp(gamma, -_BINOMIAL_Q2_GAMMA_CAP, _BINOMIAL_Q2_GAMMA_CAP)
 
 function _binomial_animal_q2_mode(aux, s, ntr, Xmu, x, gidx, Qjoint,
         load0, load1, theta; b0 = nothing, maxiter::Int = 80,
@@ -830,7 +834,7 @@ function _binomial_animal_q2_laplace(aux, s, ntr, Xmu, Xsd0, Xsd1,
     # the Laplace value is rounding noise of order 1e-3 that depends on the BLAS/LAPACK
     # build (Julia 1.10 vs 1.12), and a finite-difference L-BFGS run exploits that noise
     # and reports a spuriously lower objective (weak-optimum case c on Julia 1.12).
-    gamma = correlated ? clamp(theta[rc], -_BINOMIAL_Q2_GAMMA_CAP, _BINOMIAL_Q2_GAMMA_CAP) : 0.0
+    gamma = correlated ? _binomial_q2_capped_gamma(theta[rc]) : 0.0
     rho = tanh(gamma)
     sech = _binomial_stable_sech(gamma)
     den = sech^2
@@ -964,7 +968,7 @@ function _fit_binomial_animal_q2_laplace(fam, s, ntr, Xmu, Xsd0,
         Symbol(string(blocks[1]), "_group") => sd0,
         Symbol(string(blocks[2]), "_group") => sd1,
     )
-    correlated && (scales[:correlation] = [tanh(theta[rc])])
+    correlated && (scales[:correlation] = [tanh(_binomial_q2_capped_gamma(theta[rc]))])
     # Restart bookkeeping (skipped by simulate/predict/the bridge, like the other
     # bookkeeping keys): [ran restarts (0/1), winning start (0 = default start, k = k-th
     # alternative of `_Q2_ALT_STARTS`), objective gain over the first run, converged flipped (0/1)].
@@ -1357,7 +1361,8 @@ function _binomial_animal_q2_sd_marginal_simulator(fit::DrmFit{Binomial}, data,
             store_schema = false)
         names == _block_coefnames(fit, block) || throw(ArgumentError(
             "bootstrap: animal q2 SD design columns do not match fitted block `$block`"))
-        group_sd[member] = exp.(Zg * coef(fit, block))
+        # Same smooth log-SD guard as the fitted likelihood (W7D-W05-F2).
+        group_sd[member] = _binomial_sd_scale(Zg * coef(fit, block))
     end
     raw_loading = getproperty(data, slope)
     raw_loading isa AbstractVector{<:Real} &&
@@ -2102,7 +2107,8 @@ function _drm_binomial_sd_regression(f::DrmFormula, fam::Binomial; data,
                                      coords = nothing, mesh = nothing,
                                      g_tol::Real = 1e-8,
                                      se::Bool = true, marginal::Symbol = :LA,
-                                     method = nothing, nq::Int = _BINOMIAL_RANEF_AGHQ_K)
+                                     method = nothing, nq::Int = _BINOMIAL_RANEF_AGHQ_K,
+                                     theta_warm = nothing)
     _reject_method_as_marginal(fam, method)
     if _scalar_laplace_requested(marginal)
         # Independent terms: the dense TMB-convention Laplace. One ordinary correlated block
@@ -2113,7 +2119,7 @@ function _drm_binomial_sd_regression(f::DrmFormula, fam::Binomial; data,
         laplace_fit === nothing || return laplace_fit
         return _withmarginal(_drm_binomial_sd_regression(f, fam; data, tree, tree1, tree2, K, A, Ainv,
                                                          coords, mesh, g_tol, se, marginal = :LA,
-                                                         method, nq = 1), :Laplace)
+                                                         method, nq = 1, theta_warm), :Laplace)
     end
     marginal === :LA || throw(ArgumentError(
         "Binomial `sd(group) ~ …` currently supports `marginal = :LA` " *
@@ -2424,6 +2430,10 @@ function _drm_binomial_sd_regression(f::DrmFormula, fam::Binomial; data,
     return _withformula(_fit_binomial_sd_regression(
         fam, s, ntr, Xmu, Zgs, nmsds, gidx, G, nmmu, group, g_tol,
         target_blocks; nq = nq, Zre = Zre, correlated = correlated,
+        # Only fits with an `sd()` formula get the second line search and the warm start
+        # (#1334); a bare `(1 + x + w | g)` also comes through here and is left as it was.
+        theta_warm = isempty(targets) ? nothing : theta_warm,
+        retry = correlated && !isempty(targets),
     ), f)
 end
 
@@ -2433,7 +2443,8 @@ const _BINOMIAL_INDEP_BIG_GAIN = 1.0
 function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
                                       gidx, G, nmmu, group, g_tol, target_blocks;
                                       nq::Int = _BINOMIAL_RANEF_AGHQ_K,
-                                      Zre = ones(length(s), 1), correlated::Bool = false)
+                                      Zre = ones(length(s), 1), correlated::Bool = false,
+                                      theta_warm = nothing, retry::Bool = false)
     n = length(s)
     pmu = size(Xmu, 2)
     q = length(Zgs)
@@ -2507,8 +2518,25 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
         end
     end
     correlated && (theta0[corr_range] .= 0.0)
-    run_from(th0) = _optimize_with_fallback(nll, th0, g_tol)
+    run_from(th0) = _optimize_with_fallback(nll, th0, g_tol; retry = retry)
+    warm = theta_warm === nothing ? nothing : collect(Float64, theta_warm)
+    if warm !== nothing && (length(warm) != offset || !all(isfinite, warm))
+        warm = nothing
+    end
     res = run_from(theta0)
+    # Keep the historical cold-start path whenever it converges so bootstrap
+    # refits stay on the recorded coefficient fixtures; warm-start only when cold
+    # fails (Julia 1.10 line-search fragility, #1334).
+    if warm !== nothing && !drm_optim_converged(res)
+        rw = run_from(warm)
+        # A converged warm result wins a tie, but never replaces a better cold optimum.
+        res = if drm_optim_converged(rw) &&
+                 !(_objective_at_minimizer(nll, rw) > _objective_at_minimizer(nll, res) + 1e-6)
+            rw
+        else
+            _better_restart(nll, res, rw)
+        end
+    end
     corr_retry = zeros(3) # attempted, accepted, objective difference in nats
     if correlated && q == 2 && isfinite(Optim.minimum(res)) &&
        all(isfinite, Optim.minimizer(res)) && any(abs.(Optim.minimizer(res)[corr_range]) .>= 12)
@@ -2552,6 +2580,9 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
     # 1e-3 rule a restart turned converged fits into unconverged ones (q = 2 seed 11, gain
     # 0.18; q = 3 seeds 6 and 27, gains 0.29 and 0.98), leaving a non-stationary point for
     # the Hessian. Correlated blocks are not touched.
+    # The same rule judges the candidates here and the returned fit below (#1050).
+    fit_ok(r, H = ForwardDiff.hessian(nll, Optim.minimizer(r))) =
+        !_optim_capped(r) && _unitfree_converged(H, ForwardDiff.gradient(nll, Optim.minimizer(r)))
     restart_info = Ref{Any}((ran = false, winner = 0, gain = 0.0, flipped = false))
     if !correlated && q >= 2
         res = _q2_boundary_restarts(run_from, Float64[], res,
@@ -2563,12 +2594,13 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
                 th
             end,
             th -> minimum(minimum(_binomial_sd_scale(Zgs[j] * th[sd_ranges[j]])) for j in 1:q),
-            drm_optim_converged; info = restart_info,
+            fit_ok; info = restart_info,
             force = any(>(1), psd), big_gain = _BINOMIAL_INDEP_BIG_GAIN)
     end
     ri = restart_info[]
     thetahat = Optim.minimizer(res)
-    V = _vcov_or_nan(ForwardDiff.hessian(nll, thetahat))
+    H = ForwardDiff.hessian(nll, thetahat); V = _vcov_or_nan(H)
+    converged = fit_ok(res, H)
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pmu]
     names = Pair{Symbol,Vector{String}}[:mu => nmmu]
     for j in 1:q
@@ -2612,7 +2644,12 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
     end
     bcache_fit = zeros(q, G)
     _record_cond_fit_aghq!(scales, th -> nll_modes(th, bcache_fit), thetahat, bcache_fit, gidx, Zre)   # fitted-row modes for `fitted(fit)`
+    # Quantile residuals use `:cond_eta_re` (structured-field export); AGHQ SD routes
+    # already store modes in `:cond_fit_eta_re` for `fitted()`.
+    if haskey(scales, :cond_fit_eta_re) && !haskey(scales, :cond_eta_re)
+        scales[:cond_eta_re] = copy(scales[:cond_fit_eta_re])
+    end
     fit = DrmFit(fam, blocks, names, thetahat, V, -nll(thetahat), n,
-        drm_optim_converged(res), means, obs, scales)
+        converged, means, obs, scales)
     return _withiterations(_withnll(fit, nll), Optim.iterations(res))
 end

@@ -344,7 +344,7 @@ function _drm_cumulative_fit(f::DrmFormula, fam::CumulativeLogit; data, tree = n
                 grp = r[2]; gidx, G = _group_index(getproperty(data, grp); col = grp)
                 (ones(length(yi)), gidx, G, String(grp))
             end
-            return _withformula(_fit_cumulative_crossed_laplace(fam, yi, Xμ, K, comps, nmμ, g_tol), f)
+            return _withformula(_fit_cumulative_crossed_laplace(fam, yi, Xμ, K, comps, nmμ, g_tol; se = se), f)
         end
         length(re) == 1 ||
             error("CumulativeLogit() supports only a single `(1 | g)` random intercept or " *
@@ -401,11 +401,15 @@ end
 # η, the log-likelihood is non-decreasing along (d, δ) iff δ_{y_i - 1} <= x_i·d <= δ_{y_i}
 # for every row, i.e. iff the stacked binary problem (row (i, k): response 1{y_i > k},
 # design [x_i, e_k], k = 1..K-1) has a (quasi-)complete separating direction. The
-# existing exact screen is reused on that stacked design. WARN ONLY: the estimates,
-# SEs, `converged` and `convergence_status` are left exactly as before (whether this
-# route should also set Inf SEs / a degenerate geometry, as Binomial does, is an
-# owner decision; see #1221). Quiet inside bootstrap / profile refits.
-function _cumulative_separation_warn(Xμ, y, K, nmμ)
+# existing exact screen is reused on that stacked design. Estimates and SEs are
+# left as fitted; the fit is flagged `:ordinal_separation` so the converged rule
+# reports `:degenerate` (#1221). Quiet inside bootstrap /
+# profile refits.
+function _cumulative_separation_warn(Xμ, y, K, nmμ; w = nothing)
+    if w !== nothing   # positive-weight rows only: zero-weight rows add nothing to the likelihood
+        keep = findall(>(0), w)
+        Xμ = Xμ[keep, :]; y = y[keep]
+    end
     pμ = size(Xμ, 2); n = length(y); nc = K - 1
     (pμ == 0 || n == 0 || nc < 1) && return String[]
     Xs = zeros(n * nc, pμ + nc); s = zeros(n * nc)
@@ -433,10 +437,36 @@ function _cumulative_separation_warn(Xμ, y, K, nmμ)
           coefficients can grow without bound at little or no cost in likelihood, and
           their reported estimates are an arbitrary stopping point of the optimiser.
           Any standard errors printed for this fit (large but finite, or 0) are not
-          meaningful, and `converged` / `convergence_status` do NOT reflect this.
+          meaningful. A separated fit is classified `:degenerate` unless the
+          optimiser did not finish or the gradient check fails first.
           Consider removing or collapsing the offending predictor, or a penalised fit.$partial
           """ separation = :complete_or_quasi flagged_coefficients = flagged
     return flagged
+end
+
+# L-BFGS for the cumulative-logit random-effect routes (`_fit_cumulative_sd_regression`,
+# `_fit_cumulative_ranef`, `_fit_cumulative_slope_ranef`). The first attempt is the plain default
+# call, so a fit that meets the gradient tolerance is bit-for-bit unchanged. When L-BFGS stops on its
+# objective-change test with the gradient still above `g_tol`, the fit is polished from that point
+# with the same call, and the polish is kept only if it ran and did not end higher (the pattern of
+# `_optimize_corr_ranef`). Measured case: the `re_ord_int_s2` parity-scorecard fixture (n = 240,
+# 12 unbalanced groups) stopped at |g|_inf = 4.3e-8 against g_tol = 1e-8, at drmTMB's optimum to
+# 1e-9, and so reported `converged = false`; three polish iterations reach |g| = 3.5e-9.
+# The fitters then set `converged` from the unit-free check (#1050). Returns the kept result
+# and the total iteration count: both passes when the polish ran to its end, also when the polish
+# ended higher and the first result is the one kept.
+function _optimize_cumulative_re(nll, θ0, g_tol)
+    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    drm_optim_converged(res) && return res, Optim.iterations(res)
+    r2 = try
+        Optim.optimize(nll, Optim.minimizer(res), Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    catch e
+        e isa AssertionError ? nothing : rethrow()
+    end
+    r2 === nothing && return res, Optim.iterations(res)
+    # The polish ran, so its iterations are counted whether or not its result is kept.
+    iters = Optim.iterations(res) + Optim.iterations(r2)
+    return (Optim.minimum(r2) <= Optim.minimum(res) ? r2 : res), iters
 end
 
 # Cumulative-logit ordinal GLMM with a group-specific SD for one ordinary
@@ -474,10 +504,16 @@ function _fit_cumulative_sd_regression(fam::CumulativeLogit, y::Vector{Int}, Xμ
     θ0 = zeros(pμ + nc + psd)
     θ0[(pμ+1):(pμ+nc)] = _cumulative_cut_init(y, K, n)
     θ0[(pμ+nc+1):end] .= Zg \ fill(log(0.5), G)
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    res, iters = _optimize_cumulative_re(nll, θ0, g_tol)
     θ̂ = Optim.minimizer(res)
-    V = se ? _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)) :
+    capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !se) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = se ? _vcov_from_hessian(H) :
              fill(NaN, length(θ̂), length(θ̂))
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !capped &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     sd_range = (pμ + nc + 1):(pμ + nc + psd)
     blocks = [:mu => 1:pμ, :cutpoints => (pμ+1):(pμ+nc), :sd => sd_range]
     names = [:mu => nmμ, :cutpoints => ["theta$k" for k in 1:nc], :sd => nmsd]
@@ -489,10 +525,11 @@ function _fit_cumulative_sd_regression(fam::CumulativeLogit, y::Vector{Int}, Xμ
     scales = Dict(:ordinal_eta => η̂, :ordinal_cuts => Float64.(cuts_hat),
                   :sd_group => sd_group, :sd => sd_group[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(nq)])
+    _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)` (#1804)
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n,
-                        drm_optim_converged(res), means, obs, scales), nll),
-        Optim.iterations(res))
+                        opt_converged, means, obs, scales), nll),
+        iters)
 end
 
 # A marginal bootstrap draw must apply its freshly sampled random effect before
@@ -522,10 +559,18 @@ function _fit_cumulative(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, nmμ, g_t
     end
     θ0 = zeros(pμ + nc)
     θ0[(pμ+1):(pμ+nc)] = _cumulative_cut_init(y, K, n)
-    res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
-    _cumulative_separation_warn(Xμ, y, K, nmμ)   # #1221: warn only
+    # #1221: a line search that throws on separated data is rerun with BackTracking.
+    res = _ctl_optimize((x0, opts, method) -> _optimize_or_backtrack(nll, x0, opts, method),
+                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    # #1221: a non-finite Hessian (complete separation) gives a NaN covariance with a warning, not an error.
+    V = _ctl_se(() -> _vcov_or_nan(H), θ̂)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !capped &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    separated = !isempty(_cumulative_separation_warn(Xμ, y, K, nmμ; w))   # #1221
     blocks = [:mu => 1:pμ, :cutpoints => (pμ+1):(pμ+nc)]
     names = [:mu => nmμ, :cutpoints => ["theta$k" for k in 1:nc]]
     # fitted = expected category score Σ_k k·P(y=k)
@@ -538,9 +583,10 @@ function _fit_cumulative(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, nmμ, g_t
     score = _cumulative_score(η̂, cuts_hat, K)
     means = Dict(:mu => score); obs = Dict(:mu => Float64.(y))
     scales = Dict(:ordinal_eta => η̂, :ordinal_cuts => Float64.(cuts_hat))
-    return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+    fit = _withiterations(
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
+    return separated ? _withgeometry(fit, :ordinal_separation) : fit   # converged rule: separation is :degenerate
 end
 
 # Default AGHQ nodes for the CumulativeLogit `(1 | g)` / `(0 + x | g)` routes. The
@@ -580,8 +626,11 @@ function _fit_cumulative_ranef(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, gid
     θ0 = zeros(pμ + nc + 1)
     θ0[(pμ+1):(pμ+nc)] = _cumulative_cut_init(y, K, n)
     θ0[pμ+nc+1] = log(0.5)             # σ_b
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    res, iters = _optimize_cumulative_re(nll, θ0, g_tol)
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :cutpoints => (pμ+1):(pμ+nc), :resd => (pμ+nc+1):(pμ+nc+1)]
     names = [:mu => nmμ, :cutpoints => ["theta$k" for k in 1:nc], :resd => [String(grp)]]
     β̂ = θ̂[1:pμ]; cuts_hat = _cumulative_cuts(θ̂[pμ+1:pμ+nc])
@@ -591,8 +640,8 @@ function _fit_cumulative_ranef(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, gid
     scales = Dict(:ordinal_eta => η̂, :ordinal_cuts => Float64.(cuts_hat))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
-        Optim.iterations(res))
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
+        iters)
 end
 
 # Cumulative-logit ordinal GLMM with an INDEPENDENT random slope (0+x|g) on
@@ -617,8 +666,11 @@ function _fit_cumulative_slope_ranef(fam::CumulativeLogit, y::Vector{Int}, Xμ, 
     θ0 = zeros(pμ + nc + 1)
     θ0[(pμ+1):(pμ+nc)] = _cumulative_cut_init(y, K, n)
     θ0[pμ+nc+1] = log(0.5)             # σ_b
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    res, iters = _optimize_cumulative_re(nll, θ0, g_tol)
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :cutpoints => (pμ+1):(pμ+nc), :resd => (pμ+nc+1):(pμ+nc+1)]
     names = [:mu => nmμ, :cutpoints => ["theta$k" for k in 1:nc], :resd => [String(grp)]]
     β̂ = θ̂[1:pμ]; cuts_hat = _cumulative_cuts(θ̂[pμ+1:pμ+nc])
@@ -628,8 +680,8 @@ function _fit_cumulative_slope_ranef(fam::CumulativeLogit, y::Vector{Int}, Xμ, 
     scales = Dict(:ordinal_eta => η̂, :ordinal_cuts => Float64.(cuts_hat))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
-        Optim.iterations(res))
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
+        iters)
 end
 
 # ---- phylogenetic random intercept on the mean, `phylo(1 | g)` (#563 S8 follow-on) ----
@@ -656,11 +708,18 @@ end
 # cutpoint, k=K has no upper one — represented by g=0/g=1 with all derivatives
 # 0, so ONE formula covers k=1, interior k, and k=K; verified the interior
 # formula's boundary limit reduces exactly to the direct k=1/k=K derivatives).
+#
+# The complement 1 - σ(x) is formed as σ(-x), not by subtraction: for x ≳ 37,
+# σ(x) rounds to exactly 1.0 so `g * (1 - g)` was 0 and every derivative below
+# collapsed to 0 in the upper logistic tail, where the true value is ≈ e^{-x}
+# (D08-F2: the top-category score was 0 instead of ≈ -1 at b = 40). With
+# gm = σ(-x), gp = g·gm stays accurate in both tails, and 1 - 2g = gm - g.
 @inline function _sig_derivs(x)
     g = _logistic(x)
-    gp = g * (1 - g)
-    gpp = gp * (1 - 2g)
-    gppp = gpp * (1 - 2g) - 2 * gp^2
+    gm = _logistic(-x)
+    gp = g * gm
+    gpp = gp * (gm - g)
+    gppp = gpp * (gm - g) - 2 * gp^2
     return g, gp, gpp, gppp
 end
 
@@ -832,6 +891,8 @@ function _cumulative_phylo_laplace_fg(y::Vector{Int}, K::Int, nc::Int, n::Int, X
     Qb = Q * b
     Pu = invσ2 .* Qb
     gσ = q - invσ2 * (dot(b, Qb) + traceSQ) + dot(implicit, Pu)
+    # Past the clamp the objective does not depend on the log SD, so its slope is 0 (#1804).
+    -8.0 <= θ[pμ+nc+1] <= 3.0 || (gσ = zero(gσ))
     return val, vcat(gβ, gδ, [gσ]), b, true
 end
 
@@ -903,7 +964,8 @@ function _fit_cumulative_phylo_laplace(fam::CumulativeLogit, y::Vector{Int}, Xμ
             odp = Optim.OnceDifferentiable(nll, grad!, θp)
             Optim.optimize(odp, θp, Optim.LBFGS(),
                            Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             res_fast
         end
     else
@@ -937,7 +999,11 @@ function _fit_cumulative_phylo_laplace(fam::CumulativeLogit, y::Vector{Int}, Xμ
     score = _cumulative_score(η̂, cuts_hat, K)
     means = Dict(:mu => score); obs = Dict(:mu => Float64.(y))
     scales = Dict(:ordinal_eta => η̂, :ordinal_cuts => Float64.(cuts_hat))
+    mode_at = (θ, b0) -> _cumulative_phylo_laplace_fg(y, K, nc, n, Xμ, leaf_node, Q, logdetQ, θ;
+                                                      grad = false, b0 = b0)
+    _record_laplace_modes!(scales, mode_at, θ̂, last_b, leaf_node)   # for `fitted(fit)` (#1804)
     fit = DrmFit(fam, blocks, names, θ̂, Matrix(V), -nllhat, n, converged, means, obs, scales)
+    _warn_laplace_clamp(fit)   # #959 / D3: record a log-SD wall this sparse-Laplace route ends on
     return _withnll(fit, nll, grad!)
 end
 
@@ -988,7 +1054,27 @@ _laplace_d3(::Val{:cumlogit_fixed}, aux, i, η) =
 _laplace_mean(::Val{:cumlogit_fixed}, η) = NaN
 _laplace_obs(::Val{:cumlogit_fixed}, aux, i) = Float64(aux.y[i])
 
-function _fit_cumulative_crossed_laplace(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, comps, nmμ, g_tol)
+# Crossed Laplace objective as a function of ALL parameters, θ = [β; log σ_g; log σ_h; δ],
+# cutpoint increments included: what the joint Hessian of the standard errors needs (#1804).
+# The inner mode is solved cold at tolerance `tol`, so a stencil sees the same solve everywhere.
+function _cumulative_crossed_joint_nll(y, K, nc, Xμ, comps, θ, tol)
+    pμ = size(Xμ, 2)
+    (_, gidx, G, _), (_, hidx, H, _) = comps
+    logσ = clamp.(θ[(pμ+1):(pμ+2)], -8.0, 3.0)
+    aux = (y = y, cuts = _cumulative_cuts(θ[(pμ+3):end]), K = K, nc = nc)
+    kind = Val(:cumlogit_fixed)
+    η0 = Xμ * θ[1:pμ]
+    b, ch, _, ok = _crossed_mean_mode(kind, aux, η0, gidx, G, hidx, H, logσ;
+                                      b0 = zeros(G + H), tol = tol, maxiter = _SE_MODE_MAXITER)
+    ok || return NaN
+    data = sum(_laplace_value(kind, aux, i, η0[i] + b[gidx[i]] + b[G+hidx[i]]) for i in eachindex(y))
+    prior = 0.5 * exp(-2 * logσ[1]) * sum(abs2, @view b[1:G]) +
+            0.5 * exp(-2 * logσ[2]) * sum(abs2, @view b[(G+1):(G+H)])
+    return data + prior + G * logσ[1] + H * logσ[2] + 0.5 * logdet(ch)
+end
+
+function _fit_cumulative_crossed_laplace(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, comps, nmμ, g_tol;
+                                         se::Bool = true)
     length(comps) == 2 || error("_fit_cumulative_crossed_laplace requires two random-intercept components")
     n = length(y); pμ = size(Xμ, 2); nc = K - 1
     θβ0 = zeros(pμ)
@@ -1024,7 +1110,8 @@ function _fit_cumulative_crossed_laplace(fam::CumulativeLogit, y::Vector{Int}, X
             f1 = _fit_cumulative_ranef(fam, y, Xμ, K, c[2], c[3], nmμ, c[4], g_tol)
             push!(starts, f1.theta[(pμ+1):(pμ+nc)])
             βwarm[] = copy(f1.theta[1:pμ])
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
             # a failed one-component fit only loses a candidate start
         end
     end
@@ -1046,8 +1133,21 @@ function _fit_cumulative_crossed_laplace(fam::CumulativeLogit, y::Vector{Int}, X
     blocks = vcat(fit.blocks, [:cutpoints => (nblk + 1):(nblk + nc)])
     names = vcat(fit.coefnames, [:cutpoints => ["theta$k" for k in 1:nc]])
     theta = vcat(fit.theta, δ̂)
+    # The inner fits hold the cutpoints fixed, so their covariance would leave the cutpoint
+    # uncertainty out of every SE. Difference the joint objective instead, as the crossed
+    # Tweedie route does (#1804).
     V = fill(NaN, length(theta), length(theta))
-    V[1:nblk, 1:nblk] .= fit.vcov
+    if se
+        for tol in _SE_MODE_TOLS
+            Hθ = _finite_hessian(θ -> _cumulative_crossed_joint_nll(y, K, nc, Xμ, comps, θ, tol),
+                                 theta; h = _fd_hessian_step(n))
+            if all(isfinite, Hθ)
+                V = _vcov_with_clamped_logsd_fixed(Hθ, theta, (pμ2 + 1):(pμ2 + 2);
+                    context = "sparse-Laplace CumulativeLogit (crossed random intercepts, joint Hessian)")
+                break
+            end
+        end
+    end
 
     β̂ = fit.theta[1:pμ2]
     cuts_hat = _cumulative_cuts(δ̂)
@@ -1057,10 +1157,16 @@ function _fit_cumulative_crossed_laplace(fam::CumulativeLogit, y::Vector{Int}, X
     obs = Dict(:mu => Float64.(y))
     scales = Dict(:ordinal_eta => η̂, :ordinal_cuts => Float64.(cuts_hat))
     # fitted-row modes from the inner crossed engine at the final cutpoints (conditional `fitted`)
-    for k in (:cond_fit_eta_re, :cond_fit_failed)
+    # D3: keep the inner crossed engine's record of a log-SD wall it ended on.
+    for k in (:cond_fit_eta_re, :cond_fit_failed, :optimizer_logsd_bound)
         haskey(fit.scales, k) && (scales[k] = fit.scales[k])
     end
 
-    return DrmFit(fam, blocks, names, theta, V, fit.loglik, fit.nobs, fit.converged,
-                 means, obs, scales)
+    # Keep the joint objective: `convergence_status` checks its gradient (#1804).
+    function nll_joint(θ)
+        v = _cumulative_crossed_joint_nll(y, K, nc, Xμ, comps, θ, 1e-10)
+        return isfinite(v) ? v : 1e18
+    end
+    return _withnll(DrmFit(fam, blocks, names, theta, V, fit.loglik, fit.nobs, fit.converged,
+                           means, obs, scales), nll_joint)
 end

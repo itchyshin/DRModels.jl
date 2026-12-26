@@ -16,9 +16,6 @@ the **mean of `log y`** (identity link on the log scale), and `σ` (log link) is
 the **SD of `log y`**. The response-scale median is `exp(μ)`. Mirrors `drmTMB`'s
 `lognormal` family.
 
-!!! note
-    `DRModels.LogNormal` shadows `Distributions.LogNormal`; qualify the latter if needed.
-
 A random intercept `(1 | g)` or a correlated random intercept+slope `(1 + x | g)`
 may be placed on the log-mean `μ`; the group effect is integrated out by
 Gauss–Hermite quadrature (`re_sd(fit)[:g]` / `vc(fit)[:g]`). Crossed/multiple
@@ -53,7 +50,7 @@ fit_phy = drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ 1)),
               LogNormal(); data = dat, tree = tr)
 ```
 """
-struct LogNormal end
+LogNormal
 
 @drm_entry function drm(f::DrmFormula, fam::LogNormal; data, tree = nothing, K = nothing, g_tol::Real = 1e-8,
              marginal::Symbol = :LA)
@@ -72,7 +69,8 @@ struct LogNormal end
         throw(ArgumentError("LogNormal random-effect SD regression requires observed responses; remove incomplete rows before fitting."))
     end
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
-        drm(f, fam; data = data_observed, tree = tree, K = K, g_tol = g_tol, marginal = marginal)
+        K_o = _relatedness_for_observed_rows(f, data, data_observed, K, nothing, nothing, nothing)[1]
+        drm(f, fam; data = data_observed, tree = tree, K = K_o, g_tol = g_tol, marginal = marginal)
     end
     missing_fit !== nothing && return missing_fit
     if laplace
@@ -103,8 +101,7 @@ struct LogNormal end
     rhs = Dict(f.forms)
     fixed_mu, re, mv, st = _split_ranef(rhs[:mu])
     fixed_mu, offset_term = _extract_offset(fixed_mu)   # #938: offset(z), coefficient fixed at 1
-    offset_term === nothing || (isempty(re) && mv === nothing && st === nothing) ||
-        _refuse_offset_route(fam, "a random, structured or `meta_V` term on the mean")
+    offset_term === nothing || _refuse_offset_unless_ordinary_intercept!(fam, re, st, mv)   # one `(1 | g)` takes the offset (#1337 design)
     mv === nothing ||
         error("LogNormal() does not support meta_V markers")
     let sigre = _drm_sigma_ranef_laplace_family(f, fam; data, g_tol, se = true, fixed_mu, re, mv, st,
@@ -147,7 +144,8 @@ struct LogNormal end
         (rk, var) = _re_kind(re[1][1]); grp = re[1][2]
         gidx, G = _group_index(getproperty(data, grp); col = grp)
         if rk === :intercept           # (1 | g) → 1-D Gauss–Hermite
-            return _withformula(_fit_lognormal_ranef(fam, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol), f)
+            return _withformula(_fit_lognormal_ranef(fam, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol;
+                                                     offset = _offset_for_fit(fam, offset_term, data, length(y))), f)
         elseif rk === :slope            # (0 + x | g) → exact weighted Gaussian marginal
             return _withformula(_fit_lognormal_independent_slope(
                 fam, y, Xμ, Xσ, getproperty(data, var), gidx, G, nmμ, nmσ, grp, g_tol), f)
@@ -309,7 +307,7 @@ end
 # the Gaussian log-density of log y. The constant
 # −Σ log y change-of-variables Jacobian is added to the reported loglik so it
 # matches the fixed fitter's convention.
-function _fit_lognormal_ranef(fam::LogNormal, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol)
+function _fit_lognormal_ranef(fam::LogNormal, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol; offset = nothing)
     n = length(y); pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     ly = log.(y); sumlogy = sum(ly)                  # Σ log y = the Jacobian offset
     members = [Int[] for _ in 1:G]
@@ -322,24 +320,28 @@ function _fit_lognormal_ranef(fam::LogNormal, y, Xμ, Xσ, gidx, G, nmμ, nmσ, 
     rule = _AGHQRule(1, 1); Zre = ones(n, 1); bcache = zeros(1, G)
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; σb = exp(θ[pμ+pσ+1])
-        η0 = Xμ * βμ; ησ = clamp.(Xσ * βσ, -15.0, 15.0)
+        η0 = _eta_with_offset(Xμ, βμ, offset); ησ = clamp.(Xσ * βσ, -15.0, 15.0)
         ll = (i, η) -> Distributions.logpdf(Distributions.Normal(clamp(η, -30.0, 30.0), exp(ησ[i])), ly[i])
         L = reshape([σb], 1, 1)
         return -_aghq_marginal_loglik(ll, members, η0, Zre, L, rule, bcache) + sumlogy   # + Σ log y so loglik carries the Jacobian
     end
-    βμ0 = Xμ \ ly
+    lyc = offset === nothing ? ly : ly .- offset       # #938: start on the offset-free log response
+    βμ0 = Xμ \ lyc
     θ0 = zeros(pμ + pσ + 1)
     θ0[1:pμ] .= βμ0
-    θ0[pμ+1] = log(std(ly - Xμ * βμ0) + eps()); θ0[pμ+pσ+1] = log(0.5)
+    θ0[pμ+1] = log(std(lyc - Xμ * βμ0) + eps()); θ0[pμ+pσ+1] = log(0.5)
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
-    means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
+    means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -395,14 +397,17 @@ function _fit_lognormal_corr_ranef(fam::LogNormal, y, Xμ, Xσ, xs, gidx, G, nm�
         end
         r2 !== nothing && Optim.minimum(r2) <= Optim.minimum(r1) ? r2 : r1
     end
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :recov => (pμ+pσ+1):(pμ+pσ+3)]
     names = [:mu => nmμ, :sigma => nmσ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -427,14 +432,20 @@ function _fit_lognormal(fam::LogNormal, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset =
     θ0[1:pμ] .= βμ0
     θ0[pμ+1] = log(std(lyo - Xμ * βμ0) + eps())
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !capped &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     names = [:mu => nmμ, :sigma => nmσ]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))  # response-scale median
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged && !_scale_runoff(scales), means, obs, scales), nll),
         Optim.iterations(res))
 end
 

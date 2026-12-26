@@ -1,0 +1,1 @@
+- A bivariate Gaussian fit with `(1 | p | g)` and responses very far from zero (a shift near 1e8) no longer reports `converged = false` at the right answer. The optimiser now works with coefficients measured from the seed fit. Fits to ordinary data are unchanged.

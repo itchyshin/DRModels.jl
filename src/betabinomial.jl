@@ -29,9 +29,40 @@ const _LOGIT_GUARD = 700.0
 # objective makes it flat beyond the clamp and lets L-BFGS park on the plateau
 # (see `_binomial_logit_ll`). Equal to `Distributions.logpdf(BetaBinomial(...))`
 # off the plateau up to rounding.
+#
+# Large-φ accuracy (D07-F1). Each loggamma above is about α·log α, so for
+# φ ≳ 1e8 the direct differences carry an absolute rounding error of order
+# eps·φ·log φ (0.006 nat at φ = e^30, n = k = 1, μ = ½: -0.6875 instead of
+# -log 2, growing with φ). Beyond `_BB_LARGE_PHI` the three loggamma
+# differences are therefore regrouped as Γ(x+a)/Γ(x) ratios, each computed by
+# `_loggamma_ratio` without ever forming the two huge loggamma values. Below
+# the switch-over the original expression is used unchanged (bit-for-bit).
+const _BB_LARGE_PHI = 1e3
+
+# loggamma(x + a) - loggamma(x) for x > 0, a ≥ 0. For x ≥ 1e3 this uses the
+# Stirling series of both terms, combined analytically:
+#   a·log x + (x + a - ½)·log1p(a/x) - a + S(x + a) - S(x),
+# with S(z) = 1/(12z) - 1/(360z³) + 1/(1260z⁵) (truncation error < 1e-17 at
+# z = 1e3). Only log, log1p and arithmetic are used, so it is ForwardDiff-safe.
+@inline function _loggamma_ratio(x, a)
+    # a = 0 (k = 0 or k = n): exactly zero, and the second derivative stays finite when
+    # x underflows (loggamma(x) - loggamma(x) would give Inf - Inf there).
+    iszero(a) && return zero(x)
+    if x < 1e3
+        return loggamma(x + a) - loggamma(x)
+    end
+    z = x + a
+    S(w) = (iw = inv(w); iw2 = iw * iw; iw * (1 / 12 - iw2 * (1 / 360 - iw2 / 1260)))
+    return a * log(x) + (z - 0.5) * log1p(a / x) - a + (S(z) - S(x))
+end
+
 @inline function _betabinomial_logit_ll(n, k, η, φ)
     η = clamp(η, -_LOGIT_GUARD, _LOGIT_GUARD)
     α = φ * _logistic(η); β = φ * _logistic(-η)
+    if φ >= _BB_LARGE_PHI
+        return _logchoose(n, k) + _loggamma_ratio(α, k) + _loggamma_ratio(β, n - k) -
+               _loggamma_ratio(α + β, n)
+    end
     return _logchoose(n, k) + (loggamma(k + α) + loggamma(n - k + β) - loggamma(n + α + β)) -
            (loggamma(α) + loggamma(β) - loggamma(α + β))
 end
@@ -60,6 +91,14 @@ SD with `sd(group, sigma) ~ predictors`. Here the second selector names the
 distributional parameter. The mean formula must be fixed-effect only, and the
 SD predictors must be constant within groups. This models between-group
 variation in log overdispersion separately from variation in the logit mean.
+
+`marginal = :Laplace` is accepted for exactly one ordinary mean random intercept
+`(1 | g)` with a fixed-effect `sigma` formula. It runs the one-node adaptive
+quadrature, which is the Laplace approximation drmTMB (TMB) fits, and tags the fit
+`fit.marginal === :Laplace`. Every other shape (no random effect, `(1 + x | g)`,
+crossed terms, structured markers, `meta_V`, an offset, a random effect on `sigma`,
+or `sd()` regression) is refused with an `ArgumentError`. The default `marginal = :LA`
+route is unchanged.
 
 ```julia
 fit = drm(bf(@formula(cbind(successes, failures) ~ x), @formula(sigma ~ 1)), BetaBinomial(); data = dat)
@@ -98,12 +137,23 @@ function _drm_betabinomial_fit(f::DrmFormula, fam::BetaBinomial; data, tree = no
 
     f.response2 === nothing &&
         error("BetaBinomial() needs a two-column response: bf(cbind(successes, failures) ~ …)")
-    marg = _marginal_method(marginal)                     # :LA (default) or :AGHQ (#761)
+    laplace = _scalar_laplace_requested(marginal)         # TMB-convention Laplace, ordinary (1 | g) only
+    marg = laplace ? Laplace() : _marginal_method(marginal)   # :LA (default) or :AGHQ (#761)
     isaghq = marg isa AGHQ
     _lss_only_gaussian_guard(f, fam)   # #544: refuse, never silently drop, sd() parts
     rhs = Dict(f.forms)
     fixed_mu, re, mv, st = _split_ranef(rhs[:mu])
     fixed_mu, offset_term = _extract_offset(fixed_mu)   # #938: offset(z), coefficient fixed at 1
+    if laplace
+        # The one-node adaptive quadrature of `_fit_betabinomial_ranef` is the Laplace approximation
+        # drmTMB (TMB) fits for one ordinary `(1 | g)`; every other shape is refused, never rerouted.
+        sigma_re = any(((pname, r),) -> pname !== :mu && !isempty(_split_ranef(r)[2]), f.forms)
+        (length(re) == 1 && _laplace_lhs_kind(re[1][1]) === :intercept && st === nothing &&
+         mv === nothing && offset_term === nothing && !sigma_re) ||
+            _ordinary_laplace_reject(fam, "anything but one ordinary random intercept `(1 | g)` on the mean " *
+                                          "(no `(1 + x | g)`, crossed terms, structured markers, `meta_V`, " *
+                                          "offset or random effect on `sigma`)")
+    end
     offset_term === nothing || (isempty(re) && mv === nothing && st === nothing) ||
         _refuse_offset_route(fam, "a random, structured or `meta_V` term on the mean")
     isaghq && !(length(re) > 1 && st === nothing) &&
@@ -123,10 +173,10 @@ function _drm_betabinomial_fit(f::DrmFormula, fam::BetaBinomial; data, tree = no
     end
     _require_finite_inputs(; response=(_table_column(data, f.response), string(f.response)),
                            response_allow_missing=false)
-    _require_finite_inputs(; response=(_table_column(data, f.response2), string(f.response2)),
+    _require_finite_inputs(; response=(_response_column(data, f.response2), string(f.response2)),
                            response_allow_missing=false)
     s = Float64.(getproperty(data, f.response))          # successes
-    fl = Float64.(getproperty(data, f.response2))        # failures
+    fl = Float64.(_response_column(data, f.response2))        # failures
     (all(si -> si ≥ 0 && isinteger(si), s) && all(fi -> fi ≥ 0 && isinteger(fi), fl)) ||
         error("BetaBinomial() requires non-negative integer successes and failures")
     ntr = s .+ fl                                        # trials
@@ -159,6 +209,8 @@ function _drm_betabinomial_fit(f::DrmFormula, fam::BetaBinomial; data, tree = no
         end
         (rk, var) = _re_kind(re[1][1]); grp = re[1][2]; gidx, G = _group_index(getproperty(data, grp); col = grp)
         if rk === :intercept                              # (1 | g) → 1-D GHQ
+            laplace && return _withformula(_withmarginal(
+                _fit_betabinomial_ranef(fam, s, ntr, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol; K = 1), :Laplace), f)
             return _withformula(_fit_betabinomial_ranef(fam, s, ntr, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol), f)
         elseif rk === :corr                               # (1 + x | g) → 2-D GHQ
             _require_finite_data_column(data, var)
@@ -218,7 +270,7 @@ function _drm_betabinomial_sigma_sd_regression(f::DrmFormula, fam::BetaBinomial;
     all(_formula_response_observed_mask(f, data)) || throw(ArgumentError(
         "BetaBinomial sigma SD regression requires observed responses; remove incomplete rows before fitting."))
     successes = Float64.(getproperty(data, f.response))
-    failures = Float64.(getproperty(data, f.response2))
+    failures = Float64.(_response_column(data, f.response2))
     (all(isfinite, successes) && all(isfinite, failures) &&
      all(x -> x >= 0 && isinteger(x), successes) &&
      all(x -> x >= 0 && isinteger(x), failures)) || throw(ArgumentError(
@@ -375,7 +427,7 @@ function _drm_betabinomial_sd_regression(f::DrmFormula, fam::BetaBinomial; data,
         "BetaBinomial random-effect SD regression requires observed responses; remove incomplete rows before fitting."))
 
     successes = Float64.(getproperty(data, f.response))
-    failures = Float64.(getproperty(data, f.response2))
+    failures = Float64.(_response_column(data, f.response2))
     (all(isfinite, successes) && all(isfinite, failures) &&
      all(x -> x >= 0 && isinteger(x), successes) &&
      all(x -> x >= 0 && isinteger(x), failures)) || throw(ArgumentError(
@@ -490,14 +542,15 @@ function _fit_betabinomial_ranef(fam::BetaBinomial, s, ntr, Xμ, Xσ, gidx, G, n
     θ0[pμ+1] = -0.5 * log(10.0)                             # moderate precision init (φ ≈ 10)
     θ0[pμ+pσ+1] = log(0.5)
     res = _optimize_with_fallback(nll, θ0, g_tol)
-    θ̂ = Optim.minimizer(res); V = _vcov_or_nan(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_or_nan(H)
+    converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => _logistic.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => s ./ ntr)   # population μ (b=0)
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]), :trials => Float64.(nint))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -529,14 +582,15 @@ function _fit_betabinomial_corr_ranef(fam::BetaBinomial, s, ntr, Xμ, Xσ, xs, g
     θ0[pμ+1] = -0.5 * log(10.0)                             # moderate precision init (φ ≈ 10)
     θ0[pμ+pσ+1] = log(0.4); θ0[pμ+pσ+2] = log(0.4); θ0[pμ+pσ+3] = 0.0
     res = _optimize_with_fallback(nll, θ0, g_tol)
-    θ̂ = Optim.minimizer(res); V = _vcov_or_nan(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_or_nan(H)
+    converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :recov => (pμ+pσ+1):(pμ+pσ+3)]
     names = [:mu => nmμ, :sigma => nmσ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => _logistic.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => s ./ ntr)
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]), :trials => Float64.(nint))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -559,15 +613,36 @@ function _fit_betabinomial(fam::BetaBinomial, s, ntr, Xμ, Xσ, nmμ, nmσ, g_to
     θ0[1] = log(p̄ / (1 - p̄))                                # logit p̄
     θ0[pμ+1] = -0.5 * log(10.0)                             # moderate precision init (φ ≈ 10)
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
-    res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+    # #1220: a line search that throws on separated data is rerun with BackTracking.
+    res = _ctl_optimize((x0, opts, method) -> _optimize_or_backtrack(nll, x0, opts, method),
+                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    # #1220: a non-finite Hessian (separated data) gives a NaN covariance with a warning, not an error.
+    V = _ctl_se(() -> _vcov_or_nan(H), θ̂)
+    converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    # (quasi-)complete separation of the mean block (#1220): the MLE does not exist, so
+    # the fit is flagged and the converged rule reports `:degenerate`.
+    pos = findall(>(0), w)   # positive-weight rows only: zero-weight rows add nothing to the likelihood
+    sep = try
+        _detect_separation(Xμ[pos, :], s[pos], ntr[pos])
+    catch err
+        _boundary_diagnostic_failed("BetaBinomial separation", err)
+    end
+    separated = sep !== nothing && sep.separated
+    # No minimum exists along a separating direction, so the Newton step in SE units cannot shrink:
+    # keep the optimiser's own flag there, and let the geometry label make the fit `:degenerate`.
+    separated && (converged = drm_optim_converged(res))
+    separated && !(get(task_local_storage(), :drm_quiet_boundary, false) === true) &&
+        @warn "BetaBinomial fixed-effect fit shows (quasi-)complete separation: the maximum-likelihood estimate does not exist, the affected coefficients are an arbitrary stopping point, and standard errors are not meaningful. A separated fit is classified `:degenerate` unless the optimiser did not finish or the gradient check fails first." separation = :complete_or_quasi
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     names = [:mu => nmμ, :sigma => nmσ]
     means = Dict(:mu => _logistic.(_eta_with_offset(Xμ, θ̂[1:pμ], offset)))           # fitted mean success probability
     obs = Dict(:mu => s ./ ntr)                             # observed proportion (for residuals)
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]), :trials => Float64.(nint))
-    return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+    fit = _withiterations(
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
+    return separated ? _withgeometry(fit, :betabinomial_separation) : fit
 end

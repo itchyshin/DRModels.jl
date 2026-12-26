@@ -35,14 +35,41 @@ _safe_objective(f) = θ -> _finite_or_sentinel(f(θ))
 # on pathological brackets near a runaway optimum and throws, losing the fit. Retry
 # from the start with BackTracking (no such assertions) and report whatever it
 # reaches; `converged` stays honest (false if the gradient tolerance is not met).
+# `retry = true` (correlated Binomial fits with an `sd()` formula only, #1334) also restarts with
+# BackTracking when the first run ends without meeting the gradient tolerance.
 function _optimize_with_fallback(nll, θ0, g_tol;
-                                 opts = Optim.Options(g_tol = g_tol))
+                                 opts = Optim.Options(g_tol = g_tol), retry::Bool = false)
     f = _safe_objective(nll)
-    try
-        return Optim.optimize(f, θ0, Optim.LBFGS(), opts; autodiff = :forward)
+    bt = Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking())
+    res = try
+        Optim.optimize(f, θ0, Optim.LBFGS(), opts; autodiff = :forward)
     catch e
         e isa AssertionError || rethrow()
-        return Optim.optimize(f, θ0, Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()),
+        return Optim.optimize(f, θ0, bt, opts; autodiff = :forward)
+    end
+    # Hager–Zhang can stop without meeting g_tol (or after a rejected line search
+    # leaves a stale objective); BackTracking from the same or returned point is
+    # the established recovery path (`optim_minimum_guard.jl`).
+    (!retry || drm_optim_converged(res)) && return res
+    for x0 in (θ0, Optim.minimizer(res))
+        res = _better_restart(nll, res, Optim.optimize(f, x0, bt, opts; autodiff = :forward))
+        drm_optim_converged(res) && break
+    end
+    return res
+end
+
+# One `_ctl_optimize` run of a fixed-effect fitter that keeps the fit when the line search throws
+# (#1220, #1221). On separated data the default HagerZhang search can probe a non-finite objective and
+# stop with an AssertionError. Only then: the same method with BackTracking, from the same start, on
+# the sentinel objective. A run that does not throw is unchanged.
+function _optimize_or_backtrack(nll, x0, opts, method)
+    try
+        return Optim.optimize(nll, x0, method, opts; autodiff = :forward)
+    catch e
+        e isa AssertionError || rethrow()
+        bt = Optim.LineSearches.BackTracking()
+        return Optim.optimize(_safe_objective(nll), x0,
+                              method isa Optim.BFGS ? Optim.BFGS(linesearch = bt) : Optim.LBFGS(linesearch = bt),
                               opts; autodiff = :forward)
     end
 end
@@ -146,9 +173,13 @@ native TMB parity and interval-coverage calibration have not been established.
     adaptive Gauss–Hermite quadrature and corrects this (#761). Its `loglik` is
     not comparable with a Laplace fit's, so `lrtest` refuses mixed `marginal`s.
 
-!!! note
-    `DRModels.Binomial` shadows `Distributions.Binomial`; if you need the
-    distribution too (e.g. to simulate), qualify it as `Distributions.Binomial`.
+!!! note "Using `Distributions` alongside `DRModels`"
+    Both packages export a `Binomial`, so after `using DRModels, Distributions` the
+    unqualified name is ambiguous and Julia asks for a qualified one. Write
+    `DRModels.Binomial()` (or `DRModels.Binomial(link = :probit)`). For a model with one
+    response, `drm` also accepts `Distributions.Binomial()` for the logit link; a two-response
+    model needs `DRModels.Binomial()`. A `Distributions.Binomial` with its own `n`
+    or `p` is refused, because the trials come from the data and the probability is estimated.
 
 ```julia
 fit = drm(bf(@formula(cbind(successes, failures) ~ x)), Binomial(); data = dat)   # logistic regression
@@ -222,6 +253,12 @@ end
     return ll
 end
 
+# `Distributions.Binomial()` stands for this package's `Binomial(link)` (#1534).
+function drm(f::DrmFormula, fam::Distributions.Binomial; link::Symbol = :logit, kwargs...)
+    _check_family_object(fam)
+    return drm(f, Binomial(link); kwargs...)
+end
+
 # FX3b: `se = false` is recorded on the fit (`DrmFit.uncertainty`), so
 # `convergence_status` does not read the skipped (NaN) covariance as a failure.
 @drm_entry function drm(f::DrmFormula, fam::Binomial; se::Bool = true, kwargs...)
@@ -269,7 +306,8 @@ function _binomial_bare_corr_block(f::DrmFormula, fam::Binomial)
         mv === nothing && st === nothing && length(re) == 1 || return false
         vars = _re_multi_corr_vars(re[1][1])
         return vars !== nothing && length(vars) >= 2
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return false
     end
 end
@@ -298,7 +336,7 @@ function _drm_binomial_fit(f::DrmFormula, fam::Binomial; data, tree = nothing,
         isempty(_sd_parts(f)) && isempty(_sdphylo_parts(f)) || throw(ArgumentError("fixed-effect priors do not support SD formulas"))
         for response in _formula_responses(f)
             response === nothing && continue
-            _complete_response(_table_column(data, response)) || throw(ArgumentError("fixed-effect priors require complete responses"))
+            _complete_response(_response_column(data, response)) || throw(ArgumentError("fixed-effect priors require complete responses"))
         end
         _, re0, mv0, st0 = _split_ranef(Dict(f.forms)[:mu])
         isempty(re0) && mv0 === nothing && st0 === nothing || throw(ArgumentError("fixed-effect priors do not support random or structured effects"))
@@ -334,8 +372,7 @@ function _drm_binomial_fit(f::DrmFormula, fam::Binomial; data, tree = nothing,
     rhs = Dict(f.forms)
     fixed_mu, re, mv, st = _split_ranef(rhs[:mu])
     fixed_mu, offset_term = _extract_offset(fixed_mu)   # #938: offset(z), coefficient fixed at 1
-    offset_term === nothing || (isempty(re) && mv === nothing && st === nothing) ||
-        _refuse_offset_route(fam, "a random, structured or `meta_V` term on the mean")
+    offset_term !== nothing && _refuse_offset_unless_ordinary_intercept!(fam, re, st, mv; isva = isva)
     isaghq && !(length(re) > 1 && st === nothing) &&
         _aghq_reject(fam, "this model (Binomial `marginal = :AGHQ` covers crossed random intercepts `(1 | g) + (1 | h)` only, #761)")
     mv === nothing ||
@@ -404,8 +441,9 @@ function _drm_binomial_fit(f::DrmFormula, fam::Binomial; data, tree = nothing,
         if rk === :intercept                              # (1 | g) → 1-D GHQ (Laplace) or VA (#136)
             isva && return _withformula(_withmarginal(
                 _fit_binomial_ranef_va(fam, s, ntr, Xμ, gidx, G, nmμ, grp, g_tol), :VA), f)
+            off = _offset_for_fit(fam, offset_term, data, length(s))
             return _withformula(_fit_binomial_ranef(
-                fam, s, ntr, Xμ, gidx, G, nmμ, grp, g_tol; nq = nq), f)
+                fam, s, ntr, Xμ, gidx, G, nmμ, grp, g_tol; nq = nq, offset = off), f)
         elseif rk === :corr                                # (1 + x | g) → 2-D GHQ tensor (#753)
             isva && _va_reject(fam, "a correlated random slope `(1 + x | g)`")
             _require_finite_data_column(data, var)
@@ -442,10 +480,10 @@ function _binomial_response(f::DrmFormula, data)
     else                                                  # cbind(successes, failures): n = s + f
         _require_finite_inputs(; response=(_table_column(data, f.response), string(f.response)),
                                response_allow_missing=false)
-        _require_finite_inputs(; response=(_table_column(data, f.response2), string(f.response2)),
+        _require_finite_inputs(; response=(_response_column(data, f.response2), string(f.response2)),
                                response_allow_missing=false)
         s = Float64.(getproperty(data, f.response))       # successes
-        fl = Float64.(getproperty(data, f.response2))     # failures
+        fl = Float64.(_response_column(data, f.response2))     # failures
         (all(si -> si ≥ 0 && isinteger(si), s) && all(fi -> fi ≥ 0 && isinteger(fi), fl)) ||
             error("Binomial() requires non-negative integer successes and failures")
         ntr = s .+ fl                                     # trials
@@ -455,9 +493,10 @@ end
 
 function _fit_binomial(fam::Binomial, s, ntr, Xμ, nmμ, g_tol; offset = nothing, prior_rows = nothing)
     n = length(s); pμ = size(Xμ, 2)
+    pμ == 0 && _refuse_empty_mean("Binomial()")   # #1612
     active_prior = prior_rows !== nothing && !all(r -> r.kind === :ridge && r.precision == 0, prior_rows)
     if active_prior
-        penalized = Set(r.index for r in prior_rows if r.precision > 0)
+        penalized = Set(r.index for r in prior_rows if r.kind === :student_t || r.precision > 0)
         length(penalized) < pμ && @warn "Binomial prior leaves some coefficients unpenalized; a finite optimum requires every separating direction to be regularized. Check convergence and sensitivity."
     end
     sint = round.(Int, s); nint = round.(Int, ntr)
@@ -476,8 +515,12 @@ function _fit_binomial(fam::Binomial, s, ntr, Xμ, nmμ, g_tol; offset = nothing
     θ0 = zeros(pμ); θ0[1] = _binomial_start(fam, p̄)
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ]; names = [:mu => nmμ]
     means = Dict(:mu => _binomial_mean.(Ref(fam), _eta_with_offset(Xμ, θ̂, offset)))                # fitted success probability
     separated = false
@@ -488,7 +531,7 @@ function _fit_binomial(fam::Binomial, s, ntr, Xμ, nmμ, g_tol; offset = nothing
     obs = Dict(:mu => s ./ ntr)                            # observed proportion (for residuals)
     scales = Dict(:trials => Float64.(nint))
     fit = _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
     fit = separated ? _withgeometry(fit, :binomial_separation) : fit
     return prior_rows === nothing ? fit : _with_fixed_priors(fit, prior_rows, data_nll)
@@ -512,7 +555,8 @@ const _BINOMIAL_RANEF_AGHQ_K = 5
 # each group's mode), q = 1, `nq` nodes — replaces the old fixed 32-node
 # prior-scale grid, which under-covered grouped trials (n trials/row > 1) with
 # an informative group SD. θ = [β_μ; log σ_b].
-function _fit_binomial_ranef(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp, g_tol; nq::Int = _BINOMIAL_RANEF_AGHQ_K)
+function _fit_binomial_ranef(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp, g_tol;
+                             nq::Int = _BINOMIAL_RANEF_AGHQ_K, offset = nothing)
     n = length(s); pμ = size(Xμ, 2)
     sint = round.(Int, s); nint = round.(Int, ntr)
     members = [Int[] for _ in 1:G]
@@ -524,22 +568,25 @@ function _fit_binomial_ranef(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp, g_t
     function nll(θ)
         βμ = θ[1:pμ]; σb = exp(θ[pμ+1])
         L = reshape([σb], 1, 1)
-        η0 = Xμ * βμ
+        η0 = _eta_with_offset(Xμ, βμ, offset)
         ll = (i, η) -> _binomial_link_ll(fam, nint[i], sint[i], η, lc[i])
         return -_aghq_marginal_loglik(ll, members, η0, Zre, L, rule, bcache)
     end
     p̄ = clamp(sum(s) / max(sum(ntr), 1), 1e-3, 1 - 1e-3)
     θ0 = zeros(pμ + 1)
     θ0[1] = _binomial_start(fam, p̄); θ0[pμ+1] = log(0.5)
+    θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #1337
     res = _optimize_with_fallback(nll, θ0, g_tol)
-    θ̂ = Optim.minimizer(res); V = _vcov_or_nan(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_or_nan(H)
+    converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :resd => (pμ+1):(pμ+1)]
     names = [:mu => nmμ, :resd => [String(grp)]]
-    means = Dict(:mu => _binomial_mean.(Ref(fam), Xμ * θ̂[1:pμ])); obs = Dict(:mu => s ./ ntr)
+    means = Dict(:mu => _binomial_mean.(Ref(fam), _eta_with_offset(Xμ, θ̂[1:pμ], offset)))
+    obs = Dict(:mu => s ./ ntr)
     scales = Dict(:trials => Float64.(nint))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -594,13 +641,14 @@ function _fit_binomial_corr_ranef(fam::Binomial, s, ntr, Xμ, xs, gidx, G, nmμ,
     θ0[1] = _binomial_start(fam, p̄)
     θ0[pμ+1] = log(0.4); θ0[pμ+2] = log(0.4); θ0[pμ+3] = 0.0
     res = _optimize_with_fallback(nll, θ0, g_tol)
-    θ̂ = Optim.minimizer(res); V = _vcov_or_nan(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_or_nan(H)
+    converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :recov => (pμ+1):(pμ+3)]
     names = [:mu => nmμ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => _binomial_mean.(Ref(fam), Xμ * θ̂[1:pμ])); obs = Dict(:mu => s ./ ntr)
     scales = Dict(:trials => Float64.(nint))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
 end

@@ -16,7 +16,7 @@ using DRModels, Test, Random
                       "prior_expected"=>[Dict("dpar"=>"mu","coef"=>"x")])
     options = payload.(specs)
     for method in ("profile", "bootstrap")
-        kwargs = (; formula, family="gaussian", data, method, level=0.9, B=5, seed=2026,
+        kwargs = (; formula, family="gaussian", data, method, level=0.9, B=10, seed=2026,
                   parm="fixef:mu:x")
         plain = drm_bridge_inference(;kwargs...)
         for opts in options
@@ -54,7 +54,7 @@ using DRModels, Test, Random
                 e
             end
             @test err isa ArgumentError
-            @test occursin("SD-prior inference is not supported", sprint(showerror,err))
+            @test occursin("prior-fit inference is not supported", sprint(showerror,err))
         end
         missing_expected = Dict("priors"=>options[1]["priors"])
         wrong_expected = merge(options[1],Dict("prior_expected"=>[Dict("dpar"=>"mu","coef"=>"(Intercept)")]))
@@ -79,6 +79,6 @@ using DRModels, Test, Random
             e
         end
         @test active_error isa ArgumentError
-        @test active_error isa ArgumentError && occursin(r"not (yet )?qualified", sprint(showerror,active_error))
+        @test active_error isa ArgumentError && occursin("prior-fit inference is not supported", sprint(showerror,active_error))
     end
 end

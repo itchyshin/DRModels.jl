@@ -88,14 +88,14 @@ function _drm_zeroonebeta_fit(f::DrmFormula, fam::ZeroOneBeta; data, tree = noth
     rhs = Dict(f.forms)
     fixed_mu, re, mv, st = _split_ranef(rhs[:mu])
     fixed_mu, offset_term = _extract_offset(fixed_mu)   # #938: offset(z), coefficient fixed at 1
-    offset_term === nothing || (isempty(re) && mv === nothing && st === nothing) ||
-        _refuse_offset_route(fam, "a random, structured or `meta_V` term on the mean")
+    offset_term === nothing || _refuse_offset_unless_ordinary_intercept!(fam, re, st, mv)   # one `(1 | g)` takes the offset (#1337 design)
     mv === nothing ||
         error("ZeroOneBeta() does not support meta_V markers")
     sd_targets = _sd_target_parts(f)
+    # the `sd(group)` route builds its own design from the stripped formula and applies no offset
+    offset_term === nothing || isempty(sd_targets) || _refuse_offset_route(fam, "an `sd()` variance part")
     if laplace
         isempty(sd_targets) || _zeroonebeta_laplace_reject("an `sd(group) ~ ...` formula")
-        offset_term === nothing || _zeroonebeta_laplace_reject("an `offset(...)`")
         st === nothing || _zeroonebeta_laplace_reject("a phylogenetic/structured random effect")
         nAGQ === nothing || _zeroonebeta_laplace_reject("`nAGQ`")
         length(re) == 1 || _zeroonebeta_laplace_reject(isempty(re) ? "no random effect (there is nothing to integrate)" :
@@ -155,9 +155,11 @@ function _drm_zeroonebeta_fit(f::DrmFormula, fam::ZeroOneBeta; data, tree = noth
             error("ZeroOneBeta() supports `(1 | g)` on the mean, not `(0 + x | g)` or `(1 + x | g)`")
         gidx, G = _group_index(getproperty(data, grp); col = grp)
         laplace && return _withformula(_withmarginal(
-            _fit_zeroonebeta_ranef(fam, y, Xμ, Xσ, Xz, Xc, gidx, G, nmμ, nmσ, nmz, nmc, grp, g_tol; nq = 1), :Laplace), f)
+            _fit_zeroonebeta_ranef(fam, y, Xμ, Xσ, Xz, Xc, gidx, G, nmμ, nmσ, nmz, nmc, grp, g_tol; nq = 1,
+                                   offset = _offset_for_fit(fam, offset_term, data, length(y))), :Laplace), f)
         return _withformula(
-            _fit_zeroonebeta_ranef(fam, y, Xμ, Xσ, Xz, Xc, gidx, G, nmμ, nmσ, nmz, nmc, grp, g_tol), f)
+            _fit_zeroonebeta_ranef(fam, y, Xμ, Xσ, Xz, Xc, gidx, G, nmμ, nmσ, nmz, nmc, grp, g_tol;
+                                   offset = _offset_for_fit(fam, offset_term, data, length(y))), f)
     end
     return _withformula(_fit_zeroonebeta(fam, y, Xμ, Xσ, Xz, Xc, nmμ, nmσ, nmz, nmc, g_tol; offset = _offset_for_fit(fam, offset_term, data, size(Xμ, 1))), f)
 end
@@ -264,8 +266,13 @@ function _fit_zeroonebeta(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, nmμ, nmσ, nmz
     θ0[i2+1] = log(co0 / (1 - co0))           # logit coi
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :zoi => (i1+1):i2, :coi => (i2+1):i3]
     names = [:mu => nmμ, :sigma => nmσ, :zoi => nmz, :coi => nmc]
     μ̂ = _logistic.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))
@@ -278,7 +285,7 @@ function _fit_zeroonebeta(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, nmμ, nmσ, nmz
                   :coi => coî)
     _warn_at_clamp("zero-one beta", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0)])   # #959
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -351,9 +358,13 @@ function _fit_zeroonebeta_sd_regression(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc,
     θ0[(i3+1):end] .= Zg \ fill(log(0.5), G)
     res = Optim.optimize(nll, θ0, Optim.LBFGS(),
                          Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res)
-    V = se ? _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)) :
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !se) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = se ? _vcov_from_hessian(H) :
              fill(NaN, length(θ̂), length(θ̂))
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :zoi => (i1+1):i2,
               :coi => (i2+1):i3, :sd => (i3+1):(i3+psd)]
     names = [:mu => nmμ, :sigma => nmσ, :zoi => nmz, :coi => nmc,
@@ -373,7 +384,7 @@ function _fit_zeroonebeta_sd_regression(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc,
     _warn_at_clamp("zero-one beta", ["log sigma" =>
         (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0)])
     return _withiterations(_withnll(DrmFit(fam, blocks, names, θ̂, V,
-        -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -386,7 +397,7 @@ end
 # the quadrature sum changes with δ = √2·σ_b·z_k — the atom log-probabilities
 # (log zoi + log(1-coi) / log zoi + log coi) are added at every node unchanged).
 function _fit_zeroonebeta_ranef(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, gidx, G, nmμ, nmσ, nmz, nmc, grp, g_tol;
-                                nq::Int = _SD_IID_AGHQ_K)
+                                nq::Int = _SD_IID_AGHQ_K, offset = nothing)
     n = length(y)
     pμ, pσ, pz, pc = size(Xμ, 2), size(Xσ, 2), size(Xz, 2), size(Xc, 2)
     i1 = pμ + pσ; i2 = i1 + pz; i3 = i2 + pc
@@ -398,7 +409,7 @@ function _fit_zeroonebeta_ranef(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, gidx, G, 
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:i1]; βz = θ[i1+1:i2]; βc = θ[i2+1:i3]
         σb = exp(θ[i3+1])
-        η0 = Xμ * βμ; ησ = clamp.(Xσ * βσ, -15.0, 15.0)
+        η0 = _eta_with_offset(Xμ, βμ, offset); ησ = clamp.(Xσ * βσ, -15.0, 15.0)
         ηz = clamp.(Xz * βz, -30.0, 30.0); ηc = clamp.(Xc * βc, -30.0, 30.0)
         ll = function (i, η)
             lzoi = _log_logistic(ηz[i])
@@ -418,16 +429,22 @@ function _fit_zeroonebeta_ranef(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, gidx, G, 
     nb = sum(isb); co0 = nb == 0 ? 0.5 : clamp(sum(y .== 1) / nb, 1e-3, 1 - 1e-3)
     θ0 = zeros(i3 + 1)
     θ0[1] = log(p̄ / (1 - p̄))                 # logit μ
+    θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     θ0[pμ+1] = -0.5 * log(10.0)               # σ (φ ≈ 10)
     θ0[i1+1] = log(fb / (1 - fb))             # logit zoi
     θ0[i2+1] = log(co0 / (1 - co0))           # logit coi
     θ0[i3+1] = log(0.5)                        # log σ_b
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):i1, :zoi => (i1+1):i2, :coi => (i2+1):i3,
               :resd => (i3+1):(i3+1)]
     names = [:mu => nmμ, :sigma => nmσ, :zoi => nmz, :coi => nmc, :resd => [String(grp)]]
-    μ̂ = _logistic.(Xμ * θ̂[1:pμ])   # fixed-effect (b=0) conditional mean, as `_fit_beta_ranef` reports
+    μ̂ = _logistic.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))   # fixed-effect (b=0) conditional mean, as `_fit_beta_ranef` reports
     zoî = _logistic.(Xz * θ̂[(i1+1):i2]); coî = _logistic.(Xc * θ̂[(i2+1):i3])
     means = Dict(:mu => (1 .- zoî) .* μ̂ .+ zoî .* coî)   # unconditional mean (drmTMB fitted)
     obs = Dict(:mu => Vector{Float64}(y))
@@ -438,7 +455,7 @@ function _fit_zeroonebeta_ranef(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, gidx, G, 
     _warn_at_clamp("zero-one beta", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0)])   # #959
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
@@ -482,10 +499,13 @@ end
 function _augment_zeroonebeta_fit(fit::DrmFit, zoi, coi, nmz, nmc, y, n, nb)
     p0 = length(fit.theta)
     θ̂ = vcat(fit.theta, log(zoi / (1 - zoi)), log(coi / (1 - coi)))
-    V = zeros(p0 + 2, p0 + 2)
-    V[1:p0, 1:p0] .= fit.vcov
-    V[p0+1, p0+1] = 1 / (n * zoi * (1 - zoi))
-    V[p0+2, p0+2] = nb == 0 ? NaN : 1 / (nb * coi * (1 - coi))
+    V = _derived_vcov(fit.vcov, 1:p0) do v
+        out = zeros(p0 + 2, p0 + 2)
+        out[1:p0, 1:p0] .= v
+        out[p0+1, p0+1] = 1 / (n * zoi * (1 - zoi))
+        out[p0+2, p0+2] = nb == 0 ? NaN : 1 / (nb * coi * (1 - coi))
+        out
+    end
     blocks = vcat(fit.blocks, [:zoi => (p0+1):(p0+1), :coi => (p0+2):(p0+2)])
     names = vcat(fit.coefnames, [:zoi => nmz, :coi => nmc])
     μ̂ = fit.means[:mu]                              # `:beta_fixed`-kind fixed-effect (b=0) conditional mean

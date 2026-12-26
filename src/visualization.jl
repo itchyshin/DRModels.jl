@@ -47,7 +47,7 @@ function profile_curve(
     _homtoep_refuse_nonmean_index(fit, "profile_curve", k)
     npoints >= 3 || throw(ArgumentError("npoints must be at least 3"))
     θ̂ = copy(fit.theta)
-    nll = fit.nll
+    nll = _public_order_objective(fit.nll)   # accepts `fit.theta` on every route (#1660)
     nllgrad = fit.nllgrad
     nllhat = nll(θ̂)
     isfinite(nllhat) || throw(ArgumentError("profile_curve: fitted objective is non-finite"))
@@ -127,7 +127,7 @@ function parameter_surface(fit::DrmFit, k1::Int, k2::Int; npoints::Int=25, span:
         throw(ArgumentError("k1, k2 must be distinct indices in 1:$p"))
     _homtoep_refuse_nonmean_index(fit, "parameter_surface", k1, k2)
     npoints >= 2 || throw(ArgumentError("npoints must be at least 2"))
-    nll = fit.nll
+    nll = _public_order_objective(fit.nll)
     nllgrad = fit.nllgrad
     θ̂ = copy(fit.theta)
     nllhat = nll(θ̂)
@@ -208,20 +208,37 @@ function _coef_metadata(fit::DrmFit, k::Int)
 end
 
 """
-    corpairs_data(fit) -> NamedTuple
+Shared absolute tolerance on the spread `max(ρ12) - min(ρ12)` below which a
+residual-correlation vector counts as constant (decision D5, W16D-06-F1). drmTMB's
+`corpairs()` uses the same value (`1e-8`) for its `constant` column.
+"""
+const CORPAIRS_CONSTANT_TOL = 1e-8
+
+"""
+    corpairs_data(fit; tol = DRModels.CORPAIRS_CONSTANT_TOL) -> NamedTuple
 
 Summary of the fitted between-response residual correlation for plotting — the
-data behind drmTMB's `plot_corpairs`. Returns `(rho = …, constant = …)`:
+data behind drmTMB's `plot_corpairs`. Returns `(rho = …, constant = …, modelled = …)`:
 - `rho` — the per-observation `ρ12 = tanh(Xρ·β̂_ρ)` vector for bivariate models;
   empty for univariate models (no between-response correlation).
-- `constant` — `true` when `ρ12` does not vary across observations (`rho12 ~ 1`),
-  in which case a single number `rho[1]` summarises it; `false` when it varies
-  (`rho12 ~ x`) and the full vector / a covariate scatter is the right plot.
+- `modelled` — model structure: `true` when the `rho12` formula has more than one
+  coefficient (`rho12 ~ x`), whatever the fitted values are. Matches drmTMB's
+  `modelled` column.
+- `constant` — fitted values: `true` when `max(ρ12) - min(ρ12) <= tol`, so a single
+  number `rho[1]` summarises the vector. A `modelled` fit whose fitted values are
+  (almost) equal is `modelled = true` and `constant = true`; the estimates are
+  unaffected. Matches drmTMB's `constant` column (same default tolerance, `1e-8`).
 """
-function corpairs_data(fit::DrmFit)
-    haskey(fit.scales, :rho12) || return (rho=Float64[], constant=true)
+function corpairs_data(fit::DrmFit; tol::Real = CORPAIRS_CONSTANT_TOL)
+    tol >= 0 || throw(ArgumentError("corpairs_data: `tol` must be non-negative; got $tol"))
+    haskey(fit.scales, :rho12) || return (rho=Float64[], constant=true, modelled=false)
     ρ = fit.scales[:rho12]
-    isempty(ρ) && return (rho=Float64[], constant=true)
-    constant = all(≈(ρ[1]), ρ)
-    return (rho=ρ, constant=constant)
+    isempty(ρ) && return (rho=Float64[], constant=true, modelled=false)
+    ncoef = 0
+    for (pp, r) in fit.blocks
+        pp === :rho12 && (ncoef = length(r))
+    end
+    modelled = ncoef > 1
+    constant = (maximum(ρ) - minimum(ρ)) <= tol
+    return (rho=ρ, constant=constant, modelled=modelled)
 end

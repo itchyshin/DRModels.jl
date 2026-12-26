@@ -1,5 +1,7 @@
 # A non-unit-height tree makes accidental covariance rescaling visible.
-# B=2 is a deterministic integration check, not interval-coverage evidence.
+# B=2 is a deterministic integration check, not interval-coverage evidence. Limits need at least
+# 10 used refits, so both routes must return NaN limits here. Some refits of this model take
+# minutes in the refinement step after a stalled trust-region solve, so B stays small.
 using DRModels, Test, Random, LinearAlgebra
 import Distributions
 
@@ -22,14 +24,13 @@ import Distributions
                  @formula(sigma ~ 1 + (1 | tree_boot | phylo(species))))
     fit = drm(formula, Gamma(); data, tree)
     @test fit.nll isa DRModels.LocScaleObjective
-    # FX3b: the seed fit is at a variance boundary (SDs near 1e-7, log-SD standard
-    # errors near 1e8), so the twin status is :degenerate and `is_converged` is
-    # false. This checks what `is_converged` checked before FX3b.
-    @test DRModels._converged_nondegenerate(fit)
-    # The seed fit sits at a variance boundary; its fixed-effect Wald SEs and
-    # the check_drm verdict must survive the inner/refinement stall stops (#967).
-    @test all(isfinite, stderror(fit)[1:3])
-    @test check_drm(fit).ok
+    # This seed fit is at a variance boundary (SDs near 1e-7). Its Hessian can
+    # make Wald SEs untrustworthy; this test covers the boundary status and
+    # bootstrap behavior, not finite Wald SEs.
+    @test DRModels.convergence_status(fit) === :boundary
+    # The boundary classification must survive the inner/refinement stall stops (#967).
+    @test check_drm(fit).convergence_status === :boundary
+    @test !check_drm(fit).ok
     direct = bootstrap_result(fit; data, tree, B=2, rng=MersenneTwister(4001),
                               failures=:skip, check_converged=true)
     println("DIRECT_TREE_BOOTSTRAP ", (direct.attempted, direct.used, direct.failed),
@@ -58,7 +59,8 @@ import Distributions
         write(joinpath(fixture_dir, "x.f64le"), htol.(reinterpret(UInt64, x)))
     end
     row = only(filter(r -> r.param == :mu && r.coef == "x", direct.summary))
-    @test all(isfinite, (row.estimate, row.lower, row.upper))
+    @test isfinite(row.estimate)
+    @test isnan(row.lower) && isnan(row.upper)
     if !isempty(fixture_dir)
         write(joinpath(fixture_dir, "reference.f64le"),
               htol.(reinterpret(UInt64, [row.estimate, row.lower, row.upper])))
@@ -76,7 +78,7 @@ import Distributions
         @test (bridged["attempted"], bridged["used"], bridged["failed"]) ==
               (direct.attempted, direct.used, direct.failed)
         @test bridged["threaded"] == (threaded && Threads.nthreads() > 1)
-        @test bridged["status"] == (direct.used >= 2 ? "bootstrap" : "bootstrap_unavailable")
+        @test bridged["status"] == DRModels._bootstrap_status(direct.used, direct.failed, false)
         for key in ("estimate", "lower", "upper")
             @test isequal(bridged[key], getproperty(row, Symbol(key)))
         end

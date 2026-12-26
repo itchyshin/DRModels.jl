@@ -380,3 +380,38 @@ end
 end
 
 println("S9_FINITE_JOINT_RED_TO_GREEN")
+
+@testset "finite posterior stays normalized for large common log weights (W7D-W08-F1)" begin
+    # One categorical row, x missing, y = 1e9, all-one designs, theta = 0: every state
+    # has the same log weight near -5e17, so the posterior must be uniform.
+    model = DRModels.prepared_joint_model([1e9], [missing], ones(1, 3, 1), ones(1, 1),
+        ones(1, 1); predictor = :categorical, levels = ["a", "b", "c"])
+    theta = zeros(DRModels._finite_joint_ntheta(model))
+    moments = DRModels.prepared_joint_conditional_moments(model, theta)
+    @test moments.probabilities ≈ fill(1 / 3, 1, 3) atol = 1e-12
+    @test sum(moments.probabilities) ≈ 1 atol = 1e-12
+    @test moments.status == [:categorical_posterior]
+    # Ordinal route: the conditional score mean and variance use the same posterior.
+    ordinal = DRModels.prepared_joint_model([1e9], [missing], ones(1, 3, 1), ones(1, 1),
+        zeros(1, 0); predictor = :ordinal, levels = ["low", "middle", "high"])
+    otheta = zeros(DRModels._finite_joint_ntheta(ordinal))
+    om = DRModels.prepared_joint_conditional_moments(ordinal, otheta)
+    @test sum(om.probabilities) ≈ 1 atol = 1e-12
+    @test om.mean[1] ≈ sum((1:3) .* vec(om.probabilities)) atol = 1e-12
+    @test 1 <= om.mean[1] <= 3
+    # Equal state likelihoods near -5e17 must return the (nonuniform) prior itself.
+    prior_model = DRModels.prepared_joint_model([1e9], [missing], ones(1, 3, 1), ones(1, 1),
+        ones(1, 1); predictor = :categorical, levels = ["a", "b", "c"])
+    ptheta = zeros(DRModels._finite_joint_ntheta(prior_model))
+    blocks, _ = DRModels._finite_joint_blocks(prior_model)
+    alpha_range = Dict(blocks)[:mi_x]
+    ptheta[alpha_range] .= [1.0, -0.5]
+    prior = exp.([0.0, 1.0, -0.5]) ./ sum(exp.([0.0, 1.0, -0.5]))
+    pm = DRModels.prepared_joint_conditional_moments(prior_model, ptheta)
+    @test vec(pm.probabilities) ≈ prior atol = 1e-12
+    # Extreme categorical logits: log probabilities stay normalized on the shifted scale.
+    extreme = copy(ptheta); extreme[alpha_range] .= [1e18, 1e18]
+    lp = DRModels._finite_joint_logprobabilities(prior_model, extreme[alpha_range], Float64[])
+    @test lp[1, 2] ≈ -log(2) atol = 1e-12
+    @test lp[1, 3] ≈ -log(2) atol = 1e-12
+end

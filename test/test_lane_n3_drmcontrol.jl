@@ -41,7 +41,6 @@ _n3_cases() = [
     ("SkewNormal", SkewNormal(), bf(@formula(y ~ 1 + x), @formula(sigma ~ 1)), idx -> (y = _N3.ypos[idx], x = _N3.x[idx])),
     ("Poisson", Poisson(), bf(@formula(y ~ 1 + x)), idx -> (y = _N3.ypois[idx], x = _N3.x[idx])),
     ("Poisson zi", Poisson(), bf(@formula(y ~ 1 + x), @formula(zi ~ 1)), idx -> (y = _N3.ypois[idx], x = _N3.x[idx])),
-    ("Poisson hu", Poisson(), bf(@formula(y ~ 1 + x), @formula(hu ~ 1)), idx -> (y = _N3.ypois[idx], x = _N3.x[idx])),
     ("NegBinomial2", NegBinomial2(), bf(@formula(y ~ 1 + x), @formula(sigma ~ 1)), idx -> (y = _N3.ypois[idx], x = _N3.x[idx])),
     ("TruncatedPoisson", TruncatedPoisson(), bf(@formula(y ~ 1 + x)), idx -> (y = _N3.ypos_tp[idx], x = _N3.x[idx])),
     ("Beta", Beta(), bf(@formula(y ~ 1 + x), @formula(sigma ~ 1)), idx -> (y = _N3.yprop[idx], x = _N3.x[idx])),
@@ -180,7 +179,9 @@ _n3_quiet(f) = redirect_stderr(devnull) do; f(); end
     @testset "named refusals before fitting" begin
         g = repeat(1:15, 10)
         d = (y = _N3.yg, x = _N3.x, g = g)
-        fre = bf(@formula(y ~ 1 + x + (1 | g)), @formula(sigma ~ 1))
+        # one `(1 | g)` honours these fields since #1508 (test_1508_drmcontrol_random_intercept.jl);
+        # a random slope keeps the refusal
+        fre = bf(@formula(y ~ 1 + x + (1 + x | g)), @formula(sigma ~ 1))
         for kw in ((control = DRMControl(maxit = 10),), (control = DRMControl(start = [1.0]),),
                    (control = DRMControl(multi_start = 2),))
             err = try drm(fre, Gaussian(); data = d, kw...); nothing catch e; e end

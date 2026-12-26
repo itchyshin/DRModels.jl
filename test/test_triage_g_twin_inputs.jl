@@ -132,7 +132,7 @@ end
     end
 
     @testset "#962 check_converged defaults to true; dropped replicates warn" begin
-        clean = bootstrap_result(fit; data = data, B = 2, rng = MersenneTwister(6),
+        clean = bootstrap_result(fit; data = data, B = 20, rng = MersenneTwister(6),
                                  failures = :skip)
         @test clean.check_converged == true
         @test clean.failed == 0
@@ -147,28 +147,28 @@ end
         end
         logs, dropped = Test.collect_test_logs() do
             DRModels._bootstrap_result(
-                fit, form, data, 4, 0.95, MersenneTwister(7), false, drop_second;
+                fit, form, data, 20, 0.95, MersenneTwister(7), false, drop_second;
                 failures = :skip,
             )
         end
         @test dropped.check_converged == true
         @test dropped.failed == 1
-        @test dropped.used == 3
+        @test dropped.used == 19
         @test dropped.status == "bootstrap_incomplete"
         @test any(l -> occursin("bootstrap_incomplete", string(l.message)), logs)
         @test any(l -> occursin("dropping", string(l.message)), logs)
 
-        # Default `failures = :error` still aborts a thrown refit. A replicate
-        # that merely did not converge is dropped, warned, and does not abort.
-        # Pass `failures = :skip` to record a thrown refit (#1052). `used == 0`
-        # still errors and names the first failure.
+        # A replicate that merely did not converge is dropped, warned, and does
+        # not abort. A thrown refit is recorded and dropped by default (#1052);
+        # `failures = :error` aborts. `used == 0` still errors and names the
+        # first failure.
         calls[] = 0
         elogs, edrop = Test.collect_test_logs() do
             DRModels._bootstrap_result(
-                fit, form, data, 3, 0.95, MersenneTwister(8), false, drop_second)
+                fit, form, data, 20, 0.95, MersenneTwister(8), false, drop_second)
         end
         @test edrop.failed == 1
-        @test edrop.used == 2
+        @test edrop.used == 19
         @test edrop.status == "bootstrap_incomplete"
         @test any(l -> occursin("dropping", string(l.message)), elogs)
         @test_throws ErrorException DRModels._bootstrap_result(
@@ -205,6 +205,42 @@ end
         @test bounded.status == "bootstrap_at_boundary"
         @test any(n -> startswith(n, "resd:"), bounded.boundary_params)
         @test any(l -> occursin("bootstrap_at_boundary", string(l.message)), blogs)
+
+        # #1852: a log-SD estimate outside its own interval, or an SD below 1e-4, is named and
+        # warned about whatever B is. The interval, the status and `boundary_params` do not change.
+        # The refits return fixed draws, so the numbers do not depend on the Julia version.
+        function boot_logsd(estimate, draws)
+            at(v) = (θ = copy(pinned.theta); θ[idx] = v; _with_theta(pinned; theta = θ))
+            k = Ref(0)
+            return Test.collect_test_logs() do
+                DRModels._bootstrap_result(at(estimate), fre, db, length(draws), 0.95,
+                    MersenneTwister(12), false, _ -> at(draws[k[] += 1]); failures = :skip)
+            end
+        end
+        flags(l) = any(r -> occursin("outside its own bootstrap", string(r.message)), l)
+        few = collect(range(-8.3, -0.8; length = 12))
+        olog, out = boot_logsd(-8.6, few)
+        row = only(r for r in out.summary if r.param === :resd)
+        @test row.estimate < row.lower
+        @test out.estimate_outside_interval == ["resd:" * row.coef]
+        @test count(r -> occursin(out.estimate_outside_interval[1], string(r.message)), olog) == 1
+        @test flags(olog)
+        @test out.status == "bootstrap"
+        @test isempty(out.boundary_params)
+        # Below the SD limit, although inside the interval.
+        llog, low = boot_logsd(-10.0, collect(range(-13.0, -0.8; length = 12)))
+        @test low.estimate_outside_interval == out.estimate_outside_interval
+        @test flags(llog)
+        @test low.status == "bootstrap"
+        # An interior SD is not flagged.
+        ilog, inner = boot_logsd(-2.0, few)
+        @test isempty(inner.estimate_outside_interval)
+        @test !flags(ilog)
+        # With enough draws the boundary status is as before, and the new field is separate from it.
+        _, many = boot_logsd(-8.6, collect(range(-13.0, -0.8; length = 40)))
+        @test many.status == "bootstrap_at_boundary"
+        @test many.boundary_params == out.estimate_outside_interval
+        @test isempty(many.estimate_outside_interval)
 
         calls[] = 0
         function drop_and_pin(_)

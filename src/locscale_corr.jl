@@ -13,8 +13,9 @@
 # Zη = [xᵢ 0] and the intercept axis pinned by a vanishing prior variance.
 #
 # The 2×2 group covariance Λ the core returns IS Σ_re of the (intercept, slope)
-# axes; we map its Cholesky back to the existing `:recov` `[L11, L22, L21]`
-# names so `coef`/`summary`/`vc` output is byte-identical to the GHQ fitters.
+# axes. A correlated block (`:corr`) maps its Cholesky back to the GHQ `:recov`
+# triple `[L11, L22, L21]`. An independent slope (`:slope`) keeps that padding
+# inside the solver and exports only the estimated log-SD (`<group>:L11`).
 #
 # Which families route here is decided by the family frontends after the
 # cross-engine equivalence gate (`test/test_corr_locscale_equiv.jl`): a family
@@ -29,28 +30,47 @@ _corr_kind(::NegBinomial2) = Val(:nb2)
 _corr_kind(::LogNormal) = Val(:lognormal)
 
 # Map the engine's 2×2 covariance Λ (intercept/slope axes) and the engine vcov
-# (packed [βμ; βψ; λ] with λ = [logL11, L21, logL22]) into a `DrmFit` whose
-# `:recov` block is the GHQ convention [log L11, log L22, L21] (so `vc(fit)`
-# rebuilds Σ = L Lᵀ). `engresp` is the response the kernels consumed (raw y,
-# log-y for LogNormal handled inside the kernel, or `(s,n)` tuples); `respobs`
-# overrides the stored response (observed proportion for the bounded families).
+# (packed [βμ; βψ; λ] with λ = [logL11, L21, logL22]) into a `DrmFit`.
+#
+# `rk = :corr` keeps the GHQ `:recov` order [log L11, log L22, L21] (so
+# `vc(fit)` rebuilds Σ = L Lᵀ). `rk = :slope` is the independent slope
+# `(0 + x | g)`: the solver still returns the padded 5-packing, with L21 and
+# log L22 pinned, and this builder exports only the estimated log-SD
+# (`<group>:L11`) and the matching rows and columns of `vcov`.
+# `respobs` overrides the stored response (observed proportion for the bounded
+# families).
 function _corr_build_drmfit(kind, fam, fitres, Xμ, Xψ, nmμ, nmσ, grp::String,
                             y, link::Symbol; respobs = nothing, trials = nothing,
-                            extra_blocks = nothing)
+                            extra_blocks = nothing, rk::Symbol = :corr)
     pμ = size(Xμ, 2); pψ = size(Xψ, 2); n = size(Xμ, 1)
     βμ = fitres.beta_mu; βψ = fitres.beta_psi
     λ = fitres.θ[pμ+pψ+1:pμ+pψ+3]                         # [logL11, L21, logL22]
-    theta = vcat(βμ, βψ, λ[1], λ[3], λ[2])                # → recov order
-    perm = vcat(collect(1:(pμ+pψ)), [pμ+pψ+1, pμ+pψ+3, pμ+pψ+2])
-    V = fitres.vcov === nothing ? fill(NaN, length(theta), length(theta)) :
-        fitres.vcov[perm, perm]
+    if rk === :slope
+        # Free coordinates are [βμ; βψ; logL11]. The two pinned engine
+        # coordinates sit at the end of the 5-packing and are not exported.
+        theta = vcat(βμ, βψ, λ[1])
+        free = 1:(pμ + pψ + 1)
+        V = fitres.vcov === nothing ? fill(NaN, length(free), length(free)) :
+            Matrix(fitres.vcov[free, free])
+        recov_range = (pμ + pψ + 1):(pμ + pψ + 1)
+        recov_names = ["$grp:L11"]
+    else
+        rk === :corr || throw(ArgumentError(
+            "_corr_build_drmfit: `rk` must be :corr or :slope, got $(repr(rk))."))
+        theta = vcat(βμ, βψ, λ[1], λ[3], λ[2])            # → recov order
+        perm = vcat(collect(1:(pμ+pψ)), [pμ+pψ+1, pμ+pψ+3, pμ+pψ+2])
+        V = fitres.vcov === nothing ? fill(NaN, length(theta), length(theta)) :
+            fitres.vcov[perm, perm]
+        recov_range = (pμ + pψ + 1):(pμ + pψ + 3)
+        recov_names = ["$grp:L11", "$grp:L22", "$grp:L21"]
+    end
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ]
     names = Pair{Symbol,Vector{String}}[:mu => nmμ]
     if pψ > 0
         push!(blocks, :sigma => (pμ+1):(pμ+pψ)); push!(names, :sigma => nmσ)
     end
-    push!(blocks, :recov => (pμ+pψ+1):(pμ+pψ+3))
-    push!(names, :recov => ["$grp:L11", "$grp:L22", "$grp:L21"])
+    push!(blocks, :recov => recov_range)
+    push!(names, :recov => recov_names)
     means = Dict(:mu => link === :logit ? _logistic.(Xμ * βμ) :
                         link === :identity ? Xμ * βμ : exp.(Xμ * βμ))
     obs = Dict(:mu => respobs === nothing ? Float64.(y) : Float64.(respobs))
@@ -90,13 +110,20 @@ _corr_λ0(rk::Symbol) = rk === :corr ? [log(0.4), 0.0, log(0.4)] :
 
 Fit a correlated (`rk == :corr`) or independent (`rk == :slope`) random
 intercept/slope on the mean of a non-Gaussian family through the unified q2
-location–scale Laplace core, and wrap it as a `DrmFit` with the GHQ `:recov`
-block. `Xψ` is the scale fixed-effect design (`zeros(n,0)` for the mean-only
-Poisson). `link` is the mean inverse link (`:log`/`:logit`/`:identity`).
+location–scale Laplace core. A correlated fit is wrapped as a `DrmFit` with
+the GHQ `:recov` triple. An independent slope keeps the pinned axis inside
+the solver and exports one `:recov` log-SD, `<group>:L11`, with the matching
+covariance row and column. `Xψ` is the scale fixed-effect design
+(`zeros(n,0)` for the mean-only Poisson). `link` is the mean inverse link
+(`:log`/`:logit`/`:identity`).
 `Q` is the G×G group-level precision; default `sparse(I,G,G)` (i.i.d. groups,
 cluster 1 byte-identical behaviour). A structured Q (from `_general_cov_setup`
 or `_locscale_phylo_setup`) routes the kron(Q,Λ⁻¹) prior through the same
 spine (cluster 3: structured non-Gaussian random slopes).
+
+Internal: nothing in `src` calls this function, so no `drm()` formula reaches it
+(only tests do). Public `(0 + x | g)` fits take other routes, and the one-`:recov`
+log-SD layout of `rk == :slope` is not a user-facing output.
 """
 function _fit_corr_locscale(fam, kind, rk::Symbol, y, Xμ, Xψ, xs, gidx, G,
                             nmμ, nmσ, grp::String; link::Symbol,
@@ -114,8 +141,12 @@ function _fit_corr_locscale(fam, kind, rk::Symbol, y, Xμ, Xψ, xs, gidx, G,
                                Zη = Zη, Zψ = Zψ, λ0 = _corr_λ0(rk),
                                g_tol = g_tol, se = se)
     end
-    return _corr_build_drmfit(kind, fam, fitres, Xμ, Xψ, nmμ, nmσ, grp, y, link;
-                              respobs = respobs, trials = trials)
+    fit = _corr_build_drmfit(kind, fam, fitres, Xμ, Xψ, nmμ, nmσ, grp, y, link;
+                             respobs = respobs, trials = trials, rk = rk)
+    # The slope objective is the reduced parameter vector that was exported.
+    # The correlated route does not store an objective on this wrapper.
+    rk === :slope || return fit
+    return _withnll(fit, fitres.nll_fn, fitres.nllgrad)
 end
 
 # Pinned fitter for the INDEPENDENT slope `(0 + x | g)`. The slope loads axis-1
@@ -123,10 +154,13 @@ end
 # identified. We therefore FIX Λ = diag(L11², ε²) with L21 = 0 (reusing the
 # σ-axis machinery `_sigma_re_Lambda`/`_sigma_re_grad`, which pin axis-2 at ε and
 # L21 = 0) and optimise only θ = [βμ; βψ; logL11] via the exact O(p) gradient.
-# The identified SLOPE variance is Λ[1,1] = L11². Returns a named tuple in the
-# same 5-packing `[βμ; βψ; logL11, L21, logL22]` that `_corr_build_drmfit`
-# consumes: L21 and logL22 are held at their pinned values (0 and log ε), with
-# zero reported uncertainty (the vcov rows/cols for the pinned entries are 0).
+# The identified SLOPE variance is Λ[1,1] = L11². The returned tuple keeps the
+# padded 5-packing `[βμ; βψ; logL11, L21, logL22]` the engine Hessian uses:
+# L21 and logL22 stay at their pinned values (0 and log ε), with zero rows and
+# columns in `vcov`. `_corr_build_drmfit(...; rk = :slope)` drops those two
+# coordinates on export. `nll_fn` / `nllgrad` are the reduced objective, on
+# `[βμ; βψ; logL11]`, pinned so `nll_fn(θ̂) == -loglik` at the exported theta.
+# `nll` stays the scalar marginal NLL the builder stores as `loglik`.
 function _fit_slope_axis_re(kind, y, Xμ, Xψ, xs, gidx, G, Q;
                             g_tol::Real = 1e-6, se::Bool = true)
     n = length(y); pμ = size(Xμ, 2); pψ = size(Xψ, 2)
@@ -207,7 +241,8 @@ function _fit_slope_axis_re(kind, y, Xμ, Xψ, xs, gidx, G, Q;
 
     # Embed the reduced estimate into the 5-packing [βμ; βψ; logL11, L21, logL22]
     # with the pinned entries L21 = 0 and logL22 = log ε. Pad the vcov to the full
-    # 5-param layout with zero uncertainty on the two pinned coordinates.
+    # 5-param layout with zero uncertainty on the two pinned coordinates. This
+    # padding stays inside the solver; the exported `DrmFit` keeps only logL11.
     logL11 = θ̂r[pμ+pψ+1]
     θ_full = vcat(θ̂r[1:pμ+pψ], logL11, 0.0, log(_SIGMA_RE_EPS))
     npf = pμ + pψ + 3
@@ -228,12 +263,14 @@ function _fit_slope_axis_re(kind, y, Xμ, Xψ, xs, gidx, G, Q;
             vcov = Vfull,
             se = _ls_se(Vfull),
             nll = nll_val,
+            nll_fn = _nll_pinned(obj, θ̂r, nll_val),
+            nllgrad = grad!,
             converged = drm_optim_converged(res))
 end
 
 # Parse a formula rhs for a structured correlated slope:
 #   `relmat(1 + x | g)`, `animal(1 + x | g)`, `phylo(1 + x | g)`,
-#   `spatial(1 + x | g)`.
+#   `spatial(1 + x | g)`, `temporal(1 + x | g)`.
 # Returns `(struct_kind::Symbol, slope_var::Symbol, grp_sym::Symbol)` or
 # `nothing`. Does NOT consume ordinary `(1 + x | g)` terms (those are handled
 # by the `re` path).
@@ -241,8 +278,7 @@ function _parse_structured_slope(rhs)
     terms = rhs isa Tuple ? collect(rhs) : Any[rhs]
     for t in terms
         t isa FunctionTerm || continue
-        f = t.f
-        (f === relmat || f === animal || f === phylo || f === spatial) || continue
+        _is_structured_or_temporal_marker(t) || continue
         length(t.args) == 1 || continue
         inner = t.args[1]                              # should be `(1 + x | g)`
         inner isa FunctionTerm && inner.f === (|) || continue
@@ -252,11 +288,11 @@ function _parse_structured_slope(rhs)
         try
             rk, var = _re_kind(lhs)
             rk === :corr || continue                   # only correlated slope
-            struct_kind = f === relmat  ? :relmat  :
-                          f === animal  ? :animal  :
-                          f === phylo   ? :phylo   : :spatial
+            struct_kind = _structured_marker_kind_symbol(t)
+            struct_kind === nothing && continue
             return (struct_kind, var, grp_term.sym)
-        catch
+        catch _e
+            _e isa InterruptException && rethrow()
             continue
         end
     end

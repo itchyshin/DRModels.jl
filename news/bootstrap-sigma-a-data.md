@@ -1,0 +1,1 @@
+- `bootstrap_sigma_a(fit)` without `data =` now raises an `ArgumentError` that asks for the table used to fit the model, as `bootstrap_result`, `bootstrap_ci` and `bootstrap_summary` do, instead of a bare `UndefKeywordError` (#1576).

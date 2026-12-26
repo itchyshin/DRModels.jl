@@ -53,7 +53,15 @@ struct LocOnlyProblem
     k::Int                                # number of fixed effects
     S::SparseMatrixCSC{Float64,Int}       # observation-node selection (n × n_keep)
     STS_diag::Vector{Float64}             # diagonal of S'S (n_keep,), sparse = at leaf_pos
+    # logdet(Q_cond), filled on first use: Q_cond is fixed by the tree, so this is one
+    # factorisation per problem instead of one per objective call. NaN = not computed yet,
+    # Inf = Q_cond is not positive definite (the per-call ridged path is used instead).
+    ldQ_cache::Base.RefValue{Float64}
 end
+
+LocOnlyProblem(phy, n_keep, p, n, Q_cond, leaf_pos, species, y, X, k, S, STS_diag) =
+    LocOnlyProblem(phy, n_keep, p, n, Q_cond, leaf_pos, species, y, X, k, S, STS_diag,
+                   Ref(NaN))
 
 # Callable full-vector objective for the sparse Gaussian phylogenetic
 # location-only route. It carries the problem object so inference code can use
@@ -227,10 +235,10 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-Build M = P + (1/σ²) S'S.  Return (P, M, chM, chP).
-chP = chol(P + ridge) for logdet P; chM = chol(M) for the Woodbury solves.
+Build M = P + (1/σ²) S'S and its Cholesky factor.  Return (P, M, chM).
+No factorisation of P is done: logdet P comes from the closed form `_logdet_P`.
 """
-function build_M(prob::LocOnlyProblem, σ²_phy::Float64, σ²::Float64)
+function _build_M_noP(prob::LocOnlyProblem, σ²_phy::Float64, σ²::Float64)
     n_keep = prob.n_keep
     P = (1 / σ²_phy) * prob.Q_cond
     M = copy(P)
@@ -241,9 +249,42 @@ function build_M(prob::LocOnlyProblem, σ²_phy::Float64, σ²::Float64)
     end
     chM = cholesky(Symmetric(M); check=false)
     issuccess(chM) || (M += 1e-8 * I; chM = cholesky(Symmetric(M)))
+    return P, M, chM
+end
+
+"""
+Build M = P + (1/σ²) S'S.  Return (P, M, chM, chP).
+chP = chol(P + ridge). Kept for callers that need a factor of P itself (solves
+against P); the likelihood no longer uses it, see `_build_M_noP` and `_logdet_P`.
+"""
+function build_M(prob::LocOnlyProblem, σ²_phy::Float64, σ²::Float64)
+    P, M, chM = _build_M_noP(prob, σ²_phy, σ²)
     chP = cholesky(Symmetric(P + 1e-10 * I); check=false)
     issuccess(chP) || (chP = cholesky(Symmetric(P + 1e-6 * I)))
     return P, M, chM, chP
+end
+
+"logdet(Q_cond), computed once per problem (NaN-initialised cache; Inf if not PD)."
+function _logdet_Qcond(prob::LocOnlyProblem)
+    c = prob.ldQ_cache[]
+    isnan(c) || return c
+    ch = cholesky(Symmetric(prob.Q_cond); check=false)
+    prob.ldQ_cache[] = issuccess(ch) ? logdet(ch) : Inf
+    return prob.ldQ_cache[]
+end
+
+"""
+logdet P with P = Q_cond / σ²_phy:  -n_keep log σ²_phy + logdet Q_cond  (exact).
+If Q_cond is not positive definite, fall back to the earlier per-call ridged
+factorisation of P (1e-10, then 1e-6), so a broken precision behaves as before.
+"""
+function _logdet_P(prob::LocOnlyProblem, σ²_phy::Float64)
+    ldQ = _logdet_Qcond(prob)
+    isfinite(ldQ) && return -prob.n_keep * log(σ²_phy) + ldQ
+    P = (1 / σ²_phy) * prob.Q_cond
+    chP = cholesky(Symmetric(P + 1e-10 * I); check=false)
+    issuccess(chP) || (chP = cholesky(Symmetric(P + 1e-6 * I)))
+    return logdet(chP)
 end
 
 " V^{-1} z via Woodbury: (z - S (M^{-1} (1/σ²) S' z)) / σ² "
@@ -253,8 +294,8 @@ end
 end
 
 " logdet V = n log σ² + logdet M − logdet P "
-@inline function logdetV_val(prob::LocOnlyProblem, σ²::Float64, chM, chP)
-    return prob.n * log(σ²) + logdet(chM) - logdet(chP)
+@inline function logdetV_val(prob::LocOnlyProblem, σ²::Float64, σ²_phy::Float64, chM)
+    return prob.n * log(σ²) + logdet(chM) - _logdet_P(prob, σ²_phy)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -265,11 +306,11 @@ function marginal_loglik(
     prob::LocOnlyProblem, β::AbstractVector, σ²_phy::Float64, σ²::Float64
 )
     (σ²_phy <= 0 || σ² <= 0) && return -Inf
-    P, M, chM, chP = build_M(prob, σ²_phy, σ²)
+    P, M, chM = _build_M_noP(prob, σ²_phy, σ²)
     e = prob.y .- prob.X * β
     Ve = Vinv_mul(prob, chM, σ², e)
     quad = dot(e, Ve)
-    ldV = logdetV_val(prob, σ², chM, chP)
+    ldV = logdetV_val(prob, σ², σ²_phy, chM)
     return -0.5 * (prob.n * log(2π) + ldV + quad)
 end
 
@@ -336,14 +377,15 @@ function _loconly_profile_beta(prob::LocOnlyProblem, lσ::Real, lσ_phy::Real)
     σ²_phy = exp(2 * Float64(lσ_phy))
     σ² = exp(2 * Float64(lσ))
     try
-        _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+        _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
         VX = Vinv_mul(prob, chM, σ², prob.X)
         Vy = Vinv_mul(prob, chM, σ², prob.y)
         XtVX = prob.X' * VX
         β = XtVX \ (prob.X' * Vy)
         nll = _loconly_marginal_nll(prob, β, lσ, lσ_phy)
         return β, nll, chM
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
         return nothing, _LOCONLY_PENALTY, nothing
     end
 end
@@ -509,7 +551,7 @@ function _loconly_reml_sparse_score_diagnostic(prob::LocOnlyProblem, lσ::Real, 
     try
         σ² = exp(2 * θ[1])
         σ²_phy = exp(2 * θ[2])
-        _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+        _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
         chQ = cholesky(Symmetric(prob.Q_cond); check = false)
         issuccess(chQ) || return fail
         VX = Vinv_mul(prob, chM, σ², prob.X)
@@ -732,7 +774,7 @@ function _loconly_reml_sparse_ai_information_diagnostic(prob::LocOnlyProblem,
     try
         σ² = exp(2 * θ[1])
         σ²_phy = exp(2 * θ[2])
-        _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+        _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
         chQ = cholesky(Symmetric(prob.Q_cond); check = false)
         issuccess(chQ) || return fail
         VX = Vinv_mul(prob, chM, σ², prob.X)
@@ -781,6 +823,11 @@ function _loconly_reml_sparse_ai_information_diagnostic(prob::LocOnlyProblem,
     end
 end
 
+# #1470: a start counts as converged for the restart pickers below when its gradient meets
+# the routes' own acceptance bar. `record.converged` is not used there: these runs also stop
+# on `f_reltol`, so Optim calls a stalled run converged.
+_loconly_start_ok(g_norm::Real, g_tol::Real) = isfinite(g_norm) && g_norm <= max(1e-3, 10 * g_tol)
+
 function _loconly_reml_optimizer_diagnostic(prob::LocOnlyProblem; starts = nothing,
                                             g_tol::Real = 1e-6,
                                             iterations::Integer = 80)
@@ -824,7 +871,9 @@ function _loconly_reml_optimizer_diagnostic(prob::LocOnlyProblem; starts = nothi
                 status = isfinite(nll) ? :finite : :nonfinite,
             )
             push!(records, record)
-            if isfinite(nll) && nll < best_nll
+            if isfinite(nll) && (best === nothing ||
+               _restart_prefer(_loconly_start_ok(record.g_norm, g_tol), nll,
+                               _loconly_start_ok(best.g_norm, g_tol), best_nll))
                 best = record
                 best_nll = nll
             end
@@ -956,7 +1005,9 @@ function _loconly_reml_dense_score_optimizer_diagnostic(prob::LocOnlyProblem; st
                 status = isfinite(nll) && all(isfinite, score) ? :finite : :nonfinite,
             )
             push!(records, record)
-            if record.status === :finite && nll < best_nll
+            if record.status === :finite && (best === nothing ||
+               _restart_prefer(_loconly_start_ok(record.score_norm, g_tol), nll,
+                               _loconly_start_ok(best.score_norm, g_tol), best_nll))
                 best = record
                 best_nll = nll
             end
@@ -1053,7 +1104,9 @@ function _loconly_reml_sparse_score_optimizer_diagnostic(prob::LocOnlyProblem; s
                 status = isfinite(nll) && sparse_score.finite ? :finite : :nonfinite,
             )
             push!(records, record)
-            if record.status === :finite && nll < best_nll
+            if record.status === :finite && (best === nothing ||
+               _restart_prefer(_loconly_start_ok(record.score_norm, g_tol), nll,
+                               _loconly_start_ok(best.score_norm, g_tol), best_nll))
                 best = record
                 best_nll = nll
             end
@@ -1271,7 +1324,8 @@ function _loconly_reml_ai_update_optimizer_diagnostic(prob::LocOnlyProblem; star
             trace = iter_records,
         )
         push!(records, record)
-        if final_score.finite && isfinite(final_nll) && final_nll < best_nll
+        if final_score.finite && isfinite(final_nll) && (best === nothing ||
+           _restart_prefer(record.converged, final_nll, best.converged, best_nll))
             best = record
             best_nll = final_nll
         end
@@ -3226,7 +3280,7 @@ function _loconly_marginal_grad!(g, prob::LocOnlyProblem, θ::AbstractVector, p�
     σ² = exp(2 * Float64(lσ))
     σ²_phy = exp(2 * Float64(lσ_phy))
     try
-        _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+        _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
         β = @view θ[1:pμ]
         e = prob.y .- prob.X * β
         Ve = Vinv_mul(prob, chM, σ², e)
@@ -3239,7 +3293,8 @@ function _loconly_marginal_grad!(g, prob::LocOnlyProblem, θ::AbstractVector, p�
         rss = dot(e2, e2)
         g[pμ + 1] = prob.n - (rss + tr_SMS) / σ²
         g[pμ + 2] = prob.n_keep - (qquad + tr_QM) / σ²_phy
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
         fill!(g, 0.0)
     end
     return g
@@ -3287,7 +3342,7 @@ function _loconly_takahashi_trace_diagnostic(prob::LocOnlyProblem, lσ::Real, l�
     σ²_phy = exp(2 * Float64(lσ_phy))
     σ² = exp(2 * Float64(lσ))
     try
-        _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+        _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
         tr_QM, tr_SMS = exact_traces(prob, chM)
         finite = isfinite(tr_QM) && isfinite(tr_SMS)
         return (trace_mode = :takahashi_selinv, tr_QM = tr_QM, tr_SMS = tr_SMS,
@@ -3307,7 +3362,7 @@ function _loconly_takahashi_pev_diagnostic(prob::LocOnlyProblem, lσ::Real, lσ_
     σ²_phy = exp(2 * Float64(lσ_phy))
     σ² = exp(2 * Float64(lσ))
     try
-        _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+        _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
         V_sel = takahashi_selinv(chM)
         diag_all = [V_sel[j, j] for j in 1:(prob.n_keep)]
         leaf_diag = diag_all[prob.leaf_pos]
@@ -3355,7 +3410,7 @@ function em_fit(
 
     for it in 1:max_iter
         iter = it
-        P, M, chM, chP = build_M(prob, σ²_phy, σ²)
+        P, M, chM = _build_M_noP(prob, σ²_phy, σ²)
 
         # E-step: posterior mean
         e = prob.y .- prob.X * β
@@ -3389,7 +3444,7 @@ function em_fit(
         ll_prev = ll
     end
 
-    _, _, chM, _ = build_M(prob, σ²_phy, σ²)
+    _, _, chM = _build_M_noP(prob, σ²_phy, σ²)
     e = prob.y .- prob.X * β
     u_post = chM \ (prob.S' * e / σ²)
     ll_final = marginal_loglik(prob, β, σ²_phy, σ²)
@@ -3410,9 +3465,46 @@ end
 # so `re_sd` here reports the EM's σ_phy (documented), and the correctness anchor
 # is logLik + β + residual σ.
 #
-# EM does not produce a coefficient vcov (the M-steps are closed-form, no outer
-# Hessian); like other boundary cases we store NaNs in the vcov (documented).
+# EM itself produces no coefficient vcov (the M-steps are closed-form, no outer
+# Hessian), so the vcov is computed AFTER the EM stop from the same profiled
+# marginal the sparse L-BFGS route uses (`_loconly_em_vcov`; #1224). Only when
+# that fails to be finite do we fall back to NaNs.
 # ─────────────────────────────────────────────────────────────────────────────
+
+# #1224: Wald vcov for an EM fit. The EM θ̂ = [β; log σ_e; log σ_phy] lives on the
+# same scale as the sparse L-BFGS route's, so the ML covariance is built the same
+# way: the conditional GLS block (X'V⁻¹X)⁻¹, the finite-difference Hessian of the
+# profiled objective for (log σ_e, log σ_phy), and the β–variance coupling through
+# the profiled-GLS Jacobian. Returns an all-NaN matrix if any piece is not finite
+# (the previous behaviour), never a partial or non-PD matrix. That includes a
+# coupling Jacobian that could not be computed: without it the mean block would be
+# the conditional GLS covariance only, which is not the ML covariance this reports.
+# `beta_jacobian` is a keyword only so a test can make that probe fail.
+function _loconly_em_vcov(prob::LocOnlyProblem, θ̂::AbstractVector, pμ::Int, n::Int;
+                          beta_jacobian = _loconly_beta_jacobian)
+    nθ = length(θ̂)
+    nanV = fill(NaN, nθ, nθ)
+    try
+        vhat = [θ̂[pμ + 1], θ̂[pμ + 2]]
+        β̂, _, chM = _loconly_profile_beta(prob, vhat[1], vhat[2])
+        β̂ === nothing && return nanV
+        σ² = exp(2 * vhat[1])
+        VX = Vinv_mul(prob, chM, σ², prob.X)
+        Vβ = Matrix(inv(Symmetric((prob.X' * VX + VX' * prob.X) ./ 2)))
+        fv = v -> _loconly_profile_fg(prob, v[1], v[2])[1]
+        Hv = _finite_hessian(fv, vhat; h = _fd_hessian_step(n))
+        Vvv = _vcov_from_fd_hessian(Hv; context = "EM phylo-mean variance block")
+        any(isfinite, Vvv) || return nanV
+        Gβ = beta_jacobian(prob, vhat)
+        Gβ === nothing && return nanV
+        V = _derived_vcov(v -> _joint_vcov(Vβ, Gβ, v), Vvv, (pμ + 1):(pμ + 2))
+        keep = setdiff(1:nθ, pμ .+ _flagged_coords(Vvv))
+        return all(isfinite, V[keep, keep]) ? V : nanV
+    catch err
+        err isa InterruptException && rethrow(err)
+        return nanV
+    end
+end
 
 function _fit_structured_gaussian_em(
     fam::Gaussian, y, Xμ, Xσ, gidx, G, phy::AugmentedPhy, nmμ, nmσ, grp, g_tol
@@ -3437,6 +3529,16 @@ function _fit_structured_gaussian_em(
     r = em_fit(
         prob; β0=βμ0, σ²_phy0=(s0 / 2)^2, σ²0=s0^2, max_iter=500, reltol=max(1e-12, g_tol^2)
     )
+    # #1224: EM that reaches its step limit without stopping is finished with the
+    # default optimiser (the sparse L-BFGS route, same marginal and same θ scale) from
+    # the EM point. EM crawls when the phylo SD is really zero, so such a fit used to
+    # be `:not_converged` although the default algorithm reports it as a boundary fit.
+    # An EM fit that stops on its own rule is returned as before.
+    if !r.converged && isfinite(r.loglik)
+        return _fit_structured_gaussian_sparse_lbfgs(
+            fam, y, Xμ, Xσ, gidx, G, phy, nmμ, nmσ, grp, g_tol;
+            starts = [[log(sqrt(r.σ²)), log(sqrt(r.σ²_phy))]])
+    end
 
     # θ matches the structured shape: [βμ; log σ (constant); log σ_phy].
     # σ here is the residual SD √σ²; σ_phy is √σ²_phy (the EM's phylo SD).
@@ -3445,8 +3547,9 @@ function _fit_structured_gaussian_em(
         :mu => 1:pμ, :sigma => (pμ + 1):(pμ + pσ), :resd => (pμ + pσ + 1):(pμ + pσ + 1)
     ]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
-    # EM yields no coefficient vcov → NaNs (documented), as for other boundary cases.
-    V = fill(NaN, length(θ̂), length(θ̂))
+    # #1224: EM has no Hessian of its own; take the ML observed information of the
+    # profiled marginal at the EM optimum so an interior EM fit can be `:converged`.
+    V = _loconly_em_vcov(prob, θ̂, pμ, n)
     means = Dict(:mu => Xμ * r.β + prob.S * r.u)
     obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => fill(sqrt(r.σ²), n))
@@ -3454,6 +3557,10 @@ function _fit_structured_gaussian_em(
     # misreads a stop that lands exactly on the cap).
     converged = r.converged
     fit = DrmFit(fam, blocks, names, θ̂, V, r.loglik, n, converged, means, obs, scales)
+    # #1224: attach the ML marginal and its analytic score (same θ scale as the
+    # sparse L-BFGS route) so the twin status can check the gradient at the EM stop.
+    loc_obj = LocOnlyObjective(prob, pμ)
+    fit = _withnll(fit, loc_obj, (g, θ) -> _loconly_objective_grad!(g, loc_obj, θ))
     return _withranef(fit, LocOnlyRanef(
         Dict{Symbol,Vector{Float64}}(Symbol(grp) => r.u[prob.leaf_pos]), Xμ * r.β, prob))
 end
@@ -3479,7 +3586,7 @@ end
 
 function _fit_structured_gaussian_sparse_lbfgs(
     fam::Gaussian, y, Xμ, Xσ, gidx, G, phy::AugmentedPhy, nmμ, nmσ, grp, g_tol;
-    penalty = nothing, reml::Bool = false
+    penalty = nothing, reml::Bool = false, starts = nothing
 )
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     # #624 item (c). `reml = true` swaps the PROFILE-ML objective over
@@ -3507,11 +3614,12 @@ function _fit_structured_gaussian_sparse_lbfgs(
     βμ0 = Xμ \ y
     res0 = y - Xμ * βμ0
     s0 = std(res0) + eps()
-    starts = [
+    # `starts` is given only by the EM route, to finish from its own stopping point.
+    starts === nothing && (starts = [
         [log(s0 + eps()), log(s0 / 2 + eps())],
         [log(s0 / sqrt(2) + eps()), log(s0 / sqrt(2) + eps())],
         [log(s0 / 2 + eps()), log(s0 + eps())],
-    ]
+    ])
 
     # v = [log sd_residual, log sd_phylo]; the penalty is on the PHYLO SD, v[2].
     # It is added AFTER beta is profiled out, which is exact: the penalty does not
@@ -3575,7 +3683,8 @@ function _fit_structured_gaussian_sparse_lbfgs(
     V = zeros(length(θ̂), length(θ̂))
     V[1:pμ, 1:pμ] .= try
         inv(Symmetric((prob.X' * VX + VX' * prob.X) ./ 2))
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
         fill(NaN, pμ, pμ)
     end
     # #556: the variance-parameter block used to be NaN BY CONSTRUCTION, so
@@ -3586,8 +3695,9 @@ function _fit_structured_gaussian_sparse_lbfgs(
     # Gaussian mean/covariance orthogonality zeroes the cross block (left 0).
     let vhat = [θ̂[pμ + 1], θ̂[pμ + 2]]
         # Under REML the variance-component curvature must come from the RESTRICTED
-        # objective (that is the whole point of REML SEs); the mean block above is
-        # (Xμ′V̂⁻¹Xμ)⁻¹ either way, which is what TMB reports for `beta_mu` too.
+        # objective (that is the whole point of REML SEs). The block above,
+        # (Xμ′V̂⁻¹Xμ)⁻¹, is only the covariance of β̂ with the variance parameters held
+        # at their estimates; the β–variance coupling is added below (#1091).
         fv = function (v)
             reml && return reml_obj(v)
             val, _, βv, _ = _loconly_profile_fg(prob, v[1], v[2])
@@ -3596,25 +3706,58 @@ function _fit_structured_gaussian_sparse_lbfgs(
             end
             return val
         end
-        Hv = _finite_hessian(fv, vhat; h = _fd_hessian_step(n))
+        # ML: central differences of the EXACT profile gradient (envelope theorem: β is
+        # profiled exactly, so `_loconly_profile_fg`'s gradient is d(profiled nll)/dv).
+        # Value-based second differences at `_fd_hessian_step(n)` lose ~1e-3 relative on a
+        # small log σ_phylo (scorecard row ph_lognormal: phylo SD 0.028, SD SE 7e-4 off
+        # drmTMB's AD Hessian; the gradient path matches it to ~1e-6). REML keeps the
+        # value-based restricted-objective path; so does any stencil point where the
+        # profile fails, a non-finite gradient, or a gradient Hessian that is not PD.
+        Hv = nothing
+        if !reml
+            prof_ok = Ref(true)
+            gv! = function (g, v)
+                _, gr, βv, _ = _loconly_profile_fg(prob, v[1], v[2])
+                βv === nothing && (prof_ok[] = false)
+                g .= gr
+                if penalty !== nothing && βv !== nothing
+                    _phylo_pen_apply_single!(g, penalty, v, 2)
+                end
+                return g
+            end
+            Hg = _finite_hessian_from_gradient(gv!, vhat; require_pd = false,
+                                               context = "sparse phylo-mean variance block")
+            # Not positive definite (e.g. a non-identified variance split, #697): keep the
+            # value-based path, whose vcov guard reports that case as before.
+            (prof_ok[] && all(isfinite, Hg) && isposdef(Symmetric(Hg))) && (Hv = Hg)
+        end
+        Hv === nothing && (Hv = _finite_hessian(fv, vhat; h = _fd_hessian_step(n)))
         Vvv = _vcov_from_fd_hessian(Hv; context = "sparse phylo-mean variance block")
-        V[(pμ + 1):(pμ + 2), (pμ + 1):(pμ + 2)] .= Vvv
+        Gβ = zeros(pμ, 2)
         # #978: orthogonality holds in EXPECTATION only. The joint observed
         # information has a β–variance cross block, so the Wald covariance of the
         # mean coefficients is (X'V⁻¹X)⁻¹ + G Vvv Gᵀ with G = dβ̂/dv (the profiled
         # GLS solution's sensitivity to the variance parameters), and the cross
         # block is G Vvv (the Schur-complement form drmTMB's joint sdreport gives).
-        # ML only: the REML mean block is (X'V⁻¹X)⁻¹ by construction. Skipped when
-        # the variance block or the Jacobian is not finite, keeping the conditional
-        # block rather than turning finite mean SEs into NaN.
-        if !reml && all(isfinite, Vvv) && all(isfinite, V[1:pμ, 1:pμ])
-            Gβ = _loconly_beta_jacobian(prob, vhat)
-            if Gβ !== nothing
-                V[1:pμ, 1:pμ] .+= Gβ * Vvv * Gβ'
-                V[1:pμ, (pμ + 1):(pμ + 2)] .= Gβ * Vvv
-                V[(pμ + 1):(pμ + 2), 1:pμ] .= (Gβ * Vvv)'
-            end
+        # REML too (#1091, D-336): the restricted objective as a function of the full
+        # θ is  R(β, v) = nll_ML(β, v) + ½ logdet(X'V(v)⁻¹X) − ½ pμ log 2π  (`fit.nll`
+        # below). Its Hessian has R_ββ = X'V⁻¹X and R_βv = ∂²nll_ML/∂β∂v, the log-
+        # determinant term being free of β, and profiling β out of R gives the
+        # restricted objective of v alone, whose Hessian is the Schur complement
+        # R_vv − R_vβ R_ββ⁻¹ R_βv = Vvv⁻¹. Block inversion of the Hessian of R is then
+        # the same three blocks with the RESTRICTED Vvv and the same G = −R_ββ⁻¹R_βv.
+        # drmTMB's REML `sdreport` gives exactly this for `beta_mu` (a TMB random
+        # effect there): inner-Hessian block (X'V⁻¹X)⁻¹ plus G Vvv Gᵀ. The mean block
+        # used to stay (X'V⁻¹X)⁻¹ under REML, which treats the variance parameters as
+        # known and is too small. Skipped when the variance block or the Jacobian is
+        # not finite, keeping the conditional block rather than turning finite mean
+        # SEs into NaN.
+        if any(isfinite, Vvv) && all(isfinite, V[1:pμ, 1:pμ])
+            Gj = _loconly_beta_jacobian(prob, vhat)
+            Gj === nothing || (Gβ = Gj)
         end
+        Vβ = V[1:pμ, 1:pμ]
+        V = _derived_vcov(v -> _joint_vcov(Vβ, Gβ, v), Vvv, (pμ + 1):(pμ + 2))
     end
     e = prob.y .- prob.X * β̂
     u_post = chM \ (prob.S' * e / σ²)

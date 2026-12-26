@@ -32,18 +32,20 @@ const API_STABLE = [
     "TruncatedNegBinomial2", "TruncatedPoisson", "Beta", "BetaBinomial", "Binomial", "Gamma",
     "LogNormal", "ZeroOneBeta", "Tweedie", "CumulativeLogit",
     # StatsAPI-style accessors
-    "coef", "vcov", "loglik", "loglikelihood", "nobs", "dof", "aic", "bic", "aicc",
+    "coef", "coefnames", "vcov", "loglik", "loglikelihood", "nobs", "dof", "aic", "bic", "aicc",
     "deviance", "dof_residual", "weights", "update",
     "fixef", "re_sd", "vc", "ranef", "sigma", "corpairs", "rho12",
     "stderror", "confint", "coeftable", "fitted", "residuals",
     "predict", "predict_parameters", "marginal_parameters", "prediction_grid",
+    "fitted_distribution", "FittedDistribution",
+    "exceedance", "ExceedanceVector",
     "simulate", "family", "is_converged", "converged", "convergence_status", "niterations",
     "estimation_method", "reml_loglik", "ml_loglik",
     # control + derivative accessors (owner decision 8a, #942 #948 #994 #971)
     "DRMControl", "gradient", "hessian",
     # inference
     "bootstrap_ci", "bootstrap_summary", "bootstrap_result",
-    "bootstrap_sigma_a", "check_drm",
+    "bootstrap_sigma_a", "check_drm", "drm_provenance",
     "profile_result", "profile_curve", "profile_targets", "profile_sigma_a",
     "parameter_surface", "corpairs_data",
     "lrtest", "anova", "chibar_pvalue", "lrt_boundary", "bias_correct",
@@ -52,6 +54,7 @@ const API_STABLE = [
     "structured_effects", "gaussian_locscale_phylo_sds",
     # figures
     "drm_figure", "plot_profile", "plot_parameter_surface", "plot_corpairs",
+    "worm_data", "qq_data", "centile_data", "worm_plot", "qq_plot", "centile_chart",
 ]
 
 const API_EXPERIMENTAL = [
@@ -60,6 +63,8 @@ const API_EXPERIMENTAL = [
     "control_info", "DRMControlReport",
     # `poly(x, d)` formula term (R's orthogonal basis); new, tier proposed by the author, not decided
     "poly",
+    # `I(x^2)` formula term (#1625); the name is LinearAlgebra's own `I`, re-exported
+    "I",
     # r2_constant_sigma (2026-09-06): EXPERIMENTAL on purpose. The value it
     # returns is settled -- it is the ordinary lm() R2 -- but its REFUSAL
     # BOUNDARIES are what a caller actually programs against, and those may widen:
@@ -67,16 +72,19 @@ const API_EXPERIMENTAL = [
     # and that decision has not been made. Promising the boundaries under SemVer
     # before deciding them would be the wrong claim.
     "r2_constant_sigma",
+    # objective_at(fit, at): the negative log-likelihood at chosen coefficients (#1698)
+    "objective_at",
     # R bridge (ledger r_bridge_status: experimental)
     "drm_bridge", "drm_bridge_inference", "drm_bridge_objective_at", "drm_listwise",
     "bridge_diagnostics",
     # cross-family surface (permanent claim_boundary, D-179 #3)
-    "mf_coef", "mf_aic", "mf_bic", "mf_fitted", "mf_summary",
-    "associate_pairs", "latent_normal", "association", "PairAssociation",
+    "mf_coef", "mf_aic", "mf_bic", "mf_fitted", "mf_summary", "rho_latent",
+    "associate_pairs", "biv_associate", "latent_normal", "association", "PairAssociation",
     "integration_diagnostics",
     # penalized MAP (A4c)
     "AbstractDrmPrior", "drm_priors", "drm_prior_normal", "drm_prior_ridge",
-    "drm_prior_sd_gamma", "resolve_priors",
+    "drm_prior_sd_gamma", "drm_prior_student_t", "drm_prior_residual_sd_gamma",
+    "drm_prior_lkj", "resolve_priors", "drm_resolve_priors",
     "drm_phylo_penalty", "drm_phylo_penalty_sweep",
     "PhyloPenalty", "PhyloCorPenaltyNeedsTwoSD",
     # bivariate meta

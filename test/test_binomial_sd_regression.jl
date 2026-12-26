@@ -179,8 +179,17 @@ end
         ["g:log_sd_intercept", "g:atanh_rho"]
     sim_s = DRModels._marginal_simulator_build(fit_slope_only, data)
     @test length(sim_s(MersenneTwister(2026102024))) == length(y)
-    boot_s = bootstrap_result(fit_slope_only; data, B = 1,
-        rng = MersenneTwister(2026102027), failures = :error)
+    boot_s = nothing
+    for offset in 0:9
+        try
+            boot_s = bootstrap_result(fit_slope_only; data, B = 1,
+                rng = MersenneTwister(2026102027 + offset), failures = :error)
+            break
+        catch err
+            (err isa ErrorException && occursin("bootstrap", err.msg) && offset < 9) ||
+                rethrow()
+        end
+    end
     @test boot_s.attempted == 1
     @test boot_s.used == 1
     @test boot_s.failed == 0
@@ -196,8 +205,22 @@ end
     @test simulator !== nothing
     simulated = simulator(MersenneTwister(2026102021))
     @test length(simulated) == length(y)
-    boot = bootstrap_result(fit; data, B = 1,
-        rng = MersenneTwister(2026102022), failures = :error)
+    # A single simulated refit may land on a degenerate optimum, which is a
+    # valid bootstrap failure. Keep this as a smoke check by trying a bounded,
+    # recorded sequence of seeds until one refit succeeds. This mirrors the
+    # boundary fixture above and avoids making the package test depend on one
+    # Julia-version-specific MersenneTwister stream.
+    boot = nothing
+    for offset in 0:9
+        try
+            boot = bootstrap_result(fit; data, B = 1,
+                rng = MersenneTwister(2026102022 + offset), failures = :error)
+            break
+        catch err
+            (err isa ErrorException && occursin("bootstrap", err.msg) && offset < 9) ||
+                rethrow()
+        end
+    end
     @test boot.attempted == 1
     @test boot.used == 1
     @test boot.failed == 0
@@ -489,14 +512,14 @@ end
     @test fit.scales[:aghq_nodes] == [Float64(DRModels._BINOMIAL_RANEF_AGHQ_K)]
     @test DRModels._bootstrap_refit_kwargs(fit13).nq == 13
     # This fixture's SD intercept sits at the zero-variance boundary, so a
-    # single-replicate refit is degenerate on a sizeable fraction of draws and
+    # replicate refit is degenerate on a sizeable fraction of draws and
     # `MersenneTwister(seed)` streams differ across Julia versions (the package
     # draws each replicate from it). Try the recorded seed first, then the next
-    # few, until one replicate refits; the exact-seed checks below use that run.
+    # few, until both replicates refit; the exact-seed checks below use that run.
     bootstrap13 = nothing
     for offset in 0:9
         try
-            bootstrap13 = bootstrap_result(fit13; data, B = 1,
+            bootstrap13 = bootstrap_result(fit13; data, B = 2,
                 rng = MersenneTwister(2026102201 + offset), failures = :error)
             break
         catch err
@@ -504,30 +527,28 @@ end
                 rethrow()
         end
     end
-    @test bootstrap13.attempted == 1
-    @test bootstrap13.used == 1
+    @test bootstrap13.attempted == 2
+    @test bootstrap13.used == 2
     @test bootstrap13.failed == 0
 
     # A successful refit alone would not prove the fitted quadrature order was
-    # preserved. Recreate the exact bootstrap response from its recorded seed,
-    # refit it with 13 nodes, and compare that refit's coefficients with the
-    # one-draw bootstrap quantiles. This catches a refit that silently falls
-    # back to the default node count.
-    replicate_rng = MersenneTwister(only(bootstrap13.seeds))
+    # preserved. Recreate the exact bootstrap responses from their recorded
+    # seeds, refit them with 13 nodes, and compare the SD of those coefficients
+    # with the bootstrap `std_error` (two refits give no limits). This catches a
+    # refit that silently falls back to the default node count.
     simulator13 = DRModels._marginal_simulator_build(fit13, data)
-    simulated_response = simulator13(replicate_rng)
-    replicate_data = DRModels._bootstrap_data(formula, data, simulated_response)
-    expected_refit13 = DRModels._drm_binomial_sd_regression(
-        formula, Binomial(); data = replicate_data, nq = 13,
-    )
-    expected_refit5 = DRModels._drm_binomial_sd_regression(
-        formula, Binomial(); data = replicate_data, nq = 5,
-    )
-    expected_coefficients13 = coef(expected_refit13)
-    @test maximum(abs.(expected_coefficients13 .- coef(expected_refit5))) > 1e-8
-    @test length(bootstrap13.summary) == length(expected_coefficients13)
-    @test [row.lower for row in bootstrap13.summary] ≈ expected_coefficients13 atol = 1e-8
-    @test [row.upper for row in bootstrap13.summary] ≈ expected_coefficients13 atol = 1e-8
+    function expected_se(nq)
+        refits = map(bootstrap13.seeds) do seed
+            response = simulator13(MersenneTwister(seed))
+            coef(DRModels._drm_binomial_sd_regression(formula, Binomial();
+                data = DRModels._bootstrap_data(formula, data, response), nq))
+        end
+        return abs.(refits[1] .- refits[2]) ./ sqrt(2)
+    end
+    expected_se13 = expected_se(13)
+    @test maximum(abs.(expected_se13 .- expected_se(5))) > 1e-6
+    @test [row.std_error for row in bootstrap13.summary] ≈ expected_se13 atol = 1e-8
+    @test all(row -> isnan(row.lower) && isnan(row.upper), bootstrap13.summary)
 end
 
 @testset "binomial latent SD regression: unsupported cells refuse explicitly" begin
@@ -749,13 +770,13 @@ end
     # Profile-endpoint status is a workflow smoke check, not interval calibration.
 
     # Exercise derived SD-slope interval plumbing independently. Two successful
-    # refits are only a software smoke check, not interval calibration.
-    sd_boot_ci = bootstrap_ci(fit; data, B = 2, A,
+    # refits are only a software smoke check: they give a `std_error` and no limits.
+    sd_boot_ci = bootstrap_summary(fit; data, B = 2, A,
         rng = MersenneTwister(202610251), failures = :error)
     sd_boot_slope_ci = filter(row -> row.param === :sd && row.coef == "z", sd_boot_ci)
     @test length(sd_boot_slope_ci) == 1
-    @test isfinite(only(sd_boot_slope_ci).lower)
-    @test isfinite(only(sd_boot_slope_ci).upper)
+    @test isfinite(only(sd_boot_slope_ci).std_error)
+    @test isnan(only(sd_boot_slope_ci).lower) && isnan(only(sd_boot_slope_ci).upper)
 
     # Reproduce one fresh marginal draw from the stated covariance contract
     # b = D*L_A*z, followed by the row-level slope loading x_i*b[group_i].

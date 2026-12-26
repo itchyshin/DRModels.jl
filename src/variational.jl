@@ -65,13 +65,13 @@ function _marginal_method(s::Symbol)
     t === :LAPLACE && throw(ArgumentError(
         "marginal = :$s is not available on this route. `:Laplace` forces the Laplace " *
         "approximation that drmTMB uses and is implemented for an ordinary random intercept " *
-        "`(1 | g)` on Poisson/Binomial/NegBinomial2/Gamma/Beta/Tweedie/Student/LogNormal/SkewNormal/TruncatedNegBinomial2/ZeroOneBeta (routed by `drm` to the " *
+        "`(1 | g)` on Poisson/Binomial/NegBinomial2/Gamma/Beta/BetaBinomial/Tweedie/Student/LogNormal/SkewNormal/TruncatedNegBinomial2/ZeroOneBeta (routed by `drm` to the " *
         "family's own Laplace front end) and for a Gaussian random " *
         "intercept on `sigma`, `sigma ~ 1 + (1 | g)`. Here use :LA (the default integrator " *
         "for the route; on a single random intercept `(1 | g)` that is 32-node Gauss–Hermite " *
         "quadrature, not Laplace), :VA (variational, #136), or :AGHQ (1-D Liu–Pierce, " *
         "Poisson (1|g) only, #448)."))
-    throw(ArgumentError("unknown marginal method `:$s`; use :LA (the documented default integrator for this route), :Laplace (TMB-convention Laplace, ordinary `(1 | g)` on Poisson/Binomial/NegBinomial2/Gamma/Beta/Tweedie/Student/LogNormal/SkewNormal/TruncatedNegBinomial2/ZeroOneBeta, or a Gaussian random intercept on `sigma`), :VA (variational, #136), or :AGHQ (1-D Liu–Pierce, Poisson (1|g) only, #448)"))
+    throw(ArgumentError("unknown marginal method `:$s`; use :LA (the documented default integrator for this route), :Laplace (TMB-convention Laplace, ordinary `(1 | g)` on Poisson/Binomial/NegBinomial2/Gamma/Beta/BetaBinomial/Tweedie/Student/LogNormal/SkewNormal/TruncatedNegBinomial2/ZeroOneBeta, or a Gaussian random intercept on `sigma`), :VA (variational, #136), or :AGHQ (1-D Liu–Pierce, Poisson (1|g) only, #448)"))
 end
 
 # Route-or-reject for the public `marginal = :AGHQ` front end (#448, #761). The
@@ -127,8 +127,11 @@ end
 #
 # `allow_reml` opens the opt-in Cox–Reid restricted route (#443). A family only sets it
 # when at least one of its routes can honour `:REML`; the family's route dispatch is then
-# responsible for calling `_reject_reml_route` on the routes that cannot. Returns the
-# normalised selector (`nothing` / `:ML` / `:REML`) so the caller can branch on it.
+# responsible for calling `_reject_reml_route` on the routes that cannot. A family with
+# no REML route (Binomial, Beta, Gamma, NegBinomial2) refuses `:REML` by name (#1397 J2):
+# the symbol is known, it is just not available. An unrecognised symbol still says
+# "unknown `method`". Returns the normalised selector (`nothing` / `:ML` / `:REML`)
+# so the caller can branch on it.
 function _reject_method_as_marginal(fam, method; allow_reml::Bool = false)
     method === nothing && return nothing
     ms = Symbol(uppercase(String(method)))
@@ -147,8 +150,9 @@ function _reject_method_as_marginal(fam, method; allow_reml::Bool = false)
     if ms === :REML
         allow_reml && return :REML
         throw(ArgumentError(
-            "drm ($famname): unknown `method = :$method`. $famname is ML-only; " *
-            "for the integrator use `marginal = :LA` (the documented default integrator for this route), `:Laplace` " *
+            "drm ($famname): `method = :REML` is not available for $famname. " *
+            "$famname is ML-only; omit `method` or pass `method = :ML`. " *
+            "`method` is not the integrator: use `marginal = :LA` (the documented default integrator for this route), `:Laplace` " *
             "(TMB-convention Laplace, ordinary `(1 | g)`), `:VA` (#136), or `:AGHQ` (#448)."))
     end
     throw(ArgumentError(
@@ -475,7 +479,10 @@ function _fit_poisson_ranef_va(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol;
     θ0[1] = log(sum(y) / n + eps())
     θ0[pμ+1] = log(0.5)
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :resd => (pμ+1):(pμ+1)]
     names = [:mu => nmμ, :resd => [String(grp)]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
@@ -484,7 +491,7 @@ function _fit_poisson_ranef_va(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol;
     # group whose inner solve is not stationary makes the fit not converged (#965).
     dec = zeros(G)
     ll = -nll(θ̂, dec)
-    conv = _va_inner_converged(dec, "_fit_poisson_ranef_va") && drm_optim_converged(res)
+    conv = _va_inner_converged(dec, "_fit_poisson_ranef_va") && opt_converged
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
     return _withnll(DrmFit(fam, blocks, names, θ̂, V, ll, n, conv, means, obs, scales), nll)
 end
@@ -618,7 +625,10 @@ function _fit_binomial_ranef_va(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp, 
     θ0 = zeros(pμ + 1)
     θ0[1] = log(p̄ / (1 - p̄)); θ0[pμ+1] = log(0.5)
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :resd => (pμ+1):(pμ+1)]
     names = [:mu => nmμ, :resd => [String(grp)]]
     means = Dict(:mu => _logistic.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => s ./ ntr)   # population μ (b=0)
@@ -627,7 +637,7 @@ function _fit_binomial_ranef_va(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp, 
     # group whose inner solve is not stationary makes the fit not converged (#965).
     dec = zeros(G)
     ll = -nll(θ̂, dec)
-    conv = _va_inner_converged(dec, "_fit_binomial_ranef_va") && drm_optim_converged(res)
+    conv = _va_inner_converged(dec, "_fit_binomial_ranef_va") && opt_converged
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
     return _withnll(DrmFit(fam, blocks, names, θ̂, V, ll, n, conv, means, obs, scales), nll)
 end
@@ -825,7 +835,10 @@ function _fit_nb2_ranef_va(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ, 
     θ0[pμ+1] = -0.5 * log(max(m̄^2 / max(v̄ - m̄, 0.1 * m̄ + eps()), 0.5))   # MoM init (log σ)
     θ0[pμ+pσ+1] = log(0.5)
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
@@ -834,7 +847,7 @@ function _fit_nb2_ranef_va(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ, 
     # group whose inner solve is not stationary makes the fit not converged (#965).
     dec = zeros(G)
     ll = -nll(θ̂, dec)
-    conv = _va_inner_converged(dec, "_fit_nb2_ranef_va") && drm_optim_converged(res)
+    conv = _va_inner_converged(dec, "_fit_nb2_ranef_va") && opt_converged
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
     return _withnll(DrmFit(fam, blocks, names, θ̂, V, ll, n, conv, means, obs, scales), nll)
 end
@@ -1003,7 +1016,10 @@ function _fit_gamma_ranef_va(fam::Gamma, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, 
     θ0[1] = log(ȳ + eps()); θ0[pμ+1] = -0.5 * log(α0)  # σ = 1/√α ⇒ log σ = −½ log α
     θ0[pμ+pσ+1] = log(0.5)
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
@@ -1012,7 +1028,7 @@ function _fit_gamma_ranef_va(fam::Gamma, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, 
     # group whose inner solve is not stationary makes the fit not converged (#965).
     dec = zeros(G)
     ll = -nll(θ̂, dec)
-    conv = _va_inner_converged(dec, "_fit_gamma_ranef_va") && drm_optim_converged(res)
+    conv = _va_inner_converged(dec, "_fit_gamma_ranef_va") && opt_converged
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
     return _withnll(DrmFit(fam, blocks, names, θ̂, V, ll, n, conv, means, obs, scales), nll)
 end
@@ -1189,7 +1205,10 @@ function _fit_beta_ranef_va(fam::Beta, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_
     θ0[1] = log(ȳ / (1 - ȳ)); θ0[pμ+1] = -0.5 * log(φ0)  # σ = 1/√φ ⇒ log σ = −½ log φ
     θ0[pμ+pσ+1] = log(0.5)
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => _logistic.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
@@ -1198,7 +1217,7 @@ function _fit_beta_ranef_va(fam::Beta, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_
     # group whose inner solve is not stationary makes the fit not converged (#965).
     dec = zeros(G)
     ll = -nll(θ̂, dec)
-    conv = _va_inner_converged(dec, "_fit_beta_ranef_va") && drm_optim_converged(res)
+    conv = _va_inner_converged(dec, "_fit_beta_ranef_va") && opt_converged
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
     return _withnll(DrmFit(fam, blocks, names, θ̂, V, ll, n, conv, means, obs, scales), nll)
 end

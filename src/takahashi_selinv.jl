@@ -30,8 +30,10 @@
 
 # Binary search for row `i` in column `j` of a CSC sparse matrix; returns the
 # nzval index if found, -1 otherwise. CSC row indices are sorted increasing.
-@inline function _csc_rowidx(colptr::Vector{Int}, rowval::Vector{Int},
-                              j::Int, i::Int)
+@inline function _csc_rowidx(colptr::AbstractVector{Ti}, rowval::AbstractVector{Ti},
+                              j::Integer, i::Integer) where {Ti<:Integer}
+    j = Ti(j)
+    i = Ti(i)
     lo = colptr[j]; hi = colptr[j + 1] - 1
     @inbounds while lo <= hi
         m = (lo + hi) >>> 1
@@ -56,6 +58,11 @@ end
 # `L + Lᵀ` pattern entries are exact regardless of that cost.
 function _selinv_zvals(ch::SparseArrays.CHOLMOD.Factor{Float64}; per_pair::Bool = false,
                        strict_order::Bool = false)
+    # A factor from `cholesky(Q; check = false)` that failed has no valid L; the
+    # recursion would return Inf/-Inf entries as if they were Q⁻¹.
+    issuccess(ch) || throw(ArgumentError(
+        "takahashi_selinv / takahashi_diag need a successful Cholesky factor; " *
+        "the matrix is not positive definite"))
     L = sparse(ch.L)
     perm = ch.p
     n = size(L, 1)

@@ -77,11 +77,13 @@ include("reml_q2.jl")  # #470: REML for the bivariate q=2 structured residual-co
 include("control.jl")          # #942 #948 #994 #931: DRMControl, @drm_entry, prior weights (before every family `drm`)
 include("finite_inputs.jl")    # non-finite input check + converged backstop (#1009 #1012 #1019 #1021)
 include("fixed_priors.jl")
+include("correlation_priors.jl")
 include("gaussian_core.jl")
 include("poly_term.jl")        # `poly(x, d)` in @formula: R's orthogonal basis as a stateful term (gap map v2)
 include("ci_args.jl")            # shared level / B checks and bootstrap completion status
 include("meta_vcov_bivariate.jl")  # A8: known bivariate sampling covariance (drmTMB meta_vcov_bivariate)
 include("gaussian_bivariate.jl")
+include("gaussian_bivariate_re.jl")  # ordinary (1 | p | g) on mu1 and mu2, dense per group
 include("gaussian_multi_re_sparse.jl")  # #977: sparse QR + selected inverse for (1|g)+(1|h)+…
 include("gaussian_ranef.jl")
 include("gaussian_rs_sigma_ranef.jl")  # #960: (1 + x | g) mean + sigma (1 | g), per-group 3-D Laplace
@@ -93,17 +95,20 @@ include("adaptive_ghq.jl")       # #834: per-group q-dim AGHQ for the (1 + x | g
 include("gaussian_meta.jl")
 include("gaussian_structured.jl")
 include("temporal.jl")          # D-310/D-311: temporal(1 | id, time, ar1|ou|homtoep) (+ paired phylo) on the Gaussian mean (twin of drmTMB)
+include("structured_markers.jl") # #1375: one membership list for structured / temporal formula markers
 include("gaussian_sparse_lss.jl")
 include("phylo_interaction.jl")  # bipartite two-tree interaction RE: V = σ²(C_A⊗C_B) + σ_e²I
 include("location_only.jl")      # #12: opt-in conjugate-EM for the Gaussian phylo-mean cell
 include("student.jl")
+include("rescale_response.jl")   # #936: fit simple Gaussian / Student on y / sd(y), map back (after both entries)
+include("distribution_families.jl")
 include("skewnormal.jl")
 include("poisson.jl")
 include("sparse_laplace_glmm.jl")
 include("negbinomial.jl")
 include("ordinary_q2_sd.jl")   # ordinary labelled (1 + x | p | g) Poisson/NB2 q2 with coef() SD formulas
 include("structured_q2_phylo_spatial.jl")   # phylo/spatial (1 + x | g) q2 with coef() SD formulas
-include("truncated_poisson.jl")   # zero-truncated Poisson + shared hurdle-Poisson spelling
+include("truncated_poisson.jl")   # zero-truncated Poisson
 include("beta.jl")
 include("betabinomial.jl")
 include("separation.jl")
@@ -164,6 +169,7 @@ include("summary.jl")
 include("fit_derivatives.jl")  # #971 #994: gradient / hessian / control_info accessors
 include("r2.jl")             # R2 for the constant-sigma Gaussian case ONLY; refuses elsewhere
 include("visualization.jl")
+include("adequacy_plots.jl")    # worm/qq/centile data (drmTMB adequacy plots)
 include("plotting_ext.jl")   # #336: method-less drm_figure stub + thin plot_* (DRModelsMakieExt)
 include("comparison.jl")
 include("chibar.jl")             # chi-bar-square boundary p-values for variance-component LRTs
@@ -177,6 +183,11 @@ include("joint_missing_finite.jl") # #563: exact ordinal/categorical finite sums
 include("joint_missing_frontend.jl") # #563: two fixed-effect joint formula routes
 include("joint_missing_bridge.jl") # #563: primitive prepared-array transport
 include("joint_missing_finite_bridge.jl") # #563: ordinal/categorical state transport
+include("objective_at.jl")        # objective_at(fit, at): unpenalized NLL (#1698)
+include("i_term.jl")           # `I(expr)` in @formula: dispatches on `LinearAlgebra.I`, re-exported below
+include("provenance.jl")          # drm_provenance(): drmTMB build-identity fields (#1697)
+include("fitted_distribution.jl") # fitted_distribution(): univariate Gaussian d/p/q (#1699)
+include("exceedance.jl")          # exceedance(): univariate Gaussian tail probability (#1700)
 
 # Public API — the verified single-fit + scaling engine.
 export AugProblem, make_problem,
@@ -198,11 +209,12 @@ export AugProblem, make_problem,
        lc_to_cov, cov_to_lc, lc_len
 
 # Public API — the Gaussian distributional-regression front end.
-export AbstractDrmPrior, drm_priors, drm_prior_normal, drm_prior_ridge, drm_prior_sd_gamma, resolve_priors
-export @formula, poly, bf, drm_formula, drm, Gaussian, Student, SkewNormal, Poisson, NegBinomial2, TruncatedNegBinomial2, TruncatedPoisson, Beta, BetaBinomial, Binomial, Gamma, LogNormal, ZeroOneBeta, Tweedie, CumulativeLogit, cbind, meta_V, relmat, animal, phylo, spatial, temporal, phylo_interaction, offset, sd, sd_phylo, DrmFormula, BivariateDrmFormula, DrmFit,
-       coef, vcov, loglik, loglikelihood, nobs, dof, aic, bic, fixef, re_sd, vc, ranef, sigma, corpairs, rho12, stderror, confint, coeftable, fitted, residuals, predict, predict_parameters, marginal_parameters, prediction_grid, simulate, bootstrap_ci, bootstrap_summary, bootstrap_result, bootstrap_sigma_a, check_drm, family,
+export AbstractDrmPrior, drm_priors, drm_prior_normal, drm_prior_student_t, drm_prior_ridge, drm_prior_sd_gamma, drm_prior_residual_sd_gamma, drm_prior_lkj, resolve_priors, drm_resolve_priors
+export @formula, poly, I, bf, drm_formula, drm, Gaussian, Student, SkewNormal, NegBinomial2, TruncatedNegBinomial2, TruncatedPoisson, BetaBinomial, Binomial, ZeroOneBeta, Tweedie, CumulativeLogit, cbind, meta_V, relmat, animal, phylo, spatial, temporal, phylo_interaction, offset, sd, sd_phylo, DrmFormula, BivariateDrmFormula, DrmFit,
+       coef, coefnames, vcov, loglik, loglikelihood, nobs, dof, aic, bic, fixef, re_sd, vc, ranef, sigma, corpairs, rho12, stderror, confint, coeftable, fitted, residuals, predict, predict_parameters, marginal_parameters, prediction_grid, simulate, bootstrap_ci, bootstrap_summary, bootstrap_result, bootstrap_sigma_a, check_drm, family,
        profile_result, profile_curve, parameter_surface, corpairs_data,
        drm_figure, plot_profile, plot_parameter_surface, plot_corpairs,
+       worm_data, qq_data, centile_data, worm_plot, qq_plot, centile_chart,
        gaussian_locscale_phylo_sds,
        profile_sigma_a,
        is_converged, converged, convergence_status, niterations, deviance, dof_residual,
@@ -214,17 +226,21 @@ export @formula, poly, bf, drm_formula, drm, Gaussian, Student, SkewNormal, Pois
        reml_loglik, ml_loglik, estimation_method,
        drm_bridge, drm_bridge_inference, drm_bridge_objective_at,
        drm_listwise,
-       associate_pairs, latent_normal, association, PairAssociation,
+       associate_pairs, biv_associate, latent_normal, association, PairAssociation,
        integration_diagnostics,
        drm_phylo_penalty, drm_phylo_penalty_sweep, PhyloPenalty, PhyloCorPenaltyNeedsTwoSD,
        profile_targets, structured_effects, bridge_diagnostics, temporal_parameters,
-       meta_vcov_bivariate, MetaVcovBivariate
+       meta_vcov_bivariate, MetaVcovBivariate,
+       objective_at,
+       drm_provenance,
+       fitted_distribution, FittedDistribution,
+       exceedance, ExceedanceVector
 
 # Public API — post-fit accessors for the cross-family bivariate fit
 # (`fit_mixed_family`, currently reached as `DRModels.fit_mixed_family`).
 # #942 #948 #994 #971 #931 (owner decisions 8a / 9b): one control keyword + derivative accessors
 export DRMControl, DRMControlReport, control_info, gradient, hessian
-export mf_coef, mf_aic, mf_bic, mf_fitted, mf_summary
+export mf_coef, mf_aic, mf_bic, mf_fitted, mf_summary, rho_latent
 export r2_constant_sigma
 
 # Prepared joint missing-predictor API. This whole surface is Experimental: it

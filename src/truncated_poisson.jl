@@ -1,8 +1,5 @@
-# truncated_poisson.jl — zero-truncated Poisson family and the shared hurdle
-# Poisson spelling. Twin of drmTMB's `truncated_poisson()`. Mirrors
-# `TruncatedNegBinomial2` (negbinomial.jl): without an `hu` part it fits the plain
-# zero-truncated Poisson to strictly-positive counts; with an `hu` part it IS the
-# hurdle Poisson and delegates to the existing `Poisson()` + `hu` route.
+# truncated_poisson.jl — zero-truncated Poisson family (strictly-positive counts).
+# There is no hurdle Poisson: `hu` is refused (#726), as drmTMB refuses it.
 
 """
     TruncatedPoisson()
@@ -36,21 +33,16 @@ multiplied by the row-level value of `x` in the linear predictor.
 Missing or `NaN` responses are dropped with a warning, following the package's
 observed-row policy; missing predictors still error.
 
-Adding an `hu` part fits the HURDLE Poisson instead: `P(0) = logistic(X_huᵀβ)` and
-the positive counts follow this zero-truncated Poisson. Zeros are then allowed in
-the response. This is the shared `drmTMB` / `DRModels.jl` spelling of the hurdle
-Poisson, and it fits the same likelihood as [`Poisson`](@ref) with `hu`, which is
-what the call delegates to (so the returned fit reports `Poisson` as its family).
-`Poisson()` + `hu` keeps working.
-
-```julia
-fit = drm(bf(@formula(y ~ x), @formula(hu ~ w)), TruncatedPoisson(); data = dat)
-```
+There is no hurdle Poisson: a `hu` part is refused with
+`Poisson models only support mu and optional zi. Unsupported parameter: "hu".`,
+exactly as `drmTMB` refuses it (#726). For hurdle counts use `NegBinomial2()` with
+`hu`, or `TruncatedNegBinomial2()`.
 """
 struct TruncatedPoisson end
 
 @drm_entry function drm(f::DrmFormula, fam::TruncatedPoisson; data, g_tol::Real = 1e-8,
              se::Bool = true, nAGQ::Union{Nothing,Int} = nothing)
+    _refuse_poisson_hu(f)            # #726: no hurdle Poisson (drmTMB has none)
     _drm_entry_guard(f, fam, data)   # #1027 #1022
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
         drm(f, fam; data = data_observed, g_tol = g_tol, se = se, nAGQ = nAGQ)
@@ -80,16 +72,12 @@ struct TruncatedPoisson end
     # real `sigma` model is refused.
     for (pname, rhs_p) in f.forms
         pname === :sigma && rhs_p isa ConstantTerm && continue
-        pname in (:mu, :hu) ||
-            error("TruncatedPoisson() supports `mu` and an optional `hu` hurdle " *
-                  "part (no dispersion parameter); got an unsupported formula part `$pname`. A `zi` " *
+        pname === :mu ||
+            error("TruncatedPoisson() supports `mu` only " *
+                  "(no dispersion parameter); got an unsupported formula part `$pname`. A `zi` " *
                   "zero-inflation part belongs to Poisson(), whose count " *
                   "component is untruncated -- a different model, not a spelling.")
     end
-    # Hurdle Poisson: the likelihood `Poisson()` + `hu` already fits (P(0) =
-    # logistic(X_huᵀβ), positive counts zero-truncated Poisson); delegate rather
-    # than duplicate it. The fit reports `Poisson` as its family.
-    haskey(rhs, :hu) && return drm(f, Poisson(); data = data, g_tol = g_tol, se = se)
     mu_fixed, offset_term = _extract_offset(rhs[:mu])   # #938: offset(z), coefficient fixed at 1
     y, Xμ, nmμ = _design(f.response, mu_fixed, data)
     all(yi -> yi ≥ 1 && isinteger(yi), y) ||
@@ -205,9 +193,13 @@ function _fit_truncated_poisson_sd_regression(fam::TruncatedPoisson, y, Xmu,
     theta0[(pmu+1):end] .= Zg \ fill(log(0.5), G)
     res = Optim.optimize(nll, theta0, Optim.LBFGS(),
         Optim.Options(g_tol = g_tol); autodiff = :forward)
-    theta_hat = Optim.minimizer(res)
-    V = se ? _vcov_from_hessian(ForwardDiff.hessian(nll, theta_hat)) :
+    theta_hat = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !se) ? nothing : ForwardDiff.hessian(nll, theta_hat)
+    V = se ? _vcov_from_hessian(H) :
              fill(NaN, length(theta_hat), length(theta_hat))
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, theta_hat))
     blocks = [:mu => 1:pmu, :sd => (pmu+1):(pmu+psd)]
     names = [:mu => nmmu, :sd => nmsd]
     sdgroup = exp.(Zg * theta_hat[(pmu+1):end])
@@ -217,13 +209,14 @@ function _fit_truncated_poisson_sd_regression(fam::TruncatedPoisson, y, Xmu,
                   :sd_group_index => Float64.(gidx),
                   :aghq_nodes => [Float64(nAGQ)])
     return _withiterations(_withnll(DrmFit(fam, blocks, names, theta_hat,
-        V, -nll(theta_hat), n, drm_optim_converged(res), means, obs, scales), nll),
+        V, -nll(theta_hat), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
 function _fit_truncated_poisson(fam::TruncatedPoisson, y, Xμ, nmμ, g_tol;
                                 se::Bool = true, offset = nothing)
     n = length(y); pμ = size(Xμ, 2)
+    pμ == 0 && _refuse_empty_mean("TruncatedPoisson()"; random = false)   # #1612
     lf = [_logfactorial(round(Int, yi)) for yi in y]
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
     function nll(θ)
@@ -239,14 +232,18 @@ function _fit_truncated_poisson(fam::TruncatedPoisson, y, Xμ, nmμ, g_tol;
     θ0[1] = log(sum(y) / n + eps())
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
-    θ̂ = Optim.minimizer(res)
-    V = se ? _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂) :
+                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(se)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = se ? _ctl_se(() -> _vcov_from_hessian(H), θ̂) :
              fill(NaN, length(θ̂), length(θ̂))
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ]
     names = [:mu => nmμ]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂, offset))); obs = Dict(:mu => Vector{Float64}(y))   # untruncated Poisson mean λ̂
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, Dict{Symbol,Vector{Float64}}()), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, Dict{Symbol,Vector{Float64}}()), nll),
         Optim.iterations(res))
 end

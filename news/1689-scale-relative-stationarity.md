@@ -1,0 +1,1 @@
+- **Gamma SD-prior MAP stationarity uses the shared scale-relative gradient rule (`refs #1689`).** A random-intercept SD prior no longer treats `max |g| <= 1e-6` as stationary. The gate is the same rule as `convergence_status`: `maximum(|g| .* max(1, |θ|)) / max(1, |objective|) <= 1e-4`.

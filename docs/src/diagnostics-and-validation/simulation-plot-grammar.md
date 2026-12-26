@@ -12,7 +12,9 @@ the **plot-data providers** (turn a fit into plottable grids).
 model — the same machinery the parametric bootstrap (`bootstrap_ci`) uses:
 
 ```julia
-y_rep = simulate(fit)            # one replicate on the response scale
+# Random-effect fits need the fitting table (default `re = :marginal`).
+y_rep = simulate(fit; data = data)
+# Fits without random effects: `y_rep = simulate(fit)`
 ```
 
 Re-fitting many replicates and summarising the spread of the estimates is the
@@ -55,9 +57,10 @@ ps = parameter_surface(fit, 1, 2)
 
 ### `corpairs_data(fit)`
 
-The estimated-coefficient **correlation summary** behind `plot_corpairs` — the
-off-diagonal correlations of the coefficient covariance, ready for a pairs /
-heatmap panel.
+The **residual correlation summary** behind `plot_corpairs`: `rho` holds the fitted
+`rho12` of a bivariate fit, one value per observation (empty for a univariate fit).
+`modelled` says whether the `rho12` formula has predictors, and `constant` says
+whether the fitted values lie within `tol` (default 1e-8) of each other.
 
 ## The Confidence Eye
 

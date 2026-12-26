@@ -98,7 +98,7 @@ function _ordinary_laplace_reject(fam, what)
     throw(ArgumentError(
         "marginal = :Laplace is not available for $(nameof(typeof(fam)))() with $what. " *
         "This route covers exactly one ordinary random intercept `(1 | g)` on the mean for " *
-        "Poisson, Binomial, NegBinomial2, Gamma and Beta (fixed-effect `sigma` formulas " *
+        "Poisson, Binomial, NegBinomial2, Gamma, Beta and BetaBinomial (fixed-effect `sigma` formulas " *
         "for the three scale families), fitted by maximum likelihood. Omit `marginal` (the default `:LA`) for " *
         "other models."))
 end
@@ -153,8 +153,6 @@ function _drm_ordinary_laplace(f::DrmFormula, fam; data, tree = nothing,
     # for the scale families of `_fit_scale_ordinary_laplace` (NegBinomial2, Gamma,
     # Beta); Binomial refuses it here rather than letting `_design` build it.
     fixed_mu, offset_term = _extract_offset(fixed_mu)
-    offset_term === nothing || !(fam isa Binomial) ||
-        _refuse_offset_route(fam, "`marginal = :Laplace`")
     mv === nothing || _ordinary_laplace_reject(fam, "a `meta_V` marker")
     st === nothing || _ordinary_laplace_reject(fam, "a phylogenetic/structured random effect")
     # Independent intercept-plus-slope terms already take the dense TMB-convention Laplace by default.
@@ -195,11 +193,12 @@ function _drm_ordinary_laplace(f::DrmFormula, fam; data, tree = nothing,
     if fam isa Binomial
         s, ntr = _binomial_response(f, data)
         _, Xμ, nmμ = _design(f.response, fixed_mu, data)
+        off = _offset_for_fit(fam, offset_term, data, length(s))
         # :probit / :cloglog: the sparse kernel is logit-only, so the group integral is the existing adaptive
         # quadrature at one node, which is the Laplace approximation (the same device as the correlated block).
         fit = fam.link === :logit ?
-            _fit_binomial_ordinary_laplace(fam, s, ntr, Xμ, gidx, G, nmμ, grp, g_tol; se = se) :
-            _fit_binomial_ranef(fam, s, ntr, Xμ, gidx, G, nmμ, grp, g_tol; nq = 1)
+            _fit_binomial_ordinary_laplace(fam, s, ntr, Xμ, gidx, G, nmμ, grp, g_tol; se = se, offset = off) :
+            _fit_binomial_ranef(fam, s, ntr, Xμ, gidx, G, nmμ, grp, g_tol; nq = 1, offset = off)
     else
         y, Xμ, nmμ = _design(f.response, fixed_mu, data)
         if fam isa Poisson
@@ -263,7 +262,8 @@ function _ordinary_laplace_optimize(fg, θ0, n::Int, q::Int, g_tol; se::Bool,
         odp = Optim.OnceDifferentiable(nll, grad!, θp)
         Optim.optimize(odp, θp, Optim.LBFGS(),
                        Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-    catch
+    catch e
+        e isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
         res_fast
     end
     θ̂ = Optim.minimizer(res)
@@ -314,7 +314,7 @@ function _ordinary_laplace_grad_hessian(grad!, θ; h::Real = 1e-5)
         grad!(gp, θ .+ e); grad!(gm, θ .- e)
         H[:, i] .= (gp .- gm) ./ (2hi)
     end
-    return Symmetric((H .+ H') ./ 2)
+    return Symmetric(_sym_mid.(H, H'))
 end
 
 # Scale-free convergence: the Newton decrement λ² = g′H⁻¹g at θ̂. It does not
@@ -405,7 +405,7 @@ function _fit_poisson_ordinary_laplace(fam::Poisson, y, Xμ, gidx, G, nmμ, grp,
 end
 
 function _fit_binomial_ordinary_laplace(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp,
-                                        g_tol; se::Bool = true)
+                                        g_tol; se::Bool = true, offset = nothing)
     n = length(s); pμ = size(Xμ, 2)
     Q = _ordinary_laplace_Q(G)
     sint = round.(Int, s); nint = round.(Int, ntr)
@@ -415,14 +415,17 @@ function _fit_binomial_ordinary_laplace(fam::Binomial, s, ntr, Xμ, gidx, G, nm�
     kind = Val(:binomial)
     fg = (θ, b0, grad) -> _phylo_mean_laplace_fg(kind, aux, n, Xμ, gidx, Q, 0.0, θ;
                                                  grad = grad, b0 = b0, raw_scales = true,
-                                                 newton_tol = _ORDINARY_LAPLACE_NEWTON_TOL)
+                                                 newton_tol = _ORDINARY_LAPLACE_NEWTON_TOL,
+                                                 offset = offset)
     p̄ = clamp(sum(s) / max(sum(ntr), 1), 1e-4, 1 - 1e-4)
     θ0 = zeros(pμ + 1); θ0[1] = log(p̄ / (1 - p̄)); θ0[end] = log(0.4)
+    θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #1337
     θ̂, nllhat, conv, V, nll, grad! = _ordinary_laplace_optimize(
         fg, θ0, n, G, g_tol; se = se, context = "ordinary Laplace Binomial (1 | $grp)")
     blocks = [:mu => 1:pμ, :resd => (pμ+1):(pμ+1)]
     names = [:mu => nmμ, :resd => [String(grp)]]
-    means = Dict(:mu => [_laplace_mean(kind, dot(@view(Xμ[i, :]), θ̂[1:pμ])) for i in 1:n])
+    η̂ = _eta_with_offset(Xμ, θ̂[1:pμ], offset)
+    means = Dict(:mu => [_laplace_mean(kind, η̂[i]) for i in 1:n])
     obs = Dict(:mu => [_laplace_obs(kind, aux, i) for i in 1:n])
     scales = Dict(:trials => Float64.(nint))
     _record_ordinary_laplace_modes!(scales, fg, θ̂, G, gidx)   # modes for `fitted(fit)`
@@ -486,38 +489,46 @@ function _ordinary_laplace_nb2_setup(y, Xμ)
     return aux_from, θβ0, θσ0
 end
 
+# #1770: the log mean is used as supplied, with no ±30 clip (as drmTMB's
+# `drm_count_kernels.h` scores it), so the value and its derivatives describe the same
+# function at every η. The terms are formed on the log scale so they stay finite there:
+# with x = η − log r, p = μ/(r + μ) = logistic(x), q = r/(r + μ) = logistic(−x) and
+# L = log1p(μ/r) = log(1 + eˣ).
+@inline function _nb2_raw_pql(η, r)
+    x = η - log(r)
+    e = exp(-abs(x))
+    hi = 1 / (1 + e); lo = e / (1 + e)
+    return x >= 0 ? (hi, lo, x + log1p(e)) : (lo, hi, log1p(e))
+end
+
 function _laplace_value(::Val{:nb2_raw}, aux, i, η)
-    ηc = clamp(η, -30.0, 30.0)
     y = aux.y[i]; r = aux.size
-    return -(aux.lconst[i] + y * ηc - (y + r) * log1p(exp(ηc) / r))
+    _, _, L = _nb2_raw_pql(η, r)
+    return -(aux.lconst[i] + y * η - (y + r) * L)
 end
 
 function _laplace_d12(::Val{:nb2_raw}, aux, i, η)
-    μ = exp(clamp(η, -30.0, 30.0))
     y = aux.y[i]; r = aux.size
-    den = r + μ
-    return r * (μ - y) / den, (y + r) * (r / den) * (μ / den)
+    p, q, _ = _nb2_raw_pql(η, r)
+    return r * p - y * q, (y + r) * p * q
 end
 
 function _laplace_v123_nuisance(::Val{:nb2_raw}, aux, i, η)
-    ηc = clamp(η, -30.0, 30.0)
-    μ = exp(ηc)
     y = aux.y[i]; r = aux.size
-    den = r + μ
-    ρ = r / den                                      # r/(r + μ) ∈ (0, 1]
-    v = -(aux.lconst[i] + y * ηc - (y + r) * log1p(μ / r))
-    d1 = ρ * (μ - y)
-    d2 = (y + r) * ρ * (μ / den)
-    d3 = d2 * (r - μ) / den
+    p, q, L = _nb2_raw_pql(η, r)
+    v = -(aux.lconst[i] + y * η - (y + r) * L)
+    d1 = r * p - y * q                               # r(μ − y)/(r + μ)
+    d2 = (y + r) * p * q
+    d3 = d2 * (q - p)
     # ∂ log p/∂r = A′ − log1p(μ/r) + (y + r)μ/(r(r + μ)); ψ = log σ, ∂r/∂ψ = −2r.
-    dlogp_dr = _nb2_raw_digamma_ratio(y, r) - log1p(μ / r) + (y / r + 1) * (μ / den)
+    dlogp_dr = _nb2_raw_digamma_ratio(y, r) - L + (y / r + 1) * p
     nv = 2 * r * dlogp_dr
-    nd1 = -2 * ρ * μ * (μ - y) / den
-    nd2 = -2 * ρ * μ * (μ * (y + 2r) - r * y) / den^2
+    nd1 = -2 * p * d1
+    nd2 = -2 * p * q * (p * (y + 2r) - q * y)
     return v, d1, d2, d3, nv, nd1, nd2
 end
 
-_laplace_mean(::Val{:nb2_raw}, η) = exp(clamp(η, -30.0, 30.0))
+_laplace_mean(::Val{:nb2_raw}, η) = exp(η)
 _laplace_obs(::Val{:nb2_raw}, aux, i) = aux.y[i]
 
 function _ordinary_laplace_check_response(::NegBinomial2, y)
@@ -604,7 +615,7 @@ function _student_obs_terms(yi, μ, lσ, ην)
 end
 
 function _fit_student_ordinary_laplace(fam::Student, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ, nmν,
-                                       grp, g_tol; se::Bool = true)
+                                       grp, g_tol; se::Bool = true, offset = nothing)
     n = length(y); pμ, pσ, pν = size(Xμ, 2), size(Xσ, 2), size(Xν, 2)
     k = pμ + pσ + pν
     yv = Float64.(y)
@@ -651,7 +662,7 @@ function _fit_student_ordinary_laplace(fam::Student, y, Xμ, Xσ, Xν, gidx, G, 
         T = eltype(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; βν = θ[pμ+pσ+1:k]; lsg = θ[k+1]
         abs(_student_fval(lsg)) > 30 && return T(1e18)
-        η0 = Xμ * βμ; ησ = Xσ * βσ; ην = Xν * βν
+        η0 = _eta_with_offset(Xμ, βμ, offset); ησ = Xσ * βσ; ην = Xν * βν
         invg = exp(-2lsg)
         isfinite(_student_fval(invg)) || return T(1e18)
         η0f = _student_fval.(η0); ησf = _student_fval.(ησ); ηνf = _student_fval.(ην)
@@ -675,23 +686,43 @@ function _fit_student_ordinary_laplace(fam::Student, y, Xμ, Xσ, Xν, gidx, G, 
         end
         return total
     end
-    βμ0 = Xμ \ yv
+    yc = offset === nothing ? yv : yv .- offset       # #938: start on the offset-free response
+    βμ0 = Xμ \ yc
     θ0 = zeros(k + 1)
     θ0[1:pμ] .= βμ0
-    θ0[pμ+1] = log(std(yv - Xμ * βμ0) + eps())
+    θ0[pμ+1] = log(std(yc - Xμ * βμ0) + eps())
     θ0[pμ+pσ+1] = log(10.0)
     θ0[k+1] = log(0.5)
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol, iterations = 1000);
-                         autodiff = :forward)
-    # Restart from θ̂ while a run stops early (the fail-closed 1e18 region can end a
-    # line search); same discipline as the crossed Student route. `nll` is
-    # re-evaluated at each minimizer because Optim's `minimum` can report a rejected probe.
-    for _ in 1:8
-        Optim.converged(res) && break
-        res2 = Optim.optimize(nll, Optim.minimizer(res), Optim.LBFGS(),
-                              Optim.Options(g_tol = g_tol, iterations = 1000); autodiff = :forward)
-        nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
-        res = res2
+    opts = Optim.Options(g_tol = g_tol, iterations = 1000)
+    function run_from(start)
+        res = Optim.optimize(nll, start, Optim.LBFGS(), opts; autodiff = :forward)
+        # Restart from θ̂ while a run stops early (the fail-closed 1e18 region can end a
+        # line search); same discipline as the crossed Student route. `nll` is
+        # re-evaluated at each minimizer because Optim's `minimum` can report a rejected probe.
+        for _ in 1:8
+            Optim.converged(res) && break
+            res2 = Optim.optimize(nll, Optim.minimizer(res), Optim.LBFGS(), opts; autodiff = :forward)
+            nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
+            res = res2
+        end
+        return res
+    end
+    res = run_from(θ0)
+    # #937: as on the default route, one second start (ν = 4, σ_b at half the residual SD)
+    # when ν ran off to the Gaussian limit or the run did not converge; keep the better one.
+    iν = (pμ+pσ+1):k
+    if _student_nu_runoff(2 .+ exp.(Xν * Optim.minimizer(res)[iν])) || !Optim.converged(res)
+        θ1 = copy(θ0); θ1[iν] = _student_nu_second_start(Xν); θ1[k+1] = θ0[pμ+1] - log(2.0)
+        fill!(last_b, 0.0)
+        res2 = try
+            run_from(θ1)
+        catch err
+            err isa Union{ErrorException,AssertionError} || rethrow()
+            nothing
+        end
+        cold_nll(θ) = (fill!(last_b, 0.0); nll(θ))
+        res2 === nothing || (res = _better_restart(cold_nll, res, res2))
+        fill!(last_b, 0.0)
     end
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)
@@ -703,7 +734,7 @@ function _fit_student_ordinary_laplace(fam::Student, y, Xμ, Xσ, Xν, gidx, G, 
              fill(NaN, k + 1, k + 1)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):k, :resd => (k+1):(k+1)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [String(grp)]]
-    means = Dict(:mu => Xμ * θ̂[1:pμ]); obs = Dict(:mu => yv)       # population μ (b = 0)
+    means = Dict(:mu => _eta_with_offset(Xμ, θ̂[1:pμ], offset)); obs = Dict(:mu => yv)       # population μ (b = 0)
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]),
                   :nu => 2 .+ exp.(Xν * θ̂[(pμ+pσ+1):k]))
     return _withiterations(

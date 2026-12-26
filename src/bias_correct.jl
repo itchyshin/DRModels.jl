@@ -98,7 +98,7 @@ function bias_correct(fit::DrmFit, g::Function; level::Real = 0.95)
     _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("bias_correct: intervals are not qualified for $(_prior_kind_label(fit)) MAP fits"))
     θ̂ = coef(fit)
     V = vcov(fit)
-    return _bias_correct(g, θ̂, V; level = level)
+    return _bias_correct(g, θ̂, V; level = level, all_flagged = fit.uncertainty === :boundary_all)
 end
 
 """
@@ -113,7 +113,8 @@ function bias_correct(θ̂::AbstractVector, V::AbstractMatrix, g::Function;
     return _bias_correct(g, θ̂, V; level = level)
 end
 
-function _bias_correct(g, θ̂::AbstractVector, V::AbstractMatrix; level::Real)
+function _bias_correct(g, θ̂::AbstractVector, V::AbstractMatrix; level::Real,
+                       all_flagged::Bool = false)
     level = _validate_ci_level(level; what="bias_correct")
     θ = collect(float.(θ̂))
     n = length(θ)
@@ -130,8 +131,23 @@ function _bias_correct(g, θ̂::AbstractVector, V::AbstractMatrix; level::Real)
     # or a zero gradient) is a degenerate-but-well-defined point: se = 0 ⇒ the CI
     # collapses to the corrected value. Only a non-finite or NEGATIVE variance
     # (numerically broken / non-PD direction) is undefined ⇒ Inf (unbounded CI).
+    # A coordinate the fit flagged as a boundary has NaN variance in `V`. `0 * NaN` is
+    # NaN, so a quantity that does not depend on that coordinate would lose its
+    # standard error too. Drop the flagged coordinates when `g` has zero gradient and
+    # curvature there; if `g` does depend on one, the NaN stays and so does `se`: no
+    # standard error was computed for it (not an unbounded one).
+    # A covariance that is NaN throughout was skipped or failed (`se` is `Inf`), unless the
+    # fit says that every coordinate is flagged.
+    flagged = findall(i -> isnan(V[i, i]), 1:n)
+    length(flagged) == n && !all_flagged && empty!(flagged)
+    uses_flagged = !isempty(flagged) && !(all(iszero, grad[flagged]) && all(iszero, H[flagged, :]))
+    if !isempty(flagged) && !uses_flagged
+        V = copy(V)
+        V[flagged, :] .= 0
+        V[:, flagged] .= 0
+    end
     var = dot(grad, V * grad)
-    se = (!isfinite(var) || var < 0) ? Inf : sqrt(var)
+    se = uses_flagged ? NaN : (!isfinite(var) || var < 0) ? Inf : sqrt(var)
 
     # Epsilon-method bias correction: ½·tr(H_g · V) = ½·Σ_ij H_ij V_ij.
     bias = 0.0

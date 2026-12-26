@@ -68,6 +68,33 @@ approximation, but its likelihood-ratio calibration is still asymptotic and
 boundary likelihood-ratio limits can be nonstandard [Self and Liang
 (1987)](https://doi.org/10.1080/01621459.1987.10478472).
 
+When the fit flags a coordinate as flat (the warning names it as
+`flat_coordinates`, and `bridge_diagnostics(fit).boundary` lists it), `vcov(fit)`
+holds `NaN` in that coordinate's row and column, and the other coordinates are
+inverted without it. `stderror(fit)` and the Wald interval are `NaN` there (every
+standard error is `NaN` when every coordinate is flagged). `NaN` means that no number
+was computed for a coordinate flagged at a boundary; `Inf` is kept for an estimate that
+itself diverges (complete separation), an aliased design column, and a covariance that
+was skipped or failed. Predictions and ratios that do not use the flagged coordinate
+keep their standard errors. The flag does not depend on units: a coefficient on a
+covariate, or a location coefficient measured in units of the response, is not flagged
+because its covariate or response is in large or small units, and a log scale is not
+flagged because the spread of the data is small. A coefficient on a covariate in a log or
+logit block (for example the slope of `sigma` in a negative binomial fit) is judged per
+unit of its own covariate. A random-effect log SD at or
+below -8 (an SD of about 3e-4 or less) stays flagged whenever the matrix flagged it. `issymmetric` and `eigvals` on the full `vcov` then give
+`false` or an error, so call them on the unflagged block. Use a profile or bootstrap
+interval for the flagged parameter. A fit with a flagged coordinate has a covariance that
+is not finite, so `convergence_status(fit)` is `:degenerate` (`:boundary` when the only
+flagged coordinates are random-effect SDs at zero and the rest of the covariance is
+finite, positive definite and not inflated). Older versions inverted the flat
+coordinate with a pseudo-inverse and could report `:converged` for such a fit.
+
+One limit: with an aliased column in the fixed-effect design (for example `y ~ x + x2` with
+`x2 = 3x`) the aliased coefficient is flagged by name, but the standard error of the
+coefficient that is kept comes from a pseudo-inverse and changes with the units of `x`.
+Drop the aliased column before fitting.
+
 On the independent-term Laplace route (`(1 | g) + (0 + x | g)` for the non-Gaussian
 families) the objective rejects any trial point whose log SD is below -30 or above
 30. If the best fit runs to the lower end, the SD is zero for every practical
@@ -85,6 +112,7 @@ independent term, as in `(0 + x | g)` alone. A profile interval,
 This advice applies to variance components estimated at zero. A Student-t
 shape parameter near its infinite-`nu` Gaussian limit is a different
 identification problem: the data may weakly distinguish large values of `nu`.
+A `Student()` fit with a fitted `nu` above 1000 is reported as `:boundary`.
 If its standard error is zero or non-finite, do not interpret the Wald
 interval; the optimizer flag alone does not make that uncertainty reliable.
 Compare with a Gaussian fit when it answers the same question, and use a
@@ -128,11 +156,19 @@ control_info(fit5).starts_agree      # false (and a warning) if they disagree
 ```
 
 `maxit`, `start` and `multi_start` work on the fixed-effect routes of the
-univariate families. On a model with a random, structured or `meta_V` term
-(and on bivariate models) they are refused with an `ArgumentError` before
-fitting, so there is no multi-start check for a `(1 | g)` fit yet, although
-drmTMB's `drm_control(multi_start =)` accepts it there (#1219). You can request `:lbfgs` or `:bfgs` directly on those
-primary ML fits. Hold the model, data and internal-scale start fixed when
+univariate families, and on a model with one random intercept `(1 | g)` on the
+mean and no other random term for `Gaussian` (ML or REML), `Poisson` (ML) and
+`NegBinomial2`, on the default fitting route. There the first start of
+`multi_start` is the default fit itself. This holds whatever the units of the
+response. A default Gaussian ML fit of a response whose SD is outside 0.01 to
+100 runs on a rescaled copy and is mapped back, and with these fields the
+random-intercept fit does the same: `start` is given on the scale of the data,
+and so are the starts and log-likelihoods in `control_info(fit)`. REML fits are
+not rescaled, with or without these fields. On any other model with a random,
+structured or `meta_V` term (and on bivariate models) they are refused with an
+`ArgumentError` before fitting, although drmTMB's `drm_control(multi_start =)`
+accepts them there (#1219). You can request `:lbfgs` or `:bfgs` directly on the
+fixed-effect primary ML fits. Hold the model, data and internal-scale start fixed when
 comparing methods:
 
 ```julia
@@ -152,8 +188,8 @@ Gaussian ML with one mean random intercept `(1 | g)` also accepts `:lbfgs` or
 `:bfgs`; its data-driven start, conditional restart, exact-gradient check and
 boundary tie rule still apply. Its own two starts are reported separately in
 `optimizer_runs`, and `selected_optimizer_stage` names the one retained.
-`maxit`, `start`, `multi_start`, `seed` and `jitter` are not available on this random-intercept
-route. Gaussian selection requires the ordinary ML route with
+`maxit`, `start` and `multi_start` are available on this random-intercept route with
+`optimizer = :default` only, not together with an explicit method. Gaussian selection requires the ordinary ML route with
 `algorithm = :auto`, and refuses alternate integration, imputation or
 profiling options. Other random, structured, bivariate and REML routes refuse
 an explicit optimizer by name. `profile_result`, `confint(...; method = :profile)`

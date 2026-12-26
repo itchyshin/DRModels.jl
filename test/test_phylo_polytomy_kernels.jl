@@ -22,9 +22,9 @@ using DRModels, Test, LinearAlgebra, SparseArrays, ForwardDiff
         V=kron(C[species,species],Lambda)+kron(Matrix{Float64}(I,n,n),D)
         residual=vec(Y')
         dense_ll=-0.5*(length(residual)*log(2pi)+logdet(Symmetric(V))+dot(residual,V\residual))
-        # Existing engine normalization retains this prior-only ridge.
-        ridge=0.5*(logdet(Symmetric(Matrix(P))+1e-10I)-logdet(Symmetric(Matrix(P))))
-        @test ll ≈ dense_ll+ridge atol=1e-10 rtol=0
+        # The marginal uses logdet P = q logdet Q exactly (no prior ridge), so it equals
+        # the dense Gaussian log-density to rounding.
+        @test ll ≈ dense_ll atol=1e-10 rtol=0
 
         prob4,Q4=DRModels.make_problem(phy,Y[:,1],Y[:,2],X,X,X,X,X;species)
         @test prob4.n_total==phy.n_total-1
@@ -51,7 +51,7 @@ using DRModels, Test, LinearAlgebra, SparseArrays, ForwardDiff
         @test Matrix(Hsparse) ≈ Hdense atol=1e-10 rtol=0
         @test DRModels.joint_nll(prob4,P4,state,beta4) ≈ joint_oracle(state) atol=1e-12 rtol=0
         expected=-joint_oracle(state)-logdet(Symmetric(Hdense))/2+
-            logdet(Symmetric(Matrix(P4))+1e-10I)/2
+            logdet(Symmetric(Matrix(P4)))/2
         @test DRModels.laplace_ll(prob4,P4,beta4,state,cholesky(Symmetric(Hsparse))) ≈ expected atol=1e-10 rtol=0
         # Fixed-state formula/normalization check; state is not claimed to be a mode.
     end

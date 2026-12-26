@@ -19,7 +19,7 @@
 """
     bootstrap_sigma_a(fit; data, B = 300, level = 0.95, rng = default_rng(),
                       failures = :warn, check_converged = true,
-                      q4_g_tol = 1e-3, q4_iterations = 300) -> NamedTuple
+                      q4_g_tol = 1e-4, q4_iterations = 300) -> NamedTuple
 
 Parametric bootstrap of the among-axis standard deviations `sqrt.(diag(Σ_a))`
 for a bivariate q=4 phylogenetic location–scale fit
@@ -38,15 +38,19 @@ Returns a `NamedTuple` with
   unidentified and comes back with a wide interval (e.g. ρ_a(μ1,μ2) spanning the
   sign when a σ-axis pins).
 - `status` — `"bootstrap"` when every replicate is kept, `"bootstrap_incomplete"`
-  when any is dropped and at least two remain, `"bootstrap_at_boundary"` when the
-  retained draws also sit on an SD or correlation bound, or
-  `"bootstrap_unavailable"` when fewer than two remain. A dropped replicate warns.
+  when some are dropped, `"bootstrap_at_boundary"` when the retained draws also sit
+  on an SD or correlation bound, or `"bootstrap_unavailable"` when fewer than
+  `max(10, attempted ÷ 2)` remain. In that last case every `lower` and `upper` is
+  `NaN` and a warning gives the counts. A dropped replicate warns.
+- `estimate_outside_interval` — names of the SDs whose estimate lies outside its own
+  interval or is below 1e-4. A warning names them; the interval and `status` are not changed.
 - `attempted`, `used`, `failed`, `failures`, `level`, `draws` (the `used × 4`
   matrix of replicate SDs), `cor_draws` (`used × 6`), `axes`, `cor_pairs`, `elapsed`.
 - `prior_ridge` — the absolute ridge added to `Σ_a` before the replicate random
   effects are drawn: `0.0` unless `Σ_a` is numerically singular, in which case a
   warning names it. A correlation draw whose axis SD is exactly 0 is `NaN` and
-  is left out of that correlation's interval.
+  is left out of that correlation's interval, whose limits are `NaN` when fewer than
+  `max(10, attempted ÷ 2)` draws are left.
 
 The interval is the honest report at a boundary: when a scale axis carries no
 phylogenetic signal its SD collapses and the percentile interval includes ~0,
@@ -57,11 +61,15 @@ response columns are overwritten per replicate).
 With `failures = :warn` (default) failed refits are dropped and reported in
 `failures`; `failures = :error` rethrows on the first failure.
 """
-function bootstrap_sigma_a(fit::DrmFit; data, B::Real = 300, level::Real = 0.95,
+function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Real = 0.95,
                            rng = Random.default_rng(), failures::Symbol = :warn,
                            check_converged::Bool = true,
-                           q4_g_tol::Real = 1e-3, q4_iterations::Int = 300)
+                           q4_g_tol::Real = 1e-4, q4_iterations::Int = 300)
+    data === nothing && throw(ArgumentError(
+        "bootstrap_sigma_a: pass `data =` with the table used to fit the model. " *
+        "The fit object does not retain observations."))
     B = _validate_bootstrap_B(B)
+    _inform_small_bootstrap(B)
     (failures === :warn || failures === :error) ||
         throw(ArgumentError("failures must be :warn or :error"))
     level = _validate_ci_level(level; what="bootstrap_sigma_a")
@@ -140,8 +148,8 @@ function bootstrap_sigma_a(fit::DrmFit; data, B::Real = 300, level::Real = 0.95,
             fitb = drm(form, fam; data = datab, tree = phy,
                        q4_g_tol = q4_g_tol, q4_iterations = q4_iterations,
                        q4_vcov = false, method = fit.estim_method)
-            # FX3b: keep boundary draws
-            if check_converged && !_converged_nondegenerate(fitb)
+            # FX3b: keep boundary draws; #1570 binomial separation geometry
+            if check_converged && !_bootstrap_refit_ok(fitb)
                 messages[b] = _BOOTSTRAP_UNCONVERGED
                 return nothing
             end
@@ -150,6 +158,7 @@ function bootstrap_sigma_a(fit::DrmFit; data, B::Real = 300, level::Real = 0.95,
             cor_draws[b, :] = _q4_cor_offdiag(Σb, cor_pairs)
             ok[b] = true
         catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the bootstrap (#1705)
             messages[b] = sprint(showerror, err)
             refit_error[b] = true
         end
@@ -186,11 +195,11 @@ function bootstrap_sigma_a(fit::DrmFit; data, B::Real = 300, level::Real = 0.95,
                       Tuple{Symbol,String,Float64,Float64,Float64,Float64}}
     summary = RowT[]
     for a in 1:4
-        push!(summary, _q4_boot_row(axes[a], est[a], @view(used_sd[:, a]), α))
+        push!(summary, _q4_boot_row(axes[a], est[a], @view(used_sd[:, a]), α, B))
     end
     cor_summary = RowT[]
     for c in 1:6
-        push!(cor_summary, _q4_boot_row(cor_names[c], cor_est[c], @view(used_cor[:, c]), α))
+        push!(cor_summary, _q4_boot_row(cor_names[c], cor_est[c], @view(used_cor[:, c]), α, B))
     end
 
     boundary_params = String[]
@@ -209,26 +218,32 @@ function bootstrap_sigma_a(fit::DrmFit; data, B::Real = 300, level::Real = 0.95,
     end
     failed_n = length(failure_rows)
     status = _finish_bootstrap_status(used, failed_n, boundary_params)
+    estimate_outside_interval = String[String(r.param) for r in summary
+                                       if _bootstrap_estimate_outside(r, identity)]
+    _warn_bootstrap_estimate_outside(estimate_outside_interval)
 
     return (summary = summary, cor_summary = cor_summary, failures = failure_rows,
             attempted = B, used = used, failed = failed_n, seeds = seeds,
             level = level, draws = used_sd, cor_draws = used_cor, axes = axes,
             cor_pairs = cor_names, elapsed = elapsed, status = status,
-            boundary_params = boundary_params, check_converged = check_converged,
+            boundary_params = boundary_params,
+            estimate_outside_interval = estimate_outside_interval,
+            check_converged = check_converged,
             prior_ridge = prior_ridge)
 end
 
 # One percentile row over the finite draws of a column. A correlation draw is
 # NaN when an axis SD is exactly 0 in that replicate (#1004); those draws are
-# left out of the interval instead of entering as fake zeros. Fewer than two
-# finite draws give NaN limits.
-function _q4_boot_row(param::Symbol, estimate::Real, col::AbstractVector, α::Real)
+# left out of the interval instead of entering as fake zeros. Fewer finite draws
+# than `_bootstrap_floor(attempted)` give NaN limits, whatever the run's own status.
+function _q4_boot_row(param::Symbol, estimate::Real, col::AbstractVector, α::Real,
+                      attempted::Integer = length(col))
     v = filter(isfinite, col)
-    ok = length(v) >= 2
+    ok = length(v) >= _bootstrap_floor(attempted)
     return (param = param, coef = String(param), estimate = Float64(estimate),
-            std_error = ok ? (allequal(v) ? 0.0 : Statistics.std(v)) : NaN,
-            lower = ok ? Statistics.quantile(v, α) : NaN,
-            upper = ok ? Statistics.quantile(v, 1 - α) : NaN)
+            std_error = length(v) >= 2 ? (allequal(v) ? 0.0 : Statistics.std(v)) : NaN,
+            lower = ok ? _bootstrap_percentile(v, α) : NaN,
+            upper = ok ? _bootstrap_percentile(v, 1 - α) : NaN)
 end
 
 # The 6 unique among-axis correlations from a 4×4 Σ_a, in `pairs` order. A

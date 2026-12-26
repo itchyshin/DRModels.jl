@@ -61,15 +61,54 @@ end
 # `T` is the promoted element type of θ-derived quantities and v.
 # `rho` (optional): correlation between va[g] and vb[g] on ONE shared grouping
 # factor (Ga == Gb, same level indices), i.e. (va[g], vb[g]) ~ N(0, [1 rho; rho 1]).
+#
+# `cor_eta` (optional, ML route; PR #1457): the same correlated pair with rho = tanh(cor_eta), but
+# evaluated in WHITENED coordinates: `va`, `vb` here hold (za, zb) ~ N(0, I) and the latent pair is
+#   va = za,   vb = tanh(cor_eta) * za + sech(cor_eta) * zb,
+# so the prior is the identity and g, H are built directly in z (no 1 / (1 - rho^2) factor, whose
+# product with a nearly cancelling sum made F wrong by ~20 units at rho = prevfloat(1.0)). The
+# whitening Jacobian sech(cor_eta)^Ga enters through 1/2 logdet of the z-Hessian, which supplies exactly the
+# 1/2 Ga log(1 - rho^2) the old coordinates added, so the caller adds NO log(1 - rho^2) term.
+# The caller maps z back to (va, vb) before reporting modes.
+@inline _gsl_sech(x) = (e = exp(-abs(x)); 2 * e / (1 + e * e))
 function _gsl_joint(fam, y, mu0, eta0, ga, c, gb, d, Pb, va, vb, Ga::Int, Gb::Int; deriv::Bool,
-                    rho = nothing)
+                    rho = nothing, cor_eta = nothing)
     T = promote_type(eltype(mu0), eltype(eta0), eltype(c), eltype(d), eltype(va), eltype(vb),
-                     rho === nothing ? Float64 : typeof(rho))
+                     rho === nothing ? Float64 : typeof(rho),
+                     cor_eta === nothing ? Float64 : typeof(cor_eta))
     n = length(y)
     m = Ga + Gb
     F = zero(T)
     g = deriv ? zeros(T, m) : nothing
     H = deriv ? zeros(T, m, m) : nothing
+    if cor_eta !== nothing
+        tr = tanh(cor_eta); sr = _gsl_sech(cor_eta)
+        @inbounds for i in 1:n
+            k = ga[i]
+            A = c[i] * va[k]
+            eta = eta0[i] + d[i] * (tr * va[k] + sr * vb[k])
+            f, fa, fe, faa, fae, fee = _gsl_kernel(fam, y[i], mu0[i] + A, eta)
+            F += f
+            if deriv
+                da = d[i] * tr; db = d[i] * sr           # d eta / d za, d eta / d zb
+                g[k] += c[i] * fa + da * fe
+                g[Ga + k] += db * fe
+                H[k, k] += c[i] * c[i] * faa + 2 * c[i] * da * fae + da * da * fee
+                x = c[i] * db * fae + da * db * fee
+                H[k, Ga + k] += x
+                H[Ga + k, k] += x
+                H[Ga + k, Ga + k] += db * db * fee
+            end
+        end
+        F += 0.5 * (sum(abs2, va) + sum(abs2, vb))
+        if deriv
+            @inbounds for k in 1:m
+                g[k] += k <= Ga ? va[k] : vb[k - Ga]
+                H[k, k] += 1
+            end
+        end
+        return F, g, H
+    end
     @inbounds for i in 1:n
         A = Ga > 0 ? c[i] * va[ga[i]] : zero(T)
         eta = eta0[i] + d[i] * vb[gb[i]]
@@ -227,7 +266,7 @@ function _fit_gaussian_sigma_sd_laplace(fam::Union{Gaussian,NegBinomial2,Gamma},
         (vv, deriv) -> begin
             vaa = @view vv[1:Ga]; vbb = @view vv[(Ga+1):m]
             _gsl_joint(fam, y, mu0, eta0, ga, c, gb, d, Pb, vaa, vbb, Ga, Gb; deriv = deriv,
-                       rho = corr ? tanh(θ[ic]) : nothing)
+                       cor_eta = corr ? θ[ic] : nothing)
         end
     end
 
@@ -246,8 +285,8 @@ function _fit_gaussian_sigma_sd_laplace(fam::Union{Gaussian,NegBinomial2,Gamma},
         F, _, H = joint(v, true)
         C = cholesky(Symmetric(H); check = false)
         issuccess(C) || return T(REML_NONPD_PENALTY)
-        ldR = corr ? 0.5 * Ga * log(1 - tanh(θ[ic])^2) : zero(T)
-        return F + 0.5 * logdet(C) + 0.5 * logdetK + ldR
+        # corr: v is whitened (see `_gsl_joint`), so the -1/2 log(1 - rho^2) per group is absorbed.
+        return F + 0.5 * logdet(C) + 0.5 * logdetK
     end
 
     fg = function (θ, b0, grad)
@@ -319,6 +358,9 @@ function _fit_gaussian_sigma_sd_laplace(fam::Union{Gaussian,NegBinomial2,Gamma},
 
     # Conditional modes and fitted scales at θ̂.
     vhat, _ = _gsl_mode(joint_at(θ̂), zeros(m))
+    if corr   # whitened (za, zb) -> standardised (va, vb) = (za, tanh(eta) za + sech(eta) zb)
+        vhat[(Ga+1):m] .= tanh(θ̂[ic]) .* vhat[1:Ga] .+ _gsl_sech(θ̂[ic]) .* vhat[(Ga+1):m]
+    end
     βμ = θ̂[1:pμ]; βσ = θ̂[(pμ+1):(pμ+pσ)]
     sd_a = has_a ? exp.(Za * θ̂[ia]) : Float64[]
     sd_b = exp.(Zb * θ̂[ib])
@@ -338,6 +380,9 @@ function _fit_gaussian_sigma_sd_laplace(fam::Union{Gaussian,NegBinomial2,Gamma},
         :sd_group => has_a ? sd_a : sd_b,
         :sd => has_a ? sd_a[ga] : sd_b[gb])
     has_a && (scales[:sd_group_index] = Float64.(ga))
+    # `means[:mu]` holds the conditional mean here; keep the mean with the random effect set to
+    # zero for `simulate(re = :zero)`.
+    has_a && (scales[:mu_population] = Float64.(fam isa Gaussian ? mean_fixed : exp.(mean_fixed)))
     # `means[:mu]` already holds the CONDITIONAL mean on this joint route (mean mode `ab` included);
     # record the per-row mode too so `fitted(fit; re = :zero)` can take it back out.
     has_a && (_record_cond_fit!(scales, ab[ga]); scales[:cond_fit_stored] = [1.0])
@@ -530,10 +575,10 @@ function _fit_gaussian_sigma_sd_laplace_reml(fam::Gaussian, y, Xμ, Xσ, sigma_r
             end
             Hinv = Matrix(inv(Cĥ))
             Jβ = J[(m+1):q, :]
-            Cββ = Hinv[(m+1):q, (m+1):q] + Jβ * Vα * Jβ'
-            Cβα = Jβ * Vα
-            V = [Cββ Cβα; Cβα' Vα]
-            V = (V .+ V') ./ 2
+            V = _derived_vcov(Vα, (p+1):ntheta) do v
+                W = _joint_vcov(Hinv[(m+1):q, (m+1):q], Jβ, v)
+                (W .+ W') ./ 2
+            end
         end
     end
     # ML Laplace value at the REML estimate (reference, comparable across models only under ML).
@@ -872,8 +917,69 @@ end
 # of w, p = p_mu + p_sigma, and only alpha = (log s_mu, log s_sigma, atanh rho) outer. This is the
 # structured-sigma REML objective above with the correlated per-group prior, so it is an
 # APPROXIMATE restricted likelihood (the sigma integral is a Laplace one), as native reports.
+#
+# The code evaluates the same value in the WHITENED coordinates the ML route uses (see `_gsl_joint`,
+# `cor_eta`; #1366): w = (za, zb, beta_mu, beta_sigma) with va = za, vb = tanh(eta) za + sech(eta) zb
+# and an identity prior, so there is no 1 / (1 - rho^2) factor (it made the Float64 value wrong and
+# stalled the mode solve when rho neared 1). 1/2 log det of the z-Hessian already holds the
+# (G/2) log(1 - rho^2) term, so the caller does not add it.
 # ---------------------------------------------------------------------------------------------
-function _gmsc_joint_reml(y, Xμ, Xσ, g, G::Int, c, d, ρ, w; deriv::Bool)
+function _gmsc_joint_reml(y, Xμ, Xσ, g, G::Int, c, d, cor_eta, w; deriv::Bool)
+    n = length(y); pμ = size(Xμ, 2); pσ = size(Xσ, 2)
+    T = promote_type(typeof(c), typeof(d), typeof(cor_eta), eltype(w))
+    va = @view w[1:G]; vb = @view w[(G+1):(2G)]
+    rμ = (2G+1):(2G+pμ); rσ = (2G+pμ+1):(2G+pμ+pσ)
+    lin = Xμ * w[rμ]; eta = Xσ * w[rσ]
+    da = d * tanh(cor_eta); db = d * _gsl_sech(cor_eta)     # d eta / d za, d eta / d zb
+    F = 0.5 * (sum(abs2, va) + sum(abs2, vb))
+    fa = Vector{T}(undef, n); fe = similar(fa); faa = similar(fa); fae = similar(fa); fee = similar(fa)
+    @inbounds for i in 1:n
+        f, a, e, aa, ae, ee = _gsl_kernel(Gaussian(), y[i], lin[i] + c * va[g[i]],
+                                          eta[i] + da * va[g[i]] + db * vb[g[i]])
+        F += f; fa[i] = a; fe[i] = e; faa[i] = aa; fae[i] = ae; fee[i] = ee
+    end
+    deriv || return F, nothing, nothing
+    q = 2G + pμ + pσ
+    gr = zeros(T, q); H = zeros(T, q, q)
+    @inbounds for k in 1:G
+        gr[k] += va[k]; gr[G+k] += vb[k]
+        H[k, k] += 1; H[G+k, G+k] += 1
+    end
+    @inbounds for i in 1:n
+        k = g[i]
+        gr[k] += c * fa[i] + da * fe[i]; gr[G+k] += db * fe[i]
+        H[k, k] += c * c * faa[i] + 2 * c * da * fae[i] + da * da * fee[i]
+        H[G+k, G+k] += db * db * fee[i]
+        x = c * db * fae[i] + da * db * fee[i]
+        H[k, G+k] += x; H[G+k, k] += x
+        for a in 1:pμ
+            h1 = (c * faa[i] + da * fae[i]) * Xμ[i, a]; h2 = db * fae[i] * Xμ[i, a]
+            H[k, 2G+a] += h1; H[2G+a, k] += h1
+            H[G+k, 2G+a] += h2; H[2G+a, G+k] += h2
+        end
+        for a in 1:pσ
+            h1 = (c * fae[i] + da * fee[i]) * Xσ[i, a]; h2 = db * fee[i] * Xσ[i, a]
+            H[k, 2G+pμ+a] += h1; H[2G+pμ+a, k] += h1
+            H[G+k, 2G+pμ+a] += h2; H[2G+pμ+a, G+k] += h2
+        end
+    end
+    gr[rμ] .= Xμ' * fa; gr[rσ] .= Xσ' * fe
+    H[rμ, rμ] .= Xμ' * (faa .* Xμ)
+    H[rσ, rσ] .= Xσ' * (fee .* Xσ)
+    Hμσ = Xμ' * (fae .* Xσ)
+    H[rμ, rσ] .= Hμσ; H[rσ, rμ] .= Hμσ'
+    return F, gr, H
+end
+
+# The route as it ran before the whitened coordinates (#1366): the correlated prior with its 1 / (1 - rho^2)
+# factor, in the original coordinates. Kept only as the second start of `_fit_gaussian_musigma_corr_reml`, so that a
+# fit whose solution path worked there does not end lower here. This is measured, not guaranteed: on 521 earlier and
+# 90 further data sets (Julia 1.10.14 and 1.13.5) and on 60 more (1.13.5) no fit ends lower by more than 0.005; on
+# those 60 with Julia 1.10.14 one does (w_single_asyB_7_r-0.80: -170.9233 against -170.6999, both flagged not
+# converged). There the estimate sits next to a fold of the inner mode: the joint Hessian has an eigenvalue near 1e-8,
+# a 256-bit Newton step leaves the positive-definite region, and the restricted value moves by 0.7 between inner stops
+# with a gradient below 1e-10. No mode solve reproduces either value (#1366).
+function _gmsc_joint_reml_prior(y, Xμ, Xσ, g, G::Int, c, d, ρ, w; deriv::Bool)
     n = length(y); pμ = size(Xμ, 2); pσ = size(Xσ, 2)
     T = promote_type(typeof(c), typeof(d), typeof(ρ), eltype(w))
     va = @view w[1:G]; vb = @view w[(G+1):(2G)]
@@ -919,6 +1025,59 @@ function _gmsc_joint_reml(y, Xμ, Xσ, g, G::Int, c, d, ρ, w; deriv::Bool)
     return F, gr, H
 end
 
+# The legacy route above, optimised the way it was before #1366. Returns the estimate and the two joint modes it
+# reported or evaluated at it (the one behind its objective value and the cold-start one), in the ORIGINAL
+# coordinates, or `nothing` when it fails.
+function _gmsc_reml_prior_route(y, Xμ, Xσ, gidx, G, w0, α0, g_tol, what)
+    n = length(y); pμ, pσ = size(Xμ, 2), size(Xσ, 2); p = pμ + pσ; q = 2G + p
+    joint_at(α) = (w, deriv) -> _gmsc_joint_reml_prior(y, Xμ, Xσ, gidx, G, exp(α[1]), exp(α[2]), tanh(α[3]), w;
+                                                       deriv = deriv)
+    function laplace(α::AbstractVector{T}, what::Vector{Float64}) where {T}
+        joint = joint_at(α)
+        w = convert(Vector{T}, what)
+        if T <: ForwardDiff.Dual
+            _, g, H = joint(what, true)
+            Cn = cholesky(Symmetric(H); check = false)
+            issuccess(Cn) || return T(REML_NONPD_PENALTY)
+            w = what .- (Cn \ g)
+        end
+        F, _, H = joint(w, true)
+        C = cholesky(Symmetric(H); check = false)
+        issuccess(C) || return T(REML_NONPD_PENALTY)
+        return F + 0.5 * logdet(C) + 0.5 * G * log(1 - tanh(α[3])^2) - 0.5 * p * log(2π)
+    end
+    mode_at = Dict{Vector{Float64},Vector{Float64}}()
+    fg = function (α, b0, grad)
+        αf = Vector{Float64}(α)
+        joint = joint_at(αf)
+        start = iszero(b0) ? w0 : Vector{Float64}(b0)
+        w, ok = _gsl_mode(joint, start)
+        ok || ((w, ok) = _gsl_mode(joint, w0))
+        ok || return grad ? (1e18, fill(NaN, 3), zeros(q), false) : (1e18, zeros(q), false)
+        _, _, H = joint(w, true)
+        issuccess(cholesky(Symmetric(H); check = false)) ||
+            return grad ? (1e18, fill(NaN, 3), w, false) : (1e18, w, false)
+        val = laplace(αf, w)
+        mode_at[copy(αf)] = copy(w)
+        grad || return (val, w, true)
+        gα = ForwardDiff.gradient(t -> laplace(t, w), αf)
+        return (val, gα, w, all(isfinite, gα))
+    end
+    α̂, nllhat, _, _, _, _ = _ordinary_laplace_optimize(fg, α0, n, q, g_tol; se = false, context = what)
+    nllhat < 1e17 || return nothing
+    wcold, ok = _gsl_mode(joint_at(α̂), w0)
+    modes = Vector{Vector{Float64}}()
+    wpath = get(mode_at, Vector{Float64}(α̂), nothing)
+    wpath === nothing || push!(modes, wpath)
+    ok && push!(modes, wcold)
+    isempty(modes) && return nothing
+    return (; α̂, modes)
+end
+
+# Internal margin (relative to the objective value, as the existing not-unique rule) by which a start has to be
+# lower to replace the first one. It is not a convergence rule and it does not change any reported tolerance.
+const _GMSC_START_MARGIN = 1e-6
+
 function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol;
                                          se::Bool = true)
     n = length(y); pμ, pσ = size(Xμ, 2), size(Xσ, 2); p = pμ + pσ
@@ -928,7 +1087,7 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
         "engine limited to $(_GSL_MAX_LATENT) latent coordinates (got $q under REML)."))
     rank(Xμ) == pμ || throw(ArgumentError("drm: method = :REML requires a full-rank `mu` fixed-effect design."))
     rμ = (2G+1):(2G+pμ); rσ = (2G+pμ+1):q
-    joint_at(α) = (w, deriv) -> _gmsc_joint_reml(y, Xμ, Xσ, gidx, G, exp(α[1]), exp(α[2]), tanh(α[3]), w;
+    joint_at(α) = (w, deriv) -> _gmsc_joint_reml(y, Xμ, Xσ, gidx, G, exp(α[1]), exp(α[2]), α[3], w;
                                                  deriv = deriv)
     β0 = Xμ \ y
     sd0 = std(y - Xμ * β0) + eps()
@@ -946,44 +1105,132 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
         F, _, H = joint(w, true)
         C = cholesky(Symmetric(H); check = false)
         issuccess(C) || return T(REML_NONPD_PENALTY)
-        return F + 0.5 * logdet(C) + 0.5 * G * log(1 - tanh(α[3])^2) - 0.5 * p * log(2π)
-    end
-
-    fg = function (α, b0, grad)
-        αf = Vector{Float64}(α)
-        joint = joint_at(αf)
-        start = iszero(b0) ? w0 : Vector{Float64}(b0)
-        w, ok = _gsl_mode(joint, start)
-        ok || ((w, ok) = _gsl_mode(joint, w0))
-        ok || return grad ? (1e18, fill(NaN, 3), zeros(q), false) : (1e18, zeros(q), false)
-        _, _, H = joint(w, true)
-        issuccess(cholesky(Symmetric(H); check = false)) ||
-            return grad ? (1e18, fill(NaN, 3), w, false) : (1e18, w, false)
-        val = laplace(αf, w)
-        grad || return (val, w, true)
-        gα = ForwardDiff.gradient(t -> laplace(t, w), αf)
-        return (val, gα, w, all(isfinite, gα))
+        # w is whitened (see `_gmsc_joint_reml`), so logdet(C) holds the (G/2) log(1 - rho^2) term.
+        return F + 0.5 * logdet(C) - 0.5 * p * log(2π)
     end
 
     α0 = [log(0.5 * sd0), log(0.3), 0.0]
     what = "Gaussian correlated mean + sigma random intercepts (REML)"
-    α̂, nllhat, conv, _, nll, grad! = _ordinary_laplace_optimize(
-        fg, α0, n, q, g_tol; se = false, context = what)
-    joint̂ = joint_at(α̂)
-    ŵ, okw = _gsl_mode(joint̂, w0)
-    okw || (conv = false)
-    _, _, Ĥ = joint̂(ŵ, true)
-    Cĥ = cholesky(Symmetric(Ĥ); check = false)
-    issuccess(Cĥ) || (conv = false)
-    let (w2, ok2) = _gsl_mode(joint̂, vcat(zeros(2G), ŵ[(2G+1):q]))
-        if ok2 && issuccess(cholesky(Symmetric(joint̂(w2, true)[3]); check = false))
-            nll2 = laplace(α̂, w2)
-            if isfinite(nllhat) && abs(nll2 - nllhat) > 1e-6 * max(1.0, abs(nllhat))
-                @warn "drm: $what: the joint mode is not unique at the estimate; the fit is marked not converged."
-                conv = false
+
+    # One optimisation of alpha in the whitened coordinates from the start (alpha0, wstart), with the final mode
+    # solve at alpha-hat. The restricted objective can have more than one joint mode at one alpha, and the
+    # optimiser's warm start decides which one a value comes from, so the final solve starts from the cold start
+    # AND from the mode that produced the value at the reported alpha (the last one evaluated there), and keeps the
+    # lower restricted value, so the reported coefficients, random effects and logLik come from one mode.
+    function run_whitened(αstart::Vector{Float64}, wstart::Vector{Float64})
+        mode_at = Dict{Vector{Float64},Vector{Float64}}()
+        fg = function (α, b0, grad)
+            αf = Vector{Float64}(α)
+            joint = joint_at(αf)
+            start = iszero(b0) ? wstart : Vector{Float64}(b0)
+            w, ok = _gsl_mode(joint, start)
+            ok || ((w, ok) = _gsl_mode(joint, w0))
+            ok || return grad ? (1e18, fill(NaN, 3), zeros(q), false) : (1e18, zeros(q), false)
+            _, _, H = joint(w, true)
+            issuccess(cholesky(Symmetric(H); check = false)) ||
+                return grad ? (1e18, fill(NaN, 3), w, false) : (1e18, w, false)
+            val = laplace(αf, w)
+            mode_at[copy(αf)] = copy(w)
+            grad || return (val, w, true)
+            gα = ForwardDiff.gradient(t -> laplace(t, w), αf)
+            return (val, gα, w, all(isfinite, gα))
+        end
+        α̂, nllhat, conv, _, nll, grad! = _ordinary_laplace_optimize(
+            fg, αstart, n, q, g_tol; se = false, context = what)
+        joint̂ = joint_at(α̂)
+        ŵ, okw = _gsl_mode(joint̂, w0)
+        wopt = get(mode_at, Vector{Float64}(α̂), nothing)
+        if wopt !== nothing
+            wc, okc = _gsl_mode(joint̂, wopt)
+            if okc && issuccess(cholesky(Symmetric(joint̂(wc, true)[3]); check = false))
+                keep_cold = okw && issuccess(cholesky(Symmetric(joint̂(ŵ, true)[3]); check = false)) &&
+                            laplace(α̂, ŵ) < laplace(α̂, wc)
+                keep_cold || ((ŵ, okw) = (wc, true))
+            end
+        end
+        okw || (conv = false)
+        _, _, Ĥ = joint̂(ŵ, true)
+        Cĥ = cholesky(Symmetric(Ĥ); check = false)
+        issuccess(Cĥ) || (conv = false)
+        if okw && issuccess(Cĥ) && nllhat < 1e17               # the value of the mode that is reported
+            nllm = laplace(α̂, ŵ)
+            isfinite(nllm) && abs(nllm - nllhat) > 1e-8 * max(1.0, abs(nllhat)) && (nllhat = nllm)
+        end
+        # A third start, random effects at 0 with the beta of the mode above. A different positive-definite mode
+        # there means the Laplace value is path dependent at this estimate: mark not converged (the caller warns).
+        # If that other mode has the LOWER restricted value, report it instead, with its own value, so that the
+        # reported coefficients and logLik always come from the best mode found, never from a worse one.
+        nonuniq = false
+        let (w2, ok2) = _gsl_mode(joint̂, vcat(zeros(2G), ŵ[(2G+1):q]))
+            if ok2 && issuccess(cholesky(Symmetric(joint̂(w2, true)[3]); check = false))
+                nll2 = laplace(α̂, w2)
+                if isfinite(nllhat) && abs(nll2 - nllhat) > 1e-6 * max(1.0, abs(nllhat))
+                    nonuniq = true
+                    conv = false
+                    if nll2 < nllhat && nllhat < 1e17
+                        ŵ = w2; nllhat = nll2
+                        _, _, Ĥ = joint̂(ŵ, true)
+                        Cĥ = cholesky(Symmetric(Ĥ); check = false)
+                    end
+                end
+            end
+        end
+        return (; α̂, ŵ, nllhat, conv, nonuniq, grad!, Cĥ)
+    end
+
+    # Start 1: the default start. Start 2: the route as it ran before #1366 (original coordinates, its own
+    # optimiser path). Its modes are carried into the whitened coordinates and re-solved there; if the better of
+    # them is lower than start 1 (or start 1 failed), start 3 optimises alpha again in the whitened coordinates
+    # from that estimate and mode (if it ends higher than where it began, the point of start 2 is reported, not
+    # converged). The lowest valid restricted value is reported, so a fit whose solution path worked before cannot
+    # end lower. No other start is tried.
+    r = run_whitened(α0, w0)
+    valid(x) = x.nllhat < 1e17 && isfinite(x.nllhat) && issuccess(x.Cĥ)
+    r2 = try
+        _gmsc_reml_prior_route(y, Xμ, Xσ, gidx, G, w0, α0, g_tol, what)
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        nothing
+    end
+    if r2 !== nothing
+        jt = joint_at(r2.α̂); η2 = r2.α̂[3]
+        best2 = Inf; wbest2 = w0
+        for wm in r2.modes
+            wz = copy(wm); wz[(G+1):2G] .= (wm[(G+1):2G] .- tanh(η2) .* wm[1:G]) ./ _gsl_sech(η2)
+            wz, okz = _gsl_mode(jt, wz)
+            okz && issuccess(cholesky(Symmetric(jt(wz, true)[3]); check = false)) || continue
+            v = laplace(r2.α̂, wz)
+            isfinite(v) && v < best2 && ((best2, wbest2) = (v, wz))
+        end
+        if isfinite(best2) && (!valid(r) || best2 < r.nllhat - _GMSC_START_MARGIN * max(1.0, abs(r.nllhat)))
+            r3 = run_whitened(Vector{Float64}(r2.α̂), wbest2)
+            if valid(r3) && r3.nllhat <= best2 + _GMSC_START_MARGIN * max(1.0, abs(best2))
+                r = r3
+            else
+                # The optimiser left that mode (a line-search step crossed into the other basin) and ended higher:
+                # report the point of start 2 itself, with the gradient taken along its own mode, and not converged.
+                wlast = copy(wbest2)
+                gwarm! = function (Gout, θ)
+                    αf = Vector{Float64}(θ)
+                    w, ok = _gsl_mode(joint_at(αf), wlast)
+                    ok || ((w, ok) = _gsl_mode(joint_at(αf), w0))
+                    if ok
+                        wlast .= w
+                        Gout .= ForwardDiff.gradient(t -> laplace(t, w), αf)
+                    else
+                        Gout .= NaN
+                    end
+                    return Gout
+                end
+                C2 = cholesky(Symmetric(jt(wbest2, true)[3]); check = false)
+                r = (; α̂ = Vector{Float64}(r2.α̂), ŵ = wbest2, nllhat = best2, conv = false, nonuniq = false,
+                     grad! = gwarm!, Cĥ = C2)
             end
         end
     end
+    α̂, ŵ, nllhat, conv, grad!, Cĥ = r.α̂, r.ŵ, r.nllhat, r.conv, r.grad!, r.Cĥ
+    joint̂ = joint_at(α̂)
+    r.nonuniq && @warn "drm: $what: the joint mode is not unique at the estimate; the fit is marked not converged."
     βμ = ŵ[rμ]; βσ = ŵ[rσ]
     θ̂ = vcat(βμ, βσ, α̂)
     V = fill(NaN, p + 3, p + 3)
@@ -992,38 +1239,40 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
         if all(isfinite, Hα)
             Vα = Matrix(_vcov_from_hessian(Hα))
             J = ForwardDiff.jacobian(α̂) do t
-                _, g, H = _gmsc_joint_reml(y, Xμ, Xσ, gidx, G, exp(t[1]), exp(t[2]), tanh(t[3]), ŵ; deriv = true)
+                _, g, H = _gmsc_joint_reml(y, Xμ, Xσ, gidx, G, exp(t[1]), exp(t[2]), t[3], ŵ; deriv = true)
                 ŵ .- (cholesky(Symmetric(H)) \ g)
             end
             Hinv = Matrix(inv(Cĥ))
             Jβ = J[(2G+1):q, :]
-            Cββ = Hinv[(2G+1):q, (2G+1):q] + Jβ * Vα * Jβ'
-            Cβα = Jβ * Vα
-            V = [Cββ Cβα; Cβα' Vα]
-            V = (V .+ V') ./ 2
+            V = _derived_vcov(Vα, (p+1):(p+3)) do v
+                W = _joint_vcov(Hinv[(2G+1):q, (2G+1):q], Jβ, v)
+                (W .+ W') ./ 2
+            end
         end
     end
-    c = exp(α̂[1]); d = exp(α̂[2]); ρ = tanh(α̂[3])
+    c = exp(α̂[1]); d = exp(α̂[2])
     cv = fill(c, n); dv = fill(d, n)
     ml_nll = let
         jm = (v, deriv) -> _gsl_joint(fam, y, Xμ * βμ, Xσ * βσ, gidx, cv, gidx, dv, nothing,
-                                      @view(v[1:G]), @view(v[(G+1):2G]), G, G; deriv = deriv, rho = ρ)
+                                      @view(v[1:G]), @view(v[(G+1):2G]), G, G; deriv = deriv, cor_eta = α̂[3])
         vml, okm = _gsl_mode(jm, zeros(2G))
         if okm
             Fm, _, Hm = jm(vml, true)
             Cm = cholesky(Symmetric(Hm); check = false)
-            issuccess(Cm) ? Fm + 0.5 * logdet(Cm) + 0.5 * G * log(1 - ρ^2) : NaN
+            issuccess(Cm) ? Fm + 0.5 * logdet(Cm) : NaN
         else
             NaN
         end
     end
-    ab = c .* ŵ[1:G]; bb = d .* ŵ[(G+1):2G]
+    # whitened (za, zb) -> standardised (va, vb) = (za, tanh(eta) za + sech(eta) zb)
+    ab = c .* ŵ[1:G]; bb = d .* (tanh(α̂[3]) .* ŵ[1:G] .+ _gsl_sech(α̂[3]) .* ŵ[(G+1):2G])
     eta_fixed = Xσ * βσ; mean_fixed = Xμ * βμ
     means = Dict(:mu => mean_fixed .+ ab[gidx])
     obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict{Symbol,Vector{Float64}}(
         :sigma => exp.(eta_fixed .+ bb[gidx]),
         :sigma_fixed => exp.(eta_fixed),
+        :mu_population => mean_fixed,
         :sigma_random_effect => bb,
         :sigma_group_index => Float64.(gidx),
         :sd_group => fill(c, G),

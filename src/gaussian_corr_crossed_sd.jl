@@ -158,13 +158,16 @@ function _drm_gaussian_corr_crossed(f::DrmFormula, fam::Gaussian, split, re, sdp
         end
         push!(blocks_, (; grp, q, members, U, Zgs, gidx, G, nmsds, keys = keys_))
     end
+    ext_ids = [(e.grp, e.mem) for e in ext]
+    _refuse_bare_sd_multi_coef(targets, ext_ids, "drm")
     extras = NamedTuple[]
+    ids = vcat(ext_ids, [(bk.grp, m) for bk in blkinfo for m in bk.members])
     for e in ext
         gi2, G2 = _group_index(getproperty(data, e.grp); col = e.grp)
+        # A bare `sd(grp)` also names a slope-only term when it is the grouping's only random-effect
+        # coefficient, counted across the correlated blocks and the independent terms (#1687).
         hit_idx = [k for (k, item) in enumerate(targets)
-                   if item.target.group === e.grp &&
-                      (item.target.member === e.mem ||
-                       (item.target.member === nothing && e.mem === :intercept))]
+                   if _sd_target_binds(item.target, e.grp, e.mem, ids)]
         length(hit_idx) ≤ 1 || throw(ArgumentError(
             "drm: one `sd($(e.grp)$(e.mem === :intercept ? "" : ", coef($(e.mem))")) ~ …` formula per term."))
         if isempty(hit_idx)
@@ -363,17 +366,14 @@ function _drm_gaussian_indep_sd(f::DrmFormula, fam::Gaussian, re, re_kinds, sdpp
     ids = [(re[i][2], mem[i]) for i in eachindex(re)]
     allunique(ids) || throw(ArgumentError(
         "drm: repeated random-effect term on one grouping in the mean formula."))
+    _refuse_bare_sd_multi_coef(targets, ids, "drm")
     n = length(y)
     used = Set{Int}()
     comps = _LssComp[]
     for i in eachindex(re)
         grp = re[i][2]; m = mem[i]
         gidx, G = _group_index(getproperty(data, grp); col = grp)
-        hit = findall(targets) do item
-            t = item.target
-            t.group === grp && (t.member === m ||
-                (t.member === nothing && m === :intercept))
-        end
+        hit = findall(item -> _sd_target_binds(item.target, grp, m, ids), targets)
         length(hit) ≤ 1 || throw(ArgumentError(
             "drm: one `sd($grp, coef($m)) ~ …` formula per term."))
         if isempty(hit)
