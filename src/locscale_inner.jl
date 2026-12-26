@@ -26,6 +26,8 @@ using SparseArrays: sparse, SparseMatrixCSC, nonzeros
 # 2×2 log-Cholesky parameterisation of the group-level covariance Λ.
 # v = [log L₁₁, L₂₁, log L₂₂];  Λ = L Lᵀ  with L lower-triangular, +ve diagonal.
 function _ls_lc_to_Λ(v)
+    length(v) == 3 || throw(ArgumentError("v must have length 3"))
+    all(isfinite, v) || throw(ArgumentError("v must contain only finite values"))
     L11 = exp(v[1]); L21 = v[2]; L22 = exp(v[3])
     a = L11^2
     b = L11 * L21
@@ -34,7 +36,12 @@ function _ls_lc_to_Λ(v)
 end
 
 function _ls_Λ_to_lc(Λ)
-    L = cholesky(Symmetric(Λ)).L
+    size(Λ) == (2, 2) || throw(ArgumentError("Λ must be a 2×2 matrix"))
+    all(isfinite, Λ) || throw(ArgumentError("Λ must contain only finite values"))
+    Λ[1, 2] == Λ[2, 1] || throw(ArgumentError("Λ must be symmetric"))
+    F = cholesky(Symmetric(Λ); check = false)
+    issuccess(F) || throw(ArgumentError("Λ must be a 2×2 symmetric positive-definite matrix"))
+    L = F.L
     return [log(L[1, 1]), L[2, 1], log(L[2, 2])]
 end
 
@@ -678,6 +685,20 @@ function _ls_inner_mode(kind, y, η0, ψ0, gidx, G, P,
                         Zη = _ls_canonical_Zeta(length(y)),
                         Zψ = _ls_canonical_Zpsi(length(y)); a0 = nothing,
                         maxiter::Int = 200, tol::Real = 1e-9, relaxed::Bool = false)
+    G >= 1 || throw(ArgumentError("G must be at least 1"))
+    n = length(y)
+    length(η0) == n && length(ψ0) == n && length(gidx) == n ||
+        throw(ArgumentError("η0, ψ0 and gidx must have the same length as y"))
+    all(g -> 1 <= g <= G, gidx) || throw(ArgumentError("gidx entries must be in 1:G"))
+    size(P) == (2G, 2G) || throw(ArgumentError("P must have size (2G, 2G)"))
+    size(Zη, 1) == n || throw(ArgumentError("Zη must have one row per observation"))
+    size(Zψ, 1) == n || throw(ArgumentError("Zψ must have one row per observation"))
+    isfinite(tol) && tol > 0 || throw(ArgumentError("tol must be finite and positive"))
+    maxiter >= 0 || throw(ArgumentError("maxiter must be non-negative"))
+    if a0 !== nothing
+        length(a0) == 2G || throw(ArgumentError("a0 must have length 2G"))
+    end
+
     a = a0 === nothing ? zeros(2G) : copy(a0)
     in_band = 0            # iterations spent between the strict and relaxed bounds
     flat_g = Float64[]     # gradient norms over consecutive flat steps
