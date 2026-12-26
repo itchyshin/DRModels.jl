@@ -7,38 +7,115 @@
 # Warm-start the E-step throughout. β by conditional Newton. No exact-gradient
 # dependency, no Dual-through-sparse.
 using LinearAlgebra, SparseArrays, ForwardDiff, Random, Statistics, Printf
-include(joinpath(@__DIR__, "sparse_em_fit.jl"))
+if !isdefined(@__MODULE__, :mstep_Lambda)
+    include(joinpath(@__DIR__, "..", "sparse_em_fit.jl"))
+end
 
-function marg_warm(prob, Q_cond, β, Λ, u0; nit=15)
+function _closed_count(name, value)
+    value isa Integer && !(value isa Bool) && 1 <= value <= typemax(Int) ||
+        throw(ArgumentError("$name must be a positive integer"))
+    return Int(value)
+end
+
+function _closed_inputs(prob, Q, β, Λ)
+    Λ isa AbstractMatrix{<:Real} && size(Λ) == (4, 4) && all(isfinite, Λ) &&
+        issymmetric(Λ) && isposdef(Λ) ||
+        throw(ArgumentError("Λ must be a finite symmetric positive-definite 4×4 matrix"))
+    prob isa AugProblem || throw(ArgumentError("expected an AugProblem"))
+    n = prob.n_total
+    Q isa SparseMatrixCSC{<:Real} && size(Q) == (n, n) && all(isfinite, nonzeros(Q)) &&
+        issymmetric(Q) || throw(ArgumentError("Q_cond must be finite, sparse, symmetric and $n×$n"))
+    all(isfinite, prob.y1) && all(isfinite, prob.y2) ||
+        throw(ArgumentError("stored responses must be finite"))
+    for (name, X) in zip((:mu1, :mu2, :s1, :s2, :rho),
+                         (prob.X1, prob.X2, prob.Xs1, prob.Xs2, prob.Xr))
+        all(isfinite, X) || throw(ArgumentError("design for $name must be finite"))
+        b = hasproperty(β, name) ? getproperty(β, name) : nothing
+        b isa AbstractVector{<:Real} && length(b) == size(X, 2) && all(isfinite, b) ||
+            throw(ArgumentError("β.$name must be a finite vector of length $(size(X, 2))"))
+    end
+end
+
+function _closed_mode(prob, u)
+    u isa AbstractVector{<:Real} && length(u) == 4 * prob.n_total && all(isfinite, u) ||
+        throw(ArgumentError("mode must contain four finite values per node"))
+    return convert(Vector{Float64}, u)
+end
+
+function _closed_marginal(prob, Q_cond, β, Λ, u0, nit)
     P = prior_precision(Q_cond, inv(Λ))
+    all(isfinite, nonzeros(P)) || throw(DomainError(Λ, "non-finite prior precision"))
     u, ch, _ = estep_mode(prob, P, β; u0=u0, n_newton=nit)
     return laplace_ll(prob, P, β, u, ch), u, ch
 end
 
-# Λ block: closed-form direction + warm line search (NO finite-diff).
-function lambda_step(prob, Q_cond, β, Λ, u, ch, ll0)
-    Λem = mstep_Lambda(prob, Q_cond, u, ch)
-    bestΛ, bestll, bestu, bestch = Λ, ll0, u, ch
-    for α in (1.0, 0.6, 0.3, 0.15, 0.07, 0.03, 0.01)
-        Λα = Matrix(Symmetric(Λ .+ α .* (Λem .- Λ)))
-        isposdef(Λα) || continue
-        llα, uα, chα = marg_warm(prob, Q_cond, β, Λα, u)
-        if llα > bestll; bestΛ, bestll, bestu, bestch = Λα, llα, uα, chα; end
-    end
-    return bestΛ, bestll, bestu, bestch
+"""Return the Laplace log likelihood, warm-started mode and Hessian factor."""
+function marg_warm(prob, Q_cond, β, Λ, u0; nit=15)
+    nit = _closed_count("nit", nit)
+    _closed_inputs(prob, Q_cond, β, Λ)
+    ll, u, ch = _closed_marginal(prob, Q_cond, β, Λ, _closed_mode(prob, u0), nit)
+    isfinite(ll) && all(isfinite, u) || throw(DomainError(ll, "non-finite warm marginal or mode"))
+    return ll, u, ch
 end
 
+# Keep the factor and mode paired with the best finite marginal.
+function _closed_search(evaluate, Λem, start)
+    Λ = first(start)
+    best = start
+    for α in (1.0, 0.6, 0.3, 0.15, 0.07, 0.03, 0.01)
+        Λα = Matrix(Symmetric(Λ .+ α .* (Λem .- Λ)))
+        all(isfinite, Λα) && isposdef(Λα) || continue
+        trial = try
+            evaluate(Λα)
+        catch err
+            err isa InterruptException && rethrow()
+            err isa Union{DomainError, PosDefException, SingularException, OverflowError} || rethrow()
+            continue
+        end
+        llα, uα, chα = trial
+        if isfinite(llα) && llα > best[2] && all(isfinite, uα)
+            best = (Λα, llα, uα, chα)
+        end
+    end
+    return best
+end
+
+"""Search along the closed-form covariance update, retaining the incumbent on ties."""
+function lambda_step(prob, Q_cond, β, Λ, u, ch, ll0)
+    _closed_inputs(prob, Q_cond, β, Λ)
+    u = _closed_mode(prob, u)
+    ll0 isa Real && !(ll0 isa Bool) && isfinite(ll0) ||
+        throw(ArgumentError("ll0 must be a finite log likelihood"))
+    ch isa SparseArrays.CHOLMOD.Factor{Float64} && size(ch) == (length(u), length(u)) &&
+        issuccess(ch) || throw(ArgumentError("expected a successful sparse Hessian factor matching the mode"))
+    Λem = mstep_Lambda(prob, Q_cond, u, ch)
+    return _closed_search(Λem, (Λ, ll0, u, ch)) do A
+        _closed_marginal(prob, Q_cond, β, A, u, 15)
+    end
+end
+
+"""Fit the four-axis model, recording the initial and each accepted iteration's marginal."""
 function fit_em_closed(prob, Q_cond, β0, Λ0; max_em=150, tol=1e-6, verbose=true)
+    max_em = _closed_count("max_em", max_em)
+    tol isa Real && !(tol isa Bool) && isfinite(tol) && tol > 0 ||
+        throw(ArgumentError("tol must be finite and positive"))
+    verbose isa Bool || throw(ArgumentError("verbose must be a Bool"))
+    _closed_inputs(prob, Q_cond, β0, Λ0)
     β = β0; Λ = Matrix(Λ0)
-    P = prior_precision(Q_cond, inv(Λ)); u, ch, _ = estep_mode(prob, P, β; n_newton=60)
-    ll = laplace_ll(prob, P, β, u, ch); hist = [ll]
+    ll, u, ch = _closed_marginal(prob, Q_cond, β, Λ, nothing, 60)
+    isfinite(ll) && all(isfinite, u) || throw(DomainError(ll, "non-finite initial marginal or mode"))
+    hist = [ll]
     verbose && @info "init" loglik=round(ll;digits=4)
     it_done = 0
     for it in 1:max_em
         it_done = it; ll0 = ll
         βn = mstep_beta(prob, u, β)
-        lln, un, chn = marg_warm(prob, Q_cond, βn, Λ, u)
-        if lln >= ll; β, ll, u, ch = βn, lln, un, chn; end
+        if all(b -> all(isfinite, b), βn)
+            lln, un, chn = _closed_marginal(prob, Q_cond, βn, Λ, u, 15)
+            if isfinite(lln) && lln >= ll && all(isfinite, un)
+                β, ll, u, ch = βn, lln, un, chn
+            end
+        end
         Λ, ll, u, ch = lambda_step(prob, Q_cond, β, Λ, u, ch, ll)
         push!(hist, ll)
         verbose && (it<=8 || it%10==0) && @info "it $it" loglik=round(ll;digits=4) Δ=round(ll-ll0;digits=6)
