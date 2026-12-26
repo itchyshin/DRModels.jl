@@ -12,7 +12,7 @@ group levels in `predict`, by drmTMB's rule, with each of its conditions.
 
 | Condition of the answer | Where |
 |---|---|
-| Only the grouping terms of the predicted parameter | `_predicted_dpars`: `mu` (or `mu1`, `mu2`) for `predict`; what `E[Y]` is built from for `type = :mean`; every parameter for `predict_parameters` |
+| Only the grouping terms of the predicted parameter | `_predicted_dpars`: `mu` (or `mu1`, `mu2`) for `predict`; what `E[Y]` is built from for `type = :mean`; every parameter for `predict_parameters`, with the group of an `sd(g) ~ z` formula |
 | Population value when the column is left out | unchanged for `mu`, `sigma` and the rest; an `sd(g) ~ z` prediction used to be an error without the column, and now takes each row as its own group, as drmTMB does |
 | A column that is also a predictor is exempt | `_newdata_column_is_predictor`: any use by the same parameter, or complete numbers when another parameter reads the column as a number |
 | Only levels actually fitted | `_used_row_masks`: rows with an observed response and no missing predictor (the rows `lrtest` already compares) |
@@ -25,16 +25,22 @@ group levels in `predict`, by drmTMB's rule, with each of its conditions.
 - The package's own predictions on the rows of the fit (marginal simulators, bootstrap, the full-row means
   of a fit with missing responses) call `_predict_zero_re` and `_predict_parameters_zero_re`, which do
   not check. Those rows may hold a group whose responses are all missing.
-- `simulate(fit; newdata)` is unchanged and does not check. The answer covers `predict`, and drmTMB has no
-  `newdata` simulation to follow. The docstring and the parity page say so.
+- Labels are compared by their text, with one spelling for a whole number, as drmTMB's `drm_id_labels` does:
+  `"3"`, `:s1` and a categorical label match the integer `3` and the text `"s1"`.
+- `simulate(fit; newdata)`, `repeatability(fit, newdata)`, `icc(fit, newdata)` and `heritability(fit, newdata)`
+  are unchanged and do not check. The answer covers `predict`, and drmTMB has no `newdata` simulation to
+  follow. The docstrings and the parity page say so.
+- The group check still comes before the checks of `type` and of the predictor columns. With two mistakes in one
+  call the group is reported first; no value is wrong.
 - An `animal()` or `relmat()` level that is in the matrix but has no data is refused. drmTMB accepts it,
-  because its fit keeps every row of the matrix; DRModels.jl drops those rows, so the level is not in the fit.
+  because its fit keeps every row of the matrix; DRModels.jl drops those rows, so the level is not in the fit. The
+  parity page lists this difference.
 - `temporal(1 | id, time, ar1)`: `id` is checked, `time` is not. drmTMB refuses any `newdata` there.
 
 ## 4. Files Touched
 
 `src/newdata_groups.jl` (new), `src/gaussian_core.jl`, `src/missing_data.jl`, `src/tweedie.jl`,
-`src/binomial_sd_regression.jl`, `src/inference.jl`, `src/summary.jl`, `src/adequacy_plots.jl`,
+`src/binomial_sd_regression.jl`, `src/heritability.jl` (docstring), `src/inference.jl`, `src/summary.jl`, `src/adequacy_plots.jl`,
 `src/DRModels.jl`; the tests of section 5; the prediction page, the `sd()` tutorial and the parity page;
 `news/1564-predict-unfitted-groups.md`.
 
@@ -57,10 +63,21 @@ Existing tests that expected success at an unseen group, now a refusal plus the 
 `test_poisson_relmat_intercept_slope_sd.jl`, `test_poisson_animal_intercept_slope_sd.jl`,
 `test_gaussian_structured_q2_sd.jl`, `test_1121_cumulative_predict.jl`, `test_cumlogit_ordinary_laplace_parity.jl`.
 
+Second round, after an independent review found two gaps (labels of another type were refused; the group of an
+`sd()` formula that no random term names was not checked):
+
+- The new test, now 161 assertions: 161 of 161 pass on Julia 1.10 and on 1.13.
+- The 229 other test files that name a changed function, on Julia 1.10 and 1.13: all 458 runs pass.
+- The examples of the prediction page were not run again; this round changed only its prose.
+
 ## 6. Tests of the Tests
 
 `test/test_predict_unseen_groups_1564.jl` was run against the source of `origin/main` (ba1fceb85) first:
 the refusals fail there, because `predict` returns a value.
+
+The tests of the second round were run against the source of the first round (a4d8479a9, Julia 1.13): 145 pass,
+3 fail and 13 error. The failures and errors are all in the two new testsets, on the labels of another type and on
+the group of the `sd()` formula.
 
 ## 7a. Issue Ledger
 
@@ -83,7 +100,8 @@ intercept in a family without one, and the bootstrap limitation above). None was
 
 ## 10. Known Residuals
 
-- `simulate(fit; newdata)` does not check grouping columns; whether it should is a question for the maintainer.
+- `simulate`, `repeatability`, `icc` and `heritability` with `newdata` do not check grouping columns; whether they
+  should is a question for the maintainer.
 - A fit saved by an older version and loaded again holds no record of its levels, so nothing is checked.
 
 ## 11. Team Learning
@@ -94,8 +112,8 @@ docstring, and the documentation build does not complain.
 ## 12. Cross-Product Coverage
 
 Covers: `predict` (`:response`, `:link`, `:mean`, `:median`), `predict_parameters`, `rho12` with `newdata`; ordinary,
-`phylo`, `relmat`, `animal`, `spatial` and `temporal` terms; univariate and bivariate fits. For `phylo_interaction` only
-the reading of its two grouping columns was tested, not a fit.
+`phylo`, `relmat`, `animal`, `spatial` and `temporal` terms; univariate and bivariate fits. A Binomial
+`phylo_interaction` fit with `sd(pair, phylogenetic_interaction) ~ z` is tested too.
 
-This does NOT cover: `simulate(fit; newdata)`; `centile_data`, whose grid the package builds itself; predictions
+This does NOT cover: `simulate`, `repeatability`, `icc` and `heritability` with `newdata`; `centile_data`, whose grid the package builds itself; predictions
 made in R from an `engine = "julia"` fit.
