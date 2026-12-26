@@ -2,7 +2,7 @@
 # the predicted parameter, as drmTMB does. Leaving the column out gives the population-level value.
 module TestPredictUnseenGroups1564
 
-using DRModels, StableRNGs, Statistics, Test
+using CategoricalArrays, DRModels, StableRNGs, Statistics, Test
 using DRModels: Gaussian, Poisson, Binomial, Gamma, Beta, NegBinomial2, LogNormal
 
 _msg(f) = try; f(); "" catch e; e isa ArgumentError ? e.msg : rethrow(); end
@@ -47,6 +47,34 @@ end
         @test _refuses(() -> predict(fit, (; x = [0.0], k = [bad])), "level(s) $bad not seen")
     end
     @test _refuses(() -> predict(fit, (; x = [0.0], k = [NaN])), "missing or non-finite")
+end
+
+# drmTMB compares labels by their text (`drm_id_labels`): ids read as text match integer ids.
+@testset "labels of another type match by their text" begin
+    d = _data(9)
+    y = d.eta .+ 0.5 .* d.e
+    form = bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1))
+    fitted(g) = drm(form, Gaussian(); data = (; y, d.x, g))
+    fint, fstr = fitted(d.k), fitted(d.site)
+    ffloat, fcat = fitted(Float64.(d.k)), fitted(categorical(d.site))
+    accepts(fit, g) = predict(fit, (; x = [0.0], g)) == predict(fit, (; x = [0.0]))
+    for g in (["3"], [3.0], [0x03], categorical(["3"]), Any["3"], "3")
+        @test accepts(fint, g)
+        @test accepts(ffloat, g)
+    end
+    for g in ([:s1], [SubString("s12", 1, 2)], categorical(["s1"]), :s1)
+        @test accepts(fstr, g)
+        @test accepts(fcat, g)
+    end
+    @test predict_parameters(fint, (; x = [0.0], g = ["3"])) == predict_parameters(fint, (; x = [0.0]))
+    for (fit, g, shown) in ((fint, ["99"], "99"), (fint, ["3.5"], "3.5"), (fint, ["3", "s3"], "s3"),
+                            (fint, [Symbol("99")], "99"), (fstr, [:s99], "s99"), (fstr, ["S1"], "S1"),
+                            (fstr, [1], "1"), (fcat, categorical(["s99"]), "s99"))
+        @test _refuses(() -> predict(fit, (; x = zeros(length(g)), g)), "level(s) $shown not seen")
+    end
+    # A whole number has one spelling, also when R wrote it as 1e+05.
+    @test DRModels._group_label.((100000, 1.0e5, "1e+05", "100000")) == ntuple(_ -> "100000", 4)
+    @test DRModels._group_label.((2.5, "2.5", "3.0", "s1", :s1)) == ("2.5", "2.5", "3.0", "s1", "s1")
 end
 
 @testset "every family that takes (1 | g)" begin
@@ -196,6 +224,34 @@ end
         @test out[:sd] ≈ predict_parameters(fit, merge(nd, (; g = ["s1", "s1", "s2"])))[:sd]
         @test all(isfinite, predict_parameters(fit, nd; se = true)[:sd].se)
         @test _refuses(() -> predict_parameters(fit, merge(nd, (; g = ["s1", "s1", "new"]))), "level(s) new not seen")
+    end
+end
+
+@testset "the grouping column of an SD formula that no random term names" begin
+    # `phylo_interaction(1 | host & pollinator)` with `sd(pair, …)`: `pair` is only in the SD formula.
+    rng = StableRNG(10)
+    tree(p) = "(($(p)1:0.5,$(p)2:0.5):0.5,($(p)3:0.5,$(p)4:0.5):0.5);"
+    cell = repeat(1:16, inner = 12)
+    host = string.("h", (cell .- 1) .÷ 4 .+ 1)
+    pollinator = string.("p", (cell .- 1) .% 4 .+ 1)
+    pair = string.(host, "_", pollinator)
+    x, z, b = randn(rng, 192), randn(rng, 16)[cell], randn(rng, 16)[cell]
+    s = Float64.(rand(rng, 192) .< 1 ./ (1 .+ exp.(-(0.2 .+ 0.3 .* x .+ exp.(0.3 .* z) .* b))))
+    t = (; s, f = 1 .- s, x, z, host, pollinator, pair)
+    fit = drm(bf(@formula(cbind(s, f) ~ x + phylo_interaction(1 | host & pollinator)),
+                 @formula(sd(pair, phylogenetic_interaction) ~ z)),
+              Binomial(); data = t, tree1 = tree("h"), tree2 = tree("p"), g_tol = 1e-5, se = false)
+    nd = (; x = [0.0], z = [0.5], host = ["h1"], pollinator = ["p2"], pair = ["h1_p2"])
+    pop = predict_parameters(fit, (; x = [0.0], z = [0.5]))
+    @test keys(pop) == Set([:mu, :sd])
+    @test predict_parameters(fit, nd) == pop
+    bad = merge(nd, (; pair = ["zz"]))
+    @test _refuses(() -> predict_parameters(fit, bad), "`pair`", "`sd(pair, phylogenetic_interaction)`",
+                   "level(s) zz not seen")
+    @test _refuses(() -> predict_parameters(fit, merge(nd, (; pair = [missing]))), "`pair`", "missing")
+    @test predict(fit, bad) == predict(fit, nd)      # the mean does not use `pair`
+    for lost in ((; host = ["h9"]), (; pollinator = ["p9"])), f in (predict, predict_parameters)
+        @test _refuses(() -> f(fit, merge(nd, lost)), "a grouping column of `mu`", "9 not seen")
     end
 end
 
