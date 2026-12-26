@@ -170,6 +170,12 @@ control_info(fit5).start_logliks     # one log-likelihood per start
 control_info(fit5).starts_agree      # false (and a warning) if they disagree
 ```
 
+The kept start is the one with the highest log-likelihood among those that
+converged with a positive-definite Hessian. Only when there is no such start is a
+converged start at a flat or singular point kept, and only when none converged the
+best of the rest. So the kept log-likelihood can be lower than another one in
+`start_logliks`; compare them before you report the fit.
+
 `maxit`, `start` and `multi_start` work on the fixed-effect routes of the
 univariate families, and on a model with one random intercept `(1 | g)` on the
 mean and no other random term for `Gaussian` (ML or REML), `Poisson` (ML),
@@ -249,6 +255,10 @@ Check conditioning first. Two cheap fixes:
 
 - **Standardise covariates.** Predictors on wildly different scales make the
   Hessian ill-conditioned. Centre and scale continuous covariates before fitting.
+  With an uncentred predictor such as `year` or `year + year^2` the optimiser can also stop
+  below the optimum or stop with an error. An uncentred `year + year^2` beside `(1 | g)` often
+  stops short, also for `Gaussian`: the fit then reads `:not_converged` although
+  `fit.converged` is `true`. Centring `year` fixes it.
 - **Use ML for model comparison.** ML is the default and is comparable across
   fixed-effect structures; REML likelihoods are not. Keep ML when selecting
   models with [`aic`](@ref) / [`bic`](@ref).

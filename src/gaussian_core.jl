@@ -1055,7 +1055,9 @@ function _design(response::Symbol, rhs, data; schema_cache = nothing, schema_key
         _collect_poly_terms!(polys, rhs)
         append!(skip, first(_poly_args(t)) for t in polys)
         _note_design_norms!(names, Xm, () -> _centring_candidates(ft, sch, design_data, skip),
-                            vars -> _centred_design(ft, design_data, vars, observed))
+                            (vars, squares = Tuple{Symbol,Symbol}[]) ->
+                                _centred_design(ft, design_data, vars, observed, squares),
+                            vars -> _square_pairs(design_data, vars, observed))
     end
     return y_response, Xm, names
 end
@@ -3662,7 +3664,7 @@ function _scales_bookkeeping_key(k::Symbol)
     k === :spatial_range && return true
     k in (:q2_restarts, :sd, :sd_group, :sd_group_index, :aghq_nodes, :trials,
           :cond_blup_unavailable, :cond_logsd_wall, :optimizer_logsd_bound,
-          :zi_eta_boundary,
+          :zi_eta_boundary, :centring_map,
           :sigma_fixed, :sigma_random_effect,
           :sigma_random_effect_slope, :sigma_group_index,
           :sigma_population, :mu_population,

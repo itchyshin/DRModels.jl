@@ -1173,6 +1173,7 @@ function _fit_nb2_animal_sd_laplace(fam::NegBinomial2, y, Xmu, Xsigma, Zg,
     fit = DrmFit(fam, blocks, names, theta_hat, Matrix(V), -nll_hat, n,
         converged, Dict(:mu => exp.(Xmu * theta_hat[1:pmu])),
         Dict(:mu => Vector{Float64}(y)), scales)
+    _warn_laplace_clamp(fit; logsigma = theta_hat[pmu+1:pmu+1])   # #959: say when the size clamp is active
     return _withiterations(_withnll(fit, _nll_pinned(nll, theta_hat, nll_hat)), Optim.iterations(result))
 end
 
@@ -2263,5 +2264,6 @@ function _fit_nb2_animal_intercept_slope_laplace(fam, y, Xmu, Xsigma, Zgs, gidx,
         length(y), _laplace_outer_converged(result, nll_hat, gf, theta,
         length(y), g_tol), Dict(:mu => exp.(Xmu * theta[1:pmu])),
         Dict(:mu => Vector{Float64}(y)), scales)
+    _warn_laplace_clamp(fit; logsigma = theta[pmu+1:pmu+1])   # #959: say when the size clamp is active
     return _withiterations(_withnll(fit, _nll_pinned(nll, theta, nll_hat)), Optim.iterations(result))
 end

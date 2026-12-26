@@ -1965,7 +1965,8 @@ function _fit_tweedie_crossed_laplace(fam::Tweedie, y, Xμ, comps, nmμ, nmσ, n
             polish_iterations = polish_iterations)
     end
 
-    obj(ηp) = -inner_fit(_logit12(ηp)).loglik
+    # Quiet during the search: only the fit at the chosen power is the user's (#959).
+    obj(ηp) = -_without_boundary_warnings(() -> inner_fit(_logit12(ηp))).loglik
     res = Optim.optimize(obj, -6.0, 6.0, Optim.Brent())
     p̂ = _logit12(Optim.minimizer(res))
     fit = inner_fit(p̂; polish_iterations = 25)

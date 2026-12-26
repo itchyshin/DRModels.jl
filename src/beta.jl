@@ -536,6 +536,7 @@ function _fit_beta_animal_sd_regression(fam::Beta, y, Xmu, Xsigma, Wsd, gidx,
                   :sd_group_index => Float64.(gidx))
     fit = DrmFit(fam, blocks, names, theta_hat, Matrix(V), -nll_hat,
                  length(y), Optim.converged(result), means, obs, scales)
+    _warn_sd_route_clamp("Beta animal SD regression", theta_hat[pmu + 1])   # #959
     return _withiterations(_withnll(fit, nll), Optim.iterations(result))
 end
 
