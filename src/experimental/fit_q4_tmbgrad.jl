@@ -27,6 +27,66 @@ using Statistics
 # Pull in the validated joint NLL / Newton / pack-unpack helpers.
 include(joinpath(@__DIR__, "..", "fit_q4_julia.jl"))
 
+_q4_finite(x) = x isa Real && isfinite(x)
+
+function _q4_vector(name, v, expected)
+    v isa AbstractVector && length(v) == expected ||
+        throw(ArgumentError("$name must be a vector of length $expected"))
+    all(_q4_finite, v) || throw(ArgumentError("$name must contain only finite real values"))
+end
+
+# Check before calling nll_joint, which indexes species blocks with @inbounds.
+# Each design contributes its own coefficients, plus four log SDs and six
+# Cholesky parameters shared across species.
+function _q4_data(y1, y2, designs, S, species_idx, matrix_name)
+    y1 isa AbstractVector && !isempty(y1) ||
+        throw(ArgumentError("y1 must be a nonempty vector"))
+    n = length(y1)
+    _q4_vector("y1", y1, n)
+    _q4_vector("y2", y2, n)
+    ntheta = 10
+    for (name, X) in zip(("X_mu1", "X_mu2", "X_sigma1", "X_sigma2", "X_rho12"), designs)
+        X isa AbstractMatrix && size(X, 1) == n ||
+            throw(ArgumentError("$name must be a matrix with $n rows"))
+        all(_q4_finite, X) || throw(ArgumentError("$name must contain only finite real values"))
+        ntheta += size(X, 2)
+    end
+    S isa AbstractMatrix && !isempty(S) && size(S, 1) == size(S, 2) ||
+        throw(ArgumentError("$matrix_name must be a nonempty square matrix"))
+    all(_q4_finite, S) || throw(ArgumentError("$matrix_name must contain only finite real values"))
+    p = size(S, 1)
+    species_idx isa AbstractVector{Int} && length(species_idx) == n ||
+        throw(ArgumentError("species_idx must be an integer vector of length $n"))
+    all(i -> 1 <= i <= p, species_idx) ||
+        throw(ArgumentError("species_idx entries must lie in 1:$p"))
+    return ntheta
+end
+
+function _q4_parameters(theta, y1, y2, designs, Q, species_idx, ld = 0.0)
+    ntheta = _q4_data(y1, y2, designs, Q, species_idx, "Sigma_phy_inv")
+    _q4_vector("theta", theta, ntheta)
+    _q4_finite(ld) || throw(ArgumentError("logdet_Sigma_phy must be finite"))
+end
+
+function _q4_count(name, count)
+    count isa Int && count >= 1 || throw(ArgumentError("$name must be an Int of at least 1"))
+end
+
+function _q4_start(y1, y2, designs, S, species_idx, theta0, iterations, n_inner, g_tol)
+    _q4_count("iterations", iterations)
+    _q4_count("n_inner", n_inner)
+    g_tol isa Float64 && isfinite(g_tol) && g_tol > 0 ||
+        throw(ArgumentError("g_tol must be a finite positive Float64"))
+    ntheta = _q4_data(y1, y2, designs, S, species_idx, "Sigma_phy")
+    if theta0 === nothing
+        all(X -> size(X, 2) > 0, designs[3:5]) ||
+            throw(ArgumentError("automatic theta0 needs columns in X_sigma1, X_sigma2 and X_rho12"))
+        theta0 = build_initial_theta(y1, y2, designs...)
+    end
+    _q4_vector("theta0", theta0, ntheta)
+    return theta0
+end
+
 # -----------------------------------------------------------------------------
 # Per-species data Hessian at FROZEN u_block, as a function of theta.
 # -----------------------------------------------------------------------------
@@ -45,6 +105,13 @@ for a faithful value).
 function species_data_nll(u_block::AbstractVector{T},
                           eta_mu1_r, eta_mu2_r, eta_s1_r, eta_s2_r, rho_r,
                           y1_r, y2_r) where {T}
+    _q4_vector("u_block", u_block, 4)
+    all(_q4_finite, (eta_mu1_r, eta_mu2_r, eta_s1_r, eta_s2_r)) ||
+        throw(ArgumentError("eta_mu1_r, eta_mu2_r, eta_s1_r and eta_s2_r must be finite"))
+    _q4_finite(y1_r) && _q4_finite(y2_r) ||
+        throw(ArgumentError("y1_r and y2_r must be finite"))
+    _q4_finite(rho_r) && -1 < rho_r < 1 ||
+        throw(ArgumentError("rho_r must be finite and strictly between -1 and 1"))
     mu1 = eta_mu1_r + u_block[1]
     mu2 = eta_mu2_r + u_block[2]
     sigma1 = exp(eta_s1_r + u_block[3])
@@ -86,6 +153,9 @@ function frozen_objective(theta::AbstractVector{T},
                           logdet_Sigma_phy::Float64,
                           species_idx::AbstractVector{Int}) where {T}
     n = length(y1)
+    _q4_parameters(theta, y1, y2, (X_mu1, X_mu2, X_sigma1, X_sigma2, X_rho12),
+                   Sigma_phy_inv, species_idx, logdet_Sigma_phy)
+    _q4_vector("u_hat", u_hat, 4 * size(Sigma_phy_inv, 1))
     p = size(Sigma_phy_inv, 1)
 
     # --- joint NLL at the frozen mode (theta-dependent) ---------------------
@@ -179,6 +249,9 @@ function build_H_uu(u_flat::AbstractVector{Tu},
                     species_idx::AbstractVector{Int}) where {Tu, Tt}
     T = promote_type(Tu, Tt)
     n = length(y1)
+    _q4_parameters(theta, y1, y2, (X_mu1, X_mu2, X_sigma1, X_sigma2, X_rho12),
+                   Sigma_phy_inv, species_idx)
+    _q4_vector("u_flat", u_flat, 4 * size(Sigma_phy_inv, 1))
     p = size(Sigma_phy_inv, 1)
 
     # Unpack theta (same layout as nll_joint).
@@ -244,7 +317,10 @@ function that does NO inner solve — cheap.
 function marginal_and_grad(theta::Vector{Float64},
                            y1, y2, X_mu1, X_mu2, X_sigma1, X_sigma2, X_rho12,
                            Sigma_phy_inv, logdet_Sigma_phy, species_idx;
-                           n_inner::Int = 20)
+                           n_inner = 20)
+    _q4_count("n_inner", n_inner)
+    _q4_parameters(theta, y1, y2, (X_mu1, X_mu2, X_sigma1, X_sigma2, X_rho12),
+                   Sigma_phy_inv, species_idx, logdet_Sigma_phy)
     p = size(Sigma_phy_inv, 1)
     # Inner Newton at Float64 theta; NOT differentiated.
     u_hat = find_u_hat(theta, y1, y2, X_mu1, X_mu2, X_sigma1, X_sigma2, X_rho12,
@@ -288,7 +364,10 @@ differentiation through the Newton iterations and no third-derivative tensor.
 function marginal_and_exact_grad(theta::Vector{Float64},
                                  y1, y2, X_mu1, X_mu2, X_sigma1, X_sigma2, X_rho12,
                                  Sigma_phy_inv, logdet_Sigma_phy, species_idx;
-                                 n_inner::Int = 20)
+                                 n_inner = 20)
+    _q4_count("n_inner", n_inner)
+    _q4_parameters(theta, y1, y2, (X_mu1, X_mu2, X_sigma1, X_sigma2, X_rho12),
+                   Sigma_phy_inv, species_idx, logdet_Sigma_phy)
     p = size(Sigma_phy_inv, 1)
 
     # Step 1: inner Newton at Float64 theta; FROZEN.
@@ -371,16 +450,13 @@ end
 
 function fit_q4_tmb(y1, y2, X_mu1, X_mu2, X_sigma1, X_sigma2, X_rho12,
                     Sigma_phy, species_idx;
-                    theta0 = nothing, g_tol::Float64 = 1e-3,
-                    iterations::Int = 200, n_inner::Int = 20,
+                    theta0 = nothing, g_tol = 1e-3,
+                    iterations = 200, n_inner = 20,
                     show_trace::Bool = true)
+    theta0 = _q4_start(y1, y2, (X_mu1, X_mu2, X_sigma1, X_sigma2, X_rho12),
+                       Sigma_phy, species_idx, theta0, iterations, n_inner, g_tol)
     Sigma_phy_inv = inv(Sigma_phy)
     logdet_Sigma_phy = logdet(Symmetric(Sigma_phy))
-
-    if theta0 === nothing
-        theta0 = build_initial_theta(y1, y2, X_mu1, X_mu2, X_sigma1, X_sigma2,
-                                     X_rho12)
-    end
 
     fg! = (F, G, th) -> begin
         nll, g = marginal_and_grad(th, y1, y2, X_mu1, X_mu2, X_sigma1, X_sigma2,
@@ -419,16 +495,13 @@ end
 
 function fit_q4_tmb_exact(y1, y2, X_mu1, X_mu2, X_sigma1, X_sigma2, X_rho12,
                           Sigma_phy, species_idx;
-                          theta0 = nothing, g_tol::Float64 = 1e-3,
-                          iterations::Int = 200, n_inner::Int = 20,
+                          theta0 = nothing, g_tol = 1e-3,
+                          iterations = 200, n_inner = 20,
                           show_trace::Bool = true)
+    theta0 = _q4_start(y1, y2, (X_mu1, X_mu2, X_sigma1, X_sigma2, X_rho12),
+                       Sigma_phy, species_idx, theta0, iterations, n_inner, g_tol)
     Sigma_phy_inv = inv(Sigma_phy)
     logdet_Sigma_phy = logdet(Symmetric(Sigma_phy))
-
-    if theta0 === nothing
-        theta0 = build_initial_theta(y1, y2, X_mu1, X_mu2, X_sigma1, X_sigma2,
-                                     X_rho12)
-    end
 
     fg! = (F, G, th) -> begin
         nll, g = marginal_and_exact_grad(th, y1, y2, X_mu1, X_mu2, X_sigma1,
