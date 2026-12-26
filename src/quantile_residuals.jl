@@ -24,6 +24,7 @@
 # Scale conventions (verified against the family kernels and `simulate`):
 #   • Gaussian     Normal(μ, σ),                  σ = scales[:sigma]
 #   • Student      μ + σ·TDist(ν)  (LocationScale), σ = scales[:sigma], ν = scales[:nu]
+#   • SkewNormal   mean μ, SD σ, slant ν, converted to location and scale below
 #   • LogNormal    LogNormal(meanlog, sdlog), meanlog = log(μ̂) (μ̂ stored = exp(η_μ),
 #                  the response-scale median), sdlog = σ = scales[:sigma]
 #   • Gamma        Gamma(α, μ/α),                 α = σ⁻²  (shape; scales[:sigma]⁻²)
@@ -43,6 +44,12 @@ function _conditional_dist(fam::Gaussian, i; μ, scales, obs, kwargs...)
 end
 function _conditional_dist(fam::Student, i; μ, scales, obs, kwargs...)
     return μ[i] + scales[:sigma][i] * Distributions.TDist(scales[:nu][i])
+end
+function _conditional_dist(fam::SkewNormal, i; μ, scales, obs, kwargs...)
+    α = scales[:nu][i]
+    shift = (α / hypot(1, α)) * sqrt(2 / π)
+    ω = scales[:sigma][i] / sqrt(1 - shift^2)
+    return Distributions.SkewNormal(μ[i] - ω * shift, ω, α)
 end
 # The stored LogNormal location is the response-scale median exp(η). Recover η as log(median),
 # flooring only at floatmin so a median that underflowed to 0 stays finite. An eps() floor
@@ -116,6 +123,7 @@ end
 # discrete (randomized PIT u ~ Uniform[F(y⁻), F(y)]).
 _is_continuous_family(::Gaussian)   = true
 _is_continuous_family(::Student)    = true
+_is_continuous_family(::SkewNormal) = true
 _is_continuous_family(::LogNormal)  = true
 _is_continuous_family(::Gamma)      = true
 _is_continuous_family(::Beta)       = true
@@ -201,6 +209,7 @@ _ranef_link(::BetaBinomial) = (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (
 _ranef_link(::ZeroOneBeta) = (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic)
 _ranef_link(::Gaussian) = (identity, identity)
 _ranef_link(::Student) = (identity, identity)
+_ranef_link(::SkewNormal) = (identity, identity)
 _ranef_link(fam) = nothing
 
 # Link pair (g, g⁻¹) of the component mean for the conditional `fitted(fit)`, or `nothing`
@@ -375,6 +384,41 @@ end
 # `rt2σb` is a scalar (ordinary random intercept) or one value per row (the tree
 # diagonal of a non-Gaussian phylo fit, #996).
 _mix_rt2σb(mix, i) = mix.rt2σb isa Real ? mix.rt2σb : mix.rt2σb[i]
+
+# Distributions supplies the density but no skew-normal CDF. Reflect for the
+# upper tail so small probabilities survive even when the other tail rounds to 1.
+function _cdf_value(fam::SkewNormal, i, yval; μ, scales, obs, gsis, mix, upper::Bool = false)
+    ξ, ω, α = Distributions.params(_conditional_dist(fam, i; μ, scales, obs))
+    if mix !== nothing
+        # Adding a Gaussian intercept preserves skew-normality. The coefficient
+        # of |N(0,1)| stays fixed while the independent normal variance grows.
+        σb = mix.rt2σb / sqrt(2)
+        α = α * ω / hypot(ω, σb * hypot(1, α))
+        ω = hypot(ω, σb)
+    end
+    z = (yval - ξ) / ω
+    if upper
+        z, α = -z, -α
+    end
+    isnan(z) && return NaN
+    iszero(α) && return Distributions.cdf(Distributions.Normal(), z)
+    z <= -40 && return 0.0
+    z >= 40 && return 1.0
+    d = Distributions.SkewNormal(0.0, 1.0, α)
+    # Resolve the narrow side of the density even for very large slants.
+    width = inv(hypot(1, α))
+    if z <= 0
+        s = α > 0 ? width : 1.0
+        stop = z / s
+        stop <= -40 && return 0.0
+        return first(QuadGK.quadgk(t -> s * Distributions.pdf(d, s * t),
+                                   -Inf, min(stop, -10width), stop; rtol = 1e-11))
+    end
+    # F(0) = atan(1, α)/π. Split near the transition of Φ(αt).
+    p = first(QuadGK.quadgk(t -> Distributions.pdf(d, t), 0.0, min(z, 10width), z;
+                            rtol = 1e-11))
+    return min(1.0, atan(1, α) / π + p)
+end
 
 # CDF at `yval` for observation `i`: the plain per-family conditional
 # distribution (`mix === nothing`), or the mixture over the random intercept's
