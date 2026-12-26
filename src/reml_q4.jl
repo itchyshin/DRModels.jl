@@ -677,6 +677,17 @@ through unchanged so `-Inf` barriers and `NaN` sentinels keep their meaning.
 _reml_normalise(reml_ll, n_beta::Integer) =
     isfinite(reml_ll) ? reml_ll + 0.5 * n_beta * log(2π) : reml_ll
 
+function _checked_reml_phi(prob::AugProblem, phi, name::Symbol)
+    expected = phi_len(prob)
+    phi isa AbstractVector && length(phi) == expected ||
+        throw(ArgumentError("$name must be a vector of length $expected"))
+    all(x -> x isa Real && isfinite(x), phi) ||
+        throw(ArgumentError("$name must contain only finite real values"))
+    values = Vector{Float64}(phi)
+    all(isfinite, values) || throw(ArgumentError("$name must be finite on the Float64 scale"))
+    return values
+end
+
 """
     reml_objective_at(prob, Q_cond, phi; beta0=nothing, u0=nothing, n_newton=60)
         -> NamedTuple(reml_loglik, raw_reml_ll, beta, u, converged)
@@ -712,12 +723,16 @@ inner alternation's own convergence flag (`inner_converged` from
 """
 function reml_objective_at(prob::AugProblem, Q_cond::SparseMatrixCSC, phi::AbstractVector;
                             beta0=nothing, u0=nothing, n_newton::Int=60)
+    n_newton >= 0 || throw(ArgumentError("n_newton must be nonnegative"))
+    phi_checked = _checked_reml_phi(prob, phi, :phi)
     n_beta = size(prob.X1, 2) + size(prob.X2, 2) + size(prob.Xs1, 2) + size(prob.Xs2, 2)
     raw, u_hat, _, beta_hat, _, inner_converged = reml_ll_and_mode(
-        prob, Q_cond, Vector{Float64}(phi); u0 = u0, beta0 = beta0, n_newton = n_newton)
+        prob, Q_cond, phi_checked; u0 = u0, beta0 = beta0, n_newton = n_newton)
     return (reml_loglik = _reml_normalise(raw, n_beta), raw_reml_ll = raw,
             beta = beta_hat, u = u_hat, converged = inner_converged)
 end
+
+const eval_q4_reml = reml_objective_at
 
 """
     fit_q4_reml(prob, Q_cond; beta0, Lambda0, [phi0], g_tol, ...) -> NamedTuple
@@ -727,6 +742,9 @@ and scale fixed effects) are profiled out internally; only beta_rho stays outer.
 
 Returns NamedTuple: (phi, beta, Lambda, reml_loglik, ml_loglik, converged,
                      iterations, g_residual, f_calls, u_hat)
+
+Convergence requires optimizer success, a certified inner mode and a finite
+`g_residual` no larger than `g_tol`.
 
 # Automatic warm restart
 
@@ -763,13 +781,21 @@ This q=4 comparison does not independently validate the q=2 route.
 """
 function fit_q4_reml(prob::AugProblem, Q_cond::SparseMatrixCSC;
                      phi0=nothing, beta0=nothing, Lambda0=nothing,
-                     g_tol::Float64=1e-3, iterations::Int=200,
+                     g_tol::Real=1e-3, iterations::Int=200,
                      n_newton::Int=40, h_fd::Float64=1e-5,
                      # `lc_zero`: same block-diagonal Σ_a constraint as the ML path —
                      # log-Cholesky indices (1..10) pinned to 0. Here they map into
                      # the phi vector (β_μ AND β_σ profiled out), at offset kr.
                      lc_zero::AbstractVector{<:Integer} = Int[],
                      verbose::Bool=false)
+    g_tol = Float64(g_tol)
+    isfinite(g_tol) && g_tol > 0 || throw(ArgumentError("g_tol must be finite and positive"))
+    iterations >= 1 || throw(ArgumentError("iterations must be at least 1"))
+    n_newton >= 0 || throw(ArgumentError("n_newton must be nonnegative"))
+    if phi0 !== nothing
+        phi0 = _checked_reml_phi(prob, phi0, :phi0)
+    end
+
     kr   = size(prob.Xr, 2)
     o_lc = kr                            # lc block starts here in phi = (β_ρ, lc)
     lc_zero_idx = sort(unique(Int.(lc_zero)))
@@ -793,7 +819,7 @@ function fit_q4_reml(prob::AugProblem, Q_cond::SparseMatrixCSC;
         beta_ws = (mu1=r_ml_ws.β.mu1, mu2=r_ml_ws.β.mu2,
                    s1=r_ml_ws.β.s1, s2=r_ml_ws.β.s2)
     end
-    phi0 = copy(Vector{Float64}(phi0)); phi0[phi_zero] .= 0.0
+    phi0[phi_zero] .= 0.0
 
     u_cache   = Ref{Union{Nothing,Vector{Float64}}}(nothing)
     # Seed the profiled-beta cache with the ML warm fit (mu AND sigma) so the first
@@ -1047,6 +1073,7 @@ function fit_q4_reml(prob::AugProblem, Q_cond::SparseMatrixCSC;
     mlhat    = laplace_ll(prob, W_hat, bhat, u_to_whitened(W_hat, uhat), ch_H)
 
     g_resid_val = try; Optim.g_residual(res); catch _e; _e isa InterruptException && rethrow(); NaN; end
+    grad_ok = isfinite(g_resid_val) && g_resid_val <= g_tol
 
     # #477: report the NORMALISED Patterson-Thompson restricted log-likelihood.
     # `rhat` is the unnormalised form; lme4, glmmTMB and TMB all add
@@ -1064,12 +1091,7 @@ function fit_q4_reml(prob::AugProblem, Q_cond::SparseMatrixCSC;
             reml_loglik = _reml_normalise(rhat, length(bhat.mu1) + length(bhat.mu2) +
                                                 length(bhat.s1) + length(bhat.s2)),
             ml_loglik   = mlhat,
-            # #526: the public flag now also requires the FINAL evaluation's
-            # inner (u, beta) alternation to have met its joint criterion, so
-            # "converged" means the same thing users read on the ML path — at
-            # the optimum, with the mode actually found — instead of only the
-            # outer optimiser's verdict over phi.
-            converged  = Optim.converged(res) && inner_ok,
+            converged  = Optim.converged(res) && inner_ok && grad_ok,
             iterations = Optim.iterations(res),
             g_residual = g_resid_val,
             f_calls    = eval_cnt[],
