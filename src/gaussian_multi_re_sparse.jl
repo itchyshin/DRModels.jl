@@ -60,10 +60,21 @@ struct _MultiREDesign
 end
 
 function _multi_re_design(comps, n::Int)
+    n > 0 || throw(ArgumentError("multi-RE design needs at least one observation"))
     K = length(comps)
-    Gks = [c[3] for c in comps]
-    q = sum(Gks)
-    offs = cumsum([0; Gks])
+    K > 0 || throw(ArgumentError("multi-RE design needs at least one component"))
+    offs = zeros(Int, K + 1)
+    for (k, component) in enumerate(comps)
+        length(component) >= 4 || throw(ArgumentError("incomplete multi-RE component $k"))
+        w, gidx, Gk, _ = component
+        Gk isa Integer && 0 < Gk <= typemax(Int) - offs[k] ||
+            throw(ArgumentError("invalid group count for component $k"))
+        length(w) == length(gidx) == n ||
+            throw(DimensionMismatch("component $k needs $n weights and group indices"))
+        Base.require_one_based_indexing(w, gidx)
+        offs[k+1] = offs[k] + Int(Gk)
+    end
+    q = offs[end]
     cols = Matrix{Int}(undef, n, K)
     wts = Matrix{Float64}(undef, n, K)
     colcomp = Vector{Int}(undef, q)
@@ -72,8 +83,12 @@ function _multi_re_design(comps, n::Int)
             colcomp[offs[k]+c] = k
         end
         @inbounds for i in 1:n
-            cols[i, k] = offs[k] + gidx[i]
+            g = gidx[i]
+            g isa Integer && 1 <= g <= Gk ||
+                throw(ArgumentError("invalid group index in component $k at row $i"))
+            cols[i, k] = offs[k] + Int(g)
             wts[i, k] = w[i]
+            isfinite(wts[i, k]) || throw(ArgumentError("non-finite weight in component $k"))
         end
     end
     Z = sparse(repeat(1:n, K), vec(cols), vec(wts), n, q)
@@ -81,6 +96,18 @@ function _multi_re_design(comps, n::Int)
     Mpat = Zp' * Zp
     fill!(nonzeros(Mpat), 1.0)
     return _MultiREDesign(Z, cols, wts, colcomp, offs, Mpat)
+end
+
+function _multi_re_check_inputs(Z, sdinv, r)
+    n, q = size(Z)
+    n > 0 && q > 0 || throw(ArgumentError("multi-RE design must be nonempty"))
+    Base.require_one_based_indexing(sdinv, r)
+    length(sdinv) == length(r) == n ||
+        throw(DimensionMismatch("expected $n inverse standard deviations and residuals"))
+    all(x -> isfinite(x) && x > 0, sdinv) ||
+        throw(ArgumentError("sdinv must be finite and positive"))
+    all(isfinite, r) && all(isfinite, nonzeros(Z)) ||
+        throw(ArgumentError("multi-RE residuals and design must be finite"))
 end
 
 """
@@ -92,11 +119,21 @@ Sparse twin of `_multi_re_qr`: SPQR of `[sdinv .* Z̃; I]` (no rank dropping,
 """
 function _multi_re_sparse_qr(Z̃::SparseMatrixCSC{Float64,Int}, sdinv::AbstractVector{Float64},
                              r::AbstractVector{Float64})
+    _multi_re_check_inputs(Z̃, sdinv, r)
+    return _multi_re_qr_checked(Z̃, sdinv, r)
+end
+
+function _multi_re_qr_checked(Z̃, sdinv, r)
     q = size(Z̃, 2)
     A = vcat(Diagonal(sdinv) * Z̃, sparse(1.0I, q, q))
+    rhs = vcat(sdinv .* r, zeros(q))
+    all(isfinite, nonzeros(A)) && all(isfinite, rhs) ||
+        throw(ArgumentError("non-finite weighted multi-RE system"))
     F = qr(A; tol = 0.0)
-    bhat = F \ vcat(sdinv .* r, zeros(q))
+    bhat = F \ rhs
     logdetM = 2 * sum(log ∘ abs, diag(F.R))
+    isfinite(logdetM) && all(isfinite, bhat) ||
+        throw(ArgumentError("non-finite multi-RE QR result"))
     return F, bhat, logdetM
 end
 
@@ -132,6 +169,7 @@ succeeds; otherwise the sparse QR of `[D^{-1/2}Z̃; I]`.
 """
 function _multi_re_factor(Z̃::SparseMatrixCSC{Float64,Int}, sdinv::AbstractVector{Float64},
                           r::AbstractVector{Float64}; allow_chol::Bool = true)
+    _multi_re_check_inputs(Z̃, sdinv, r)
     q = size(Z̃, 2)
     if allow_chol
         d2 = sdinv .^ 2
@@ -147,20 +185,33 @@ function _multi_re_factor(Z̃::SparseMatrixCSC{Float64,Int}, sdinv::AbstractVect
             end
         end
     end
-    F, bhat, logdetM = _multi_re_sparse_qr(Z̃, sdinv, r)
+    F, bhat, logdetM = _multi_re_qr_checked(Z̃, sdinv, r)
     size(F.R, 1) == q || throw(ErrorException("multi-RE factor is rank deficient"))
     return _MultiREFactor(sparse(transpose(F.R)), Vector{Int}(F.pcol), bhat, logdetM, :qr)
+end
+
+# Reuse the snapshot buffers across optimizer steps with the same dimensions.
+function _multi_re_snapshot(previous, x)
+    if previous isa Vector{eltype(x)} && length(previous) == length(x)
+        return copyto!(previous, x)
+    end
+    return collect(x)
 end
 
 # Last-factor cache: Optim evaluates `nll(θ)` and then `grad!(θ)` at the same
 # point, and the factorisation is the expensive part of both.
 function _multi_re_cached_factor!(cache::Ref{Any}, θ::AbstractVector{Float64}, Z̃, sdinv, r)
-    c = cache[]
-    if c !== nothing && c[1] == θ
+    all(isfinite, θ) || throw(ArgumentError("multi-RE parameters must be finite"))
+    c = isassigned(cache) ? cache[] : nothing
+    inputs = (θ, sdinv, r, Z̃.colptr, Z̃.rowval, Z̃.nzval)
+    # Equal θ alone does not guarantee equal data. Compare CSC storage directly
+    # so a hit needs neither a dense comparison nor a temporary sparse matrix.
+    if c !== nothing && c[3] == size(Z̃) && c[1] == inputs
         return c[2]::_MultiREFactor
     end
     fac = _multi_re_factor(Z̃, sdinv, r)
-    cache[] = (copy(θ), fac)
+    snapshot = c === nothing ? map(collect, inputs) : map(_multi_re_snapshot, c[1], inputs)
+    cache[] = (snapshot, fac, size(Z̃))
     return fac
 end
 
@@ -189,6 +240,14 @@ end
 
 # Permuted-basis lookup of the lower entry (r ≥ c).
 @inline function _selinv_getp(S::_MultiRESelInv, r::Int, c::Int)
+    @boundscheck begin
+        checkbounds(S.ipos, r)
+        checkbounds(S.ipos, c)
+    end
+    # Both storage regions represent a symmetric matrix.
+    if r < c
+        r, c = c, r
+    end
     t = S.t
     if c >= t
         return S.tail[r-t+1, c-t+1]
@@ -208,13 +267,19 @@ end
 # not strong Hall), and the leverage needs M⁻¹ on every pattern entry of M.
 function _closed_lower_factor(L::SparseMatrixCSC{Float64,Int}, Mperm::SparseMatrixCSC{Float64,Int})
     q = size(L, 2)
+    size(L) == size(Mperm) == (q, q) ||
+        throw(DimensionMismatch("factor and pattern must be square and equally sized"))
+    q > 0 || throw(ArgumentError("empty multi-RE factor"))
+    all(isfinite, nonzeros(L)) || throw(ArgumentError("non-finite multi-RE factor"))
     rows = [Int[] for _ in 1:q]
     vals = [Float64[] for _ in 1:q]
     @inbounds for j in 1:q
         rng = L.colptr[j]:(L.colptr[j+1]-1)
         rows[j] = L.rowval[rng]
         vals[j] = L.nzval[rng]
-        rows[j][1] == j || throw(ErrorException("multi-RE factor: missing diagonal in column $j"))
+        !isempty(rows[j]) && rows[j][1] == j ||
+            throw(ErrorException("multi-RE factor: missing diagonal in column $j"))
+        iszero(vals[j][1]) && throw(ArgumentError("zero multi-RE diagonal in column $j"))
         if vals[j][1] < 0
             vals[j] .= .-vals[j]
         end
@@ -270,6 +335,9 @@ leading columns, dense LAPACK inverse on the trailing dense block.
 """
 function _multi_re_selinv(F::_MultiREFactor, Mpat::SparseMatrixCSC{Float64,Int})
     q = size(F.L, 2)
+    size(Mpat) == (q, q) && length(F.perm) == q ||
+        throw(DimensionMismatch("multi-RE pattern and permutation must match the factor"))
+    ipos = invperm(F.perm)  # validate before indexing the pattern
     colptr, rowval, Lvals = _closed_lower_factor(F.L, Mpat[F.perm, F.perm])
     # Trailing dense block: the smallest t whose trailing triangle is at least
     # half full (then padding it to dense at most doubles its storage).
@@ -290,7 +358,8 @@ function _multi_re_selinv(F::_MultiREFactor, Mpat::SparseMatrixCSC{Float64,Int})
     @inbounds for j in 1:md, i in 1:(j-1)
         L22[i, j] = L22[j, i]
     end
-    S = _MultiRESelInv(colptr, rowval, zeros(length(Lvals)), t, L22, invperm(F.perm))
+    all(isfinite, L22) || throw(ArgumentError("non-finite multi-RE dense inverse"))
+    S = _MultiRESelInv(colptr, rowval, zeros(length(Lvals)), t, L22, ipos)
     Zvals = S.Zvals
     @inbounds for j in (t-1):-1:1
         cs = colptr[j]; ce = colptr[j+1] - 1
@@ -303,22 +372,32 @@ function _multi_re_selinv(F::_MultiREFactor, Mpat::SparseMatrixCSC{Float64,Int})
                 s += Lvals[off_k] * _selinv_getp(S, max(k, r), min(k, r))
             end
             Zvals[off_r] = -s * invLjj
+            isfinite(Zvals[off_r]) || throw(ArgumentError("non-finite multi-RE inverse entry"))
         end
         s = 0.0
         for off_k in (cs+1):ce
             s += Lvals[off_k] * Zvals[off_k]
         end
         Zvals[cs] = invLjj * invLjj - s * invLjj
+        isfinite(Zvals[cs]) || throw(ArgumentError("non-finite multi-RE inverse diagonal"))
     end
     return S
 end
 
 # diag(M⁻¹) in the original column order.
-_selinv_diag(S::_MultiRESelInv, q::Int) = [_selinv_getp(S, S.ipos[c], S.ipos[c]) for c in 1:q]
+function _selinv_diag(S::_MultiRESelInv, q::Int)
+    q == length(S.ipos) || throw(DimensionMismatch("incorrect selected inverse dimension"))
+    return [_selinv_getp(S, i, i) for i in S.ipos]
+end
 
 # Leverage z̃ᵢᵀ M⁻¹ z̃ᵢ for every row, z̃ᵢ = (σ_k wᵢₖ at column cols[i, k]).
 function _multi_re_leverage(S::_MultiRESelInv, des::_MultiREDesign, σk::AbstractVector{Float64})
     n, K = size(des.cols)
+    Base.require_one_based_indexing(σk)
+    length(σk) == K && size(des.wts) == (n, K) && size(des.Z) == (n, length(S.ipos)) ||
+        throw(DimensionMismatch("multi-RE design, selected inverse and scales must agree"))
+    all(x -> isfinite(x) && x > 0, σk) ||
+        throw(ArgumentError("multi-RE scales must be finite and positive"))
     lev = zeros(n)
     @inbounds for i in 1:n
         s = 0.0
@@ -333,6 +412,7 @@ function _multi_re_leverage(S::_MultiRESelInv, des::_MultiREDesign, σk::Abstrac
                 s += 2 * za * zb * _selinv_get(S, ca, des.cols[i, b])
             end
         end
+        isfinite(s) || throw(ArgumentError("non-finite multi-RE leverage at row $i"))
         lev[i] = s
     end
     return lev
@@ -343,14 +423,27 @@ end
 # h = ∛eps · max(1, |θⱼ|) balances truncation O(h²) and rounding O(eps/h).
 function _multi_re_fd_hessian(grad!, θ::Vector{Float64})
     p = length(θ)
+    p > 0 && all(isfinite, θ) || throw(ArgumentError("expected nonempty finite parameters"))
     H = zeros(p, p)
     gp = zeros(p); gm = zeros(p)
+    θp = copy(θ); θm = copy(θ)
     for j in 1:p
         h = cbrt(eps()) * max(1.0, abs(θ[j]))
-        θp = copy(θ); θp[j] += h
-        θm = copy(θ); θm[j] -= h
+        θp[j] += h
+        θm[j] -= h
+        Δ = θp[j] - θm[j]
+        isfinite(Δ) && Δ > 0 || throw(ArgumentError("invalid finite difference at parameter $j"))
+        # An incomplete callback must not reuse entries from a previous column.
+        fill!(gp, NaN); fill!(gm, NaN)
         grad!(gp, θp); grad!(gm, θm)
-        H[:, j] .= (gp .- gm) ./ (θp[j] - θm[j])
+        θp[j] = θm[j] = θ[j]
+        for i in 1:p
+            H[i, j] = (gp[i] - gm[i]) / Δ
+            isfinite(H[i, j]) || throw(ArgumentError("non-finite gradient difference at ($i, $j)"))
+        end
     end
-    return _sym_mid.(H, H')
+    for j in 1:p, i in 1:(j-1)
+        H[i, j] = H[j, i] = _sym_mid(H[i, j], H[j, i])
+    end
+    return H
 end
