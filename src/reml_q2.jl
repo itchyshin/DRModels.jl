@@ -485,6 +485,8 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
             # A restarted fit ends at or near the admissibility limit, where a better
             # interior optimum can exist, so it is never reported as converged.
             converged = converged,
+            # The scale-relative gradient (refs #946) is checked in converged above.
+            # The ML engines use the Newton step since #1798.
             # A failed stencil is a boundary, not a stationary score (#946).
             status = _reml_fd_status(converged, final_zero),
             restarted = restarted,

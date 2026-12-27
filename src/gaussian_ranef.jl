@@ -1406,8 +1406,9 @@ function vc(fit::DrmFit)
     if split_logsd !== nothing
         d[Symbol(split_logsd[1])] = split_logsd[4]
     end
-    # Bivariate Gaussian ordinary `(1 | p | g)`: the 2x2 group covariance of the (mu1, mu2) pair.
-    _is_biv_ordinary_re_fit(fit) && (d[Symbol(fit.ranef.group)] = Matrix{Float64}(fit.ranef.Sigma_g))
+    # Bivariate Gaussian ordinary `(1 | p | g)`: the 2x2 group covariance of the (mu1, mu2) pair, or of
+    # the (log sigma1, log sigma2) pair.
+    (_is_biv_ordinary_re_fit(fit) || _is_biv_sigma_re_fit(fit)) && (d[Symbol(fit.ranef.group)] = Matrix{Float64}(fit.ranef.Sigma_g))
     if corr_theta !== nothing
         for b in corr_theta.blocks
             d[Symbol(b.group)] = b.covariance
