@@ -495,7 +495,9 @@ function _group_index(labels; col = nothing)
     lvl = Dict{eltype(labels),Int}()
     gidx = Vector{Int}(undef, length(labels))
     for (i, l) in enumerate(labels)
-        gidx[i] = get!(lvl, l, length(lvl) + 1)
+        # R's factor() groups both signs of numeric zero together. Dict distinguishes them.
+        key = l isa AbstractFloat && iszero(l) ? zero(l) : l
+        gidx[i] = get!(lvl, key, length(lvl) + 1)
     end
     return gidx, length(lvl)
 end
