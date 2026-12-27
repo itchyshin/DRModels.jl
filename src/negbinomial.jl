@@ -336,10 +336,11 @@ function _drm_negbinomial2_fit(f::DrmFormula, fam::NegBinomial2; data, tree = no
                     _fit_nb2_ranef_va(fam, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol), :VA), f)
             end
             return _withformula(_fit_negbin2_ranef(fam, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol;
-                                                   offset = off), f)
+                                                   se = se, offset = off), f)
         elseif rk === :corr                               # (1 + x | g) → 2-D GHQ
             isva && _va_reject(fam, "a correlated random slope `(1 + x | g)`")
-            return _withformula(_fit_negbin2_corr_ranef(fam, y, Xμ, Xσ, Float64.(getproperty(data, var)), gidx, G, nmμ, nmσ, grp, g_tol), f)
+            return _withformula(_fit_negbin2_corr_ranef(fam, y, Xμ, Xσ, Float64.(getproperty(data, var)), gidx, G, nmμ, nmσ, grp, g_tol;
+                                                        se = se), f)
         elseif rk === :slope                              # (0 + x | g) → TMB-convention Laplace (independent route)
             isva && _va_reject(fam, "an independent random slope `(0 + x | g)`")
             isaghq && _aghq_reject(fam, "an independent random slope `(0 + x | g)` (Laplace only)")
@@ -962,7 +963,7 @@ function _fit_negbin2_hu_sd_regression(fam::NegBinomial2, y, Xmu, Xsigma,
               :hu => hu_range, :sd => sd_range]
     names = [:mu => nmmu, :sigma => nmsigma, :hu => nmhu, :sd => nmsd]
     sdgroup = exp.(Zg * theta_hat[sd_range])
-    scales = Dict(:sigma => exp.(Xsigma * theta_hat[(pmu+1):(pmu+psigma)]),
+    scales = Dict(:sigma => _reported_sigma(Xsigma * theta_hat[(pmu+1):(pmu+psigma)], -20.0, 20.0),
                   :hu => _logistic.(Xhu * theta_hat[hu_range]),
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
@@ -1159,7 +1160,7 @@ function _fit_nb2_animal_sd_laplace(fam::NegBinomial2, y, Xmu, Xsigma, Zg,
         fill(NaN, length(theta_hat), length(theta_hat))
     sd_range = (pmu + 2):(pmu + 1 + psd)
     sd_group = exp.(Zg * theta_hat[sd_range])
-    sigma = exp.(Xsigma * [theta_hat[pmu + 1]])
+    sigma = _reported_sigma(Xsigma * [theta_hat[pmu + 1]], -4.0, 4.0)
     scales = Dict{Symbol,Vector{Float64}}(:sigma => sigma,
                   :sd_group => sd_group, :sd => sd_group[gidx],
                   :sd_group_index => Float64.(gidx))
@@ -1238,7 +1239,7 @@ function _fit_negbin2_sd_regression(fam::NegBinomial2, y, Xmu, Xsigma, Zg,
     sdgroup = exp.(Zg * theta_hat[(pmu+psigma+1):end])
     means = Dict(:mu => exp.(Xmu * theta_hat[1:pmu]))
     obs = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:sigma => exp.(Xsigma * theta_hat[(pmu+1):(pmu+psigma)]),
+    scales = Dict(:sigma => _reported_sigma(Xsigma * theta_hat[(pmu+1):(pmu+psigma)], -20.0, 20.0, 3.0),
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
     _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0, 3.0))
@@ -1366,7 +1367,8 @@ end
 # quadrature; the scale `log σ`
 # (the `sigma` slot, size θ = 1/σ²) is a fixed effect. Same scheme as the Poisson
 # GLMM.
-function _fit_negbin2_ranef(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol; K::Int = _RANEF1D_AGHQ_K, offset = nothing)
+function _fit_negbin2_ranef(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol;
+                            K::Int = _RANEF1D_AGHQ_K, se::Bool = true, offset = nothing)
     n = length(y); pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     members = [Int[] for _ in 1:G]
     for i in 1:n
@@ -1404,7 +1406,9 @@ function _fit_negbin2_ranef(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ,
                 _nb2_interior_refit(nll, r, θ0, (pμ+1):(pμ+pσ), Xσ, g_tol; force = true) : r
         end)
     res = _nb2_interior_refit(nll, res, θ0, (pμ+1):(pμ+pσ), Xσ, g_tol)   # #1069
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res)
+    V = se ? _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂) :
+             fill(NaN, length(θ̂), length(θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
@@ -1424,7 +1428,8 @@ end
 # mode), `nq` nodes per axis. Mirrors the Poisson /
 # NB2 random-intercept route extended to two dimensions; the `recov` block and
 # names follow the Gaussian correlated fit so `vc(fit)` reconstructs Σ.
-function _fit_negbin2_corr_ranef(fam::NegBinomial2, y, Xμ, Xσ, xs, gidx, G, nmμ, nmσ, grp, g_tol; nq::Int = _CORR_RANEF_AGHQ_K)
+function _fit_negbin2_corr_ranef(fam::NegBinomial2, y, Xμ, Xσ, xs, gidx, G, nmμ, nmσ, grp, g_tol;
+                                 nq::Int = _CORR_RANEF_AGHQ_K, se::Bool = true)
     n = length(y); pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     members = [Int[] for _ in 1:G]
     for i in 1:n
@@ -1446,7 +1451,9 @@ function _fit_negbin2_corr_ranef(fam::NegBinomial2, y, Xμ, Xσ, xs, gidx, G, nm
     θ0[pμ+1] = -0.5 * log(max(m^2 / max(v - m, 0.1 * m + eps()), 0.5))   # MoM dispersion init (as in _fit_negbin2_ranef)
     θ0[pμ+pσ+1] = log(0.4); θ0[pμ+pσ+2] = log(0.4); θ0[pμ+pσ+3] = 0.0
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    θ̂ = Optim.minimizer(res)
+    V = se ? _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂) :
+             fill(NaN, length(θ̂), length(θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :recov => (pμ+pσ+1):(pμ+pσ+3)]
     names = [:mu => nmμ, :sigma => nmσ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
@@ -1697,6 +1704,14 @@ struct TruncatedNegBinomial2 end
              g_tol::Real = 1e-8, se::Bool = true,
              nAGQ::Union{Nothing,Int} = nothing,
              marginal::Union{Nothing,Symbol} = nothing)
+    return _withuncertainty(_drm_truncated_negbin2_fit(f, fam; data = data, g_tol = g_tol,
+                                                       se = se, nAGQ = nAGQ, marginal = marginal), se)
+end
+
+function _drm_truncated_negbin2_fit(f::DrmFormula, fam::TruncatedNegBinomial2; data,
+             g_tol::Real = 1e-8, se::Bool = true,
+             nAGQ::Union{Nothing,Int} = nothing,
+             marginal::Union{Nothing,Symbol} = nothing)
     _drm_entry_guard(f, fam, data)   # #1027 #1022
     # `marginal` exists only so that `update` / `bootstrap` can repeat a fit of the one-`(1 | g)`
     # Laplace route (its fit is tagged `:Laplace`); it is refused everywhere else, never ignored.
@@ -1712,7 +1727,7 @@ struct TruncatedNegBinomial2 end
                                                     nAGQ = nodes)
     end
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
-        drm(f, fam; data = data_observed, g_tol = g_tol, marginal = marginal)
+        drm(f, fam; data = data_observed, g_tol = g_tol, se = se, marginal = marginal)
     end
     missing_fit !== nothing && return missing_fit
 
@@ -1884,7 +1899,7 @@ function _fit_truncated_negbin2_sd_regression(fam::TruncatedNegBinomial2,
     sdgroup = exp.(Zg * theta_hat[(pmu+psigma+1):end])
     means = Dict(:mu => exp.(Xmu * theta_hat[1:pmu]))
     obs = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:sigma => exp.(Xsigma * theta_hat[(pmu+1):(pmu+psigma)]),
+    scales = Dict(:sigma => _reported_sigma(Xsigma * theta_hat[(pmu+1):(pmu+psigma)], -20.0, 20.0, 3.0),
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(nAGQ)])
     _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0, 3.0))
@@ -2280,7 +2295,7 @@ function _fit_nb2_animal_intercept_slope_laplace(fam, y, Xmu, Xsigma, Zgs, gidx,
     end
     sd0 = exp.(Zgs[1] * theta[ranges[1]])
     sd1 = exp.(Zgs[2] * theta[ranges[2]])
-    scales = Dict{Symbol,Vector{Float64}}(:sigma => fill(exp(theta[pmu + 1]), length(y)))
+    scales = Dict{Symbol,Vector{Float64}}(:sigma => _reported_sigma(fill(theta[pmu + 1], length(y)), -4.0, 4.0))
     _record_clamps!(scales; sigma = (-4.0, 4.0))
     scales[blocks[1]] = sd0[gidx]
     scales[blocks[2]] = sd1[gidx]
