@@ -11,6 +11,7 @@
 # Tolerances (fixed before the first run): |loglik - oracle| < 1e-6 (Gaussian),
 # < 1e-5 (Laplace; the inner solve tolerance dominates); fit converged.
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions, ForwardDiff
 using SpecialFunctions: loggamma
 
@@ -37,10 +38,10 @@ end
 
 # Rows are shuffled, so data order differs from both tree and coordinate order.
 function _psq2_fixture_generate(C, ids; family, m = 10, seed = 20261107)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     G = length(ids)
     z0 = repeat([-1.0, 1.0], G ÷ 2)
-    z1 = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]
+    z1 = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]  # StableRNG
     L = cholesky(Symmetric(C)).L
     a0, a1 = family === :gaussian ? ([log(0.6), 0.4], [log(0.35), -0.4]) :
                                     ([log(0.45), 0.3], [log(0.3), -0.3])
@@ -52,7 +53,7 @@ function _psq2_fixture_generate(C, ids; family, m = 10, seed = 20261107)
     y = family === :gaussian ? eta .+ 0.5 .* randn(rng, length(eta)) :
         family === :poisson ? Float64.(rand.(rng, Distributions.Poisson.(exp.(eta)))) :
         Float64.(rand.(rng, Distributions.NegativeBinomial.(1 / 0.6^2, (1 / 0.6^2) ./ ((1 / 0.6^2) .+ exp.(eta)))))
-    ord = randperm(rng, length(y))
+    ord = randperm(rng, length(y))  # StableRNG
     data = (; y = y[ord], x = x[ord], z0 = z0[gi][ord], z1 = z1[gi][ord], id = ids[gi][ord])
     return (; data, gi = gi[ord], z0, z1)
 end

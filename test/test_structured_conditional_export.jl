@@ -15,6 +15,7 @@
 # (population-level value, reversed group order) must sit far above 1e-6.
 # One fixture per family; no calibration or broad parity claim.
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 const _B34_TOL = 1e-6
@@ -62,9 +63,9 @@ function _b34_oracle(family, y, Xmu, beta, sdobs, gidx, K, sigma)
 end
 
 function _b34_fixture(family::Symbol; G = 14, m = 8, seed = 20261103, slope = false)
-    rng = MersenneTwister(seed)
-    labels_pool = ["id_$(i)" for i in randperm(rng, G)]
-    rows = shuffle(rng, repeat(1:G, inner = m))            # shuffled data rows
+    rng = StableRNG(seed)
+    labels_pool = ["id_$(i)" for i in randperm(rng, G)]  # StableRNG
+    rows = shuffle(rng, repeat(1:G, inner = m))            # shuffled data rows  # StableRNG
     first_seen = unique(rows)                              # matrix order
     R = 0.45 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     scale = collect(range(0.7, 1.6; length = G))
@@ -72,7 +73,7 @@ function _b34_fixture(family::Symbol; G = 14, m = 8, seed = 20261103, slope = fa
     K = Matrix(Kfull[first_seen, first_seen])
     pos = Dict(g => k for (k, g) in enumerate(first_seen))
     gidx = [pos[g] for g in rows]
-    zgroup = repeat([-1.0, 1.0], G ÷ 2)[randperm(rng, G)]  # in first-seen order
+    zgroup = repeat([-1.0, 1.0], G ÷ 2)[randperm(rng, G)]  # in first-seen order  # StableRNG
     z = zgroup[gidx]
     x = randn(rng, length(rows))
     alpha = [-0.6, 0.5]

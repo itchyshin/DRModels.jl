@@ -1,10 +1,11 @@
 # Predictor-dependent random-effect SDs for a Poisson relmat intercept.
 using DRModels, Test, Random, LinearAlgebra, Serialization
+using StableRNGs
 import Distributions
 
 function _poisson_relmat_sd_fixture(; G = 40, m = 16)
-    rng = MersenneTwister(20261021)
-    order = randperm(rng, G)
+    rng = StableRNG(20261021)
+    order = randperm(rng, G)  # StableRNG
     ids = ["id_$(i)" for i in order]
     R = 0.55 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     # The Poisson relmat route now uses the supplied K AS SUPPLIED (raw, as native
@@ -13,7 +14,7 @@ function _poisson_relmat_sd_fixture(; G = 40, m = 16)
     K = Diagonal(scale) * R * Diagonal(scale)
     group_id = repeat(ids, inner = m)
     gidx = repeat(1:G, inner = m)
-    zgroup = [zeros(G ÷ 2); ones(G ÷ 2)][randperm(rng, G)]
+    zgroup = [zeros(G ÷ 2); ones(G ÷ 2)][randperm(rng, G)]  # StableRNG
     z = zgroup[gidx]
     x = randn(rng, G * m)
     alpha = [-0.5, 0.35]
@@ -79,8 +80,8 @@ end
 
     seed = 20261022
     simulator = DRModels._marginal_simulator_build(fit, data; K)
-    actual = simulator(MersenneTwister(seed))
-    oracle_rng = MersenneTwister(seed)
+    actual = simulator(StableRNG(seed))
+    oracle_rng = StableRNG(seed)
     latent = fit.scales[:sd_group] .* (cholesky(Symmetric(fixture.R)).L *
                                        randn(oracle_rng, length(fit.scales[:sd_group])))
     eta_fixed = predict(fit, data; type = :link)
@@ -95,7 +96,7 @@ end
     reloaded = open(deserialize, path)
     @test predict_parameters(reloaded, data)[:sd] ≈ fit.scales[:sd]
     boot = bootstrap_result(fit; data, K, B = 1,
-        rng = MersenneTwister(20261023), failures = :skip)
+        rng = StableRNG(20261023), failures = :skip)
     @test boot.attempted == 1
     @test boot.used == 1
     @test boot.failed == 0

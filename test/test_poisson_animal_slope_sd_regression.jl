@@ -1,10 +1,11 @@
 using DRModels, Test, Random, LinearAlgebra, Serialization
+using StableRNGs
 import Distributions
 
 function _poisson_animal_slope_sd_fixture(; G = 40, m = 24,
                                            seed = 20261022)
-    rng = MersenneTwister(seed)
-    order_group = randperm(rng, G)
+    rng = StableRNG(seed)
+    order_group = randperm(rng, G)  # StableRNG
     labels = ["animal_$(i)" for i in order_group]
     R = 0.4 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     kernel_scale = collect(range(0.7, 1.6; length = G))
@@ -21,7 +22,7 @@ function _poisson_animal_slope_sd_fixture(; G = 40, m = 24,
     y = [rand(rng, Distributions.Poisson(value)) for value in exp.(eta)]
 
     # Shuffle rows and align the supplied relationship matrix to first-seen IDs.
-    row_order = randperm(rng, length(group))
+    row_order = randperm(rng, length(group))  # StableRNG
     fitted_labels = unique(group[row_order])
     original_index = [findfirst(==(label), labels) for label in fitted_labels]
     fitted_group_index = [findfirst(==(label), fitted_labels)
@@ -89,10 +90,10 @@ end
     @test precision_fit.loglik ≈ fit.loglik atol = 2e-5
     precision_simulator = DRModels._marginal_simulator_build(
         precision_fit, data; Ainv)
-    @test precision_simulator(MersenneTwister(202610241)) ==
-          DRModels._marginal_simulator_build(fit, data; A)(MersenneTwister(202610241))
+    @test precision_simulator(StableRNG(202610241)) ==
+          DRModels._marginal_simulator_build(fit, data; A)(StableRNG(202610241))
     precision_boot = bootstrap_result(precision_fit; data, Ainv, B = 1,
-        rng = MersenneTwister(202610242), failures = :skip)
+        rng = StableRNG(202610242), failures = :skip)
     @test precision_boot.attempted == precision_boot.used == 1
     @test precision_boot.failed == 0
 
@@ -112,8 +113,8 @@ end
 
     base_simulator = DRModels._marginal_simulator_build(base_fit, data; A)
     base_seed = 202610231
-    base_actual = base_simulator(MersenneTwister(base_seed))
-    base_rng = MersenneTwister(base_seed)
+    base_actual = base_simulator(StableRNG(base_seed))
+    base_rng = StableRNG(base_seed)
     base_latent = exp(only(coef(base_fit, :resd))) .* (
         cholesky(Symmetric(fixture.A)).L * randn(base_rng, length(fixture.zgroup)))
     base_eta = hcat(ones(length(data.x)), data.x) * coef(base_fit, :mu)
@@ -123,8 +124,8 @@ end
 
     seed = 20261023
     simulator = DRModels._marginal_simulator_build(fit, data; A)
-    actual = simulator(MersenneTwister(seed))
-    oracle_rng = MersenneTwister(seed)
+    actual = simulator(StableRNG(seed))
+    oracle_rng = StableRNG(seed)
     sd_group = exp.(hcat(ones(length(fixture.zgroup)), fixture.zgroup) *
                     coef(fit, :sd))
     latent = sd_group .* (cholesky(Symmetric(fixture.A)).L *
@@ -143,7 +144,7 @@ end
     @test predict_parameters(reloaded, data; se = false)[:sd] ≈ fit.scales[:sd]
 
     bootstrap = bootstrap_result(fit; data, A, B = 1,
-        rng = MersenneTwister(20261024), failures = :skip)
+        rng = StableRNG(20261024), failures = :skip)
     @test bootstrap.attempted == bootstrap.used == 1
 
     z_bad = copy(data.z)

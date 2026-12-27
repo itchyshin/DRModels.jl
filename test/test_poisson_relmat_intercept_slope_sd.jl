@@ -1,16 +1,17 @@
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function _poisson_relmat_q2_fixture(; G = 48, m = 24, seed = 202611071)
-    rng = MersenneTwister(seed)
-    ids = ["animal_$(i)" for i in randperm(rng, G)]
+    rng = StableRNG(seed)
+    ids = ["animal_$(i)" for i in randperm(rng, G)]  # StableRNG
     R = 0.35 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     scale = collect(range(0.7, 1.4; length = G))
     A = Diagonal(scale) * R * Diagonal(scale)
     group = repeat(ids, inner = m)
     gidx = repeat(1:G, inner = m)
-    z0group = ifelse.(randperm(rng, G) .<= G ÷ 2, -1.0, 1.0)
-    z1group = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]
+    z0group = ifelse.(randperm(rng, G) .<= G ÷ 2, -1.0, 1.0)  # StableRNG
+    z1group = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]  # StableRNG
     x = repeat(collect(range(-1.2, 1.2; length = m)), outer = G)
     alpha0 = [-0.9, 0.35]
     alpha1 = [-1.0, 0.45]

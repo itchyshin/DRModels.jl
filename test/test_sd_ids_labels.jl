@@ -3,13 +3,14 @@
 # routes (#957). Regression for a merge that let the SD dispatch return before
 # label resolution, so `ids` was accepted and silently ignored.
 using Test, DRModels, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 @testset "sd(g, animal) routes honour ids = ... (#957)" begin
-    rng = MersenneTwister(3)
+    rng = StableRNG(3)
     G = 10; per = 12; n = G * per
     labs = ["id$(lpad(i, 2, '0'))" for i in 1:G]
-    app = labs[randperm(rng, G)]                 # order of first appearance in the data
+    app = labs[randperm(rng, G)]                 # order of first appearance in the data  # StableRNG
     ind = repeat(app, inner = per)
     B = randn(rng, G, G)
     Afull = Symmetric(B * B' / G + I) |> Matrix  # rows ordered as `labs` (sorted)

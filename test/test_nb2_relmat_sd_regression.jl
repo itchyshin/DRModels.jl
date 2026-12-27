@@ -2,10 +2,11 @@
 # Candidate-level test: recovery sign/size, internal consistency with the
 # animal route and a dense-Laplace oracle. No calibration claim.
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function _nb2_relmat_sd_fixture(alpha; G = 40, m = 24, seed = 20261101)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     g = repeat(1:G, inner = m)
     zgroup = repeat([-1.0, 1.0], inner = G ÷ 2)
     z = zgroup[g]
@@ -18,7 +19,7 @@ function _nb2_relmat_sd_fixture(alpha; G = 40, m = 24, seed = 20261101)
     y = [rand(rng, Distributions.NegativeBinomial(size, size / (size + value)))
          for value in mu]
     # Scramble rows and use string IDs so the K ordering must follow first-seen IDs.
-    order = randperm(rng, length(g))
+    order = randperm(rng, length(g))  # StableRNG
     fit_levels = unique(g[order])
     ids = ["id_$(i)" for i in g[order]]
     data = (; y = Float64.(y[order]), x = x[order], z = z[order], g = ids)

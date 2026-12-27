@@ -14,16 +14,17 @@
 #   variance: |mean(sample var) / mean(analytic Var) - 1| < 0.10
 #         (counts are heavy tailed; Gaussian is held to 0.05).
 using DRModels, Test, Random, LinearAlgebra, Statistics
+using StableRNGs
 import Distributions
 
 function _q2sim_fixture(family; G = 30, m = 12, seed = 202611073)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     R = 0.35 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     s = collect(range(0.7, 1.4; length = G))
     C = Matrix(Diagonal(s) * R * Diagonal(s))
     gidx = repeat(1:G, inner = m)
     z0 = repeat([-1.0, 1.0], inner = G ÷ 2)
-    z1 = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]
+    z1 = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]  # StableRNG
     x = repeat(collect(range(-1.2, 1.2; length = m)), outer = G)
     a0, a1 = [-0.9, 0.35], [-1.0, 0.45]
     L = cholesky(Symmetric(C)).L
@@ -84,7 +85,7 @@ end
     end
 
     nsim = 1500
-    Y = simulate(fit; nsim, rng = MersenneTwister(77), data, kw...)
+    Y = simulate(fit; nsim, rng = StableRNG(77), data, kw...)
     @test size(Y) == (length(data.y), nsim)
     @test all(isfinite, Y)
     ybar = vec(mean(Y; dims = 2))
@@ -96,10 +97,10 @@ end
 
     # The default marginal draw must add between-group variation beyond the
     # conditional (re = :zero) draw.
-    Y0 = simulate(fit; nsim = 200, rng = MersenneTwister(78), data, re = :zero)
+    Y0 = simulate(fit; nsim = 200, rng = StableRNG(78), data, re = :zero)
     @test mean(var(Y; dims = 2)) > mean(var(Y0; dims = 2))
 
-    boot = bootstrap_result(fit; data, B = 3, rng = MersenneTwister(79),
+    boot = bootstrap_result(fit; data, B = 3, rng = StableRNG(79),
         failures = :skip, kw...)
     # A tiny-B refit can fail to converge and is then dropped (a refit property,
     # not a simulator one), so failures are skipped; require every replicate to
