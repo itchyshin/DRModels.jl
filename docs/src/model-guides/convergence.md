@@ -21,7 +21,7 @@ check_drm(fit)
 
 The report is a `NamedTuple`:
 
-- `convergence_status` reports `:converged`, `:boundary`, or `:degenerate`.
+- `convergence_status` reports `:converged`, `:not_converged`, `:boundary`, or `:degenerate`.
   `converged` is `true` exactly when this status is `:converged`, matching
   [`is_converged`](@ref). The raw optimiser flag is `fit.converged`.
 - `max_abs_grad` — `max|∇nll|` at the solution, the largest slope of the
@@ -51,6 +51,21 @@ The report is a `NamedTuple`:
     These checks are numerical diagnostics, not a model-adequacy test. Read
     `max_abs_grad`, `grad_source`, the covariance checks, and the fitted
     parameter values together.
+
+[`convergence_info`](@ref) returns the status with the values it was decided on:
+
+```julia
+convergence_info(fit)
+```
+
+- `max_gradient` is the largest distance, in standard errors, that one more Newton step would
+  move any parameter. The fit is `:not_converged` when it is above `0.001`. This number does not
+  depend on the units of the response or the covariates, or on the number of observations, so it can
+  be read the same way for every fit. `max_abs_grad` above is the raw slope and does depend on them.
+- `boundary_params` names each parameter at a boundary and the kind of boundary.
+- `pd_hessian` is `missing` when standard errors were not computed.
+
+drmTMB uses the same rule and the same names.
 
 ## Step 2 — read the failure mode
 
@@ -157,8 +172,9 @@ control_info(fit5).starts_agree      # false (and a warning) if they disagree
 
 `maxit`, `start` and `multi_start` work on the fixed-effect routes of the
 univariate families, and on a model with one random intercept `(1 | g)` on the
-mean and no other random term for `Gaussian` (ML or REML), `Poisson` (ML) and
-`NegBinomial2`, on the default fitting route. There the first start of
+mean and no other random term for `Gaussian` (ML or REML), `Poisson` (ML),
+`NegBinomial2`, `Gamma`, `Beta`, `LogNormal`, `Student` and `Binomial`, on the
+default fitting route. There the first start of
 `multi_start` is the default fit itself. This holds whatever the units of the
 response. A default Gaussian ML fit of a response whose SD is outside 0.01 to
 100 runs on a rescaled copy and is mapped back, and with these fields the

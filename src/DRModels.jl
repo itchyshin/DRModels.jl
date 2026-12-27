@@ -84,6 +84,7 @@ include("ci_args.jl")            # shared level / B checks and bootstrap complet
 include("meta_vcov_bivariate.jl")  # A8: known bivariate sampling covariance (drmTMB meta_vcov_bivariate)
 include("gaussian_bivariate.jl")
 include("gaussian_bivariate_re.jl")  # ordinary (1 | p | g) on mu1 and mu2, dense per group
+include("gaussian_bivariate_sigma_re.jl")  # ordinary (1 | p | g) on sigma1 and sigma2, Laplace
 include("gaussian_multi_re_sparse.jl")  # #977: sparse QR + selected inverse for (1|g)+(1|h)+…
 include("gaussian_ranef.jl")
 include("gaussian_rs_sigma_ranef.jl")  # #960: (1 + x | g) mean + sigma (1 | g), per-group 3-D Laplace
@@ -217,7 +218,7 @@ export @formula, poly, I, bf, drm_formula, drm, Gaussian, Student, SkewNormal, N
        worm_data, qq_data, centile_data, worm_plot, qq_plot, centile_chart,
        gaussian_locscale_phylo_sds,
        profile_sigma_a,
-       is_converged, converged, convergence_status, niterations, deviance, dof_residual,
+       is_converged, converged, convergence_status, convergence_info, niterations, deviance, dof_residual,
        lrtest, anova, aicc, weights, update,
        chibar_pvalue, lrt_boundary,
        bias_correct,

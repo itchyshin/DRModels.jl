@@ -1086,7 +1086,8 @@ profiles and likelihood-ratio tests use the same weighted likelihood.
 
 Prior weights are implemented on the fixed-effect ML routes of the univariate
 families, on Gaussian and Poisson with one `(1 | g)`, on Gaussian `meta_V(v)`,
-and on the residual bivariate Gaussian (see `test/test_weights_re_parity.jl`).
+on the residual bivariate Gaussian (see `test/test_weights_re_parity.jl`), and on the
+bivariate Gaussian with the same `(1 | p | g)` on both means (ML and REML).
 Any other route refuses `weights =` with an `ArgumentError` (#931).
 
 Before #931 step (b), this accessor returned `ones(nobs(fit))` for every fit,

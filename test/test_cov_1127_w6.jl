@@ -50,7 +50,10 @@ end
         @test occursin("`weights`", msg_w)
         @test occursin("refused before it started", msg_w)
 
-        msg_ctl = _argmsg(() -> drm(f_re, Beta(); data = d,
+        # `maxit` is honoured with one `(1 | g)` (#1508); two random intercepts still refuse it.
+        f_two = bf(@formula(y ~ 1 + x + (1 | g) + (1 | h)), @formula(sigma ~ 1))
+        d_two = merge(d, (h = repeat(1:3, outer = 4),))
+        msg_ctl = _argmsg(() -> drm(f_two, Beta(); data = d_two,
                                    control = DRMControl(maxit = 5)))
         @test occursin("maxit", msg_ctl) || occursin("control = DRMControl", msg_ctl)
 

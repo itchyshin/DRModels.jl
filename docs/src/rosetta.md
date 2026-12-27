@@ -136,12 +136,13 @@ These coefficients are on the log residual standard-deviation scale.
 | build a covariate grid for prediction | `prediction_grid(reference; predictor = values, …)` |
 | `simulate(fit)` (fresh random effects, `re.form = NA`) | `simulate(fit; data)` (fresh random effects, `re = :marginal`; `re = :zero` sets them to zero; random-effect fits need `data`, except temporal fits can simulate their full marginal chain without it) |
 | `summary(fit)` | `summary(fit)` (prints the Wald coefficient table) |
-| `weights(fit)` | `weights(fit)`: the prior weights from `drm(...; weights = w)`, or `nothing` (fixed-effect ML routes, Gaussian or Poisson with one `(1 | g)`, Gaussian `meta_V`, and the residual bivariate Gaussian, Student-t and lognormal; other routes refuse `weights =`) |
-| `drm_control(maxit =, start =, multi_start =, se =)` | `control = DRMControl(maxit =, start =, multi_start =, se =)`; `maxit` / `start` / `multi_start` on fixed-effect routes and on one mean random intercept `(1 | g)` (Gaussian, Poisson, NegBinomial2; other mixed models refuse them, #1219), `se = false` on every route (`control_info(fit)` reports what it did) |
+| `weights(fit)` | `weights(fit)`: the prior weights from `drm(...; weights = w)`, or `nothing` (fixed-effect ML routes, Gaussian or Poisson with one `(1 | g)`, Gaussian `meta_V`, the residual bivariate Gaussian, Student-t and lognormal, and the bivariate Gaussian with the same `(1 | p | g)` on both means, ML and REML; other routes refuse `weights =`) |
+| `drm_control(maxit =, start =, multi_start =, se =)` | `control = DRMControl(maxit =, start =, multi_start =, se =)`; `maxit` / `start` / `multi_start` on fixed-effect routes and on one mean random intercept `(1 | g)` (Gaussian, Poisson, NegBinomial2, Gamma, Beta, LogNormal, Student, Binomial; other mixed models refuse them, #1219), `se = false` on every route (`control_info(fit)` reports what it did) |
 | `obj$gr(opt$par)` / `sdreport()$cov.fixed` | `gradient(fit)` / `hessian(fit)` (negative log-likelihood, `coef(fit)` order and scale) |
 | `family(fit)` | `family(fit)` |
 | `is_converged(fit)` / convergence diagnostics | `is_converged(fit)` / `check_drm(fit)` |
-| `convergence_status(fit)` (`"converged"` / `"boundary"` / `"degenerate"`) | `convergence_status(fit)` (`:converged` / `:boundary` / `:degenerate`) |
+| `convergence_status(fit)` (`"converged"` / `"not_converged"` / `"boundary"` / `"degenerate"`) | `convergence_status(fit)` (`:converged` / `:not_converged` / `:boundary` / `:degenerate`) |
+| `convergence_info(fit)` | `convergence_info(fit)` (same field names; `max_gradient` is the Newton step in standard errors in both) |
 
 ### Prediction
 
