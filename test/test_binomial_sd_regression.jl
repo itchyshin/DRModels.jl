@@ -679,10 +679,10 @@ end
 @testset "Bernoulli animal random-slope SD regression" begin
     rng = StableRNG(20261022)
     G, m = 64, 32
-    group_order = randperm(rng, G)
+    group_order = randperm(rng, G)  # StableRNG
     row_group_index = repeat(1:G, inner = m)
     group = repeat(group_order, inner = m)
-    z_group = ifelse.(randperm(rng, G) .<= G ÷ 2, -1.0, 1.0)
+    z_group = ifelse.(randperm(rng, G) .<= G ÷ 2, -1.0, 1.0)  # StableRNG
     z = z_group[group]
     x_within = collect(range(-1.2, 1.2; length = m))
     x = repeat(x_within, outer = G)

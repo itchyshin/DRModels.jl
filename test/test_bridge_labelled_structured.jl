@@ -2,16 +2,17 @@
 # row order must give the same fit as the first-appearance order, and an
 # unalignable one must be refused, not fitted against the wrong rows.
 using DRModels
+using StableRNGs
 using Test
 using Random
 using LinearAlgebra
 
 @testset "drm_bridge labelled relmat K / animal A (drmTMB#1512)" begin
-    rng = MersenneTwister(1512)
+    rng = StableRNG(1512)
     G, nrep = 12, 4
     ids = ["id$(lpad(i, 2, '0'))" for i in 1:G]
     # first-appearance order is deliberately NOT sorted
-    appear = ids[randperm(rng, G)]
+    appear = ids[randperm(rng, G)]  # StableRNG
     B = randn(rng, G, G)
     Kfull = Symmetric(B * B' / G + I)           # SPD, rows/cols ordered as `ids`
     ord = [findfirst(==(l), ids) for l in appear]
@@ -32,7 +33,7 @@ using LinearAlgebra
     al = fit(K = ksorted, K_labels = ids, structured_group = "id")
     @test al["loglik"] ≈ ref["loglik"] atol = 1e-8
     # Shuffled labelled input agrees too.
-    p = randperm(rng, G)
+    p = randperm(rng, G)  # StableRNG
     sh = fit(K = ksorted[p, p], K_labels = ids[p], structured_group = "id")
     @test sh["loglik"] ≈ ref["loglik"] atol = 1e-8
 
@@ -60,10 +61,10 @@ end
     # R sends numeric ids as Float64 while its row names are strings: id 1 is
     # `1.0` here and "1" in R, and 100000 is `100000.0` here but "1e+05" under
     # R's as.character(). Both must match the plain-integer string.
-    rng = MersenneTwister(15121)
+    rng = StableRNG(15121)
     ids = [100000, 2, 7, 31, 4]
     G, nrep = length(ids), 3
-    appear = ids[randperm(rng, G)]
+    appear = ids[randperm(rng, G)]  # StableRNG
     B = randn(rng, G, G)
     Kfull = Matrix(Symmetric(B * B' / G + I))      # indexed by `ids`
     ord = [findfirst(==(i), ids) for i in appear]
@@ -96,10 +97,10 @@ end
     # The animal-models tutorial documents that `A` must follow the first
     # appearance of `id` in the data. A sorted-id A fitted unlabelled pairs the
     # wrong rows (silently different logLik); with A_labels it matches.
-    rng = MersenneTwister(957)
+    rng = StableRNG(957)
     G, nrep = 15, 4
     ids = ["a$(lpad(i, 2, '0'))" for i in 1:G]          # sorted order
-    appear = ids[randperm(rng, G)]                      # first-appearance order
+    appear = ids[randperm(rng, G)]                      # first-appearance order  # StableRNG
     B = randn(rng, G, G)
     Asorted = Matrix(Symmetric(B * B' / G + I))         # rows/cols follow `ids`
     ord = [findfirst(==(l), ids) for l in appear]

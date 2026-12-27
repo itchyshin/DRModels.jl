@@ -3,12 +3,13 @@
 # Oracle: dense per-group MvNormal at the fitted parameters (atol 1e-6); nesting vs the
 # existing plain `(1 + x | id)` fit (1e-6); loose recovery; refusals.
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function _q2sd_fixture(; G = 60, m = 8, seed = 20261108)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     rho = 0.4; a0 = [-0.5, -0.8]; a1 = [0.5, -0.4]
-    w = collect(range(-1.5, 1.5; length = G))[randperm(rng, G)]
+    w = collect(range(-1.5, 1.5; length = G))[randperm(rng, G)]  # StableRNG
     n = G * m; gi = repeat(1:G, inner = m)
     x = randn(rng, n)
     y = 0.2 .+ 0.5 .* x .+ 0.4 .* randn(rng, n)

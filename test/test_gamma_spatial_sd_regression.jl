@@ -1,16 +1,17 @@
 using DRModels, Test, Random, LinearAlgebra, Statistics
+using StableRNGs
 import Distributions
 import DelimitedFiles
 
 function _gamma_spatial_sd_fixture(; G = 48, m = 12, seed = 20261022)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     coords = hcat(mod.(0:(G - 1), 5), div.(0:(G - 1), 5))
     distances = [sqrt(sum(abs2, coords[i, :] .- coords[j, :]))
                  for i in 1:G, j in 1:G]
     range = sum(distances) / (G^2 - G)
     covariance = exp.(-distances ./ range) + 1e-8I
     group = repeat(1:G, inner = m)
-    zgroup = [zeros(G ÷ 2); ones(G ÷ 2)][randperm(rng, G)]
+    zgroup = [zeros(G ÷ 2); ones(G ÷ 2)][randperm(rng, G)]  # StableRNG
     z = zgroup[group]
     x = randn(rng, G * m)
     alpha = [-0.7, 0.45]
@@ -132,7 +133,7 @@ end
     K = exp.(-Dm ./ Statistics.median(pos)) + 1e-6 * LinearAlgebra.I
     L = getfield(sim, :factor).L
     @test Matrix(L * L') ≈ K atol = 1e-10
-    y1 = sim(Random.MersenneTwister(1))
+    y1 = sim(StableRNG(1))
     @test length(y1) == length(data.y) && all(>(0), y1)
     # coords are required: a clear error rather than a wrong kernel
     @test_throws ArgumentError DRModels._marginal_simulator_build(fit, data)
