@@ -382,8 +382,8 @@ The optimizer and Newton-step checks use the objective actually fitted:
 the penalized objective for MAP fits and the data objective otherwise.
 
 1. `:not_converged` unless the optimizer finished and the objective is finite.
-2. `:not_converged` when the gradient is unavailable, or one more Newton step would move
-   some parameter by more than `0.001` of its standard error (a parameter at an identified
+2. `:not_converged` when the gradient is unavailable or not finite (also at a boundary),
+   or one more Newton step would move some parameter by more than `0.001` of its standard error (a parameter at an identified
    active bound is held there). A parameter without a standard error is judged by its
    scale-relative gradient instead, at most `1e-4`.
 3. `:degenerate` when a geometry screen fires: a Poisson or NegBinomial2
@@ -546,8 +546,10 @@ function _fit_convergence_status(;
     hessian_pd::Bool,
     standard_errors_ok::Bool,
     inflated_se::Bool,
+    gradient_ok::Bool=true,
 )
-    (!optimizer_ok || !objective_ok) && return :not_converged
+    # #1453: a missing or non-finite gradient is `:not_converged`, ahead of the boundary rule.
+    (!optimizer_ok || !objective_ok || !gradient_ok) && return :not_converged
     if at_boundary
         boundary_kkt_valid === false && return :not_converged
         boundary_kkt_valid === nothing && return :degenerate
@@ -729,10 +731,11 @@ function _convergence_report(fit::DrmFit)
         _projected_kkt_gradient(gradient, constraints.lower, constraints.upper)
     kkt = projected === nothing ? nothing : projected !== false
     objective = _fitting_objective_value(fit)
+    gradient_ok = gradient !== nothing && all(isfinite, gradient)
     step = kkt === true ?
         _twin_stationary(projected, V, vcat(constraints.lower, constraints.upper),
                          g -> _fit_relative_gradient(fit, g, fit.theta, objective)) :
-        (stationary = false, step = gradient === nothing ? Inf : NaN)
+        (stationary = false, step = gradient_ok ? NaN : Inf)
 
     status = _fit_convergence_status(
         optimizer_ok=fit.converged,
@@ -744,6 +747,7 @@ function _convergence_report(fit::DrmFit)
         hessian_pd=hessian_pd,
         standard_errors_ok=standard_errors_ok,
         inflated_se=inflated_se,
+        gradient_ok=gradient_ok,
     )
     # q=2 structured REML: a non-finite finite-difference probe was filled with
     # 0, which is not a score. Report that fit as `:boundary` (refs #946).
