@@ -79,7 +79,8 @@ Families: every response family except Tweedie and SkewNormal. Zero-inflated and
 ## Accuracy limits
 
 - 32-node GHQ for non-Gaussian mean intercepts loses accuracy when σ̂_b/σ̂ is large (see the warning in [Prediction & post-fit](prediction-and-postfit.md)).
-- Continuous PIT routes clamp `u` to `[eps, 1 − eps]`, so `|r| ≤ 8.13` regardless of how extreme `y` is.
+- Continuous families are not clipped at about ±8.13: an extreme point shows its true distance, and the residual is capped (at about ±37.5) only when the tail probability underflows.
+- Discrete, ordinal and atom-mixture families clamp `u` to `[eps, 1 − eps]`, so for them `|r| ≤ 8.13`.
 
 ## See also
 

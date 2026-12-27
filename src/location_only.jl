@@ -3266,6 +3266,32 @@ function _loconly_profile_fg(prob::LocOnlyProblem, lσ::Real, lσ_phy::Real)
     return nll, grad, β, chM
 end
 
+# Derivative of the REML term ½ log det A, A = Xμ' V⁻¹ Xμ, with respect to (log σ, log σ_phy).
+# With W = V⁻¹ Xμ and V = σ² I + σ²_phy C, ∂A = −W' (∂V) W gives −σ² tr(A⁻¹ W'W) for log σ. For
+# log σ_phy, σ²_phy W'CW = W'VW − σ² W'W = A − σ² W'W, so the two derivatives sum to −k, the number
+# of mean coefficients. `nothing` when A cannot be factorised.
+function _loconly_reml_term_grad(prob::LocOnlyProblem, chM, σ²::Real)
+    W = Vinv_mul(prob, chM, σ², prob.X)
+    A = cholesky(Symmetric(Matrix(0.5 .* (prob.X' * W .+ W' * prob.X))); check = false)
+    issuccess(A) || return nothing
+    gσ = -σ² * tr(A \ Matrix(W' * W))
+    return [gσ, -prob.k - gσ]
+end
+
+# The restricted objective `_loconly_reml_nll` and its exact score in (log σ, log σ_phy) (#1091).
+# β̂ is profiled out, so the likelihood part is the score of `_loconly_profile_fg`. A failed solve
+# returns the sentinel objective and `ok = false`.
+function _loconly_reml_fg(prob::LocOnlyProblem, lσ::Real, lσ_phy::Real)
+    nll = _loconly_reml_nll(prob, lσ, lσ_phy)
+    failed = (_LOCONLY_PENALTY, zeros(2), false)
+    nll < _LOCONLY_PENALTY || return failed
+    _, g, β, chM = _loconly_profile_fg(prob, lσ, lσ_phy)
+    β === nothing && return failed
+    pg = _loconly_reml_term_grad(prob, chM, exp(2 * Float64(lσ)))
+    pg === nothing && return failed
+    return nll, g .+ pg, true
+end
+
 function _loconly_marginal_grad!(g, prob::LocOnlyProblem, θ::AbstractVector, pμ::Int)
     fill!(g, 0.0)
     length(θ) == pμ + 2 || throw(
@@ -3626,15 +3652,13 @@ function _fit_structured_gaussian_sparse_lbfgs(
     # depend on beta, so the profiled beta-hat at fixed (v1, v2) is unchanged.
     # On a failed inner solve `_loconly_profile_fg` returns a sentinel with a zero
     # gradient — leave that alone rather than penalising a non-solution.
-    # REML has no analytic score on this spine (the log-determinant term differentiates
-    # through the sparse Cholesky), so it uses the central finite-difference gradient
-    # `_loconly_fd_gradient2` — the same objective/gradient pair the validated
-    # `_loconly_reml_optimizer_diagnostic` uses, over the same 2-parameter space.
+    # REML uses the restricted objective and its exact score, `_loconly_reml_fg` (#1091).
     reml_obj(v) = _loconly_reml_nll(prob, v[1], v[2])
     function fg!(F, G, v)
         if reml
-            val = reml_obj(v)
-            G !== nothing && copyto!(G, _loconly_fd_gradient2(reml_obj, v))
+            G === nothing && return F === nothing ? nothing : reml_obj(v)
+            val, grad, _ = _loconly_reml_fg(prob, v[1], v[2])
+            copyto!(G, grad)
             return F === nothing ? nothing : val
         end
         val, grad, β, _ = _loconly_profile_fg(prob, v[1], v[2])
@@ -3695,8 +3719,9 @@ function _fit_structured_gaussian_sparse_lbfgs(
     # Gaussian mean/covariance orthogonality zeroes the cross block (left 0).
     let vhat = [θ̂[pμ + 1], θ̂[pμ + 2]]
         # Under REML the variance-component curvature must come from the RESTRICTED
-        # objective (that is the whole point of REML SEs); the mean block above is
-        # (Xμ′V̂⁻¹Xμ)⁻¹ either way, which is what TMB reports for `beta_mu` too.
+        # objective (that is the whole point of REML SEs). The block above,
+        # (Xμ′V̂⁻¹Xμ)⁻¹, is only the covariance of β̂ with the variance parameters held
+        # at their estimates; the β–variance coupling is added below (#1091).
         fv = function (v)
             reml && return reml_obj(v)
             val, _, βv, _ = _loconly_profile_fg(prob, v[1], v[2])
@@ -3705,31 +3730,35 @@ function _fit_structured_gaussian_sparse_lbfgs(
             end
             return val
         end
-        # ML: central differences of the EXACT profile gradient (envelope theorem: β is
-        # profiled exactly, so `_loconly_profile_fg`'s gradient is d(profiled nll)/dv).
+        # Central differences of the EXACT gradient: the profile gradient for ML (envelope
+        # theorem: β is profiled exactly, so `_loconly_profile_fg`'s gradient is d(profiled
+        # nll)/dv), the restricted score `_loconly_reml_fg` for REML (#1091).
         # Value-based second differences at `_fd_hessian_step(n)` lose ~1e-3 relative on a
         # small log σ_phylo (scorecard row ph_lognormal: phylo SD 0.028, SD SE 7e-4 off
-        # drmTMB's AD Hessian; the gradient path matches it to ~1e-6). REML keeps the
-        # value-based restricted-objective path; so does any stencil point where the
-        # profile fails, a non-finite gradient, or a gradient Hessian that is not PD.
-        Hv = nothing
-        if !reml
-            prof_ok = Ref(true)
-            gv! = function (g, v)
-                _, gr, βv, _ = _loconly_profile_fg(prob, v[1], v[2])
-                βv === nothing && (prof_ok[] = false)
+        # drmTMB's AD Hessian; the gradient path matches it to ~1e-6). The value-based path
+        # stays for a stencil point where the solve fails, a non-finite gradient, or a
+        # gradient Hessian that is not PD.
+        prof_ok = Ref(true)
+        gv! = function (g, v)
+            if reml
+                _, gr, ok = _loconly_reml_fg(prob, v[1], v[2])
+                ok || (prof_ok[] = false)
                 g .= gr
-                if penalty !== nothing && βv !== nothing
-                    _phylo_pen_apply_single!(g, penalty, v, 2)
-                end
                 return g
             end
-            Hg = _finite_hessian_from_gradient(gv!, vhat; require_pd = false,
-                                               context = "sparse phylo-mean variance block")
-            # Not positive definite (e.g. a non-identified variance split, #697): keep the
-            # value-based path, whose vcov guard reports that case as before.
-            (prof_ok[] && all(isfinite, Hg) && isposdef(Symmetric(Hg))) && (Hv = Hg)
+            _, gr, βv, _ = _loconly_profile_fg(prob, v[1], v[2])
+            βv === nothing && (prof_ok[] = false)
+            g .= gr
+            if penalty !== nothing && βv !== nothing
+                _phylo_pen_apply_single!(g, penalty, v, 2)
+            end
+            return g
         end
+        Hg = _finite_hessian_from_gradient(gv!, vhat; require_pd = false,
+                                           context = "sparse phylo-mean variance block")
+        # Not positive definite (e.g. a non-identified variance split, #697): keep the
+        # value-based path, whose vcov guard reports that case as before.
+        Hv = prof_ok[] && all(isfinite, Hg) && isposdef(Symmetric(Hg)) ? Hg : nothing
         Hv === nothing && (Hv = _finite_hessian(fv, vhat; h = _fd_hessian_step(n)))
         Vvv = _vcov_from_fd_hessian(Hv; context = "sparse phylo-mean variance block")
         Gβ = zeros(pμ, 2)
@@ -3738,10 +3767,20 @@ function _fit_structured_gaussian_sparse_lbfgs(
         # mean coefficients is (X'V⁻¹X)⁻¹ + G Vvv Gᵀ with G = dβ̂/dv (the profiled
         # GLS solution's sensitivity to the variance parameters), and the cross
         # block is G Vvv (the Schur-complement form drmTMB's joint sdreport gives).
-        # ML only: the REML mean block is (X'V⁻¹X)⁻¹ by construction. Skipped when
-        # the variance block or the Jacobian is not finite, keeping the conditional
-        # block rather than turning finite mean SEs into NaN.
-        if !reml && any(isfinite, Vvv) && all(isfinite, V[1:pμ, 1:pμ])
+        # REML too (#1091, D-336): the restricted objective as a function of the full
+        # θ is  R(β, v) = nll_ML(β, v) + ½ logdet(X'V(v)⁻¹X) − ½ pμ log 2π  (`fit.nll`
+        # below). Its Hessian has R_ββ = X'V⁻¹X and R_βv = ∂²nll_ML/∂β∂v, the log-
+        # determinant term being free of β, and profiling β out of R gives the
+        # restricted objective of v alone, whose Hessian is the Schur complement
+        # R_vv − R_vβ R_ββ⁻¹ R_βv = Vvv⁻¹. Block inversion of the Hessian of R is then
+        # the same three blocks with the RESTRICTED Vvv and the same G = −R_ββ⁻¹R_βv.
+        # drmTMB's REML `sdreport` gives exactly this for `beta_mu` (a TMB random
+        # effect there): inner-Hessian block (X'V⁻¹X)⁻¹ plus G Vvv Gᵀ. The mean block
+        # used to stay (X'V⁻¹X)⁻¹ under REML, which treats the variance parameters as
+        # known and is too small. Skipped when the variance block or the Jacobian is
+        # not finite, keeping the conditional block rather than turning finite mean
+        # SEs into NaN.
+        if any(isfinite, Vvv) && all(isfinite, V[1:pμ, 1:pμ])
             Gj = _loconly_beta_jacobian(prob, vhat)
             Gj === nothing || (Gβ = Gj)
         end
@@ -3772,9 +3811,8 @@ function _fit_structured_gaussian_sparse_lbfgs(
     # converged — the same class of silent mislabel as returning ML wearing a REML
     # label. So a REML fit carries the RESTRICTED objective as a function of the full
     # θ = [β; log σ_e; log σ_phylo] (the restriction term does not depend on β, so
-    # this agrees with the profiled value at β̂), and NO gradient: there is no
-    # analytic score for the log-determinant term on this sparse spine, and reporting
-    # a finite-difference one as if it were exact would be its own small lie.
+    # this agrees with the profiled value at β̂), with its own exact score: the ML score
+    # plus the derivative of the restriction term, zero in β (#1091).
     reml_full_nll = function (θ)
         ml = _loconly_marginal_nll(prob, @view(θ[1:pμ]), θ[pμ + 1], θ[pμ + 2])
         isfinite(ml) || return _LOCONLY_PENALTY
@@ -3783,8 +3821,16 @@ function _fit_structured_gaussian_sparse_lbfgs(
         val = ml + comp.penalty - _loconly_reml_constant_offset(prob)
         return isfinite(val) ? val : _LOCONLY_PENALTY
     end
+    reml_nllgrad! = function (g, θ)
+        _loconly_marginal_grad!(g, prob, θ, pμ)
+        σ² = exp(2 * Float64(θ[pμ + 1]))
+        chM = _loconly_profile_beta(prob, θ[pμ + 1], θ[pμ + 2])[3]
+        pg = chM === nothing ? nothing : _loconly_reml_term_grad(prob, chM, σ²)
+        pg === nothing ? fill!(g, NaN) : (g[(pμ + 1):(pμ + 2)] .+= pg)
+        return g
+    end
     fit = _withranef(
-        reml ? _withnll(fit, reml_full_nll) : _withnll(fit, loc_obj, nllgrad!),
+        reml ? _withnll(fit, reml_full_nll, reml_nllgrad!) : _withnll(fit, loc_obj, nllgrad!),
         LocOnlyRanef(
             Dict{Symbol,Vector{Float64}}(Symbol(grp) => u_post[prob.leaf_pos]), Xμ * β̂, prob)
     )

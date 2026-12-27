@@ -36,6 +36,7 @@ function profile_curve(
     fit::DrmFit, k::Int; npoints::Int=41, span::Real=3.0, level::Real=0.95
 )
     _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("profile_curve: likelihood profiles are not qualified for $(_prior_kind_label(fit)) MAP fits"))
+    _refuse_reml_profile_biv_re(fit, "profile_curve")
     level = _validate_ci_level(level; what="profile_curve")
     fit.nll === nothing && throw(
         ArgumentError(
@@ -208,20 +209,37 @@ function _coef_metadata(fit::DrmFit, k::Int)
 end
 
 """
-    corpairs_data(fit) -> NamedTuple
+Shared absolute tolerance on the spread `max(ρ12) - min(ρ12)` below which a
+residual-correlation vector counts as constant (decision D5, W16D-06-F1). drmTMB's
+`corpairs()` uses the same value (`1e-8`) for its `constant` column.
+"""
+const CORPAIRS_CONSTANT_TOL = 1e-8
+
+"""
+    corpairs_data(fit; tol = DRModels.CORPAIRS_CONSTANT_TOL) -> NamedTuple
 
 Summary of the fitted between-response residual correlation for plotting — the
-data behind drmTMB's `plot_corpairs`. Returns `(rho = …, constant = …)`:
+data behind drmTMB's `plot_corpairs`. Returns `(rho = …, constant = …, modelled = …)`:
 - `rho` — the per-observation `ρ12 = tanh(Xρ·β̂_ρ)` vector for bivariate models;
   empty for univariate models (no between-response correlation).
-- `constant` — `true` when `ρ12` does not vary across observations (`rho12 ~ 1`),
-  in which case a single number `rho[1]` summarises it; `false` when it varies
-  (`rho12 ~ x`) and the full vector / a covariate scatter is the right plot.
+- `modelled` — model structure: `true` when the `rho12` formula has more than one
+  coefficient (`rho12 ~ x`), whatever the fitted values are. Matches drmTMB's
+  `modelled` column.
+- `constant` — fitted values: `true` when `max(ρ12) - min(ρ12) <= tol`, so a single
+  number `rho[1]` summarises the vector. A `modelled` fit whose fitted values are
+  (almost) equal is `modelled = true` and `constant = true`; the estimates are
+  unaffected. Matches drmTMB's `constant` column (same default tolerance, `1e-8`).
 """
-function corpairs_data(fit::DrmFit)
-    haskey(fit.scales, :rho12) || return (rho=Float64[], constant=true)
+function corpairs_data(fit::DrmFit; tol::Real = CORPAIRS_CONSTANT_TOL)
+    tol >= 0 || throw(ArgumentError("corpairs_data: `tol` must be non-negative; got $tol"))
+    haskey(fit.scales, :rho12) || return (rho=Float64[], constant=true, modelled=false)
     ρ = fit.scales[:rho12]
-    isempty(ρ) && return (rho=Float64[], constant=true)
-    constant = all(≈(ρ[1]), ρ)
-    return (rho=ρ, constant=constant)
+    isempty(ρ) && return (rho=Float64[], constant=true, modelled=false)
+    ncoef = 0
+    for (pp, r) in fit.blocks
+        pp === :rho12 && (ncoef = length(r))
+    end
+    modelled = ncoef > 1
+    constant = (maximum(ρ) - minimum(ρ)) <= tol
+    return (rho=ρ, constant=constant, modelled=modelled)
 end

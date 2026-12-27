@@ -195,3 +195,19 @@ function mf_summary(fit::DrmFit; nobs = nothing, io::IO = stdout)
             "   BIC = ", _mf_fmt(_bic_value(fit)))
     return fit
 end
+
+
+"""
+    rho_latent(fit::NamedTuple) -> Float64
+
+Extract the latent-scale correlation `ρ` from a cross-family fit returned by
+`fit_mixed_family` (`fit.rho_latent`), mirroring drmTMB's `rho_latent(object)`.
+
+Unlike the sibling `mf_*` functions, which also accept a `DrmFit`,
+`rho_latent` accepts only the `NamedTuple` returned by `fit_mixed_family`.
+"""
+function rho_latent(fit::NamedTuple)
+    hasproperty(fit, :rho_latent) || throw(ArgumentError(
+        "rho_latent: expected a cross-family fit with a `:rho_latent` field"))
+    return fit.rho_latent
+end

@@ -148,7 +148,8 @@ end
 #   value = 0.5*(z/s)^2 + log(s) + 0.5*log(2pi)
 #   dz    = z/s^2
 @inline function _phylo_pen_cor(s::Float64, z::Real)
-    return (0.5 * (z / s)^2 + log(s) + 0.5 * log(2π), z / s^2)
+    q = z / s                      # standardise once: z / s^2 would underflow s^2 (W14D-02-F4)
+    return (0.5 * q^2 + log(s) + 0.5 * log(2π), q / s)
 end
 
 const _PHYLO_PEN_NO_COR_MSG =
@@ -204,7 +205,7 @@ function _phylo_pen_apply_coupled!(g, pen::PhyloPenalty, θ, i0::Int)
     logL11 = θ[i0]
     a      = θ[i0 + 1]              # L21
     b      = exp(θ[i0 + 2])         # L22
-    r      = sqrt(a * a + b * b)    # = sd_psi
+    r      = hypot(a, b)            # = sd_psi; hypot does not square a tiny b to zero (W14D-02-F3)
 
     # --- SD on the mean axis (its own coordinate, no chain rule) ---
     val, d11 = _phylo_pen_sd(pen.rate, logL11)
@@ -213,10 +214,9 @@ function _phylo_pen_apply_coupled!(g, pen::PhyloPenalty, θ, i0::Int)
     # --- SD on the sigma axis: penalise log(r), then push through r ---
     vr, dvr = _phylo_pen_sd(pen.rate, log(r))     # dvr = d(pen)/d(log r)
     val += vr
-    dpen_dr = dvr / r                              # d(pen)/dr
     if g !== nothing
-        g[i0 + 1] += dpen_dr * (a / r)             # dr/dL21
-        g[i0 + 2] += dpen_dr * (b * b / r)         # dr/dlogL22
+        g[i0 + 1] += dvr * (a / r) / r             # d(pen)/dr * dr/dL21, divided last so a tiny r cannot overflow
+        g[i0 + 2] += (dvr * (b / r)) * (b / r)     # d(pen)/dr * dr/dlogL22 = dvr * b^2/r^2, without squaring b/r first
     end
 
     # --- correlation, only when asked for ---
@@ -225,7 +225,7 @@ function _phylo_pen_apply_coupled!(g, pen::PhyloPenalty, θ, i0::Int)
         vc, dz = _phylo_pen_cor(pen.cor_sd, z)
         val += vc
         if g !== nothing
-            g[i0 + 1] += dz * (1.0 / r)            # dz/dL21
+            g[i0 + 1] += dz / r                    # dz/dL21; dz * (1 / r) is 0 * Inf at a subnormal r
             g[i0 + 2] += dz * (-a / r)             # dz/dlogL22
         end
     end

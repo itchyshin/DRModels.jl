@@ -145,7 +145,8 @@ using LinearAlgebra
             gradient, constraints.lower, constraints.upper)
         @test constraints.known
         @test projected_gradient isa AbstractVector
-        projected_score = DRModels._relative_projected_gradient(fit, gradient, constraints)
+        projected_score = DRModels._fit_relative_gradient(
+            fit, projected_gradient, fit.theta, fit.nll(fit.theta))
         @test isfinite(projected_score) &&
               projected_score > DRModels._TWIN_RELATIVE_GRADIENT_TOLERANCE
         @test fit.uncertainty === :skipped

@@ -131,16 +131,18 @@ These coefficients are on the log residual standard-deviation scale.
 | `predict(fit, newdata)` (response scale, random effects at zero) | `predict(fit, newdata; type = :response)` |
 | `predict(fit)` (the fitted rows, random effects at their fitted modes) | `predict(fit)` |
 | predict **every** distributional parameter at new data | `predict_parameters(fit, newdata; type = :response)` |
+| predict **every** distributional parameter for the fitted rows (random effects at their fitted modes) | `predict_parameters(fit)` |
 | in-sample fitted per-observation parameters | `marginal_parameters(fit)` |
 | build a covariate grid for prediction | `prediction_grid(reference; predictor = values, …)` |
 | `simulate(fit)` (fresh random effects, `re.form = NA`) | `simulate(fit; data)` (fresh random effects, `re = :marginal`; `re = :zero` sets them to zero; random-effect fits need `data`, except temporal fits can simulate their full marginal chain without it) |
 | `summary(fit)` | `summary(fit)` (prints the Wald coefficient table) |
-| `weights(fit)` | `weights(fit)`: the prior weights from `drm(...; weights = w)`, or `nothing` (fixed-effect ML routes, Gaussian or Poisson with one `(1 | g)`, Gaussian `meta_V`, and the residual bivariate Gaussian; other routes refuse `weights =`) |
-| `drm_control(maxit =, start =, multi_start =, se =)` | `control = DRMControl(maxit =, start =, multi_start =, se =)`; `maxit` / `start` / `multi_start` on fixed-effect routes, `se = false` on every route (`control_info(fit)` reports what it did) |
+| `weights(fit)` | `weights(fit)`: the prior weights from `drm(...; weights = w)`, or `nothing` (fixed-effect ML routes, Gaussian or Poisson with one `(1 | g)`, Gaussian `meta_V`, the residual bivariate Gaussian, Student-t and lognormal, and the bivariate Gaussian with the same `(1 | p | g)` on both means, ML and REML; other routes refuse `weights =`) |
+| `drm_control(maxit =, start =, multi_start =, se =)` | `control = DRMControl(maxit =, start =, multi_start =, se =)`; `maxit` / `start` / `multi_start` on fixed-effect routes and on one mean random intercept `(1 | g)` (Gaussian, Poisson, NegBinomial2, Gamma, Beta, LogNormal, Student, Binomial; other mixed models refuse them, #1219), `se = false` on every route (`control_info(fit)` reports what it did) |
 | `obj$gr(opt$par)` / `sdreport()$cov.fixed` | `gradient(fit)` / `hessian(fit)` (negative log-likelihood, `coef(fit)` order and scale) |
 | `family(fit)` | `family(fit)` |
 | `is_converged(fit)` / convergence diagnostics | `is_converged(fit)` / `check_drm(fit)` |
-| `convergence_status(fit)` (`"converged"` / `"boundary"` / `"degenerate"`) | `convergence_status(fit)` (`:converged` / `:boundary` / `:degenerate`) |
+| `convergence_status(fit)` (`"converged"` / `"not_converged"` / `"boundary"` / `"degenerate"`) | `convergence_status(fit)` (`:converged` / `:not_converged` / `:boundary` / `:degenerate`) |
+| `convergence_info(fit)` | `convergence_info(fit)` (same field names; `max_gradient` is the Newton step in standard errors in both) |
 
 ### Prediction
 
@@ -416,3 +418,57 @@ scale is honest about what was scored rather than a reliable estimate.
 For the optional R-to-Julia route, see [Coming from R](coming-from-r.md).
 It is limited to the documented admitted models; ordinary `drmTMB` use
 continues to use the default R engine.
+
+## GLM quick parity (#1829)
+
+Audit revisions: **drmTMB `508e262b`** and **DRModels.jl `d1a00b38`**.
+Use the native R engine and Julia's default ML fits. The paired examples use
+identical observations `d`, prediction rows `nd`, and treatment contrasts for
+`f` (levels `a`, `b`, `c`, with `a` as the reference).
+
+| Model or operation | drmTMB (R) | DRModels.jl (Julia) |
+| --- | --- | --- |
+| Gaussian, identity | `drmTMB(bf(y ~ x + f), family = gaussian(), data = d)` | `drm(bf(@formula(y ~ x + f)), Gaussian(); data = d)` |
+| Bernoulli, logit | `drmTMB(bf(y_bin ~ x + f), family = binomial(), data = d)` | `drm(bf(@formula(y_bin ~ x + f)), Binomial(); data = d)` |
+| Grouped binomial, logit | `drmTMB(bf(cbind(k, n - k) ~ x + f), family = binomial(), data = d)` | `drm(bf(@formula(cbind(k, fail) ~ x + f)), Binomial(); data = d)` |
+| Poisson, log | `drmTMB(bf(y_cnt ~ x + f), family = poisson(), data = d)` | `drm(bf(@formula(y_cnt ~ x + f)), Poisson(); data = d)` |
+| Known offset | `drmTMB(bf(y_cnt ~ x + f + offset(off)), family = poisson(), data = d)` | `drm(bf(@formula(y_cnt ~ x + f + offset(off))), Poisson(); data = d)` |
+| Prior weights | `drmTMB(bf(y_cnt ~ x + f), family = poisson(), data = d, weights = w)` | `drm(bf(@formula(y_cnt ~ x + f)), Poisson(); data = d, weights = w)` |
+| Incomplete model rows | `drmTMB(bf(y ~ x + f), family = gaussian(), data = na.omit(d_na))` | `drm(bf(@formula(y ~ x + f)), Gaussian(); data = d_na)` |
+| Fitted log-likelihood | `as.numeric(logLik(fit))` | `loglik(fit)` |
+| Coefficients | `coef(fit)` | `coef(fit)` |
+| Wald standard errors | `summary(fit)` | `stderror(fit)` |
+| Linear predictor | `predict(fit, nd, type = "link")` | `predict(fit, nd; type = :link)` |
+| Response mean | `predict(fit, nd, type = "response")` | `predict(fit, nd; type = :response)` |
+
+- **Trials (R vs. Julia):** R accepts inline arithmetic in `cbind(k, n - k)`,
+  but DRModels.jl requires two column names in `cbind`. In Julia, precompute
+  `fail = n .- k`, include `fail` in the data table `d`, and use
+  `@formula(cbind(k, fail) ~ x + f)`. In both languages the two arguments
+  supply successes and failures, not successes and totals. The response
+  prediction is a probability, not `n` times that probability. With `n = 1`
+  this is the Bernoulli likelihood.
+- **Links:** for linear predictor `eta`, the response is `eta` (Gaussian),
+  `1 / (1 + exp(-eta))` (both binomial forms), or `exp(eta)` (Poisson).
+- **Offsets and weights:** supply `off` in prediction data too. Adding a constant
+  to the training and prediction offsets shifts the fitted intercept by its
+  negative without changing predictions. A Poisson prior weight of two per
+  observation gives the same likelihood and coefficients as duplicating rows.
+- **Missing data:** `d_na` contains the model columns `y`, `x`, and `f` only.
+  Compare Julia's complete-case fit with R's explicit `na.omit(d_na)`.
+- **Inference:** compare the mean-model coefficients and their Wald SEs in
+  intercept, `x`, `b`, `c` order. Gaussian ML estimates the residual variance
+  using the number of observations, not the residual degrees of freedom.
+
+The reproducible checks are `test/test_glm_api_parity_1829.jl` and its optional
+R companion `test/glm_api_parity_1829.R`. Both construct the same deterministic
+180-row design. The Julia checks use closed-form likelihoods and information
+matrices; the R companion checks the native fits against `stats::glm` with the
+Gaussian ML adjustment. To replay the audit, install drmTMB from `508e262b`
+and run the following from this checkout, pointing Julia at an instantiated
+DRModels.jl checkout of `d1a00b38`:
+
+```sh
+Rscript test/glm_api_parity_1829.R
+julia --project=/path/to/DRModels.jl-d1a00b38 test/test_glm_api_parity_1829.jl
+```

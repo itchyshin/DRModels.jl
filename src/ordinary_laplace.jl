@@ -288,15 +288,26 @@ function _ordinary_laplace_optimize(fg, θ0, n::Int, q::Int, g_tol; se::Bool,
         nllhat = nll(θ̂)
         converged = _ordinary_laplace_newton_converged(grad!, θ̂, gfinal)
     end
-    V = _ordinary_laplace_vcov(nll, θ̂, n; se = se, context = context)
+    V = _ordinary_laplace_vcov(nll, θ̂, n; se = se, context = context, grad! = grad!)
     return θ̂, nllhat, converged, V, nll, grad!
 end
 
-# Wald covariance from the finite-difference Hessian of the outer objective, or
-# a NaN matrix when `se = false`.
-function _ordinary_laplace_vcov(nll, θ̂, n::Int; se::Bool, context::AbstractString)
+# Wald covariance from the Hessian of the outer objective, or a NaN matrix when `se = false`.
+# The Hessian is a central difference of the exact outer gradient (#1091); second differences of
+# the objective value carry its evaluation error divided by h². The scales of these routes are
+# unclamped, so the gradient holds everywhere. The value differences stay for a random-effect SD
+# that has collapsed (`_SE_LOGSD_LO`; the last coordinate is its log), where the objective is
+# flat, and for a gradient Hessian that is not finite or not positive definite, whose report
+# belongs to the covariance guard.
+function _ordinary_laplace_vcov(nll, θ̂, n::Int; se::Bool, context::AbstractString,
+                                grad! = nothing)
     V = if se
-        _vcov_from_fd_hessian(_finite_hessian(nll, θ̂; h = _fd_hessian_step(n)); context = context)
+        H = grad! === nothing || θ̂[end] < _SE_LOGSD_LO ? nothing :
+            _finite_hessian_from_gradient(grad!, θ̂; require_pd = false, context = context)
+        if H === nothing || !all(isfinite, H) || !isposdef(Symmetric(H))
+            H = _finite_hessian(nll, θ̂; h = _fd_hessian_step(n))
+        end
+        _vcov_from_fd_hessian(H; context = context)
     else
         fill(NaN, length(θ̂), length(θ̂))
     end
@@ -572,7 +583,7 @@ function _fit_scale_ordinary_laplace(fam, y, Xμ, gidx, G, nmμ, nmσ, grp, g_to
             θ̂, nllhat, conv, _, nll, grad! = alt
         end
     end
-    V = _ordinary_laplace_vcov(nll, θ̂, n; se = se, context = ctx)
+    V = _ordinary_laplace_vcov(nll, θ̂, n; se = se, context = ctx, grad! = grad!)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+1), :resd => (pμ+2):(pμ+2)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     auxhat = aux_from(θ̂[pμ+1])
@@ -693,17 +704,36 @@ function _fit_student_ordinary_laplace(fam::Student, y, Xμ, Xσ, Xν, gidx, G, 
     θ0[pμ+1] = log(std(yc - Xμ * βμ0) + eps())
     θ0[pμ+pσ+1] = log(10.0)
     θ0[k+1] = log(0.5)
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol, iterations = 1000);
-                         autodiff = :forward)
-    # Restart from θ̂ while a run stops early (the fail-closed 1e18 region can end a
-    # line search); same discipline as the crossed Student route. `nll` is
-    # re-evaluated at each minimizer because Optim's `minimum` can report a rejected probe.
-    for _ in 1:8
-        Optim.converged(res) && break
-        res2 = Optim.optimize(nll, Optim.minimizer(res), Optim.LBFGS(),
-                              Optim.Options(g_tol = g_tol, iterations = 1000); autodiff = :forward)
-        nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
-        res = res2
+    opts = Optim.Options(g_tol = g_tol, iterations = 1000)
+    function run_from(start)
+        res = Optim.optimize(nll, start, Optim.LBFGS(), opts; autodiff = :forward)
+        # Restart from θ̂ while a run stops early (the fail-closed 1e18 region can end a
+        # line search); same discipline as the crossed Student route. `nll` is
+        # re-evaluated at each minimizer because Optim's `minimum` can report a rejected probe.
+        for _ in 1:8
+            Optim.converged(res) && break
+            res2 = Optim.optimize(nll, Optim.minimizer(res), Optim.LBFGS(), opts; autodiff = :forward)
+            nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
+            res = res2
+        end
+        return res
+    end
+    res = run_from(θ0)
+    # #937: as on the default route, one second start (ν = 4, σ_b at half the residual SD)
+    # when ν ran off to the Gaussian limit or the run did not converge; keep the better one.
+    iν = (pμ+pσ+1):k
+    if _student_nu_runoff(2 .+ exp.(Xν * Optim.minimizer(res)[iν])) || !Optim.converged(res)
+        θ1 = copy(θ0); θ1[iν] = _student_nu_second_start(Xν); θ1[k+1] = θ0[pμ+1] - log(2.0)
+        fill!(last_b, 0.0)
+        res2 = try
+            run_from(θ1)
+        catch err
+            err isa Union{ErrorException,AssertionError} || rethrow()
+            nothing
+        end
+        cold_nll(θ) = (fill!(last_b, 0.0); nll(θ))
+        res2 === nothing || (res = _better_restart(cold_nll, res, res2))
+        fill!(last_b, 0.0)
     end
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)

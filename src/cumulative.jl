@@ -559,12 +559,14 @@ function _fit_cumulative(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, nmμ, g_t
     end
     θ0 = zeros(pμ + nc)
     θ0[(pμ+1):(pμ+nc)] = _cumulative_cut_init(y, K, n)
-    res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
+    # #1221: a line search that throws on separated data is rerun with BackTracking.
+    res = _ctl_optimize((x0, opts, method) -> _optimize_or_backtrack(nll, x0, opts, method),
                        θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
     θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
     # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
     H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
-    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    # #1221: a non-finite Hessian (complete separation) gives a NaN covariance with a warning, not an error.
+    V = _ctl_se(() -> _vcov_or_nan(H), θ̂)
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
     opt_converged = !capped &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
@@ -706,11 +708,18 @@ end
 # cutpoint, k=K has no upper one — represented by g=0/g=1 with all derivatives
 # 0, so ONE formula covers k=1, interior k, and k=K; verified the interior
 # formula's boundary limit reduces exactly to the direct k=1/k=K derivatives).
+#
+# The complement 1 - σ(x) is formed as σ(-x), not by subtraction: for x ≳ 37,
+# σ(x) rounds to exactly 1.0 so `g * (1 - g)` was 0 and every derivative below
+# collapsed to 0 in the upper logistic tail, where the true value is ≈ e^{-x}
+# (D08-F2: the top-category score was 0 instead of ≈ -1 at b = 40). With
+# gm = σ(-x), gp = g·gm stays accurate in both tails, and 1 - 2g = gm - g.
 @inline function _sig_derivs(x)
     g = _logistic(x)
-    gp = g * (1 - g)
-    gpp = gp * (1 - 2g)
-    gppp = gpp * (1 - 2g) - 2 * gp^2
+    gm = _logistic(-x)
+    gp = g * gm
+    gpp = gp * (gm - g)
+    gppp = gpp * (gm - g) - 2 * gp^2
     return g, gp, gpp, gppp
 end
 

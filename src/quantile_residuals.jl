@@ -44,8 +44,12 @@ end
 function _conditional_dist(fam::Student, i; μ, scales, obs, kwargs...)
     return μ[i] + scales[:sigma][i] * Distributions.TDist(scales[:nu][i])
 end
+# The stored LogNormal location is the response-scale median exp(η). Recover η as log(median),
+# flooring only at floatmin so a median that underflowed to 0 stays finite. An eps() floor
+# (about 2.2e-16) recentred every valid median below that, i.e. η < -36, at log(eps()).
+_lognormal_meanlog(μ) = log(max(μ, floatmin(Float64)))
 function _conditional_dist(fam::LogNormal, i; μ, scales, obs, kwargs...)
-    return Distributions.LogNormal(log(max(μ[i], eps())), scales[:sigma][i])
+    return Distributions.LogNormal(_lognormal_meanlog(μ[i]), scales[:sigma][i])
 end
 # Gamma sigma-slot convention differs by fit route (see `_gamma_sigma_is_shape`):
 # the plain / ranef fits store scales[:sigma] = σ (shape α = σ⁻²); the coupled
@@ -128,6 +132,14 @@ _pit_obs(::Binomial, i; obs, scales)     = round(Int, obs[:mu][i] * scales[:tria
 _pit_obs(::BetaBinomial, i; obs, scales) = round(Int, obs[:mu][i] * scales[:trials][i])
 _pit_obs(::Any, i; obs, scales)          = obs[:mu][i]
 
+# Probit / cloglog link of a fitted probability, with the same eps() clip as the logit
+# branch. `_binomial_start` clips at 1e-6, which is only good enough for a starting value.
+function _binomial_exact_link(fam::Binomial, p)
+    m = clamp(p, eps(), 1 - eps())
+    fam.link === :probit && return Distributions.quantile(Distributions.Normal(), m)
+    return log(-log1p(-m))
+end
+
 # ---- marginalising an ordinary random intercept `(1 | g)` on the mean (#760) ----
 #
 # `residuals(fit; type = :quantile)` on a mixed fit used to judge each row
@@ -180,8 +192,10 @@ _ranef_link(::Poisson) = (μ -> log(max(μ, eps())), exp)
 _ranef_link(::NegBinomial2) = (μ -> log(max(μ, eps())), exp)
 _ranef_link(::TruncatedNegBinomial2) = (μ -> log(max(μ, eps())), exp)
 _ranef_link(::Gamma) = (μ -> log(max(μ, eps())), exp)
-_ranef_link(::LogNormal) = (μ -> log(max(μ, eps())), exp)
-_ranef_link(::Binomial) = (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic)
+_ranef_link(::LogNormal) = (_lognormal_meanlog, exp)
+_ranef_link(fam::Binomial) = fam.link === :logit ?
+    (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic) :
+    (p -> _binomial_exact_link(fam, p), η -> _binomial_mean(fam, η))
 _ranef_link(::Beta) = (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic)
 _ranef_link(::BetaBinomial) = (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic)
 _ranef_link(::ZeroOneBeta) = (μ -> (m = clamp(μ, eps(), 1 - eps()); log(m / (1 - m))), _logistic)
@@ -194,7 +208,6 @@ _ranef_link(fam) = nothing
 # Binomial uses its own link (logit, probit or cloglog); ZeroOneBeta stores the mixture mean,
 # so it is not a link pair of `means[:mu]`.
 _fitted_link(fam) = _ranef_link(fam)
-_fitted_link(fam::Binomial) = (p -> _binomial_start(fam, p), η -> _binomial_mean(fam, η))
 _fitted_link(::ZeroOneBeta) = nothing
 _fitted_link(::Tweedie) = (μ -> log(max(μ, floatmin())), exp)   # no floor at eps(): the mode can offset a low Xβ (#1794)
 
@@ -366,18 +379,22 @@ _mix_rt2σb(mix, i) = mix.rt2σb isa Real ? mix.rt2σb : mix.rt2σb[i]
 # CDF at `yval` for observation `i`: the plain per-family conditional
 # distribution (`mix === nothing`), or the mixture over the random intercept's
 # 32 Gauss–Hermite nodes, on the mean (#760) or on log σ (#923).
-function _cdf_value(fam, i, yval; μ, scales, obs, gsis, mix)
+function _cdf_value(fam, i, yval; μ, scales, obs, gsis, mix, upper::Bool = false)
+    # upper = true returns the upper-tail probability P(Y > yval) from the
+    # distribution's own ccdf, not 1 - cdf, so tail-aware PIT inversion keeps its
+    # precision when the CDF rounds to 1 (W16D-02-F4).
+    tail = upper ? Distributions.ccdf : Distributions.cdf
     if mix === nothing
         d = _conditional_dist(fam, i; μ = μ, scales = scales, obs = obs, gamma_sigma_is_shape = gsis)
-        return Distributions.cdf(d, yval)
+        return tail(d, yval)
     end
     if mix.axis === :mu_gaussian   # closed-form Gaussian marginal (#995 / #996)
-        return Distributions.cdf(Distributions.Normal(mix.eta0[i],
+        return tail(Distributions.Normal(mix.eta0[i],
                                      sqrt(scales[:sigma][i]^2 + mix.vb[i])), yval)
     end
     if mix.axis === :mu_lognormal  # closed-form LogNormal marginal (#1102)
-        return yval > 0 ? Distributions.cdf(Distributions.Normal(mix.eta0[i],
-                                     sqrt(scales[:sigma][i]^2 + mix.vb[i])), log(yval)) : 0.0
+        return yval > 0 ? tail(Distributions.Normal(mix.eta0[i],
+                                     sqrt(scales[:sigma][i]^2 + mix.vb[i])), log(yval)) : (upper ? 1.0 : 0.0)
     end
     acc = 0.0
     scales_i = _at_index(scales, i); obs_i = _at_index(obs, i)
@@ -386,14 +403,14 @@ function _cdf_value(fam, i, yval; μ, scales, obs, gsis, mix)
         @inbounds for k in eachindex(mix.z)
             scales_i[:sigma][1] = σ0 * exp(mix.rt2σb * mix.z[k])
             d = _conditional_dist(fam, 1; μ = [μ[i]], scales = scales_i, obs = obs_i, gamma_sigma_is_shape = gsis)
-            acc += mix.wk[k] * Distributions.cdf(d, yval)
+            acc += mix.wk[k] * tail(d, yval)
         end
         return acc
     end
     @inbounds for k in eachindex(mix.z)
         μk = mix.invlink(mix.eta0[i] + _mix_rt2σb(mix, i) * mix.z[k])
         d = _conditional_dist(fam, 1; μ = [μk], scales = scales_i, obs = obs_i, gamma_sigma_is_shape = gsis)
-        acc += mix.wk[k] * Distributions.cdf(d, yval)
+        acc += mix.wk[k] * tail(d, yval)
     end
     return acc
 end
@@ -431,11 +448,12 @@ function _ztnb2_pit_interval(r, μi, yi)
     log1mF0 = _log1mexp(_nb2_logpmf(r, μi, 0))
     if isinf(log1mF0)
         # μ underflowed to ~0 in float64: the untruncated model puts
-        # (numerically) all its mass at 0, so the zero-truncated tail
-        # probability for any observed y ≥ 1 is ~1 — saturate rather than
-        # divide 0/0. The caller's `lo`/`hi` clamp still maps this to a finite
-        # (large) residual, matching every other branch in this file.
-        return 1.0, 1.0
+        # (numerically) all its mass at 0, so the zero-truncated law puts all
+        # its mass at 1. For y = 1 the PIT interval is therefore [0, 1]; only
+        # for y > 1 is the tail probability ~1. Saturate rather than divide
+        # 0/0. The caller's `lo`/`hi` clamp still maps this to a finite
+        # residual, matching every other branch in this file.
+        return yi <= 1 ? (0.0, 1.0) : (1.0, 1.0)
     end
     loga = -Inf
     for j in 1:(yi - 1)
@@ -443,6 +461,21 @@ function _ztnb2_pit_interval(r, μi, yi)
     end
     logb = yi >= 1 ? _logaddexp(loga, _nb2_logpmf(r, μi, yi)) : loga
     return exp(loga - log1mF0), exp(logb - log1mF0)
+end
+
+# Marginal zero-truncated NB2 PIT interval [E_b F_t(y−1), E_b F_t(y)] for row i,
+# averaging the per-node log-space intervals of the nodes of the mean-axis
+# random-intercept mixture with their Gauss-Hermite weights.
+function _ztnb2_marginal_pit_interval(fit::DrmFit, i, yi; mix)
+    r = 1 / (fit.scales[:sigma][i]^2)
+    a = 0.0; b = 0.0
+    @inbounds for k in eachindex(mix.z)
+        μk = mix.invlink(mix.eta0[i] + _mix_rt2σb(mix, i) * mix.z[k])
+        ak, bk = _ztnb2_pit_interval(r, μk, yi)
+        a += mix.wk[k] * ak
+        b += mix.wk[k] * bk
+    end
+    return a, b
 end
 
 # PIT interval [F(y−1), F(y)] of a zero-inflated Poisson / NB2 (`scales[:zi]`) or
@@ -471,7 +504,7 @@ function _zi_hurdle_pit_interval(fit::DrmFit, fam, i, yi; μ, gsis, mix)
     yi <= 0 && return 0.0, p0
     # Floor μ at eps() for BOTH count families, so a count mean that underflowed
     # to 0 gives the same zero-truncated limit (all mass at y = 1) for NB2 as for
-    # Poisson, instead of the NB2 helper's saturated (1, 1).
+    # Poisson.
     μi = max(μ[i], eps())
     at, bt = fam isa NegBinomial2 ?
         _ztnb2_pit_interval(1 / (fit.scales[:sigma][i]^2), μi, yi) :
@@ -493,6 +526,25 @@ function _conditional_mean_at_modes(fit::DrmFit, fam, μ, mix)
     return [lk[2](lk[1](μ[i]) + ηre[i]) for i in eachindex(μ)]
 end
 
+# Smallest probability the continuous PIT may use before it counts as underflow.
+# Below it the tail probability is 0 or subnormal in Float64, so the normal
+# quantile has nothing to invert and the residual is clipped at
+# quantile(Normal(), floatmin(Float64)), about -37.5.
+const _PIT_UNDERFLOW = floatmin(Float64)
+
+# Tail-aware normal quantile of a continuous PIT value, from BOTH tail
+# probabilities F = P(Y <= y) and S = P(Y > y) (W16D-02-F4). The smaller tail is
+# inverted directly, so a representable tail probability such as 7.6e-24 or
+# 1 - 1e-20 is not rounded into the (eps, 1 - eps) band and capped at about
+# +-8.13. The residual is clipped only when that tail probability underflows.
+function _pit_normal_quantile(F::Real, S::Real)
+    (isnan(F) || isnan(S)) && return NaN
+    N = Distributions.Normal()
+    return F <= S ?
+        Distributions.quantile(N, max(F, _PIT_UNDERFLOW)) :
+        -Distributions.quantile(N, max(S, _PIT_UNDERFLOW))
+end
+
 # Randomized quantile residuals r_i = Φ⁻¹(u_i) (Dunn & Smyth; DHARMa / glmmTMB).
 # Continuous families use u = F(y); discrete families randomize within the jump
 # interval [F(y⁻), F(y)]; ZeroOneBeta / CumulativeLogit use the atomic / ordinal
@@ -504,7 +556,10 @@ end
 # fixed-effect-only (b = 0) distribution — see `_ranef_marginal_mix`.
 # Gaussian and LogNormal closed-form marginals (#1103 / #1102) return the
 # exact z-score and skip Φ⁻¹(Φ(z)), which otherwise loses upper-tail
-# precision and caps |r| at about 8.13.
+# precision and caps |r| at about 8.13. A fixed-effect or
+# plug-in Gaussian fit returns the exact z-score too, and every other continuous
+# family inverts its smaller tail probability (_pit_normal_quantile), clipping
+# only when that probability underflows (W16D-02-F4).
 function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
     plugin = reference === :plugin
     _refuse_multi_re_laplace(fit, "residuals(type = :quantile)")
@@ -578,11 +633,23 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
         return u
     end
     if _is_continuous_family(fam)
+        # W16D-02-F4: no (eps, 1 - eps) clip. A Gaussian row without a mixture
+        # reference has the closed-form standardised residual; other continuous
+        # families (and the Gaussian log-sigma mixture) invert the smaller tail.
+        r = Vector{Float64}(undef, n)
+        exact_gaussian = fam isa Gaussian && mix === nothing
         @inbounds for i in 1:n
-            F = _cdf_value(fam, i, y[i]; μ = μ, scales = fit.scales, obs = fit.obs,
-                           gsis = gsis, mix = mix)
-            u[i] = clamp(F, lo, hi)
+            if exact_gaussian
+                r[i] = (y[i] - μ[i]) / fit.scales[:sigma][i]
+            else
+                F = _cdf_value(fam, i, y[i]; μ = μ, scales = fit.scales, obs = fit.obs,
+                               gsis = gsis, mix = mix)
+                S = _cdf_value(fam, i, y[i]; μ = μ, scales = fit.scales, obs = fit.obs,
+                               gsis = gsis, mix = mix, upper = true)
+                r[i] = _pit_normal_quantile(F, S)
+            end
         end
+        return r
     elseif fam isa TruncatedPoisson
         @inbounds for i in 1:n
             a, b = _ztpois_pit_interval(max(μ[i], eps()), round(Int, y[i]))
@@ -596,14 +663,12 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
                 r = 1 / (fit.scales[:sigma][i]^2)       # NB2 size; scales[:sigma] = σ
                 a, b = _ztnb2_pit_interval(r, μ[i], round(Int, y[i]))
             else
-                # σ_b-marginal reference (#760): truncate the Gauss–Hermite
-                # mixture of untruncated NB2 CDFs.
+                # σ_b-marginal reference (#760).
                 yi = round(Int, y[i])
-                F0 = _cdf_value(fam, i, 0; μ = μ, scales = fit.scales, obs = fit.obs, gsis = gsis, mix = mix)
-                denom = 1 - F0
-                # zero-truncated CDF: F_t(k) = (NB.cdf(k) − F0)/(1 − F0), k ≥ 1
-                a = (_cdf_value(fam, i, yi - 1; μ = μ, scales = fit.scales, obs = fit.obs, gsis = gsis, mix = mix) - F0) / denom
-                b = (_cdf_value(fam, i, yi; μ = μ, scales = fit.scales, obs = fit.obs, gsis = gsis, mix = mix) - F0) / denom
+                # Average the zero-truncated NB2 PIT interval over the
+                # random-intercept nodes (mix the truncated distributions),
+                # rather than truncate the averaged untruncated CDFs.
+                a, b = _ztnb2_marginal_pit_interval(fit, i, yi; mix = mix)
             end
             u[i] = clamp(a + (b - a) * rand(rng), lo, hi)
         end
@@ -665,8 +730,7 @@ function _pearson_residuals(fit::DrmFit)
         if fam isa LogNormal
             # drmTMB standardises on the log scale: (log y − μ̂) / σ̂ with μ̂ the fitted
             # log-median (η_μ); not (y − E[Y]) / √Var[Y]) on the response scale.
-            m = max(μ[i], eps())
-            return (log(y[i]) - log(m)) / fit.scales[:sigma][i]
+            return (log(y[i]) - _lognormal_meanlog(μ[i])) / fit.scales[:sigma][i]
         elseif fam isa Binomial
             # drmTMB standardises on the proportion scale (successes / trials), not counts.
             ntri = fit.scales[:trials][i]

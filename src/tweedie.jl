@@ -1459,6 +1459,7 @@ function _fit_tweedie_relmat_sd_laplace(fam, y, Xmu, Xsigma, Xnu, Zg,
         :marginal_sd_group => marginal_sd_group,
         :marginal_sd => marginal_sd_group[gidx],
         :sd_group_index => Float64.(gidx))
+    _record_cond_fit!(scales, final_b[gidx])   # fitted-row modes for `fitted(fit)` and `predict(fit)`
     _warn_at_clamp("Tweedie", ["log sigma" => ([theta_hat[pmu + 1]], -15.0, 15.0),
         "power (logit scale)" => ([theta_hat[pmu + 2]], -12.0, 12.0)])
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pmu,
