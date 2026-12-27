@@ -483,7 +483,8 @@ end
 function _nb2_raw_digamma_ratio(y, r)
     r < _NB2_RAW_STIRLING_MIN && return digamma(y + r) - digamma(r) - y / r
     z = r + y
-    return log1p(y / r) - y * (z - 0.5) / (r * z) + _nb2_raw_tail_d(z) - _nb2_raw_tail_d(r)
+    # r*z can overflow even while both the size and the score are finite.
+    return log1p(y / r) - (y / r) * ((z - 0.5) / z) + _nb2_raw_tail_d(z) - _nb2_raw_tail_d(r)
 end
 
 # Same starts as the structured NB2 routes; the aux carries the stable
@@ -492,10 +493,18 @@ function _ordinary_laplace_nb2_setup(y, Xμ)
     _, θβ0, θσ0 = _nb2_laplace_setup(y, Xμ)
     yv = Float64.(round.(Int, y))
     function aux_from(logσ)
-        r = exp(-2 * logσ)                          # size r = 1/σ² (drmTMB), unclamped
+        # drmTMB uses α = σ² + 1e-300. Above logσ = -300 the addition
+        # rounds away, so retain the direct size calculation there.
+        r, chain = if logσ < -300
+            σ² = exp(2 * logσ)
+            α = σ² + 1e-300
+            (inv(α), σ² / α)
+        else
+            (exp(-2 * logσ), 1.0)
+        end
         lconst = [_nb2_raw_lgamma_ratio(yv[i], r) - _logfactorial(round(Int, yv[i]))
                   for i in eachindex(yv)]
-        return (y = yv, size = r, lconst = lconst)
+        return (y = yv, size = r, lconst = lconst, chain = chain)
     end
     return aux_from, θβ0, θσ0
 end
@@ -531,11 +540,11 @@ function _laplace_v123_nuisance(::Val{:nb2_raw}, aux, i, η)
     d1 = r * p - y * q                               # r(μ − y)/(r + μ)
     d2 = (y + r) * p * q
     d3 = d2 * (q - p)
-    # ∂ log p/∂r = A′ − log1p(μ/r) + (y + r)μ/(r(r + μ)); ψ = log σ, ∂r/∂ψ = −2r.
+    # ψ = log σ, ∂r/∂ψ = −2r σ²/α. Apply the same factor to both mixed derivatives.
     dlogp_dr = _nb2_raw_digamma_ratio(y, r) - L + (y / r + 1) * p
-    nv = 2 * r * dlogp_dr
-    nd1 = -2 * p * d1
-    nd2 = -2 * p * q * (p * (y + 2r) - q * y)
+    nv = 2 * aux.chain * r * dlogp_dr
+    nd1 = -2 * aux.chain * p * d1
+    nd2 = -2 * aux.chain * p * q * (p * (y + 2r) - q * y)
     return v, d1, d2, d3, nv, nd1, nd2
 end
 
