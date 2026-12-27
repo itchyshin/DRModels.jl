@@ -1061,10 +1061,12 @@ isfinite(aicc(fit))         # finite whenever n - k - 1 > 0
 function aicc(fit::DrmFit)
     _va_infocrit_guard(fit, "aicc")
     _sentinel_infocrit_nan(fit, "aicc") && return NaN
+    # Apply AIC's estimator and convergence checks even when the correction is undefined.
+    base = aic(fit)
     k = dof(fit)
     n = nobs(fit)
     n - k - 1 > 0 || return Inf
-    return aic(fit) + 2 * k * (k + 1) / (n - k - 1)
+    return base + 2 * k * (k + 1) / (n - k - 1)
 end
 
 """
