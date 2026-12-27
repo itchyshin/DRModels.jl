@@ -78,7 +78,7 @@ import Distributions
         coupled = drm(bf(@formula(y ~ x + (1 | pair | g)), @formula(sigma ~ x + (1 | pair | g))),
                        Gamma(); data = (; y, x, g, pair))
         @test !DRModels._gamma_sigma_is_shape(plain)
-        @test coupled.nll isa DRModels.LocScaleObjective
+        @test DRModels._locscale_engine(coupled.nll) isa DRModels.LocScaleObjective
         @test DRModels._gamma_sigma_is_shape(coupled)
     end
 end

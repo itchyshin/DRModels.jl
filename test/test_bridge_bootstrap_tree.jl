@@ -23,7 +23,7 @@ import Distributions
     formula = bf(@formula(y ~ x + (1 | tree_boot | phylo(species))),
                  @formula(sigma ~ 1 + (1 | tree_boot | phylo(species))))
     fit = drm(formula, Gamma(); data, tree)
-    @test fit.nll isa DRModels.LocScaleObjective
+    @test DRModels._locscale_engine(fit.nll) isa DRModels.LocScaleObjective
     # This seed fit is at a variance boundary (SDs near 1e-7). Its Hessian can
     # make Wald SEs untrustworthy; this test covers the boundary status and
     # bootstrap behavior, not finite Wald SEs.

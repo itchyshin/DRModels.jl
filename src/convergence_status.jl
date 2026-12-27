@@ -364,10 +364,11 @@ function _fit_objective_gradient(fit::DrmFit)
         return nothing
     end
 
-    if nll isa LocScaleObjective
-        perm = _ls_recov_perm(nll)
+    engine = _locscale_engine(nll)
+    if engine isa LocScaleObjective
+        perm = _ls_recov_perm(engine)
         g = zeros(length(θ))
-        g[perm] = _ls_objective_gradient(nll, θ[perm])
+        g[perm] = _ls_objective_gradient(engine, θ[perm])
         return all(isfinite, g) ? g : nothing
     end
 
@@ -527,7 +528,8 @@ function _twin_objective_curvature(fit::DrmFit)
             err isa InterruptException && rethrow()
             # Nested Laplace objectives may not support dual numbers. In that
             # case, differentiate their analytic score numerically instead.
-            score! = fit.nll isa LocScaleObjective ? _ls_public_score(fit.nll) : fit.nllgrad
+            engine = _locscale_engine(fit.nll)
+            score! = engine isa LocScaleObjective ? _ls_public_score(engine) : fit.nllgrad
             (fit.estim_method === :MAP || score! === nothing) && return nothing
             _finite_hessian_from_gradient(score!, fit.theta; require_pd=false)
         end

@@ -1,7 +1,6 @@
-# #1660: `fit.nll` of a coupled location-scale fit is a `LocScaleObjective` that
-# reads the engine packing [logL11, L21, logL22], while `fit.theta` is in public
-# :recov order [logL11, logL22, L21]. Public accessors that evaluate the
-# objective at `fit.theta` must permute first.
+# #1660 option A: `fit.nll` of a coupled location-scale fit accepts `fit.theta`
+# in public :recov order [logL11, logL22, L21]. The engine `LocScaleObjective`
+# still reads [logL11, L21, logL22], and callers that need that packing unwrap it.
 using DRModels
 using Test, Random
 import Distributions
@@ -23,22 +22,25 @@ import Distributions
     fit = drm(bf(@formula(y ~ x + (1 | profile_thread | species)),
                  @formula(sigma ~ 1 + (1 | profile_thread | species))),
               Gamma(); data=(; y, x, species), se=false)
-    @test fit.nll isa DRModels.LocScaleObjective
+    engine = DRModels._locscale_engine(fit.nll)
+    @test engine isa DRModels.LocScaleObjective
+    @test !(fit.nll isa DRModels.LocScaleObjective)
     θ = Vector{Float64}(fit.theta)
-    perm = DRModels._ls_recov_perm(fit.nll)
-    @test fit.nll(θ[perm]) ≈ -loglik(fit) atol = 1e-8
-    @test abs(fit.nll(θ) + loglik(fit)) > 1      # the raw call stays engine-order
+    perm = DRModels._ls_recov_perm(engine)
+    @test fit.nll(θ) ≈ -loglik(fit) atol = 1e-8
+    @test engine(θ[perm]) ≈ -loglik(fit) atol = 1e-8
+    @test abs(engine(θ) + loglik(fit)) > 1      # the engine call stays engine-order
     wrapped = DRModels._public_order_objective(fit.nll)
     @test wrapped(θ) ≈ -loglik(fit) atol = 1e-8
 
     @test maximum(abs, gradient(fit)) < 1e-4
-    @test maximum(abs, DRModels._ls_objective_gradient(fit.nll, θ[perm])) < 1e-6
+    @test maximum(abs, DRModels._ls_objective_gradient(engine, θ[perm])) < 1e-6
     H = hessian(fit)
     @test size(H) == (length(θ), length(θ))
     @test all(isfinite, H)
     @test DRModels._fit_objective_gradient(fit) !== nothing
     @test isfinite(DRModels._relative_objective_gradient(fit))
-    @test convergence_status(fit) isa Symbol
+    @test convergence_status(fit) === :boundary
     @test DRModels._map_objective_nll(fit) ≈ -loglik(fit) atol = 1e-8
 end
 

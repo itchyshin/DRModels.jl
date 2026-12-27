@@ -3002,8 +3002,8 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
     # `fit.nllgrad`, so the label is `"stored"` exactly when the vector is
     # shipped. The nested `diagnostics["grad_source"]` is a different claim:
     # which producer supplied the scalar `max_abs_grad` (`_check_max_abs_grad`).
-    # That scalar is `:locscale` when `nll` is a `LocScaleObjective` (checked
-    # first; analytic gradient in permuted order), and `:finite` or
+    # That scalar is `:locscale` when the fit carries a location-scale engine
+    # (checked first; analytic gradient in permuted order), and `:finite` or
     # `:unavailable` when the stored callback's magnitude is non-finite and the
     # finite-difference fallback runs — even if a non-finite `nllgrad` vector
     # was evaluated above and then withheld. Copying the scalar label onto the
@@ -3316,7 +3316,7 @@ function _bridge_rendered_regression_blocks(fit, labels::_BridgeFormulaLabels)
         # `(1 | tag | group)`. The ordinary random-effect splitter does not
         # handle that nested tag syntax; use the fitter's own projection so
         # neither the tag nor the structured group becomes a data column.
-        if fit isa DrmFit && fit.nll isa LocScaleObjective && param in (:mu, :sigma)
+        if fit isa DrmFit && _locscale_engine(fit.nll) isa LocScaleObjective && param in (:mu, :sigma)
             rhs = first(_ls_parse_coupled(rhs))
         end
         # #938: an `offset(...)` term is held at coefficient 1, so it is no column.

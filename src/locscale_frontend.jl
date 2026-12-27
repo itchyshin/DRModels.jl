@@ -195,9 +195,11 @@ function _fit_locscale_frontend(kind, fam, f, rhs, lc, data; g_tol, se,
     # Per-row conditional mean modes for `fitted(fit)` / `residuals(fit)` (#1581).
     _record_locscale_cond_fit!(fit.scales, kind, y, Xμ, Xψ, gidx, G, Q, fitres.θ)
     # Carry the structured design so `confint(:profile)` can route to the robust
-    # location–scale profiler. The objective uses the engine packing; the DrmFit
-    # `theta` is in `:recov` order, so the profile router permutes between them.
-    return _withnll(fit, LocScaleObjective(kind, y, Xμ, Xψ, gidx, G, Q; whitened=true))
+    # location–scale profiler. `fit.nll` accepts public `:recov` order, matching
+    # `fit.theta`. The engine object stays in engine packing; the profile router
+    # unwraps it and permutes once (#1660).
+    engine = LocScaleObjective(kind, y, Xμ, Xψ, gidx, G, Q; whitened=true)
+    return _withnll(fit, _locscale_public_nll(engine, fit.theta, -fit.loglik))
 end
 
 # Record `scales[:cond_fit_eta_re]` at the converged location–scale θ using the

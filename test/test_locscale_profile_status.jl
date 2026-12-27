@@ -249,7 +249,7 @@ end
 
     @testset "whitened canonical retry is reported and raw route is untouched" begin
         fit = _ls_profile_status_smoke_fit()
-        obj = fit.nll::DRModels.LocScaleObjective
+        obj = DRModels._locscale_engine(fit.nll)::DRModels.LocScaleObjective
         base = size(obj.Xμ, 2) + size(obj.Xψ, 2)
         perm = vcat(collect(1:base), [base + 1, base + 3, base + 2])
         theta = fit.theta[perm]

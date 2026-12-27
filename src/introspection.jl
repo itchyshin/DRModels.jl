@@ -44,7 +44,7 @@ function profile_targets(fit::DrmFit; ready_only::Bool = false)
     # dispatch rule ever disagree, this inventory becomes a liar.
     route, note = if _is_fixed_prior_fit(fit) && fit.estim_method === :MAP
         (:none, "likelihood profiles are not qualified for $(_prior_kind_label(fit)) MAP fits")
-    elseif fit.nll isa LocScaleObjective
+    elseif _locscale_engine(fit.nll) isa LocScaleObjective
         (:locscale, "")
     elseif fit.nll isa LocOnlyObjective && !isempty(jobs) && all(j -> j.param === :resd, jobs)
         (:loconly, "")
@@ -255,7 +255,7 @@ fabricated zero or `NaN` standing in for it:
 # Example
 ```julia
 d = bridge_diagnostics(fit)
-d.route        # e.g. "LocScaleObjective"
+d.route        # e.g. "_LocScalePublicNLL"
 d.grad_source  # e.g. :stored
 ```
 """

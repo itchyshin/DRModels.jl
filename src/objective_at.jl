@@ -130,10 +130,11 @@ function _objective_at_nll(fit::DrmFit, θ::AbstractVector)
     if nll isa _FitObjectiveGradient && fit.estim_method === :REML
         return Float64(nll.objective(θ))
     end
-    if nll isa LocScaleObjective
+    engine = _locscale_engine(nll)
+    if engine isa LocScaleObjective
         # The engine order ends `[logL11, L21, logL22]`; `theta` ends `[logL11, logL22, L21]`.
-        base = size(nll.Xμ, 2) + size(nll.Xψ, 2)
-        return Float64(nll(θ[vcat(1:base, base + 1, base + 3, base + 2)]))
+        # Reach the raw engine so a public-order `fit.nll` is not permuted twice.
+        return Float64(engine(θ[_ls_recov_perm(engine)]))
     end
     return Float64(_diagnostic_objective(nll)(θ))
 end

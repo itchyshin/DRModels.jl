@@ -31,7 +31,7 @@ function _locscale_bootstrap_refit_fixture()
         Gamma();
         data=(; y, x, species),
     )
-    @test fit.nll isa DRModels.LocScaleObjective
+    @test DRModels._locscale_engine(fit.nll) isa DRModels.LocScaleObjective
     return fit
 end
 
@@ -42,7 +42,7 @@ end
     # so the twin status is :degenerate and `is_converged` is false. This checks
     # what `is_converged` checked before FX3b, as the bootstrap's own gate does.
     @test DRModels._converged_nondegenerate(fit)
-    obj = fit.nll
+    obj = DRModels._locscale_engine(fit.nll)
     data = (; y = copy(obj.y), x = copy(obj.Xμ[:,2]), species = copy(obj.gidx))
     serial_result = nothing
     for threaded in (false, true)
@@ -72,7 +72,7 @@ end
     for replay in replays
         theta = vcat(replay.theta[1:p], replay.theta[p+1], replay.theta[p+3], replay.theta[p+2])
         @test DRModels._converged_nondegenerate(replay)   # the gate that retains a refit (FX3b)
-        @test maximum(abs, DRModels._ls_objective_gradient(replay.nll, theta)) <= 1e-8
+        @test maximum(abs, DRModels._ls_objective_gradient(DRModels._locscale_engine(replay.nll), theta)) <= 1e-8
     end
     # Merely relabelling the previously failed first-seed fit as converged must fail.
     replay = first(replays)
@@ -80,6 +80,7 @@ end
     previous_failed = [0.7100026355628111, 0.11333869814470285,
         1.1136994971048377, -9.904592396244107, -2.9795300738040686e-6,
         -10.214044558800888]
-    @test maximum(abs, DRModels._ls_objective_gradient(replay.nll, previous_failed)) > 1e-8
-    @test replay.nll(theta) <= replay.nll(previous_failed) + 8eps(46.50801917858662)
+    engine = DRModels._locscale_engine(replay.nll)
+    @test maximum(abs, DRModels._ls_objective_gradient(engine, previous_failed)) > 1e-8
+    @test engine(theta) <= engine(previous_failed) + 8eps(46.50801917858662)
 end

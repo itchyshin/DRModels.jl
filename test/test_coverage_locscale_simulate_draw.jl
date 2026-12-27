@@ -14,7 +14,7 @@ using Test, Random, Statistics
     fit = drm(bf(@formula(y ~ x + (1 | pair | g)), @formula(sigma ~ x + (1 | pair | g))),
               Gamma(); data = (; y, x, g, pair), se = false)
     @test isfinite(loglik(fit))
-    @test fit.nll isa DRModels.LocScaleObjective
+    @test DRModels._locscale_engine(fit.nll) isa DRModels.LocScaleObjective
 
     Y = simulate(fit; nsim = 120, rng = MersenneTwister(11), re = :zero)
     @test size(Y) == (nobs(fit), 120)

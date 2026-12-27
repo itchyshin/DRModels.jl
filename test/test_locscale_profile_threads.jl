@@ -31,7 +31,7 @@ function _locscale_profile_threads_fixture()
         Gamma();
         data=(; y, x, species),
     )
-    @test fit.nll isa DRModels.LocScaleObjective
+    @test DRModels._locscale_engine(fit.nll) isa DRModels.LocScaleObjective
     return fit
 end
 

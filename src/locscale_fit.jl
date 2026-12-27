@@ -34,12 +34,11 @@ function _ls_fit_nll(kind, y, Xμ, Xψ, gidx, G, Q, θ,
 end
 
 # Callable objective that ALSO carries the structured design (kind + data +
-# grouping precision). Stored in the `DrmFit.nll` slot (typed `Any`): it is a
-# valid θ ↦ marginal-NLL objective in the engine's packing `[βμ; βψ; λ(3)]`, so
-# generic code that merely evaluates the objective still works, while
-# `confint(:profile)` / `profile_result` recognise the type and route to the
-# robust trust-region profiler `_ls_profile_ci` (the generic LBFGS profiler
-# throws on the variance boundary, which is exactly where profile CIs matter).
+# grouping precision). It is a valid θ ↦ marginal-NLL objective in the engine's
+# packing `[βμ; βψ; λ(3)]`. A public `drm()` location-scale fit stores
+# `_LocScalePublicNLL`, which accepts `fit.theta` and keeps this engine object
+# for profile, bootstrap, and the analytic gradient. Direct engine callers still
+# construct `LocScaleObjective` and pass engine-order θ.
 struct LocScaleObjective{K,Y,MX,PX,GI,QT}
     kind::K
     y::Y
@@ -62,17 +61,40 @@ function (o::LocScaleObjective)(θ)
     return result.status.ok ? result.value : 1e18
 end
 
-# The stored `LocScaleObjective` reads θ in the engine packing
+# `LocScaleObjective` reads θ in the engine packing
 # `[βμ; βψ; logL11, L21, logL22]`, while `DrmFit.theta` is in public `:recov`
 # order `[βμ; βψ; logL11, logL22, L21]`. The swap of the last two entries is an
 # involution, so one permutation maps either way. Code holding a public θ must
-# go through these helpers before calling the objective (#1660).
+# go through these helpers before calling the engine (#1660).
 _ls_recov_perm(o::LocScaleObjective) =
     (base = size(o.Xμ, 2) + size(o.Xψ, 2); vcat(collect(1:base), [base + 1, base + 3, base + 2]))
 
-# Public-order view of a fit objective: a `LocScaleObjective` is wrapped so that
-# it accepts `fit.theta`; any other objective is returned unchanged.
+# Public-order objective stored on a coupled location-scale `DrmFit`. Calling it
+# evaluates the engine at the permuted θ. `engine` stays in engine order so
+# profile, bootstrap, and the analytic gradient do not permute a second time.
+struct _LocScalePublicNLL{F,E}
+    nll::F
+    engine::E
+end
+(w::_LocScalePublicNLL)(θ) = w.nll(θ)
+
+function _locscale_public_nll(engine::LocScaleObjective, theta_public::AbstractVector{<:Real}, nll_hat::Real)
+    perm = _ls_recov_perm(engine)
+    length(theta_public) == length(perm) || throw(ArgumentError(
+        "location-scale public objective length $(length(theta_public)) does not match permutation length $(length(perm))"))
+    pinned = _nll_pinned(θ -> engine(θ[perm]), theta_public, nll_hat)
+    return _LocScalePublicNLL(pinned, engine)
+end
+
+_locscale_engine(nll::_LocScalePublicNLL) = nll.engine
+_locscale_engine(nll::LocScaleObjective) = nll
+_locscale_engine(::Any) = nothing
+
+# Public-order view of a fit objective. A stored `_LocScalePublicNLL` is already
+# in public order. A bare `LocScaleObjective` is wrapped so it accepts
+# `fit.theta`. Any other objective is returned unchanged.
 function _public_order_objective(nll)
+    nll isa _LocScalePublicNLL && return nll
     nll isa LocScaleObjective || return nll
     perm = _ls_recov_perm(nll)
     return θ -> nll(θ[perm])
