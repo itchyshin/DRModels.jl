@@ -1061,6 +1061,9 @@ end
 # iterates carry the working eltype so the outer ForwardDiff sees ∂ELBO/∂logσ).
 # ──────────────────────────────────────────────────────────────────────────────
 
+# exp(x) - 1 - x for |x| ≤ 0.001. The first omitted term is x^7/5040.
+_va_beta_remainder(x) = x^2 * (1/2 + x * (1/6 + x * (1/24 + x * (1/120 + x/720))))
+
 # b-dependent part of the Beta log-density, summed over a group, as a function of
 # the latent value b. η0idx/lyidx/l1myidx are the group's linear predictors and the
 # precomputed log y_i and log(1−y_i); `φ` is the precision exp(−2·log σ). With
@@ -1106,7 +1109,16 @@ function _beta_group_kernel(b, η0idx, lyidx, l1myidx, φ)
             t = exp(η); L = log1p(t); q = inv(one(t) + t)
             lμ = η - L; l1mμ = -L; μ = t * q; omμ = q
         end
-        kl = μ * (lμ - lyidx[j]) + omμ * (l1mμ - l1myidx[j])
+        x = lyidx[j] - lμ
+        z = l1myidx[j] - l1mμ
+        # Near y = μ the two first-order terms cancel, and φ magnifies
+        # their rounding error. Add μ·expm1(x) + (1−μ)·expm1(z) = 0
+        # analytically so each contribution starts at second order.
+        kl = if abs(x) <= 0.001 && abs(z) <= 0.001
+            μ * _va_beta_remainder(x) + omμ * _va_beta_remainder(z)
+        else
+            -μ * x - omμ * z
+        end
         v += -φ * kl + (lμ + l1mμ) / 2 -
              _lgamma_stirling_rem(μ * φ) - _lgamma_stirling_rem(omμ * φ)
     end
