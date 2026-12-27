@@ -42,9 +42,11 @@ import Statistics
 
     # #1004: with the default `failures = :warn`, dropped refits are not silent. A tight
     # iteration cap makes some replicates fail to converge; the result carries them in
-    # `failures` and a warning (from `_finish_bootstrap_status`) names the drop.
+    # `failures` and a warning (from `_finish_bootstrap_status`) names the drop. At a cap of 65,
+    # 4 or 5 of the 16 refits drop (Julia 1.10.12, and 1.13.5 with coverage). At 70 only 2 did
+    # on 1.10 and none on 1.13.5; at 61 too few are kept and another warning replaces this one.
     brw = @test_logs (:warn, r"after dropping \d+ of 16 refits") match_mode = :any bootstrap_sigma_a(
-        fit; data = dat, B = 16, rng = MersenneTwister(1), q4_iterations = 70)
+        fit; data = dat, B = 16, rng = MersenneTwister(1), q4_iterations = 65)
     @test brw.failed > 0 && brw.used > 0 && length(brw.failures) == brw.failed
     # #1011: below max(10, 16 ÷ 2) retained refits the status says so.
     @test brw.status == (brw.used >= 10 ? "bootstrap_incomplete" : "bootstrap_unavailable")
