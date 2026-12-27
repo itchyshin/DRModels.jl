@@ -4,13 +4,18 @@
 # correlations) so any backend (Makie/Plots/…) can render them with a few lines.
 # The drmTMB-named plot_* wrappers are documented to call these.
 
-function _profile_plot_deviance(value, reference, caller::AbstractString, location)
+function _profile_plot_objective(value, reference, caller::AbstractString, location)
     comparison = _profile_reference_difference(value, reference)
     comparison.status === :sentinel_objective && return NaN
     comparison.status === :accepted || throw(ArgumentError(
         "$caller: profiled objective at $location is $(comparison.status)",
     ))
-    return max(2 * comparison.difference, 0.0)
+    return Float64(value)
+end
+
+function _profile_plot_deviance(value, reference, caller::AbstractString, location)
+    objective = _profile_plot_objective(value, reference, caller, location)
+    return max(2 * (objective - Float64(reference)), 0.0)
 end
 
 """
@@ -24,7 +29,8 @@ than a Wald/quadratic approximation.
 Returns `(x, deviance, estimate, cutoff, k, param, coef, level)`:
 - `x` — grid values for `θ[k]`, spanning `θ̂[k] ± span·se[k]` and including the
   MLE exactly;
-- `deviance` — `2(ℓ̂ - ℓ_profile)` at each `x` value;
+- `deviance` — twice the increase in negative log likelihood above the lowest
+  accepted value on the grid;
 - `cutoff` — the `χ²₁(level)` reference line used by profile intervals.
 
 Requires the fitted objective (`fit.nll`); the model must be fit through `drm`.
@@ -59,11 +65,11 @@ function profile_curve(
     offsets[argmin(abs.(offsets))] = 0.0
     sort!(offsets)
     x = θ̂[k] .+ s .* offsets
-    dev = Vector{Float64}(undef, npoints)
+    objectives = Vector{Float64}(undef, npoints)
     mid = findfirst(==(θ̂[k]), x)
     mid === nothing && (mid = argmin(abs.(x .- θ̂[k])))
     u0 = θ̂[[i for i in 1:p if i != k]]
-    dev[mid] = 0.0
+    objectives[mid] = nllhat
     for idx in (mid + 1):npoints
         result = _profile_nuisance_result(nll, θ̂, k, x[idx], u0; autodiff, nllgrad)
         result.accepted || throw(ArgumentError(
@@ -71,7 +77,7 @@ function profile_curve(
             "($(result.method), $(result.reason))",
         ))
         u0 = result.minimizer
-        dev[idx] = _profile_plot_deviance(result.value, nllhat, "profile_curve", "grid index $idx")
+        objectives[idx] = _profile_plot_objective(result.value, nllhat, "profile_curve", "grid index $idx")
     end
     u0 = θ̂[[i for i in 1:p if i != k]]
     for idx in (mid - 1):-1:1
@@ -81,8 +87,13 @@ function profile_curve(
             "($(result.method), $(result.reason))",
         ))
         u0 = result.minimizer
-        dev[idx] = _profile_plot_deviance(result.value, nllhat, "profile_curve", "grid index $idx")
+        objectives[idx] = _profile_plot_objective(result.value, nllhat, "profile_curve", "grid index $idx")
     end
+    # Keep small accepted improvements until both arms are complete. The fitted
+    # point is finite, so there is a minimum even if all other points failed.
+    best = minimum(Iterators.filter(isfinite, objectives))
+    dev = 2 .* (objectives .- best)
+    any(isinf, dev) && throw(ArgumentError("profile_curve: grid deviance overflow"))
     param, cname = _coef_metadata(fit, k)
     return (
         x=x,
