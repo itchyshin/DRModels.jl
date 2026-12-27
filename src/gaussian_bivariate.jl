@@ -1806,3 +1806,24 @@ function _q4_fd_vcov_from_grad(grad_at, θ::Vector{Float64}; h::Real = 1e-4)
     ok || return fill(NaN, length(θ), length(θ))
     return _vcov_from_hessian(H; context = "q=4 finite-difference Hessian")
 end
+
+# drmTMB `family = biv_gaussian()` public spellings (#1969). The keyword-family entry
+# translates drmTMB-shaped `miss_control(rule = :drmtmb, …)` before dispatch; the
+# positional alias must use the same helper.
+function _drm_biv_gaussian_entry(f::BivariateDrmFormula, fam; kwargs...)
+    fam === biv_gaussian() || fam isa BivGaussian ||
+        throw(ArgumentError("drm: expected `biv_gaussian()` for this bivariate entry (got $(typeof(fam)))"))
+    kw = (; kwargs...)
+    missing = _resolve_drmTMB_missing_control(get(kw, :missing, nothing))
+    return drm(f, Gaussian(); merge(kw, (; missing = missing))...)
+end
+
+function drm(f::BivariateDrmFormula; family, kwargs...)
+    kw = (; kwargs...)
+    haskey(kw, :data) || throw(ArgumentError("drm: keyword call requires `data = …`"))
+    return _drm_biv_gaussian_entry(f, family; kw...)
+end
+
+@drm_entry function drm(f::BivariateDrmFormula, fam::BivGaussian; kwargs...)
+    return _drm_biv_gaussian_entry(f, fam; kwargs...)
+end

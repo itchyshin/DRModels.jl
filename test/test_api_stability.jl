@@ -28,7 +28,7 @@ const API_STABLE = [
     "meta_V", "relmat", "animal", "phylo", "spatial", "offset",
     "DrmFormula", "BivariateDrmFormula", "DrmFit",
     # families
-    "Gaussian", "Student", "SkewNormal", "Poisson", "NegBinomial2",
+    "Gaussian", "BivGaussian", "biv_gaussian", "Student", "SkewNormal", "Poisson", "NegBinomial2",
     "TruncatedNegBinomial2", "TruncatedPoisson", "Beta", "BetaBinomial", "Binomial", "Gamma",
     "LogNormal", "ZeroOneBeta", "Tweedie", "CumulativeLogit",
     # StatsAPI-style accessors
