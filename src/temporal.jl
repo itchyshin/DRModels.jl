@@ -288,7 +288,8 @@ function _temporal_layout(tt, data; has_ordinary::Bool, paired::Bool = false,
     # equally spaced occasions, every series observing all of them.
     occasions = nothing
     if tt.structure === :homtoep
-        occasions = sort(unique(tv))
+        # Julia's unique distinguishes signed zeros, but R pools them.
+        occasions = sort(unique(iszero(t) ? 0.0 : t for t in tv))
         K = length(occasions)
         K <= 12 ||
             throw(ArgumentError("drm: Temporal HOMTOEP supports at most 12 common occasions; found " *
@@ -389,7 +390,9 @@ using Printf: @sprintf
                 term *= φ2
                 acc += term
             end
-            return a, acc / cosh(ψ)^2
+            # Invert before squaring so cosh² cannot overflow.
+            s = sech(ψ)
+            return a, acc * s * s
         end
         # Large gap: φ^g and 1 − φ^{2g} from log tanh|θ| = log1p(−e^{−2|θ|}) −
         # log1p(e^{−2|θ|}), which stays accurate where tanh θ itself rounds to ±1
