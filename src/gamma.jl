@@ -1,11 +1,20 @@
 # gamma.jl — Gamma family for strictly-positive continuous responses (durations,
 # sizes, concentrations). Log link on the mean μ; the `sigma` slot carries σ =
 # the coefficient of variation, mapped to the shape α = 1/σ² (so var = μ²σ² and
-# coef(:sigma) is log σ). Likelihood Gamma(α, μ/α) (shape–scale, mean μ). Fixed
-# effects, ML. `Distributions.Gamma` is used qualified — DRModels exports its own
-# `Gamma` family.
+# coef(:sigma) is log σ). Likelihood Gamma(α, μ/α) (shape–scale, mean μ).
 
-import Distributions
+# At large shape the usual logpdf subtracts terms of order α log α.
+# Separate the Stirling remainder and the unit deviance instead. Near the
+# mean, expand exp(x) - 1 - x before multiplying by α (drmTMB #1504).
+@inline function _gamma_row_logpdf(y, ημ, ησ)
+    α = exp(-2 * ησ)
+    ly = log(y)
+    x = ly - ημ
+    d = abs(x) < 0.01 ?
+        x^2 * evalpoly(x, (1/2, 1/6, 1/24, 1/120, 1/720, 1/5040)) :
+        expm1(x) - x
+    return -ησ - 0.5 * log(2π) - _lgamma_stirling_rem(α) - ly - α * d
+end
 
 """
     Gamma()
@@ -1044,9 +1053,7 @@ function _fit_gamma_sd_regression(fam::Gamma, y, Xmu, Xsigma, Zg, gidx, G,
         sdgroup = exp.(Zg * alpha)
         cache = bcache[Threads.threadid()]
         ll = (i, eta) -> begin
-            mu = exp(clamp(eta, -30.0, 30.0))
-            shape = exp(-2 * eta_sigma[i])
-            Distributions.logpdf(Distributions.Gamma(shape, mu / shape), y[i])
+            _gamma_row_logpdf(y[i], clamp(eta, -30.0, 30.0), eta_sigma[i])
         end
         total = zero(eltype(theta))
         for gi in 1:G
@@ -1108,10 +1115,7 @@ function _fit_gamma_sigma_sd_regression(fam::Gamma, y, Xmu, Xsigma, Wsd,
         sd_group = exp.(Wsd * alpha)
         modes = mode_cache[Threads.threadid()]
         ll = (i, eta) -> begin
-            mu = exp(clamp(eta_mu[i], -30.0, 30.0))
-            log_sigma = clamp(eta, -15.0, 15.0)
-            shape = exp(-2 * log_sigma)
-            Distributions.logpdf(Distributions.Gamma(shape, mu / shape), y[i])
+            _gamma_row_logpdf(y[i], clamp(eta_mu[i], -30.0, 30.0), clamp(eta, -15.0, 15.0))
         end
         total = zero(eltype(theta))
         for gi in 1:G
@@ -1172,8 +1176,7 @@ function _fit_gamma_ranef(fam::Gamma, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_t
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; σb = exp(θ[pμ+pσ+1])
         η0 = Xμ * βμ; ησ = clamp.(Xσ * βσ, -15.0, 15.0)
-        ll = (i, η) -> (μ = exp(clamp(η, -30.0, 30.0)); α = exp(-2 * ησ[i]);
-                        Distributions.logpdf(Distributions.Gamma(α, μ / α), y[i]))
+        ll = (i, η) -> _gamma_row_logpdf(y[i], clamp(η, -30.0, 30.0), ησ[i])
         L = reshape([σb], 1, 1)
         return -_aghq_marginal_loglik(ll, members, η0, Zre, L, rule, bcache)
     end
@@ -1210,8 +1213,7 @@ function _fit_gamma_corr_ranef(fam::Gamma, y, Xμ, Xσ, xs, gidx, G, nmμ, nmσ,
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
         L = _corr_ranef_L(θ[pμ+pσ+1], θ[pμ+pσ+2], θ[pμ+pσ+3])
         η0 = Xμ * βμ; ησ = clamp.(Xσ * βσ, -15.0, 15.0)
-        ll = (i, η) -> (μ = exp(clamp(η, -30.0, 30.0)); α = exp(-2 * ησ[i]);
-                        Distributions.logpdf(Distributions.Gamma(α, μ / α), y[i]))
+        ll = (i, η) -> _gamma_row_logpdf(y[i], clamp(η, -30.0, 30.0), ησ[i])
         return -_aghq_marginal_loglik(ll, members, η0, Zre, L, rule, cache; count_resets=count_resets)
     end
     nll(θ) = nll_with_cache(θ, bcache)
@@ -1246,8 +1248,7 @@ function _fit_gamma(fam::Gamma, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset = nothing
         ησ = _softclamp.(Xσ * βσ, -15.0, 15.0, 3.0)   # α = exp(-2ησ) > 0 finite
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            μ = exp(ημ[i]); α = exp(-2 * ησ[i])  # shape = 1/σ²
-            s -= w[i] * (Distributions.logpdf(Distributions.Gamma(α, μ / α), y[i]))
+            s -= w[i] * _gamma_row_logpdf(y[i], ημ[i], ησ[i])
         end
         return s
     end
