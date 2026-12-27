@@ -460,7 +460,8 @@ function drm_bridge_inference(; formula, family::AbstractString, data,
     # Bivariate ordinary `(1 | p | g)`: the group covariance is a 2x2 matrix, with no single SD row
     # for the default target, and it has no SD block that `parm` could name. Refuse before the fit.
     if is_biv && (target === nothing || target.kind !== :fixef) &&
-       _extract_ordinary_biv_re(Dict(bundle.forms))[2] !== nothing
+       any(ax -> _extract_ordinary_biv_re(Dict(bundle.forms), ax)[2] !== nothing,
+           ((:mu1, :mu2), (:sigma1, :sigma2)))
         throw(ArgumentError(
             "drm_bridge_inference: a bivariate fit with an ordinary `(1 | p | g)` pair has no single SD " *
             "target (its group covariance is 2x2: two SDs and a correlation). Name a fixed-effect " *
@@ -772,7 +773,7 @@ _bridge_has_sigma_phylo(bundle, fam) =
 # value there would silently do nothing. Like an unknown option key, it is refused by name
 # (the bridge fails closed rather than warning). The default value is always accepted.
 function _bridge_check_q4_f_reltol_route(bundle, fam, value::Float64, method::Symbol)
-    value == 1e-7 && return nothing
+    value == _Q4_F_RELTOL && return nothing
     (bundle isa BivariateDrmFormula && (fam isa Gaussian || fam isa LogNormal)) || return nothing
     marker = try
         _bivariate_q4_marker(Dict(bundle.forms))[2]
@@ -3090,27 +3091,32 @@ end
 # entries (`groupcov_Sigma_g:L11/L21/L22`), which are not drmTMB's two SDs and a correlation, and
 # `fitted` / `residuals` above are population level. This entry gives the R side the SDs, the
 # correlation and the per-row group effects (`eta_re`) it needs to report the pair as drmTMB does.
+#
+# The pair on sigma1 and sigma2 has the same entry with another `kind` and other `axes`: its SDs,
+# `effects` and `eta_re` are on the log sigma scale, so a reader of the mean pair cannot take it for one.
 function _bridge_biv_ordinary_re_export(fit)
-    (fit isa DrmFit && _is_biv_ordinary_re_fit(fit)) || return Dict{String,Any}()
+    onsigma = fit isa DrmFit && _is_biv_sigma_re_fit(fit)
+    (onsigma || (fit isa DrmFit && _is_biv_ordinary_re_fit(fit))) || return Dict{String,Any}()
+    ax1, ax2 = String.(fit.ranef.axes)
     re = fit.ranef
     Σ = Matrix{Float64}(re.Sigma_g)
     d = sqrt.(max.(diag(Σ), 0.0))
     U = Matrix{Float64}(re.effects[Symbol(re.group)])
     gi = Vector{Int}(re.group_index)
     return Dict{String,Any}(
-        "kind" => "biv_ordinary_re_v1",
+        "kind" => onsigma ? "biv_ordinary_sigma_re_v1" : "biv_ordinary_re_v1",
         "group" => String(re.group),
         "label" => String(re.tag),
-        "axes" => String["mu1", "mu2"],
+        "axes" => String[ax1, ax2],
         "sigma_g" => Σ,
-        "sd" => Dict{String,Float64}("mu1" => d[1], "mu2" => d[2]),
+        "sd" => Dict{String,Float64}(ax1 => d[1], ax2 => d[2]),
         # NaN when a group SD is zero: the correlation is then not defined
         "correlation" => d[1] > 0 && d[2] > 0 ? Σ[1, 2] / (d[1] * d[2]) : NaN,
         "estimator" => String(fit.estim_method),
         "n_groups" => size(U, 2),
         "group_index" => gi,                       # 1-based level of each fitted row, first-appearance order
-        "effects" => U,                            # 2 x n_groups: row 1 mu1, row 2 mu2
-        "eta_re" => Dict{String,Any}("mu1" => U[1, gi], "mu2" => U[2, gi]),
+        "effects" => U,                            # 2 x n_groups: one row per axis
+        "eta_re" => Dict{String,Any}(ax1 => U[1, gi], ax2 => U[2, gi]),
     )
 end
 

@@ -190,6 +190,9 @@ end
 function _drm_student_fit(f::DrmFormula, fam::Student; data, g_tol::Real = 1e-8,
              se::Bool = true, marginal::Symbol = :LA, coords = nothing)
     _drm_entry_guard(f, fam, data; coords = coords)   # #1027 #1022
+    # #1219: `maxit` / `start` / `multi_start` with a random intercept are honoured by the default
+    # `(1 | g)` fitter only.
+    _ctl_require_default_route(fam, marginal === :LA, "`marginal`")
     # `marginal = :Laplace` (opt-in, ordinary `(1 | g)` on the mean): the TMB-convention
     # Laplace integrator drmTMB uses; the default `:LA` is unchanged (adaptive GHQ).
     laplace = _scalar_laplace_requested(marginal)
@@ -244,7 +247,11 @@ function _drm_student_fit(f::DrmFormula, fam::Student; data, g_tol::Real = 1e-8,
     y, Xμ, nmμ = _design(f.response, fixed_mu, data)
     _, Xσ, nmσ = _design(f.response, get(rhs, :sigma, ConstantTerm(1)), data)
     _, Xν, nmν = _design(f.response, get(rhs, :nu, ConstantTerm(1)), data)
-    if laplace && !(length(re) == 1 && _re_kind(re[1][1])[1] in (:intercept, :slope))
+    # Independent intercepts and slopes `(1 | g) + (0 + x | g)` are fitted by this Laplace approximation
+    # already and the fit says so (`fit.marginal === :Laplace`), so naming it asks for the same fit.
+    # A bootstrap refit repeats the stored `marginal` and needs this.
+    if laplace && !(length(re) == 1 && _re_kind(re[1][1])[1] in (:intercept, :slope)) &&
+       !(length(re) > 1 && _has_indep_slopes(re))
         throw(ArgumentError("marginal = :Laplace is not available for Student() with " *
             (isempty(re) ? "no random effect (fixed-effects-only)" :
              length(re) > 1 ? "crossed/multiple random effects (already fitted by Laplace by default)" :
@@ -528,11 +535,20 @@ function _fit_student_ranef(fam::Student, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     logs0 = log(std(yc - Xμ * βμ0) + eps()); θ0[pμ+1] = logs0   # σ init
     θ0[pμ+pσ+1] = log(10.0)                           # ν init (mildly heavy-tailed)
     θ0[pμ+pσ+pν+1] = log(0.5)                         # σ_b init
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     iν = (pμ+pσ+1):(pμ+pσ+pν)
     θ1 = copy(θ0); θ1[iν] = _student_nu_second_start(Xν)   # #937: second start at ν = 4 ...
     θ1[pμ+pσ+pν+1] = logs0 - log(2.0)                 # ... and σ_b = half the residual SD (crossed route)
-    res = _student_second_start(nll, res, θ1, Xν, iν, g_tol, bcache)
+    # control: maxit / start / multi_start (#1219). With `multi_start` alone the first start is the
+    # default fit, second start included; a requested `start` or `maxit` skips that second start.
+    second = r -> _student_second_start(nll, r, θ1, Xν, iν, g_tol, bcache)
+    s = _active_control_scope()
+    asked = s !== nothing && _ctl_starts_requested(s.control)
+    res = _ctl_optimize_nll(nll, θ0; g_tol = g_tol, cache = bcache,
+        first_run = (x0, opts, method) -> begin
+            r = Optim.optimize(nll, x0, method, opts; autodiff = :forward)
+            s.control.start === nothing && s.control.maxit === nothing ? second(r) : r
+        end)
+    asked || (res = second(res))
     θ̂ = Optim.minimizer(res)
     # #961: a non-finite Hessian on finite data is a degenerate fit, not a crash.
     H = ForwardDiff.hessian(nll, θ̂)

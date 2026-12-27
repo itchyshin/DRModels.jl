@@ -1,10 +1,9 @@
 using DRModels, Test, Random
 
-# Beta, Student and LogNormal fits with a random slope, or with two or more random-effect terms, have no
-# fresh random-effect draw. `bootstrap_summary`, `bootstrap_result`, `bootstrap_ci` and the default
-# `simulate(fit; data = data)` used to fall back to a draw with the random effects at zero, which
-# collapses the variance-component interval without a message. They now refuse by name, with the same
-# message form as the Gamma and Binomial refusals.
+# Beta and Student fits with a lone random slope `(0 + z | g)` have no fresh random-effect draw:
+# `bootstrap_summary`, `bootstrap_result` and the default `simulate(fit; data = data)` refuse by name, with
+# the same message form as the Gamma and Binomial refusals. `(1 + z | g)` and `(1 | g) + (0 + z | g)` were
+# refused too and draw fresh effects since #1496.
 function _sbr_data(seed)
     r = Random.Xoshiro(seed); n = 400; G = 25
     gi = rand(r, 1:G, n); hi = rand(r, 1:6, n); x = randn(r, n); z = randn(r, n)
@@ -20,13 +19,9 @@ end
 const _SBR_FAMILIES = [("Beta", DRModels.Beta(), :ybeta), ("Student", Student(), :ystu),
                        ("LogNormal", LogNormal(), :ylog)]
 
-@testset "Beta, Student, LogNormal slopes: bootstrap and default simulate refuse by name" begin
+@testset "Beta, Student lone slope: bootstrap and default simulate refuse by name" begin
     d = _sbr_data(7)
-    cases = [
-        ("(0 + z | g)", "a random slope without an intercept"),
-        ("(1 + z | g)", "a correlated random intercept and slope"),
-        ("(1 | g) + (0 + z | g)", "an independent random slope with an intercept"),
-    ]
+    cases = [("(0 + z | g)", "a random slope without an intercept")]
     for (fname, fam, resp) in _SBR_FAMILIES, (terms, label) in cases
         # A LogNormal `(0 + z | g)` has a fresh draw already; it is checked below.
         fname == "LogNormal" && terms == "(0 + z | g)" && continue
@@ -49,6 +44,18 @@ const _SBR_FAMILIES = [("Beta", DRModels.Beta(), :ybeta), ("Student", Student(),
             end
             # the escape named in the message works: a conditional draw with the random effects at zero
             @test length(simulate(fit; data = d, re = :zero, rng = Random.Xoshiro(1))) == length(d.x)
+        end
+    end
+end
+
+@testset "Beta, Student, LogNormal intercept and slope: bootstrap and default simulate draw (#1496)" begin
+    d = _sbr_data(7)
+    for (fname, fam, resp) in _SBR_FAMILIES, terms in ("(1 + z | g)", "(1 | g) + (0 + z | g)")
+        @testset "$fname $terms" begin
+            fo = Core.eval(@__MODULE__, Meta.parse("bf(@formula($resp ~ x + $terms), @formula(sigma ~ 1))"))
+            fit = drm(fo, fam; data = d)
+            @test length(simulate(fit; data = d, rng = Random.Xoshiro(1))) == length(d.x)
+            @test size(bootstrap_summary(fit; data = d, B = 2, rng = Random.Xoshiro(1)), 1) == length(coef(fit))
         end
     end
 end
