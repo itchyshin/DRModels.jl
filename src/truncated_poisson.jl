@@ -7,7 +7,7 @@
 Zero-truncated Poisson family for strictly-positive counts (≥ 1) — litter sizes,
 group sizes given presence. Log link on the mean `λ`, no dispersion parameter,
 conditioned on `y ≥ 1`: `P(k) = Poisson(k; λ) / (1 − e^{-λ})`. Mirrors
-`drmTMB`'s `truncated_poisson()`.
+the Poisson limit of `drmTMB`'s `truncated_nbinom2()`.
 
 ```julia
 fit = drm(bf(@formula(y ~ x)), TruncatedPoisson(); data = dat)
@@ -39,6 +39,17 @@ exactly as `drmTMB` refuses it (#726). For hurdle counts use `NegBinomial2()` wi
 `hu`, or `TruncatedNegBinomial2()`.
 """
 struct TruncatedPoisson end
+
+@inline function _truncated_poisson_logmass(y, eta, lf)
+    λ = exp(eta)
+    if λ < 0.001
+        # Factor λ out of expm1(λ) before taking logs. Expand
+        # log(expm1(λ)/λ) through λ^4 to preserve the score at y = 1.
+        correction = λ/2 + λ^2 * (1/24 - λ^2/2880)
+        return (y - 1) * eta - lf - correction
+    end
+    return y * eta - λ - lf - _log1mexp(-λ)
+end
 
 @drm_entry function drm(f::DrmFormula, fam::TruncatedPoisson; data, g_tol::Real = 1e-8,
              se::Bool = true, nAGQ::Union{Nothing,Int} = nothing)
@@ -173,11 +184,7 @@ function _fit_truncated_poisson_sd_regression(fam::TruncatedPoisson, y, Xmu,
         alpha = @view theta[(pmu+1):(pmu+psd)]
         eta0 = Xmu * beta
         sdgroup = exp.(Zg * alpha)
-        ll = (i, eta) -> begin
-            etac = clamp(eta, -30.0, 30.0)
-            lambda = exp(etac)
-            y[i] * etac - lambda - lf[i] - _log1mexp(-lambda)
-        end
+        ll = (i, eta) -> _truncated_poisson_logmass(y[i], eta, lf[i])
         total = zero(eltype(theta))
         for gi in 1:G
             Lg = reshape([sdgroup[gi]], 1, 1)
@@ -220,11 +227,11 @@ function _fit_truncated_poisson(fam::TruncatedPoisson, y, Xμ, nmμ, g_tol;
     lf = [_logfactorial(round(Int, yi)) for yi in y]
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
     function nll(θ)
-        ημ = clamp.(_eta_with_offset(Xμ, θ, offset), -30.0, 30.0)
+        ημ = _eta_with_offset(Xμ, θ, offset)
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            λ = exp(ημ[i])
-            s -= w[i] * ((y[i] * ημ[i] - λ - lf[i]) - _log1mexp(-λ))   # divide out P(0): zero-truncated
+            iszero(w[i]) && continue  # avoid 0 * Inf when exp(η) overflows
+            s -= w[i] * _truncated_poisson_logmass(y[i], ημ[i], lf[i])
         end
         return s
     end
