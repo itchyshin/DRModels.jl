@@ -1,0 +1,1 @@
+| 2026-12-27 | **Gaussian REML `objective_at` GLS mean** (refs #1976) | targeted `test_1976_reml_objective_at_gls.jl` + `test_objective_at.jl` | ✅ 20/20 new; 19/19 + 26/26 existing `objective_at`; MRE now 142.3864050572 vs stale 142.3865164310; `tools/wrong_close_guard.py` absent | Shannon |
