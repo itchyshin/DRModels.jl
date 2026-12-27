@@ -644,7 +644,7 @@ whose `status` field holds the result of the same rules.
 convergence_status(fit::DrmFit) = _convergence_report(fit).status
 
 # Every parameter at a boundary, as `(name, kind)`; the fit is at a boundary when there is one.
-# The kinds are drmTMB's (`:re_sd`, `:rho12`, `:heywood`, `:temporal`, `:gaussian_limit`), plus
+# The kinds include drmTMB's dispersion boundaries and correlation limits, plus
 # `:re_cor` (a random-effect correlation) and `:zero_mass` (#1470), which it does not have.
 function _status_boundary_params(fit::DrmFit, active_bounds, geometry_ok::Bool)
     out = NamedTuple{(:name, :kind),Tuple{String,Symbol}}[]
@@ -671,6 +671,7 @@ function _status_boundary_params(fit::DrmFit, active_bounds, geometry_ok::Bool)
     # #969: the likelihood is flat in the nu coefficients there, so there is no
     # interior optimum and no valid Wald SE. A failed geometry stays `:degenerate`.
     geometry_ok && _student_all_gaussian_limit(fit) && add("nu", :gaussian_limit)
+    geometry_ok && haskey(fit.scales, :nb2_poisson_limit) && add("sigma", :nb2_poisson_limit)
     return unique!(out)
 end
 
@@ -751,7 +752,7 @@ end
 - `converged`: `convergence_status === :converged`, as [`is_converged`](@ref).
 - `convergence_status`: the status.
 - `boundary_params`: a vector of `(name, kind)`, one for each parameter at a boundary. `kind` is
-  `:re_sd`, `:re_cor`, `:rho12`, `:heywood`, `:temporal`, `:gaussian_limit` or `:zero_mass`.
+  `:re_sd`, `:re_cor`, `:rho12`, `:heywood`, `:temporal`, `:gaussian_limit`, `:nb2_poisson_limit` or `:zero_mass`.
 - `pd_hessian`: whether the Hessian is positive definite; `missing` when it was not computed.
 - `max_gradient`: how far one more Newton step would move any parameter, in standard errors,
   `max_i |(H⁻¹ g)_i| / SE_i`. The status needs at most `0.001`. This is not the raw gradient. It is
