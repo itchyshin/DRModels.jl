@@ -32,6 +32,13 @@ import ForwardDiff
 using Distributions: Normal, quantile, Chisq
 using Optim: Optim
 
+# #1803: the dispersion of another family is not a Gaussian residual SD, so squaring it
+# gives no variance ratio. drmTMB refuses such fits too.
+_require_gaussian_ratio(fit::DrmFit) = fit.family isa Gaussian ||
+    error("heritability/repeatability: these ratios need a Gaussian fit, and this fit has " *
+        "family $(nameof(typeof(fit.family))). Its dispersion parameter is not a residual " *
+        "standard deviation, so the ratio is not defined.")
+
 # ---------------------------------------------------------------------------
 # Variance-component bookkeeping: map each grouping factor to the WORKING-scale
 # θ index that carries its log σ, plus the residual log σ index. Returns
@@ -47,6 +54,7 @@ using Optim: Optim
 # R/heritability.R does.
 # ---------------------------------------------------------------------------
 function _variance_component_indices(fit::DrmFit)
+    _require_gaussian_ratio(fit)
     # Location-scale-scale fits (#544): group-varying RE SD makes "the" variance
     # component ill-defined, exactly like the heteroscedastic-residual rejection below.
     _split_logsd_decode(fit) === nothing && _has_sd_regression_block(fit) &&
@@ -94,6 +102,11 @@ function _variance_component_indices(fit::DrmFit)
         length(rs) == 1 || error("heritability/repeatability needs a homoscedastic " *
             "residual (`sigma ~ 1`); this fit has a σ predictor with $(length(rs)) " *
             "coefficients, so σ²_resid is not a single scalar")
+        # One coefficient is not enough: `sigma ~ 0 + x` has a residual SD per row (#1803).
+        nmσ = first(cn[2] for cn in fit.coefnames if cn[1] === :sigma)
+        nmσ == ["(Intercept)"] || error("heritability/repeatability needs a homoscedastic " *
+            "residual (`sigma ~ 1`); the only σ coefficient of this fit is `$(only(nmσ))`, " *
+            "not an intercept, so σ²_resid is not a single scalar")
         resid_idx = first(rs)
     end
 
@@ -102,6 +115,11 @@ function _variance_component_indices(fit::DrmFit)
         "the log σ scale and are not variance components of the response, so there is " *
         "no mean random-effect variance to put in the ratio. Add a mean random " *
         "intercept (e.g. `y ~ x + (1 | g)`), as drmTMB requires too.")
+    # A slope SD on log σ makes E[σ²] depend on the covariate (#1803).
+    slope_nm = findfirst(nm -> _is_logsigma_slope(fit, nm), _resd_names(fit))
+    slope_nm === nothing || error("heritability/repeatability: this fit has a random slope on " *
+        "`sigma` (`$(_resd_names(fit)[slope_nm])`), so the residual variance depends on the " *
+        "covariate and σ²_resid is not a single scalar")
     isempty(comps) && error("heritability/repeatability: no structured variance " *
         "components found in this fit (need phylo/relmat/animal/spatial random " *
         "intercepts; have blocks $(first.(fit.blocks)))")
@@ -128,6 +146,15 @@ function _is_logsigma_re(fit::DrmFit, nm)
     return base in _sigma_re_stored_names(last(f.forms[i]))
 end
 
+_resd_names(fit::DrmFit) = String[String(nm) for (b, nms) in fit.coefnames if b === :resd for nm in nms]
+
+# Is it the SD of a random slope on log σ (`<group>_<slope>_logsigma`)?
+function _is_logsigma_slope(fit::DrmFit, nm)
+    _is_logsigma_re(fit, nm) && fit.formula isa DrmFormula || return false
+    rhs = last(fit.formula.forms[findfirst(p -> first(p) === :sigma, fit.formula.forms)])
+    return String(nm)[1:end-length("_logsigma")] in _sigma_re_stored_names(rhs)
+end
+
 # The SD names a `sigma` random-effect formula can store a slope under: `<group>_<slope>` for
 # `(0 + x | g)` and for the slope half of `(1 + x | g)`. Empty when the term cannot be parsed
 # (a structured or labelled term): the intercept check above is then the only rule.
@@ -150,14 +177,15 @@ end
 # scale and, when the scale carries random intercepts with log SDs θ[omega], the
 # marginal residual variance E[σ²] = exp(2 b₀ + 2 Σ_k exp(2 θ_ωk)) (log σ ~
 # N(b₀, Σ ω²) ⇒ E[exp(2 log σ)] = exp(2 b₀ + 2 Σ ω²)).
-@inline function _vc_var(θ, idx::Int, resid::Int, omega::Vector{Int})
-    (idx == resid && !isempty(omega)) || return _var_from_log(θ, idx)
+@inline function _vc_logvar(θ, idx::Int, resid::Int, omega::Vector{Int})
+    (idx == resid && !isempty(omega)) || return 2 * θ[idx]
     s = 2 * θ[idx]
     @inbounds for w in omega
         s += 2 * exp(2 * θ[w])
     end
-    return exp(s)
+    return s
 end
+@inline _vc_var(θ, idx::Int, resid::Int, omega::Vector{Int}) = exp(_vc_logvar(θ, idx, resid, omega))
 
 # σ²_k(θ) = exp(2 θ_k) on the working scale. Kept as a one-liner so ForwardDiff
 # differentiates exactly through it.
@@ -171,12 +199,25 @@ end
 function _ratio_closure(focal::Int, denom::Vector{Int}; resid::Int = 0,
                         omega::Vector{Int} = Int[])
     return θ -> begin
-        num = _var_from_log(θ, focal)
-        den = zero(num)
+        # Normalise by the largest log variance before exponentiating, so equal very large
+        # or very small variances give the ratio, not Inf/Inf or 0/0 (W15D-01-F5).
+        lnum = 2 * θ[focal]
+        m = lnum
         @inbounds for idx in denom
-            den += _vc_var(θ, idx, resid, omega)
+            m = max(m, _vc_logvar(θ, idx, resid, omega))
         end
-        num / den
+        if !isfinite(m)                     # an infinite log variance: keep the plain ratio
+            pden = zero(lnum)
+            @inbounds for idx in denom
+                pden += exp(_vc_logvar(θ, idx, resid, omega))
+            end
+            return exp(lnum) / pden
+        end
+        den = zero(lnum)
+        @inbounds for idx in denom
+            den += exp(_vc_logvar(θ, idx, resid, omega) - m)
+        end
+        exp(lnum - m) / den
     end
 end
 
@@ -195,7 +236,12 @@ function _ratio_delta(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real,
     bc = bias_correct(fit, g; level = level)
     # #1007: a non-finite SE means "no uncertainty estimate". Clamping its (-Inf, Inf)
     # interval would report a finite, valid-looking (0, 1), so the interval is NaN.
-    ci = isfinite(bc.se) ? _clamp01_ci(bc.ci) : (lower = NaN, upper = NaN)
+    # D11: the Wald interval is centred on the PLUG-IN estimate (drmTMB's construction),
+    # not on the bias-corrected value; `corrected` is still returned separately.
+    z = -quantile(Normal(), (1 - bc.level) / 2)
+    ci = isfinite(bc.se) ?
+         _clamp01_ci((lower = bc.estimate - z * bc.se, upper = bc.estimate + z * bc.se)) :
+         (lower = NaN, upper = NaN)
     return (estimate = bc.estimate, corrected = bc.corrected, bias = bc.bias,
             se = bc.se, ci = ci, level = bc.level)
 end
@@ -226,6 +272,7 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
     nll = fit.nll
     nll === nothing && error("profile ratio CI needs the stored NLL closure " *
         "(fit.nll); this fit does not carry one")
+    nll = _public_order_objective(nll)   # #1660
     θ̂ = copy(coef(fit))
     others = [idx for idx in denom if idx != focal]
     g = _ratio_closure(focal, denom; resid = resid, omega = omega)
@@ -235,6 +282,10 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
     # Free (nuisance) parameters re-optimised at each fixed ratio: everything
     # except the focal log σ, which is pinned by the ratio constraint.
     free = setdiff(1:length(θ̂), focal)
+
+    # Random-effect log-SDs (the `:resd` block) that the fit put at or near zero.
+    sd_floor = [i for (p, r) in fit.blocks if p === :resd for i in r
+                if i != focal && θ̂[i] <= log(1e-4)]
 
     # Map a free-parameter vector `z` (in `free` order) + trial ratio `v` to the
     # full θ, deriving θ[focal] from the ratio and the CURRENT (re-optimised) others.
@@ -265,17 +316,46 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
         res = try
             Optim.optimize(obj, copy(z0), Optim.NelderMead(),
                            Optim.Options(iterations = 2000, g_tol = 1e-8))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
             return NaN                             # failed inner solve (NOT Inf)
         end
         # Evaluate at the minimizer, not the possibly stale Optim.minimum, and flag
         # a sentinel / non-finite value or a non-converged solve as FAILED (NaN).
         val = try
             _objective_at_minimizer(obj, res)
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
             return NaN
         end
         (Optim.converged(res) && !_profile_eval_failed(val)) || return NaN
+        # A random-effect SD solved down to the floor leaves a flat log-SD direction
+        # (the objective moves with exp(2 log sd), so Nelder--Mead sees nothing), even
+        # where an interior SD gives a lower objective at this ratio: the profiled
+        # deviance is then overstated and the arm falls short. Solve once more from
+        # the minimiser with those log-SDs moved to -2 and keep the lower objective.
+        zmin = Optim.minimizer(res)
+        zsd = [t for (t, idx) in enumerate(free) if idx in sd_floor && zmin[t] <= log(1e-4)]
+        if !isempty(zsd)
+            zr = copy(zmin)
+            zr[zsd] .= -2.0
+            res2 = try
+                Optim.optimize(obj, zr, Optim.NelderMead(),
+                               Optim.Options(iterations = 2000, g_tol = 1e-8))
+            catch err
+                err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+                nothing
+            end
+            if res2 !== nothing && Optim.converged(res2)
+                val2 = try
+                    _objective_at_minimizer(obj, res2)
+                catch err
+                    err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+                    NaN
+                end
+                !_profile_eval_failed(val2) && val2 < val - 1e-10 && (val = val2)
+            end
+        end
         return val
     end
 
@@ -379,7 +459,10 @@ Returns a `NamedTuple`:
 - `estimate`  — the plug-in ratio `g(θ̂)` (exactly in `[0, 1]`);
 - `corrected` — the bias-corrected estimate `g(θ̂) + ½·tr(H_g·V)` (delta only);
 - `se`        — the delta-method standard error (delta only);
-- `ci`        — the `(lower, upper)` CI, **clamped to `[0, 1]`** (when the
+- `ci`        — the `(lower, upper)` CI — for `method = :delta`, the Wald
+  interval `estimate ± z·se` centred on the plug-in `estimate` (not on
+  `corrected`; this is drmTMB's construction; `:profile` is unchanged),
+  **clamped to `[0, 1]`** (when the
   delta-method SE is not finite the bounds are `(NaN, NaN)` (an all-NaN covariance
   or a finite but non-positive-definite one that gives a negative variance); read
   `status`, which is then `:vcov_unavailable`);
@@ -420,6 +503,10 @@ with a Wald-on-logit interval; see [`repeatability`](@ref) for the definition.
 
 A random intercept on `sigma` is not a component: it turns `σ²_resid` into the
 marginal residual variance `E[σ²]`; see [`repeatability`](@ref).
+
+`heritability`, `icc` and `repeatability` stop with an error for a family other than
+`Gaussian()`, for a `sigma` formula that is not an intercept (this includes
+`sigma ~ 0 + x`; the two-argument form allows covariates), and for a random slope on `sigma`.
 """
 function heritability(fit::DrmFit; component::Union{Symbol,Nothing} = nothing,
                       level::Real = 0.95, method::Symbol = :delta)
@@ -533,6 +620,7 @@ function _conditional_ratio(fit::DrmFit, newdata; kind::Symbol, level::Real, wha
     level = _validate_ci_level(level; what=what)
     f = fit.formula
     f isa DrmFormula || error("$what: this fit did not retain its formula")
+    _require_gaussian_ratio(fit)
     numblk = kind === :iid ? :sd : :sd_phylo
     have = Dict(fit.blocks)
     (haskey(have, numblk) && haskey(have, :sigma)) ||
@@ -549,8 +637,8 @@ function _conditional_ratio(fit::DrmFit, newdata; kind::Symbol, level::Real, wha
     any(p -> first(p) in (:sd, :sd_phylo) && first(p) !== numblk, fit.blocks) &&
         error("$what(fit, newdata): multi-component location–scale–scale fits have no single " *
               "two-component ratio")
-    nd = NamedTuple(pairs(newdata))
-    nrows = length(first(values(nd)))
+    nd = _predict_prepare_newdata(f, newdata; context = what)
+    nrows = _predict_table_nrows(nd)
     ndr = _predict_data(nd, f.response)
     _, Xsd, _ = _design(f.response, last(parts[1]), ndr)
     fixed_sigma, _, _, _ = _split_ranef(Dict(f.forms)[:sigma])
@@ -566,11 +654,21 @@ function _conditional_ratio(fit::DrmFit, newdata; kind::Symbol, level::Real, wha
     d = 2 .* (Xsd * α .- Xσ * γ)
     est = 1 ./ (1 .+ exp.(-d))
     se = similar(d)
+    # A coordinate the fit flagged as a boundary has NaN variance in `V`. `0 * NaN` is NaN,
+    # so a row whose gradient is zero there would lose its standard error. Drop the flagged
+    # coordinates for such a row; if the row depends on one, the NaN stays.
+    flagged = findall(i -> isnan(V[i, i]), 1:length(fit.theta))
+    keep = setdiff(1:length(fit.theta), flagged)
     for i in 1:nrows
         c = zeros(length(fit.theta))
         c[isd] .= 2 .* Xsd[i, :]
         c[isg] .= -2 .* Xσ[i, :]
-        se[i] = sqrt(max(dot(c, V * c), 0.0))
+        if !isempty(flagged) && all(iszero, c[flagged])
+            ck = c[keep]
+            se[i] = sqrt(max(dot(ck, V[keep, keep] * ck), 0.0))
+        else
+            se[i] = sqrt(max(dot(c, V * c), 0.0))
+        end
     end
     z = quantile(Normal(), 1 - (1 - level) / 2)
     lo = 1 ./ (1 .+ exp.(-(d .- z .* se)))

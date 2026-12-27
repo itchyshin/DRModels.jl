@@ -80,6 +80,46 @@ function _sd_target_block(target::NamedTuple; disambiguate::Bool = false)
     Symbol("sdtarget_", bytes2hex(codeunits(identity)))
 end
 
+# The `sd(...)` formula the user wrote for a block named by `_sd_target_block` (as
+# `_sd_formula_label` writes it), for messages; any other block name is returned as it is.
+function _sd_block_label(p::Symbol)
+    s = String(p)
+    startswith(s, "sdtarget_") || return s
+    fields = try
+        split(String(hex2bytes(chopprefix(s, "sdtarget_"))), '|')
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        return s
+    end
+    length(fields) == 5 || return s
+    group, level, dpar, member, _ = fields
+    parts = [String(group)]
+    level == "iid" || push!(parts, String(level))
+    member == "none" || push!(parts, "coef($member)")
+    dpar == "mu" || push!(parts, String(dpar))
+    return "sd($(join(parts, ", ")))"
+end
+
+# The same for a block of `fit`. The blocks `:sd` and `:sd_phylo` do not carry the group,
+# so the label is read from the formula of the fit when exactly one `sd(...)` formula of
+# that kind was written: `sd(g, phylogenetic)` for `:sd_phylo`.
+function _sd_block_label(fit, p::Symbol)
+    (p === :sd || p === :sd_phylo) || return _sd_block_label(p)
+    f = fit.formula
+    f isa DrmFormula || return _sd_block_label(p)
+    labels = String[]
+    for (key, _) in f.forms
+        label = _sd_formula_label(f, key)
+        label === nothing && startswith(String(key), "sd_") &&
+            (label = "sd($(chopprefix(String(key), "sd_")))")
+        label === nothing && continue
+        phylo = startswith(String(key), "sdphy_") ||
+            (haskey(f.sd_targets, key) && f.sd_targets[key].level === :phylogenetic)
+        phylo == (p === :sd_phylo) && push!(labels, label)
+    end
+    return length(labels) == 1 ? only(labels) : _sd_block_label(p)
+end
+
 _sd_target_blocks(targets) = [
     _sd_target_block(item.target; disambiguate = length(targets) > 1)
     for item in targets
@@ -190,9 +230,9 @@ function _drm_gaussian_lss(f::DrmFormula, fam::Gaussian, sdp, re, re_kinds, stru
         n_obs > total_dof ||
             @warn "drm (Gaussian sd): $(n_obs) observed responses equals the $(total_dof) model " *
                   "parameters (residual dof 0); the fit is saturated and inference is unreliable."
-        @warn "drm: $(length(observed) - n_obs) of $(length(observed)) rows have a missing/NaN " *
+        _warn_dropped_response("drm: $(length(observed) - n_obs) of $(length(observed)) rows have a missing/NaN " *
               "response and were dropped (observed-rows fit, like glmmTMB's default na.action). " *
-              "Use `drm_listwise` to preprocess explicitly, or supply complete responses, to silence this."
+              "Use `drm_listwise` to preprocess explicitly, or supply complete responses, to silence this.")
         y = Vector{Float64}(y[observed])
         Xμ = Matrix{Float64}(Xμ[observed, :])
         Xσ = Matrix{Float64}(Xσ[observed, :])
@@ -453,9 +493,9 @@ function _drm_gaussian_lss_phylo(f::DrmFormula, fam::Gaussian, sdpp, re, structu
         n_obs > total_dof ||
             @warn "drm (Gaussian sd_phylo): $(n_obs) observed responses equals the $(total_dof) model " *
                   "parameters (residual dof 0); the fit is saturated and inference is unreliable."
-        @warn "drm: $(length(observed) - n_obs) of $(length(observed)) rows have a missing/NaN " *
+        _warn_dropped_response("drm: $(length(observed) - n_obs) of $(length(observed)) rows have a missing/NaN " *
               "response and were dropped (observed-rows fit, like glmmTMB's default na.action). " *
-              "Use `drm_listwise` to preprocess explicitly, or supply complete responses, to silence this."
+              "Use `drm_listwise` to preprocess explicitly, or supply complete responses, to silence this.")
         y = Vector{Float64}(y[observed])
         Xμ = Matrix{Float64}(Xμ[observed, :])
         Xσ = Matrix{Float64}(Xσ[observed, :])
@@ -495,6 +535,52 @@ end
 # protocol (N ≈ 50–500) fit instantly. The whole-tree scope (~10⁴ species) uses
 # the sparse O(p) augmented-state spine, selected automatically by the public
 # router above 500 species or explicitly with `sparse = true`.
+
+# Stable evaluation of the structured Gaussian marginal when V = D + B*S*B' rounds
+# to singular (W16D-11-F1). With S = L*L', the augmented least-squares matrix
+# [D^-1/2 * B; L^-1] has R'R = S^-1 + B' D^-1 B, and appending the whitened
+# residual [D^-1/2 * r; 0] as one more column puts r' V^-1 r on the next diagonal
+# entry of R, with no subtraction of large terms. log|V| = log|D| + log|S| + log|R'R|.
+# Returns `nothing` when it cannot be evaluated (S not PD, non-finite), so the
+# caller keeps its 1e18 penalty.
+function _lss_aug_base(S, B, sig2)
+    T = promote_type(eltype(S), eltype(B), eltype(sig2))
+    G = size(S, 1)
+    chS = cholesky(Symmetric(Matrix{T}(S)); check = false)
+    issuccess(chS) || return nothing
+    all(v -> isfinite(v) && v > 0, sig2) || return nothing
+    winv = 1 ./ sqrt.(sig2)
+    Linv = chS.L \ Matrix{T}(I, G, G)
+    return vcat(winv .* B, Linv), winv, chS, G
+end
+
+function _lss_woodbury_nll(S, B, sig2, r, n)
+    base = _lss_aug_base(S, B, sig2)
+    base === nothing && return nothing
+    A0, winv, chS, G = base
+    A = hcat(A0, vcat(winv .* r, zeros(eltype(A0), G)))
+    R = qr(A).R
+    q = abs2(R[G + 1, G + 1])
+    ld = sum(log, sig2) + logdet(chS) + 2 * sum(k -> log(abs(R[k, k])), 1:G)
+    val = 0.5 * (ld + q) + 0.5 * n * log(2 * pi)
+    return isfinite(val) ? val : nothing
+end
+
+# log|X' V^-1 X| from the same augmented QR: append the whitened columns [D^-1/2 * X; 0];
+# the trailing block of R satisfies R22' R22 = X' V^-1 X. `nothing` if it cannot be evaluated.
+function _lss_woodbury_xtvinvx(S, B, sig2, X)
+    base = _lss_aug_base(S, B, sig2)
+    base === nothing && return nothing
+    A0, winv, chS, G = base
+    p = size(X, 2)
+    A = hcat(A0, vcat(winv .* X, zeros(eltype(A0), G, p)))
+    R = qr(A).R
+    size(R, 1) >= G + p || return nothing
+    R22 = R[G + 1:G + p, G + 1:G + p]
+    ld = 2 * sum((log(abs(R22[k, k])) for k in 1:p); init = 0.0)
+    return isfinite(ld) ? ld : nothing
+end
+
 function _fit_structured_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, K,
                                       nmμ, nmσ, nmsd, grp, g_tol;
                                       block::Symbol = :sd_phylo, reml::Bool = false,
@@ -533,7 +619,17 @@ function _fit_structured_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, K
             Vm[i, i] += exp(2 * ησ[i])                    # + σ_e,i²
         end
         Vfac = cholesky(Symmetric(Vm); check = false)
-        issuccess(Vfac) || return convert(T, 1e18)
+        if !issuccess(Vfac)
+            # V rounded to singular because the residual variance vanished next to a
+            # huge structured term: evaluate through Woodbury, keeping it separate (W16D-11-F1).
+            Bw = Matrix{T}(undef, n, G)
+            @inbounds for j in 1:G, i in 1:n
+                Bw[i, j] = gidx[i] == j ? w[i] : zero(T)
+            end
+            alt = _lss_woodbury_nll(Σa, Bw, exp.(2 .* ησ), y .- ημ, n)
+            alt === nothing && return convert(T, 1e18)
+            return alt
+        end
         r = y .- ημ
         return 0.5 * (logdet(Vfac) + dot(r, Vfac \ r)) + const_2pi
     end
@@ -552,10 +648,34 @@ function _fit_structured_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, K
             Vm[i, i] += exp(2 * ησ[i])
         end
         Vfac = cholesky(Symmetric(Vm); check = false)
-        issuccess(Vfac) || return convert(T, 1e18)
+        if !issuccess(Vfac)
+            # V rounded to singular because the residual variance vanished next to a
+            # huge structured term: evaluate through Woodbury, keeping it separate (W16D-11-F1).
+            Bw = Matrix{T}(undef, n, G)
+            @inbounds for j in 1:G, i in 1:n
+                Bw[i, j] = gidx[i] == j ? w[i] : zero(T)
+            end
+            alt = _lss_woodbury_nll(Σa, Bw, exp.(2 .* ησ), y .- ημ, n)
+            alt === nothing && return convert(T, 1e18)
+            nll_ml_θ = alt
+        end
         r = y .- ημ
-        nll_ml_θ = 0.5 * (logdet(Vfac) + dot(r, Vfac \ r)) + const_2pi
-        A = Vfac \ Xμ
+        if issuccess(Vfac)
+            nll_ml_θ = 0.5 * (logdet(Vfac) + dot(r, Vfac \ r)) + const_2pi
+            A = Vfac \ Xμ
+            XtVinvX = Xμ' * A
+        else
+            # Woodbury solve V^-1 Xμ = D^-1 Xμ - D^-1 B M^-1 B' D^-1 Xμ (W16D-11-F1).
+            Bw = Matrix{T}(undef, n, G)
+            @inbounds for j in 1:G, i in 1:n
+                Bw[i, j] = gidx[i] == j ? w[i] : zero(T)
+            end
+            fb = _lss_woodbury_xtvinvx(Σa, Bw, exp.(2 .* ησ), Xμ)
+            fb === nothing && return nll_ml_θ + convert(T, REML_NONPD_PENALTY)
+            # log|X' V^-1 X| from the triangular factor, so a small direction kept by
+            # the QR is not rounded away by forming the Gram matrix.
+            return nll_ml_θ + 0.5 * fb - const_pμ
+        end
         XtVinvX = Xμ' * A
         chX = cholesky(Symmetric(XtVinvX); check = false)
         issuccess(chX) || return nll_ml_θ + convert(T, REML_NONPD_PENALTY)
@@ -575,11 +695,26 @@ function _fit_structured_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, K
     # A masked phylogenetic leaf can make two successive REML objectives
     # bitwise identical while |g|∞ is still above g_tol. The fit must finish
     # on the gradient.
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(),
-                         Optim.Options(g_tol = g_tol,
-                                       x_abstol = NaN, x_reltol = NaN,
-                                       f_abstol = NaN, f_reltol = NaN);
-                         autodiff = :forward)
+    opts = Optim.Options(g_tol = g_tol,
+                         x_abstol = NaN, x_reltol = NaN,
+                         f_abstol = NaN, f_reltol = NaN)
+    # A predictor in large units can send the default line search to a non-finite
+    # probe, where it throws an AssertionError. Only then: BackTracking from the
+    # start, polished by the default search (as `_optimize_corr_ranef`).
+    res = try
+        Optim.optimize(nll, θ0, Optim.LBFGS(), opts; autodiff = :forward)
+    catch e
+        e isa AssertionError || rethrow()
+        r1 = Optim.optimize(_safe_objective(nll), θ0,
+                            Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()),
+                            Optim.Options(g_tol = g_tol); autodiff = :forward)
+        r2 = try
+            Optim.optimize(nll, Optim.minimizer(r1), Optim.LBFGS(), opts; autodiff = :forward)
+        catch e2
+            e2 isa AssertionError ? nothing : rethrow()
+        end
+        r2 === nothing ? r1 : _better_restart(nll, r1, r2)
+    end
     θ̂ = Optim.minimizer(res)
     H = ForwardDiff.hessian(nll, θ̂)
     V = _vcov_from_hessian(H)
@@ -1347,9 +1482,9 @@ function _drm_gaussian_lss_multi(f::DrmFormula, fam::Gaussian, sdp, sdpp, re, re
         n_obs > total_dof ||
             @warn "drm (Gaussian sd multi): $(n_obs) observed responses equals the $(total_dof) model " *
                   "parameters (residual dof 0); the fit is saturated and inference is unreliable."
-        @warn "drm: $(length(observed) - n_obs) of $(length(observed)) rows have a missing/NaN " *
+        _warn_dropped_response("drm: $(length(observed) - n_obs) of $(length(observed)) rows have a missing/NaN " *
               "response and were dropped (observed-rows fit, like glmmTMB's default na.action). " *
-              "Use `drm_listwise` to preprocess explicitly, or supply complete responses, to silence this."
+              "Use `drm_listwise` to preprocess explicitly, or supply complete responses, to silence this.")
         y = Vector{Float64}(y[observed])
         Xμ = Matrix{Float64}(Xμ[observed, :])
         Xσ = Matrix{Float64}(Xσ[observed, :])

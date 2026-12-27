@@ -1,0 +1,1 @@
+- **`drm_listwise` names the mistake when it is called like `drm` (#1613).** Passing a response family as the second argument, a `data =` keyword, or any keyword other than `verbose` gave a `MethodError` or a message that did not mention the family. Each now throws an `ArgumentError`, and the family and `data =` messages show the correct call. Valid calls are unchanged.

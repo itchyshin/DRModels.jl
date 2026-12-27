@@ -1,0 +1,1 @@
+| 2026-12-12 | **Fixed-effect bivariate lognormal prior weights** (D11-F4) | Julia 1.12.6 bounds-checked regression, five affected files, q4 anchor, native drmTMB 0.9.0 reference | 15/15 new and 287/287 existing assertions passed. The native R reference passed 11 checks. The q4 anchor converged at log likelihood −256.5084. | Noether and Rose |

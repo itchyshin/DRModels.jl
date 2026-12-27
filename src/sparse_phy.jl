@@ -617,6 +617,9 @@ function random_caterpillar_tree(p::Integer; branch_length::Real = 0.1)
     b = Float64(branch_length)
     if p == 1
         # Degenerate: a single leaf is its own root (n_total = 1, no edges).
+        # make_phy is bypassed here, so check the branch length it would check.
+        isfinite(b) && b > 0 ||
+            throw(ArgumentError("branch_length must be finite and > 0 (got $b)"))
         Q = sparse([1], [1], [1.0 / b], 1, 1)
         return AugmentedPhy{Float64}(1, 1, Q, [1], ["L1"], [b], 1)
     end
@@ -740,7 +743,8 @@ const _PHYLO_HEIGHT_WARNED = Set{UInt64}()
 function _warn_if_tree_not_unit_height(phy::AugmentedPhy)
     h = try
         phylo_tree_height(phy)
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return nothing       # a diagnostic must never break a fit
     end
     (isfinite(h) && h > 0) || return nothing

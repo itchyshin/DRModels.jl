@@ -1,0 +1,1 @@
+| 2026-12-17 | **Independent-slope log-SD export** (refs #1689, W16D-12-F1 / D6) | `test/test_slope_logsd_export.jl` + slope cell of `test/test_corr_locscale_equiv.jl` | ✅ builder drops pinned L21 / log ε; solver padding retained; `vc`/`re_sd`/`stderror`/`confint`/`summary` see one `:recov` log-SD | Shannon |

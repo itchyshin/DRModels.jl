@@ -219,19 +219,17 @@ end
     @test !DRModels._q2_lambda_admissible([1.0 0.0; 0.0 1e-13])
     @test DRModels._q2_lambda_admissible(Matrix{Float64}(LinearAlgebra.I, 4, 4))
 
-    # Positive control: the identified default fixture still reports converged,
-    # so the gate separates regimes rather than failing everything.
-    fx_ok = _q4s_simulate(; seed = 1894)
+    # Positive control: an identified fixture still reports converged, so the gate
+    # separates regimes rather than failing everything. The 8-group default fixture is
+    # not identified: its optimum has cond(Λ) near 4e16, and it reported converged only
+    # while the looser `q4_g_tol = 1e-3` stopped it at cond(Λ) near 1e10. With 30 groups
+    # of 6 the optimum is interior, cond(Λ) near 10.
+    fx_ok = _q4s_simulate(; G = 30, nrep = 6, seed = 1894)
     fit_ok = drm(
         _q4s_formula_relmat(), Gaussian();
         data = fx_ok.data, K = fx_ok.K,
         q4_iterations = 300, q4_n_newton = 30, q4_vcov = false,
     )
-    # 300, not 120: with the whitened ML objective (#857) LBFGS needs more than
-    # 120 iterations on this 24-obs fixture (converged=false at 120 on Julia 1.13;
-    # main's unwhitened objective converged at 120 and reported a 0.011-nat higher
-    # log-likelihood, consistent with its known near-singular-Λ bias); it
-    # converges within 300.
     @test fit_ok.converged
 end
 

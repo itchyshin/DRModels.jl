@@ -10,7 +10,7 @@
 # The binding rule is now shared (`DRModels._sd_target_binds`): a bare target
 # names the intercept when the grouping carries one, and otherwise the
 # grouping's only random-effect coefficient. A grouping carrying two or more
-# terms keeps the intercept-only binding, so nothing that fits today moves.
+# terms is refused (drmTMB#2018; it used to bind silently to the intercept).
 #
 # These tests pin spelling-equivalence, not the integration rule: `:LA`
 # (adaptive GHQ) and `:Laplace` legitimately report different logLik for the
@@ -48,14 +48,15 @@ end
         end
     end
 
-    @testset "a grouping with two terms keeps the intercept binding" begin
+    @testset "a grouping with two terms: bare refused (drmTMB#2018), explicit intercept fits" begin
         f_bare = bf(@formula(y ~ x + (1 | g) + (0 + x | g)), @formula(sd(g) ~ x_g))
         f_int = bf(@formula(y ~ x + (1 | g) + (0 + x | g)),
                    @formula(sd(g, coef(intercept)) ~ x_g))
-        bare = drm(f_bare, DRModels.Beta(); data = d, marginal = :Laplace, se = false)
+        @test_throws r"ambiguous `sd\(g\)` target.*intercept, x" drm(
+            f_bare, DRModels.Beta(); data = d, marginal = :Laplace, se = false)
         named = drm(f_int, DRModels.Beta(); data = d, marginal = :Laplace, se = false)
-        @test loglik(bare) ≈ loglik(named) atol = 1e-8
-        @test coef(bare, :mu) ≈ coef(named, :mu) atol = 1e-8
+        @test is_converged(named)
+        @test isfinite(loglik(named))
     end
 
     @testset "a target naming a coefficient with no term is still refused" begin
@@ -96,8 +97,8 @@ end
     d = _sim_beta_1677(1677)
     nore = r"names a coefficient that is not a random-effect term"
     bfit(fm) = drm(fm, DRModels.Beta(); data = d, marginal = :Laplace, se = false)
-    # two slope-only terms on one grouping: a bare target is ambiguous, so it binds to neither
-    @test_throws nore bfit(bf(@formula(y ~ x + z + (0 + x | g) + (0 + z | g)), @formula(sd(g) ~ x_g)))
+    # two slope-only terms on one grouping: a bare target is ambiguous (drmTMB#2018)
+    @test_throws r"ambiguous `sd\(g\)` target" bfit(bf(@formula(y ~ x + z + (0 + x | g) + (0 + z | g)), @formula(sd(g) ~ x_g)))
     # a named coefficient with no term on a slope-only grouping, including the intercept
     @test_throws nore bfit(bf(@formula(y ~ x + (0 + x | g)), @formula(sd(g, coef(z)) ~ x_g)))
     @test_throws nore bfit(bf(@formula(y ~ x + (0 + x | g)), @formula(sd(g, coef(intercept)) ~ x_g)))
@@ -108,6 +109,6 @@ end
     dg = _sim_gauss_1677(1678)
     ctl = DRMControl(se = false)
     gfit(fm) = drm(fm, Gaussian(); data = dg, control = ctl)
-    @test_throws nore gfit(bf(@formula(y ~ x + (1 | g) + (0 + x | h) + (0 + z_h | h)), @formula(sd(h) ~ z_h)))
+    @test_throws r"ambiguous `sd\(h\)` target" gfit(bf(@formula(y ~ x + (1 | g) + (0 + x | h) + (0 + z_h | h)), @formula(sd(h) ~ z_h)))
     @test_throws nore gfit(bf(@formula(y ~ x + (1 | g) + (0 + x | h)), @formula(sd(h, coef(intercept)) ~ z_h)))
 end

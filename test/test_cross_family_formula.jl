@@ -96,6 +96,15 @@ const _BF_XFAM = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
         # wrong number of families
         @test_throws ArgumentError drm(_BF_XFAM, (Gaussian(),); data = d)
 
+        # #1767: two Gaussian axes are the bivariate Gaussian model (5 parameters, not 6)
+        dgg = (; d.x, d.y1, y2 = d.y1 .* 0.5 .+ sin.(1:length(d.y1)))
+        err = try
+            drm(_BF_XFAM, (Gaussian(), Gaussian()); data = dgg, confint = false); nothing
+        catch e; e end
+        @test err isa ArgumentError
+        @test occursin("bivariate Gaussian model", sprint(showerror, err))
+        @test length(drm(_BF_XFAM, Gaussian(); data = dgg).theta) == 7   # what it points to
+
         # random effects / structured markers are not in this route
         withre = bf(mu1 = @formula(y1 ~ x + (1 | g)), mu2 = @formula(y2 ~ x),
                     sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1))

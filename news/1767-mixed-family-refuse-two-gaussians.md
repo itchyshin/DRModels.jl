@@ -1,0 +1,1 @@
+- **`drm(bf(...), (Gaussian(), Gaussian()); data = …)` is now refused (#1767).** Two Gaussian responses are the bivariate Gaussian model, so the error points to `drm(bf(...), Gaussian(); data = …)`, as drmTMB does. The mixed-family route counted six parameters where only five are identified, which made AIC too large by 2 and BIC by `log(n)`.

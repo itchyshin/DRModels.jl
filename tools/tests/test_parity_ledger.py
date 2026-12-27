@@ -32,6 +32,20 @@ class ExportAliasTests(unittest.TestCase):
 
             self.assertEqual(LEDGER.drmjl_exports(repo, "HEAD"), ["CommittedName"])
 
+    def test_exports_in_the_included_families_file_are_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            (repo / "src").mkdir()
+            (repo / "src" / "DRModels.jl").write_text(
+                'module DRModels\ninclude("distribution_families.jl")\nexport Named\n\nend\n')
+            (repo / "src" / "distribution_families.jl").write_text("export Poisson, Gamma\n")
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "src"], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.email=test@example.com",
+                            "-c", "user.name=Test", "commit", "-qm", "fixture"], check=True)
+
+            self.assertEqual(LEDGER.drmjl_exports(repo, "HEAD"), ["Gamma", "Named", "Poisson"])
+
 
 if __name__ == "__main__":
     unittest.main()

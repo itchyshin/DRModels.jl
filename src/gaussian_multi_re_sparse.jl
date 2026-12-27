@@ -352,5 +352,5 @@ function _multi_re_fd_hessian(grad!, θ::Vector{Float64})
         grad!(gp, θp); grad!(gm, θm)
         H[:, j] .= (gp .- gm) ./ (θp[j] - θm[j])
     end
-    return (H .+ H') ./ 2
+    return _sym_mid.(H, H')
 end

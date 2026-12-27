@@ -90,6 +90,8 @@ const DV = DRModels
         e_cross = _va_err(() -> drm(bf(@formula(y ~ x + (1 | g) + (1 | h))), Poisson(); data = data, marginal = :VA))
         e_zi = _va_err(() -> drm(bf(@formula(y ~ x), @formula(zi ~ 1)), Poisson(); data = data, marginal = :VA))
         e_hu = _va_err(() -> drm(bf(@formula(y ~ x), @formula(hu ~ 1)), Poisson(); data = data, marginal = :VA))
+        @test e_hu isa ArgumentError       # #726: refused outright, before the VA route check
+        @test occursin("Unsupported parameter", sprint(showerror, e_hu))
         e_bad = _va_err(() -> drm(bf(@formula(y ~ x + (1 | g))), Poisson(); data = data, marginal = :nope))
 
         phy = random_balanced_tree(8; branch_length = 0.2)
@@ -99,7 +101,7 @@ const DV = DRModels
                                   data = (; y = yp, species), tree = phy, se = false,
                                   marginal = :VA))
 
-        for e in (e_fe, e_corr, e_cross, e_zi, e_hu, e_phy)
+        for e in (e_fe, e_corr, e_cross, e_zi, e_phy)
             @test e isa ArgumentError
             msg = sprint(showerror, e)
             @test occursin("136", msg)

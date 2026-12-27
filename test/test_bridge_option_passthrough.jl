@@ -191,13 +191,15 @@ end
                :sigma1 => "sigma1 ~ 1 + phylo(1 | species)", :sigma2 => "sigma2 ~ 1 + phylo(1 | species)",
                :rho12 => "rho12 ~ 1")
     fitq(extra) = DRModels.drm_bridge(; formula = fml, family = "biv_gaussian", data = dat, tree = phy,
-                                      options = merge(Dict(:q4_iterations => 300, :q4_vcov => false), extra))
+                                      options = merge(Dict(:q4_iterations => 300, :q4_vcov => false,
+                                                                   :q4_g_tol => 1e-3), extra))
     default = fitq(Dict())
-    tight = fitq(Dict(:q4_f_reltol => 1e-12))
+    middle = fitq(Dict(:q4_f_reltol => 1e-7))
     loose = fitq(Dict(:q4_f_reltol => 1e-1))
-    # A tight tolerance reproduces the default optimum; a very loose one stops the optimiser
+    # `q4_g_tol = 1e-3` makes the gradient rule stop both of the first two fits, so
+    # `q4_f_reltol = 1e-7` reproduces the default (1e-12) end point; a very loose one stops the optimiser
     # measurably earlier, which proves the key reaches `fit_q4_sparse_tmb`.
-    @test tight["loglik"] ≈ default["loglik"] atol = 1e-6
+    @test middle["loglik"] ≈ default["loglik"] atol = 1e-6
     @test loose["loglik"] < default["loglik"] - 1.0
 end
 
@@ -230,5 +232,5 @@ end
     e3 = refused(resid, Dict(:q4_f_reltol => 1e-3))
     @test e3 isa ArgumentError && occursin("residual-only route", sprint(showerror, e3))
     # the default value is never refused
-    @test DRModels._bridge_check_q4_f_reltol_route(nothing, nothing, 1e-7, :ML) === nothing
+    @test DRModels._bridge_check_q4_f_reltol_route(nothing, nothing, 1e-12, :ML) === nothing
 end

@@ -41,7 +41,7 @@ function lc_metric(prob::AugProblem, Q_cond::SparseMatrixCSC, θ::AbstractVector
         _, gm, _, _ = marginal_and_exact_grad(prob, Q_cond, θm; u0 = u0, n_newton = n_newton)
         H[:, k] = (gp[8:17] .- gm[8:17]) ./ (2h)
     end
-    Hs = Symmetric((H + H') / 2)
+    Hs = Symmetric(_sym_mid.(H, H'))
     ev = eigen(Hs)
     λf = max(1e-3, 1e-3 * maximum(abs.(ev.values)))
     return Matrix(ev.vectors * Diagonal(max.(ev.values, λf)) * ev.vectors')

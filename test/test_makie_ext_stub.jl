@@ -36,4 +36,12 @@ using Test
     @test plot_profile isa Function
     @test plot_parameter_surface isa Function
     @test plot_corpairs isa Function
+    # The adequacy plots prepare their data, then stop at the method-less stub.
+    data = (y=[0.3, 1.1, 0.2, 1.9, 1.2, 2.4], x=[0.0, 0.5, 1.0, 1.5, 2.0, 2.5])
+    fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian(); data)
+    for draw in (() -> worm_plot(fit; seed=1, nsim=2), () -> qq_plot(fit; seed=1),
+                 () -> centile_chart(fit, data; covariate=:x, prob=[0.1, 0.9]))
+        err = try draw(); nothing catch e; e end
+        @test err isa MethodError && occursin("drm_figure", sprint(showerror, err))
+    end
 end

@@ -42,7 +42,8 @@ function _joint_imputation_uncertainty(model::PreparedJointModel, theta, covaria
         # m missing rows and p fitted parameters; never form an m-by-m matrix.
         J = try
             ForwardDiff.jacobian(t -> prepared_joint_conditional_moments(model,t).mean[ids],theta)
-        catch
+        catch _e
+            _e isa InterruptException && rethrow()
             fill(NaN,length(ids),p)
         end
         delta = vec(sum((J*V).*J;dims=2))

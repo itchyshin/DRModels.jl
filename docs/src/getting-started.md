@@ -123,6 +123,16 @@ exp(coef(fit, :sigma)[2])      # grassland / forest residual-SD ratio (true valu
 
 Calling `coef(fit)` with no parameter concatenates every block into one vector
 (μ first, then σ) — the raw parameter vector the optimiser returns.
+`coefnames(fit)` labels that vector in the same order (StatsAPI). The names
+carry no block prefix, so they repeat across blocks: `"(Intercept)"` for μ and
+again for σ. `coeftable(fit)` prefixes each row with its block. In drmTMB,
+`coef(fit)` returns a list by distributional parameter, so `names(coef(fit))`
+gives the parameter names; `lapply(coef(fit), names)` gives the coefficient
+names within each one.
+
+```@example getstarted
+coefnames(fit)
+```
 
 ## Read the model fit
 

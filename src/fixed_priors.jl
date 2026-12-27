@@ -64,8 +64,8 @@ function drm_prior_residual_sd_gamma(; dpar=:sigma, coef="(Intercept)", shape, r
     return ResidualSDGammaPrior(mean, a, b)
 end
 
-"""`drm_prior_sd_gamma(; dpar, group, coef="(Intercept)", shape, rate)` specifies a Gamma density on the natural random-intercept SD (shape > 1, rate > 0)."""
-function drm_prior_sd_gamma(; dpar, group, coef="(Intercept)", shape, rate)
+"""`drm_prior_sd_gamma(; dpar=:mu, group, coef="(Intercept)", shape, rate)` specifies a Gamma density on the natural random-intercept SD (shape > 1, rate > 0)."""
+function drm_prior_sd_gamma(; dpar=:mu, group, coef="(Intercept)", shape, rate)
     d = Symbol(dpar); g = String(group); c = String(coef)
     d === :mu || throw(ArgumentError("SD Gamma prior requires dpar=mu"))
     isempty(g) && throw(ArgumentError("SD Gamma prior requires an exact group name"))
@@ -198,6 +198,8 @@ function _resolve_fixed_priors(priors, names, intercepts)
         nms = blocks[prior.dpar]; iint = get(intercepts, prior.dpar, nothing)
         idx = prior.coef == "all" ? [i for i in eachindex(nms) if prior.intercept === :include || i != iint] : findall(==(prior.coef), nms)
         isempty(idx) && throw(ArgumentError("prior selection $(prior.dpar):$(prior.coef) matched no coefficient"))
+        prior.coef == "all" || length(idx) == 1 ||
+            throw(ArgumentError("prior selection $(prior.dpar):$(prior.coef) matches $(length(idx)) columns with the same name; rename the columns so that the prior selects one"))
         for i in idx
             key = (prior.dpar, i)
             key in seen && throw(ArgumentError("overlapping prior selection for $(prior.dpar):$(nms[i])"))
@@ -218,7 +220,9 @@ function _fixed_prior_value(rows, theta)
              r.shape * log(r.rate) + loggamma(r.shape) :
          r.kind === :student_t ?
          r.constant + 0.5 * (r.df + 1) * log1p(r.precision * (theta[r.index] - r.mean)^2 / r.df) :
-         0.5 * r.precision * (theta[r.index] - r.mean)^2 + r.constant for r in rows);
+         # A zero-precision (lambda = 0 ridge) row contributes exactly its constant: skip the
+         # quadratic so a large finite coefficient cannot give 0 * Inf = NaN (W14D-01-F3).
+         (r.precision == 0 ? r.constant : 0.5 * r.precision * (theta[r.index] - r.mean)^2 + r.constant) for r in rows);
         init=zero(eltype(theta)))
 end
 
@@ -279,6 +283,20 @@ end
 include("prior_table.jl")
 
 """
+    drm_resolve_priors(formula, family = Gaussian(); data, priors)
+    drm_resolve_priors(formula, family, data, priors)
+
+drmTMB-named prior preview (`drmTMB` `R/fixed-priors-workflow.R`, `drm_resolve_priors()`).
+It forwards to [`resolve_priors`](@ref). As in drmTMB, `family` may be omitted,
+and is then `Gaussian()`, when `data` and `priors` are named. The positional
+four-argument form follows the R argument order.
+"""
+drm_resolve_priors(formula, family = Gaussian(); data, priors) =
+    resolve_priors(formula, family; data = data, priors = priors)
+drm_resolve_priors(formula, family, data, priors) =
+    drm_resolve_priors(formula, family; data = data, priors = priors)
+
+"""
     resolve_priors(formula, family; data, priors)
 
 Preview the exact fitted columns and prior precision without optimizing. The
@@ -317,8 +335,8 @@ function _resolve_priors_native(f, fam; data, priors)
         throw(ArgumentError("resolve_priors does not support SD formulas"))
     for response in _formula_responses(f)
         response === nothing && continue
-        (sd_intent || residual_sd_intent || (table_rows === nothing && any(p -> p isa Union{SDGammaPrior,ResidualSDGammaPrior}, priors))) && any(ismissing, _table_column(data, response)) && throw(ArgumentError("SD priors require complete responses"))
-        _complete_response(_table_column(data, response)) || throw(ArgumentError("resolve_priors requires complete responses"))
+        (sd_intent || residual_sd_intent || (table_rows === nothing && any(p -> p isa Union{SDGammaPrior,ResidualSDGammaPrior}, priors))) && any(ismissing, _response_column(data, response)) && throw(ArgumentError("SD priors require complete responses"))
+        _complete_response(_response_column(data, response)) || throw(ArgumentError("resolve_priors requires complete responses"))
     end
     if sd_intent || residual_sd_intent
         cols = Tables.columntable(data)
@@ -346,7 +364,8 @@ function _resolve_priors_native(f, fam; data, priors)
     function re_kind_or_unsupported(term)
         try
             first(_re_kind(term))
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
             :unsupported
         end
     end
@@ -401,6 +420,8 @@ function _resolve_priors_native(f, fam; data, priors)
     residual_sds = _resolve_residual_sd_priors(priors, names, intercepts)
     any(r -> any(f -> f.index == r.index, rows), residual_sds) &&
         throw(ArgumentError("residual_sd prior overlaps a fixed-effect prior on sigma:(Intercept)"))
+    any(p -> p isa CorrelationLKJPrior && p.dpar === :rho12, priors) &&
+        throw(ArgumentError("a rho12 LKJ prior needs a bivariate Gaussian model; this univariate model has no residual correlation"))
     corr_specs = CorrelationLKJPrior[p for p in priors if p isa CorrelationLKJPrior && p.dpar === :mu]
     correlation_rows = NamedTuple[]
     if !isempty(corr_specs)

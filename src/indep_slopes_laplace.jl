@@ -111,7 +111,9 @@ _indep_mean(::Val{:binomial}, η) = _indep_logistic(η)
 _indep_mean(::Val{:beta}, η) = _indep_logistic(η)
 _indep_mean(::Val{:tweedie}, η) = exp(η)
 _indep_nu_scale(::Val{:student}, ην) = 2 .+ exp.(ην)
-_indep_nu_scale(::Val{:tweedie}, ην) = _logit12.(ην)
+_indep_nu_scale(::Val{:tweedie}, ην) = _reported_tweedie_power(ην)
+_indep_sigma_scale(::Val, ησ) = exp.(ησ)
+_indep_sigma_scale(::Val{:tweedie}, ησ) = _reported_sigma(ησ, -15.0, 15.0)   # the scored value (#1795)
 _indep_obsval(::Val, yv) = yv
 _indep_nu_block(::Val) = :nu
 _indep_sigma_block(::Val) = :sigma
@@ -125,10 +127,10 @@ function _indep_aux_eta(kind::Val, yv, Xσ, Xν, θ, pμ, pσ, k0, ::Type{T}) wh
 end
 # Post-fit overrides of the stored means / scales (identity by default).
 _indep_post(kind::Val, yv, means, scales, ημ̂, θ̂, pμ, pσ) = (means, scales)
-# Kinds whose fit keeps the conditional modes for `fitted()`: the zero-inflated and zero-truncated
-# count routes and the ordinal route (the other kinds keep their own, older behaviour).
+# Kinds whose fit keeps the conditional modes for `fitted()`: the zero-inflated, hurdle and
+# zero-truncated count routes and the ordinal route (the other kinds keep their own, older behaviour).
 _indep_records_modes(::Val) = false
-_indep_records_modes(::Union{Val{:zip},Val{:zinb},Val{:tnb},Val{:cumlogit}}) = true
+_indep_records_modes(::Union{Val{:zip},Val{:zinb},Val{:tnb},Val{:hnb},Val{:cumlogit}}) = true
 _indep_obsval(::Val{:binomial}, yv) = [s / n for (s, n) in yv]
 _indep_famname(::Val{:gamma}) = "Gamma"
 _indep_famname(::Val{:student}) = "Student"
@@ -188,7 +190,7 @@ end
 (f::_IndepReNll)(θ) = f.warm(θ)
 
 function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol;
-                               start = nothing)
+                               start = nothing, offset = nothing)
     n = length(y); yv = _indep_response(kind, y)
     has_nu = Xν !== nothing
     has_sigma = Xσ !== nothing                         # Poisson and Binomial have no dispersion
@@ -254,13 +256,13 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
             # is decided by rounding), halves it to nothing and loops to `maxiter`, which
             # reported a failed inner solve at a benign point (Gamma `(1 | g) + (0 + x | g)`
             # wave-10 cell: |step| stalled at 1.4e-8, |grad| at 2.6e-7). Take the step and stop.
-            if 0.5 * dot(grad, step) <= 1e-13 * (1 + abs(J0))
+            if _newton_decrement_floor(grad, step, J0)
                 return b .- step, true
             end
             # Rounding floor: Newton converges in well under 25 iterations; a step that is still
             # at 1e-6 relative after that is stuck at the noise floor of the objective (NB2 with
             # heavy-tailed counts stalls at about 2e-8), not diverging.
-            it > 25 && norm(step) <= 1e-6 * (1 + norm(b)) && return b, true
+            _newton_stall_floor(it, step, b) && return b, true
             α = 1.0; accepted = false
             while α >= 1e-10
                 trial = b .- α .* step
@@ -281,7 +283,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
         lsg = vcat([Zs[k] * θ[sdoffs[k]+1:sdoffs[k+1]] for k in 1:K]...)   # log SD of every effect
         any(l -> abs(_indep_primal(l)) > _INDEP_LOGSD_GUARD, lsg) && return T(1e18)
-        η0 = Xμ * βμ
+        η0 = _eta_with_offset(Xμ, βμ, offset)          # #938: offset at coefficient 1
         ησ, ην = _indep_aux_eta(kind, yv, has_sigma ? Xσ : nothing, has_nu ? Xν : nothing, θ, pμ, pσ, k0, T)
         any(l -> abs(_indep_primal(l)) > _INDEP_LOGSD_GUARD, ησ) && return T(1e18)
         invs = exp.(-2 .* lsg)
@@ -318,8 +320,9 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         θ0[pμ+1] = log(std(yv - Xμ * βμ0) + eps()) - log(2.0)
         θ0[pμ+pσ+1] = log(10.0)
     else
-        θ0[1:k0] .= _indep_fixed_start(kind, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol)[1:k0]
+        θ0[1:k0] .= _starting_fit(() -> _indep_fixed_start(kind, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol))[1:k0]
     end
+    offset === nothing || (θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset))   # #938
     base = kind isa Val{:student} ? θ0[pμ+1] : log(0.3)
     for k in 1:K
         sw = all(==(1.0), W[k]) ? 1.0 : max(std(W[k]), 1e-8)
@@ -365,9 +368,9 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     else
         push!(blocks, :resd => (k0+1):(k0+K)); push!(names, :resd => labels)
     end
-    ημ̂ = Xμ * θ̂[1:pμ]
+    ημ̂ = _eta_with_offset(Xμ, θ̂[1:pμ], offset)
     means = Dict(:mu => _indep_mean.(Ref(kind), ημ̂)); obs = Dict(:mu => _indep_obsval(kind, yv))   # population mean (b = 0)
-    scales = has_sigma ? Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)])) : Dict{Symbol,Vector{Float64}}()
+    scales = has_sigma ? Dict(:sigma => _indep_sigma_scale(kind, Xσ * θ̂[(pμ+1):(pμ+pσ)])) : Dict{Symbol,Vector{Float64}}()
     has_nu && (scales[nublock] = _indep_nu_scale(kind, Xν * θ̂[(pμ+pσ+1):k0]))
     means, scales = _indep_post(kind, yv, means, scales, ημ̂, θ̂, pμ, pσ)
     kind isa Val{:binomial} && (scales[:trials] = Float64[t for (_, t) in yv])   # per-row trials, as every other Binomial route
@@ -376,7 +379,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         # kept as the per-row contribution Z b̂ for `fitted(fit)` (conditional default).
         ησ̂, ην̂ = _indep_aux_eta(kind, yv, has_sigma ? Xσ : nothing, has_nu ? Xν : nothing, θ̂, pμ, pσ, k0, Float64)
         lsĝ = vcat([Zs[k] * θ̂[sdoffs[k]+1:sdoffs[k+1]] for k in 1:K]...)
-        b̂m, okm = inner_mode(Xμ * θ̂[1:pμ], ησ̂, ην̂, exp.(-2 .* lsĝ), zeros(q))
+        b̂m, okm = inner_mode(ημ̂, ησ̂, ην̂, exp.(-2 .* lsĝ), zeros(q))
         if okm && all(isfinite, b̂m)
             _record_cond_fit!(scales, [sum(W[k][i] * b̂m[cols[k][i]] for k in 1:K) for i in 1:n])
         else
@@ -457,15 +460,32 @@ function _indep_sd_shape(f::DrmFormula; min_terms::Int = 2)
 end
 
 # Does the `sd()` target `t` belong to the random-effect coefficient `m` on grouping `grp`?
-# A bare `sd(grp) ~ …` (no `coef(·)`) names the intercept when the grouping carries one, and
-# otherwise the grouping's only random-effect coefficient — the binding the single-term
-# `marginal = :LA` SD routes already use (#1677). With two or more terms on one grouping the
-# bare form stays intercept-only, so no model that fits today changes meaning.
+# A bare `sd(grp) ~ …` (no `coef(·)`) names the grouping's only random-effect coefficient — the
+# binding the single-term `marginal = :LA` SD routes already use (#1677). On a grouping with
+# two or more coefficients the bare form is ambiguous and is refused up front by
+# `_refuse_bare_sd_multi_coef` (drmTMB#2018), so it never reaches this predicate there.
 function _sd_target_binds(t, grp::Symbol, m::Symbol, ids)
     t.group === grp || return false
     t.member === m && return true
     t.member === nothing || return false
-    return m === :intercept || count(id -> id[1] === grp, ids) == 1
+    return count(id -> id[1] === grp, ids) == 1
+end
+
+# drmTMB#2018: a bare `sd(grp) ~ …` on a grouping with two or more random-effect coefficients
+# (e.g. `(1 | grp) + (0 + x | grp)`) used to bind silently to the intercept. drmTMB aborts on
+# that shape; so does this, naming the coefficients and the explicit spellings.
+function _refuse_bare_sd_multi_coef(targets, ids, prefix::AbstractString)
+    for item in targets
+        t = item.target
+        t.member === nothing || continue
+        coefs = [id[2] for id in ids if id[1] === t.group]
+        length(coefs) ≥ 2 || continue
+        grp = t.group
+        throw(ArgumentError(
+            "$prefix: ambiguous `sd($grp)` target. Group `$grp` has multiple random-effect " *
+            "coefficients: " * join(string.(coefs), ", ") * ". Name one with " *
+            join(("`sd($grp, coef($c)) ~ …`" for c in coefs), " or ") * "."))
+    end
 end
 
 # Build the components `(w, gidx, G, label, Zg, nmsd)` of an `sd()` model on independent terms.
@@ -476,6 +496,7 @@ function _indep_sd_comps(f::DrmFormula, shape, data, famname::AbstractString)
     ids = [(re[i][2], mem[i]) for i in eachindex(re)]
     allunique(ids) || throw(ArgumentError(
         "drm ($famname): repeated random-effect term on one grouping in the mean formula."))
+    _refuse_bare_sd_multi_coef(targets, ids, "drm ($famname)")
     used = Set{Int}()
     comps = Any[]
     for i in eachindex(re)

@@ -218,20 +218,19 @@ using Test, Random, LinearAlgebra, Statistics
         y[2] = missing
         K = Matrix{Float64}(I, G, G)
 
-        # relmat mean structure: still refused.
-        err = nothing
-        try
+        # relmat mean structure: fitted on the observed rows (one row dropped).
+        fit_rel = redirect_stderr(devnull) do
             drm(bf(@formula(y ~ x + relmat(1 | g)), @formula(sigma ~ 1)),
                 Gaussian(); data = (; y, x, g), K = K)
-        catch e
-            err = e
         end
-        @test err isa ArgumentError
-        @test occursin("ROUTE-level", sprint(showerror, err))
+        kept = .!ismissing.(y)
+        hand_rel = drm(bf(@formula(y ~ x + relmat(1 | g)), @formula(sigma ~ 1)),
+            Gaussian(); data = (; y = Float64.(y[kept]), x = x[kept], g = g[kept]), K = K)
+        @test nobs(fit_rel) == n - 1
+        @test fit_rel.loglik == hand_rel.loglik && fit_rel.theta == hand_rel.theta
 
-        # phylo mean but a NON-CONSTANT sigma design: falls to the dense
-        # structured fitter, whose positional matching is not subset-safe —
-        # still refused.
+        # phylo mean but a NON-CONSTANT sigma design: the dense structured
+        # fitter, also fitted on the observed rows.
         Random.seed!(20260938)
         p = 10
         phy = random_balanced_tree(p; branch_length = 1.0)
@@ -241,19 +240,15 @@ using Test, Random, LinearAlgebra, Statistics
         z2 = randn(n2)
         y2 = Vector{Union{Missing,Float64}}(randn(n2))
         y2[7] = missing
-        err2 = nothing
-        try
+        fit_het = redirect_stderr(devnull) do
             drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ z)),
-                Gaussian(); data = (; y = y2, x = x2, z = z2, species))
-        catch e
-            err2 = e
+                Gaussian(); data = (; y = y2, x = x2, z = z2, species), tree = phy)
         end
-        @test err2 isa ArgumentError
-        # #527: pin WHICH gate fired — the missing-response ROUTE gate, not a
-        # tree/argument error thrown before it. Without this, the assertion
-        # would stay green if an unrelated earlier gate started intercepting
-        # the case and the mask gate silently stopped being exercised.
-        @test occursin("ROUTE-level", sprint(showerror, err2))
+        kept2 = .!ismissing.(y2)
+        hand_het = drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ z)), Gaussian();
+            data = (; y = Float64.(y2[kept2]), x = x2[kept2], z = z2[kept2], species = species[kept2]), tree = phy)
+        @test nobs(fit_het) == n2 - 1
+        @test fit_het.loglik == hand_het.loglik && fit_het.theta == hand_het.theta
     end
 
     @testset "non-phylo Gaussian response masks are unaffected" begin

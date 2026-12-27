@@ -97,7 +97,7 @@ end
         lc0 = DRModels.Λ_to_lc(Λ0); lc0[lc_zero] .= 0.0; Λ0 = DRModels.lc_to_Λ(lc0)
     end
 
-    g_tol = 1e-3   # drm()'s default `q4_g_tol`
+    g_tol = 1e-4   # drm()'s default `q4_g_tol`
     rr = DRModels.fit_q4_reml(prob, Q_cond; beta0 = β0, Lambda0 = Λ0,
                           g_tol = g_tol, iterations = 300, n_newton = 40, lc_zero = lc_zero)
 

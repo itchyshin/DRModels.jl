@@ -1,0 +1,5 @@
+drmTMB_version = "0.8.1"
+drmTMB_commit = "6fc0910ede9dff8312bd1bd0cd9ea5dd71d23c94"
+R_version = "4.3.3"
+loglik = -497.6699799830059305
+note = "fitted() cond includes random-effect modes; pop is predict(type=response)"

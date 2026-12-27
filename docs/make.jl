@@ -72,6 +72,7 @@ makedocs(
         ],
         "Check your model" => [
             "diagnostics-and-validation/figure-gallery.md",
+            "diagnostics-and-validation/quantile-residuals.md",
             "diagnostics-and-validation/prediction-and-postfit.md",
             "diagnostics-and-validation/profile-likelihood.md",
             "diagnostics-and-validation/exact-gaussian-diagnostics.md",

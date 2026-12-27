@@ -5,6 +5,11 @@
 using Test, DRModels, Logging
 @testset "Gamma prior on a named random intercept SD" begin
     @test isdefined(DRModels, :drm_prior_sd_gamma)
+    p_def = drm_prior_sd_gamma(; group = "g", shape = 2.5, rate = 1.2)
+    p_sym = drm_prior_sd_gamma(; dpar = :mu, group = "g", shape = 2.5, rate = 1.2)
+    p_str = drm_prior_sd_gamma(; dpar = "mu", group = "g", shape = 2.5, rate = 1.2)
+    @test p_def == p_sym
+    @test p_def == p_str
 end
 
 using LinearAlgebra, ForwardDiff
@@ -172,12 +177,13 @@ end
     @test_throws ArgumentError confint(z)
     @test_throws ArgumentError simulate(z)
     floorq=copy(ORACLE_POINTS[1]); floorq[end]=-20.
-    @test !DRModels._sd_prior_stationary(ForwardDiff.gradient(fit.nll,floorq))
+    @test !DRModels._sd_prior_stationary(ForwardDiff.gradient(fit.nll,floorq), floorq, fit.nll(floorq))
     tiny=only(resolve_priors(f,Gaussian();data=data,priors=drm_priors(drm_prior_sd_gamma(dpar="mu",group="g",shape=1+1e-9,rate=3.))))
     underflowq=copy(floorq); underflowq[end]=-400.
     @test abs(ForwardDiff.derivative(t -> DRModels._sd_prior_value(tiny,[0.,0.,0.,0.,t]),underflowq[end])) < 1e-6
     @test !DRModels._sd_prior_interior(underflowq[end])
-    @test !fit.converged || maximum(abs,ForwardDiff.gradient(fit.nll,fit.theta)) <= 1e-6
+    @test !fit.converged || DRModels._scale_relative_stationary(
+        ForwardDiff.gradient(fit.nll,fit.theta), fit.theta, fit.nll(fit.theta))
     plain=drm(f,Gaussian();data=data)
     @test plain.estim_method == :ML
     @test plain.penalty === nothing
@@ -225,4 +231,17 @@ end
     fit=drm(f,Gaussian();data=dat,priors=drm_priors(sd))
     fit.penalty.specs[1]=DRModels.SDGammaPrior(:sigma,"g","(Intercept)",2.,3.)
     @test_throws ArgumentError update(fit,fit.formula;data=dat)
+end
+
+@testset "drm_resolve_priors mirrors resolve_priors (drmTMB R/fixed-priors-workflow.R)" begin
+    f = bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1))
+    dat = (y = ORACLE_CASES[1], x = ORACLE_X, g = ORACLE_GROUP)
+    p = drm_priors(drm_prior_sd_gamma(dpar = "mu", group = "g", shape = 2.0, rate = 3.0))
+    expected = resolve_priors(f, Gaussian(); data = dat, priors = p)
+    @test drm_resolve_priors(f, Gaussian(), dat, p) == expected
+    @test drm_resolve_priors(f, Gaussian(); data = dat, priors = p) == expected
+    @test drm_resolve_priors(f; data = dat, priors = p) == expected
+    # An explicit family is forwarded, not replaced by the default.
+    @test_throws ArgumentError drm_resolve_priors(f, Poisson(); data = dat, priors = p)
+    @test_throws ArgumentError drm_resolve_priors(f, Poisson(), dat, p)
 end

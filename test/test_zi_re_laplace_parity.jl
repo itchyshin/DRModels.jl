@@ -217,6 +217,33 @@ end
     _zr_check("skew_nx", drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1), @formula(nu ~ x)), SkewNormal(); data = d))
 end
 
+@testset "hurdle NB2 (1 | g): conditional fitted and response residuals (#1598)" begin
+    cases = (("hnb_g", bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1), @formula(hu ~ 1)), NegBinomial2()),
+             ("hnb_sx_hx", bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ x), @formula(hu ~ x)),
+              TruncatedNegBinomial2()))
+    for (route, f, fam) in cases
+        d = _zr_data(route)
+        fit = drm(f, fam; data = d)
+        fc = fitted(fit)
+        @test length(fc) == length(d.y)
+        @test all(isfinite, fc)
+        @test fitted(fit; re = :conditional) == fc
+        r = residuals(fit)
+        @test r == d.y .- fc
+        # drmTMB 0.8.1 fitted() reference (tag v0.8.1 / 6fc0910ede9dff8312bd1bd0cd9ea5dd71d23c94).
+        # Required: this parity check must run, not skip when the file is absent (refs #1606).
+        fr = joinpath(_ZR_DIR, route, "fitted_r.csv")
+        @test isfile(fr)
+        prov = TOML.parsefile(joinpath(_ZR_DIR, route, "fitted_r.provenance.toml"))
+        @test prov["drmTMB_version"] == "0.8.1"
+        @test prov["drmTMB_commit"] == "6fc0910ede9dff8312bd1bd0cd9ea5dd71d23c94"
+        fref = readlines(fr)[2:end]
+        fcond = [parse(Float64, split(l, ',')[2]) for l in fref]
+        @test length(fcond) == length(fc)
+        @test maximum(abs.(fc .- fcond)) <= _ZR_FITTED_TOL
+    end
+end
+
 @testset "fresh-draw simulate for zinb, tnb, hnb, skew; nAGQ and size guards" begin
     using Random, Statistics
     cases = (("zinb_g", bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1), @formula(zi ~ 1)), NegBinomial2()),
@@ -243,4 +270,42 @@ end
            c = string.("c", rand(Random.Xoshiro(5), 1:300, n)))
     err = try drm(bf(@formula(y ~ x + (1 | a) + (1 | b) + (1 | c))), Binomial(); data = big); nothing catch e; e end
     @test err isa ArgumentError && occursin("limited to 600 latent coordinates", sprint(showerror, err))
+end
+
+@testset "zero-inflation and hurdle logits are not clipped at +-30 (W7D-zi-re-F1)" begin
+    softplus(x) = x > 0 ? x + log1p(exp(-x)) : log1p(exp(x))
+    for ηz in (31.0, 40.0, 200.0, -40.0)
+        # y = 1, conditional log mean 0 (mu = 1): ZIP row NLL = softplus(etaz) + 1.
+        zip = DRModels._indep_obs_terms(Val(:zip), 1.0, 0.0, 0.0, ηz)[1]
+        @test zip ≈ softplus(ηz) + 1 rtol = 1e-12
+        # Count rows: the positive-count NLL moves by the same softplus difference.
+        zinb = DRModels._indep_obs_terms(Val(:zinb), 1.0, 0.0, 0.0, ηz)[1]
+        zinb0 = DRModels._indep_obs_terms(Val(:zinb), 1.0, 0.0, 0.0, 0.0)[1]
+        @test zinb - zinb0 ≈ softplus(ηz) - log(2) rtol = 1e-10
+        hnb = DRModels._indep_obs_terms(Val(:hnb), 1.0, 0.0, 0.0, ηz)[1]
+        hnb0 = DRModels._indep_obs_terms(Val(:hnb), 1.0, 0.0, 0.0, 0.0)[1]
+        @test hnb - hnb0 ≈ softplus(ηz) - log(2) rtol = 1e-10
+    end
+    # Structural zeros keep the raw-logit log pi as well.
+    @test DRModels._indep_obs_terms(Val(:hnb), 0.0, 0.0, 0.0, -40.0)[1] ≈ softplus(40.0) rtol = 1e-12
+    # Zero rows at logit 40 against a BigFloat reference (mu = 1).
+    let ηz = big(40.0), μ = big(1.0)
+        π = 1 / (1 + exp(-ηz))
+        ref_zip = Float64(-log(π + (1 - π) * exp(-μ)))
+        @test DRModels._indep_obs_terms(Val(:zip), 0.0, 0.0, 0.0, 40.0)[1] ≈ ref_zip rtol = 1e-8
+        ref_zinb = Float64(-log(π + (1 - π) * big(0.5)))   # NB2 r = 1, mu = 1: P(0) = 1/2
+        @test DRModels._indep_obs_terms(Val(:zinb), 0.0, 0.0, 0.0, 40.0)[1] ≈ ref_zinb rtol = 1e-8
+    end
+    # Smooth logit derivatives, including the tie at zero and the tail at -40.
+    FD = DRModels.ForwardDiff
+    σ(x) = 1 / (1 + exp(-x))
+    for ηz in (0.0, -40.0, 40.0)
+        g = FD.derivative(e -> DRModels._indep_obs_terms(Val(:zip), 1.0, 0.0, 0.0, e)[1], ηz)
+        @test g ≈ σ(ηz) rtol = 1e-10
+        h = FD.derivative(e -> FD.derivative(u -> DRModels._zr_log_logistic(u), e), ηz)
+        @test h ≈ -exp(-abs(ηz)) / (1 + exp(-abs(ηz)))^2 rtol = 1e-8
+    end
+    @test DRModels._zr_log_logistic(Inf) == 0.0
+    @test DRModels._zr_log1m_logistic(Inf) == -Inf
+    @test isnan(DRModels._zr_log_logistic(NaN))
 end

@@ -1,0 +1,1 @@
+- **A fixed-effect `Poisson()` fit with an empty mean formula is refused by name (#1612).** `y ~ 0`, with or without an `offset(...)`, has no coefficient to estimate and stopped with a `BoundsError`. It now throws an `ArgumentError` that says so and suggests an intercept, a predictor or a random effect. `y ~ 0 + (1 | g)` still fits.

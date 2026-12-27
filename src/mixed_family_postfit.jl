@@ -145,6 +145,10 @@ table from [`mf_coef`](@ref), the latent correlation `ρ` with its available CIs
 invisibly. Pass `nobs` (the number of observation pairs) to include BIC.
 """
 function mf_summary(fit; nobs = nothing, io::IO = stdout)
+    # Check `nobs` before printing anything: `mf_bic` needs a positive Integer, and
+    # failing there left a half-printed summary followed by a MethodError.
+    nobs === nothing || (nobs isa Integer && nobs > 0) || throw(ArgumentError(
+        "mf_summary: nobs must be a positive integer (the number of observation pairs); got $nobs"))
     tbl = mf_coef(fit)
     println(io, "Cross-family bivariate fit (shared-latent GHQ)")
     println(io, "  converged: ", fit.converged, "   iterations: ", fit.iterations)
@@ -187,7 +191,23 @@ function mf_summary(fit::DrmFit; nobs = nothing, io::IO = stdout)
     show(io, MIME"text/plain"(), summary(fit))
     println(io)
     println(io, "  logLik = ", _mf_fmt(fit.loglik),
-            "   AIC = ", _mf_fmt(aic(fit)),
-            "   BIC = ", _mf_fmt(bic(fit)))
+            "   AIC = ", _mf_fmt(_aic_value(fit)),   # the summary above prints the status
+            "   BIC = ", _mf_fmt(_bic_value(fit)))
     return fit
+end
+
+
+"""
+    rho_latent(fit::NamedTuple) -> Float64
+
+Extract the latent-scale correlation `ρ` from a cross-family fit returned by
+`fit_mixed_family` (`fit.rho_latent`), mirroring drmTMB's `rho_latent(object)`.
+
+Unlike the sibling `mf_*` functions, which also accept a `DrmFit`,
+`rho_latent` accepts only the `NamedTuple` returned by `fit_mixed_family`.
+"""
+function rho_latent(fit::NamedTuple)
+    hasproperty(fit, :rho_latent) || throw(ArgumentError(
+        "rho_latent: expected a cross-family fit with a `:rho_latent` field"))
+    return fit.rho_latent
 end

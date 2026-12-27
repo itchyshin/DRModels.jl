@@ -40,3 +40,6 @@ deps/deps.jl
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
+
+# Parity scorecard scratch data and per-row outputs (run_scorecard.sh default WORK).
+/docs/dev-log/parity-scorecard/work-*/

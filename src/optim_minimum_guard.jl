@@ -71,6 +71,16 @@ near a variance boundary are not switched to this predicate.
 drm_optim_converged(res) = Optim.converged(res) && Optim.g_converged(res)
 
 """
+    _optim_capped(res) -> Bool
+
+True when the optimizer was stopped by its iteration limit: the limit was reached
+and none of Optim's own stopping rules fired on that last iteration. Optim sets
+`iteration_limit_reached` whenever the iteration count equals the limit, so a fit
+that converges on its last allowed iteration is not capped.
+"""
+_optim_capped(res) = Optim.iteration_limit_reached(res) && !Optim.converged(res)
+
+"""
     _SCALE_RUNOFF_LOG_SPREAD
 
 Unit-free bound on the spread of fitted `log σ_i` across observations used by
@@ -132,7 +142,7 @@ function _unitfree_converged(H::AbstractMatrix, g::AbstractVector)
     # A non-finite Hessian is not converged for any caller (#1114, #983).
     all(isfinite, H) || return false
     Hs = Matrix{Float64}(H)
-    Hs = (Hs .+ Hs') ./ 2
+    Hs = _sym_mid.(Hs, Hs')
     gs = collect(Float64, g)
     # #983: judge singularity on the correlation form D H D, D = diag(H)^(-1/2).
     # The raw eigenvalue ratio moves with the units of each parameter (a mean

@@ -13,7 +13,7 @@
 
 import Distributions
 
-"""
+@doc """
     SkewNormal()
 
 Skew-normal response family for continuous, asymmetric data: identity link on
@@ -52,8 +52,9 @@ fit_slope_sd = drm(bf(@formula(y ~ x + (0 + x | site)), @formula(sigma ~ 1),
     fitter starts `ν` at a small nonzero value seeded by the sample-skewness sign
     to break this symmetry. The information matrix is singular at `ν = 0`, so the
     Wald SE for `nu` is unreliable there. [`check_drm`](@ref) reports
-    `skew_normal_nu_wald` and warns when any fitted |ν̂| < 0.5. This cutoff is an
-    uncalibrated heuristic of this package; no Wald test is run (#1060).
+    `skew_normal_nu_wald` and warns when every fitted |ν̂| < 0.5 OR a 95% joint
+    Wald χ² test that the `nu` block is 0 does not reject (the shared drmTMB rule,
+    drmTMB#1540). The 0.5 cutoff is an uncalibrated heuristic (#1060).
 
     The likelihood in the slant can have two or three local optima, mainly with
     small samples, weakly skewed data or a covariate on `nu`. A fixed-effect fit
@@ -85,8 +86,7 @@ fit_slope_sd = drm(bf(@formula(y ~ x + (0 + x | site)), @formula(sigma ~ 1),
     responses, and a full-rank group-level SD design. Correlated and structured
     random effects are not supported on this route; interval coverage calibration
     is deferred.
-"""
-struct SkewNormal end
+""" SkewNormal
 
 @drm_entry function drm(f::DrmFormula, fam::SkewNormal; data, g_tol::Real = 1e-8,
              nAGQ::Union{Nothing,Int} = nothing,
@@ -263,7 +263,11 @@ function _fit_skewnormal_sd_regression(fam::SkewNormal, y, Xmu, Xsigma, Xnu,
     res = Optim.optimize(nll, theta0, Optim.LBFGS(),
         Optim.Options(g_tol = g_tol); autodiff = :forward)
     theta_hat = Optim.minimizer(res)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, theta_hat))
+    H = ForwardDiff.hessian(nll, theta_hat)
+    V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, theta_hat))
     i_sigma = pmu + psigma
     i_nu = i_sigma + pnu
     i_sd = i_nu + psd
@@ -278,7 +282,7 @@ function _fit_skewnormal_sd_regression(fam::SkewNormal, y, Xmu, Xsigma, Xnu,
                   :sd_group => sd_group, :sd_group_index => Float64.(gidx),
                   :aghq_nodes => Float64[nAGQ])
     fit = DrmFit(fam, blocks, names, theta_hat, V, -nll(theta_hat), n,
-        drm_optim_converged(res), means, obs, scales)
+        opt_converged, means, obs, scales)
     return _withiterations(_withranef(_withnll(fit, nll), Dict(grp => bcache[1][1, :])),
                            Optim.iterations(res))
 end
@@ -317,7 +321,7 @@ const _SKEWNORMAL_RESTART_GAIN = 1e-5
 
 # Interior optimum: rules 3 to 5 of `convergence_status` (a positive definite Hessian, finite
 # standard errors, none inflated out of proportion).
-function _skewnormal_interior_ok(nll, θ)
+function _skewnormal_interior_ok(nll, θ; se_scale = 1.0)
     H = try
         ForwardDiff.hessian(nll, θ)
     catch e
@@ -329,13 +333,14 @@ function _skewnormal_interior_ok(nll, θ)
     issuccess(F) || return false
     V = inv(F)
     se = _twin_standard_errors(V)
-    return _twin_vcov_positive_definite(V) && all(isfinite, se) && !_twin_inflated_se(se)
+    return _twin_vcov_positive_definite(V) && all(isfinite, se) &&
+           !_twin_inflated_se(se ./ se_scale)          # #1453: unit-free
 end
 
 # Returns (result, winner, gain, flipped): the Optim result to keep, which start won (0 = the
 # default fit, k = k-th of `_SKEWNORMAL_RESTARTS`), the objective gain of the winner over the
 # default fit (plain `nll` calls), and whether the converged status changed.
-function _skewnormal_slant_restarts(nll, res0, θ0, iα, g_tol)
+function _skewnormal_slant_restarts(nll, res0, θ0, iα, g_tol; se_scale = 1.0)
     best, winner = res0, 0
     f0 = nll(Optim.minimizer(res0))
     f_best = isfinite(f0) ? f0 : Inf
@@ -359,11 +364,11 @@ function _skewnormal_slant_restarts(nll, res0, θ0, iα, g_tol)
         (drm_optim_converged(r) && all(isfinite, θr)) || continue
         f = nll(θr)
         f_best - f > _SKEWNORMAL_RESTART_GAIN || continue     # also false for NaN
-        _skewnormal_interior_ok(nll, θr) || continue
+        _skewnormal_interior_ok(nll, θr; se_scale) || continue
         best, f_best, winner = r, f, k
     end
     winner == 0 && return (res0, 0, 0.0, false)
-    first_ok = drm_optim_converged(res0) && _skewnormal_interior_ok(nll, Optim.minimizer(res0))
+    first_ok = drm_optim_converged(res0) && _skewnormal_interior_ok(nll, Optim.minimizer(res0); se_scale)
     return (best, winner, f0 - f_best, !first_ok)
 end
 
@@ -407,16 +412,23 @@ function _fit_skewnormal(fam::SkewNormal, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_
     θ0[pμ+1] = log(sd0)                                # σ init (SD scale)
     θ0[pμ+pσ+1] = α0                                   # slant init (identity)
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol)   # control: maxit / start / multi_start (#948 #994)
+                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
     # Slant restarts (see `_SKEWNORMAL_RESTARTS`). Skipped when the user took control of the
     # optimiser (`start`, `multi_start`, `maxit`, `optimizer`): their explicit choice stands.
     restart_info = nothing
     scope = _active_control_scope()
     if scope === nothing || !_ctl_optim_requested(scope.control)
-        res, winner, gain, flipped = _skewnormal_slant_restarts(nll, res, θ0, pμ + pσ + 1, g_tol)
+        se_scale = vcat(fill(sd0, pμ), ones(pσ + pν))    # #1453: μ SEs in units of y
+        res, winner, gain, flipped = _skewnormal_slant_restarts(nll, res, θ0, pμ + pσ + 1, g_tol;
+                                                                se_scale)
         restart_info = (winner = winner, gain = gain, flipped = flipped)
     end
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):(pμ+pσ+pν)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν]
     means = Dict(:mu => _eta_with_offset(Xμ, θ̂[1:pμ], offset)); obs = Dict(:mu => Vector{Float64}(y))   # μ = response-scale mean
@@ -427,29 +439,90 @@ function _fit_skewnormal(fam::SkewNormal, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_
     restart_info === nothing || (scales[:q2_restarts] =
         [1.0, Float64(restart_info.winner), Float64(restart_info.gain), restart_info.flipped ? 1.0 : 0.0])
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 
 # #1060: the skew-normal information matrix is singular at ν = 0 (the family
 # collapses to the Gaussian, so the slant's score is identically zero there), so
 # the Wald SE for ν is not trustworthy in a neighbourhood of 0 — drmTMB#1336
-# measured type-I 0.236 for the nominal-0.05 Wald test. The rule is this package's
-# own: the note fires when any fitted |ν̂ᵢ| < `cut` (0.5). The cutoff is an
-# uncalibrated heuristic, not a drmTMB constant, and no Wald test is run.
-# Returns `nothing` for any other family.
+# measured type-I 0.236 for the nominal-0.05 Wald test.
+#
+# Rule (Shinichi, 25 Oct 2026, drmTMB#1540; reconfirmed SHINICHI-2142-1120): the
+# note fires when EITHER
+#   (a) every fitted |ν̂ᵢ| < `cut` (0.5), OR
+#   (b) a `level` (95%) joint Wald χ² test that the whole `nu` coefficient block
+#       is 0 does NOT reject, W = θ̂ᵥ' V̂ᵥ⁻¹ θ̂ᵥ ~ χ²(pᵥ).
+# A Wald statistic that cannot be formed (non-finite or singular `nu` covariance
+# block) cannot reject either, so (b) holds. The 0.5 cutoff is an uncalibrated
+# heuristic. Returns `nothing` for any other family.
 const _SKEWNORMAL_NU_WALD_CUT = 0.5
+const _SKEWNORMAL_NU_WALD_LEVEL = 0.95
 
-function _skew_normal_nu_wald(fit::DrmFit; cut::Real = _SKEWNORMAL_NU_WALD_CUT)
-    fit.family isa SkewNormal || return nothing
-    haskey(fit.scales, :nu) || return nothing
-    ν = fit.scales[:nu]
-    m = minimum(abs, ν)
-    return (near_zero = m < cut, min_abs_nu = m, cut = float(cut))
+function _skew_normal_nu_wald_rule(ν::AbstractVector, θν::AbstractVector, Vν::AbstractMatrix;
+                                   cut::Real = _SKEWNORMAL_NU_WALD_CUT,
+                                   level::Real = _SKEWNORMAL_NU_WALD_LEVEL)
+    νf = filter(isfinite, ν)
+    min_abs = isempty(νf) ? NaN : minimum(abs, νf)
+    max_abs = isempty(νf) ? NaN : maximum(abs, νf)
+    # "every fitted |ν̂ᵢ| < cut" must hold for ALL rows: a non-finite slant is not evidence of
+    # being near 0, so it cannot be dropped to make the remaining rows look all-below.
+    all_below = !isempty(νf) && length(νf) == length(ν) && max_abs < cut
+    df = length(θν)
+    stat = NaN
+    if df > 0 && size(Vν) == (df, df) && all(isfinite, θν) && all(isfinite, Vν)
+        stat = try
+            # A Wald statistic needs a positive-definite covariance; an indefinite or
+            # singular block (cholesky throws) gives no valid test, not a rejection.
+            C = cholesky(Symmetric(Matrix{Float64}(Vν)))
+            float(θν' * (C \ θν))
+        catch e
+            e isa InterruptException && rethrow()
+            NaN                     # non-PD / singular nu-block covariance: no Wald statistic
+        end
+    end
+    pval = (isfinite(stat) && stat >= 0) ? Distributions.ccdf(Distributions.Chisq(df), stat) : NaN
+    wald_rejects = isfinite(pval) && pval < 1 - level
+    return (near_zero = all_below || !wald_rejects, all_below = all_below,
+            wald_rejects = wald_rejects, wald_stat = stat, wald_df = df,
+            wald_pvalue = pval, level = float(level),
+            min_abs_nu = min_abs, max_abs_nu = max_abs, cut = float(cut))
 end
 
-_skew_normal_nu_wald_message(r) =
-    "SkewNormal slant ν̂ is near 0 (smallest |ν̂| = $(round(r.min_abs_nu; digits = 3)) < " *
-    "$(r.cut)): the information matrix is singular at ν = 0 (the model collapses to the " *
-    "Gaussian), so the Wald SE / CI / test for `nu` is unreliable (anti-conservative; " *
-    "drmTMB#1336). Prefer a likelihood-ratio test of ν = 0 or a profile / bootstrap interval."
+function _skew_normal_nu_wald(fit::DrmFit; cut::Real = _SKEWNORMAL_NU_WALD_CUT,
+                              level::Real = _SKEWNORMAL_NU_WALD_LEVEL)
+    fit.family isa SkewNormal || return nothing
+    haskey(fit.scales, :nu) || return nothing
+    i = findfirst(b -> first(b) === :nu, fit.blocks)
+    r = i === nothing ? (1:0) : last(fit.blocks[i])
+    θν = fit.theta[r]
+    hi = isempty(r) ? 0 : last(r)
+    Vν = (size(fit.vcov, 1) >= hi && size(fit.vcov, 2) >= hi) ? fit.vcov[r, r] :
+         fill(NaN, length(r), length(r))
+    return _skew_normal_nu_wald_rule(fit.scales[:nu], θν, Vν; cut = cut, level = level)
+end
+
+function _skew_normal_nu_wald_message(r)
+    # No Wald statistic and not every |ν̂| below the cutoff: nothing shows the slant is near 0,
+    # so say only that the check could not be run (drmTMB#1540 review).
+    if !r.all_below && !isfinite(r.wald_pvalue)
+        return "SkewNormal slant ν̂ (largest |ν̂| = $(round(r.max_abs_nu; digits = 3))): the " *
+            "Wald check of ν = 0 could not be run because the `nu` covariance is missing or " *
+            "not positive definite (for example with standard errors switched off). The " *
+            "information matrix is singular at ν = 0, so consider a likelihood-ratio test of " *
+            "ν = 0 or a profile / bootstrap interval."
+    end
+    why = String[]
+    r.all_below && push!(why, "every fitted |ν̂| < $(r.cut) (largest |ν̂| = " *
+                              "$(round(r.max_abs_nu; digits = 3)))")
+    if !r.wald_rejects
+        push!(why, isfinite(r.wald_pvalue) ?
+            "a $(round(Int, 100 * r.level))% Wald test does not reject ν = 0 " *
+            "(χ²($(r.wald_df)) = $(round(r.wald_stat; digits = 3)), p = $(round(r.wald_pvalue; digits = 3)))" :
+            "a Wald test of ν = 0 could not be formed (non-finite, singular or indefinite `nu` covariance)")
+    end
+    return "SkewNormal slant ν̂ is near 0 (" * join(why, "; and ") * "): the information " *
+        "matrix is singular at ν = 0 (the model collapses to the Gaussian), so the Wald SE / " *
+        "CI / test for `nu` is unreliable (anti-conservative; drmTMB#1336). Prefer a " *
+        "likelihood-ratio test of ν = 0 or a profile / bootstrap interval."
+end

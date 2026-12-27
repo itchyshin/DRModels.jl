@@ -265,7 +265,7 @@ function prepared_joint_initial(model::PreparedTwoJointGaussianModel)
         X = hcat(model.Xmu[complete, :], Float64[model.x[i, 1] for i in complete],
                  Float64[model.x[i, 2] for i in complete])
         response = Float64[model.y[i] for i in complete]
-        coeff = try X \ response catch; zeros(size(X, 2)) end
+        coeff = try X \ response catch _e; _e isa InterruptException && rethrow(); zeros(size(X, 2)) end
         theta[1:length(coeff)] .= coeff
         residual = response - X * coeff
         sigma = length(residual) > 1 ? std(residual) : 1.0
@@ -276,7 +276,7 @@ function prepared_joint_initial(model::PreparedTwoJointGaussianModel)
         isempty(observed) && continue
         X = model.Xpredictor[j][observed, :]
         response = Float64[model.x[i, j] for i in observed]
-        coeff = try X \ response catch; zeros(size(X, 2)) end
+        coeff = try X \ response catch _e; _e isa InterruptException && rethrow(); zeros(size(X, 2)) end
         alpha = j == 1 ? ranges.alpha1 : ranges.alpha2
         theta[alpha] .= coeff
         residual = response - X * coeff
@@ -375,7 +375,8 @@ function _two_joint_imputation_uncertainty(model::PreparedTwoJointGaussianModel,
             if !isempty(missing_ids)
                 J = try
                     ForwardDiff.jacobian(t -> prepared_joint_conditional_moments(model, t).mean[missing_ids, j], theta)
-                catch
+                catch _e
+                    _e isa InterruptException && rethrow()
                     fill(NaN, length(missing_ids), length(theta))
                 end
                 parameter_variance[missing_ids] .= vec(sum((J * V) .* J; dims = 2))

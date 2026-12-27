@@ -39,13 +39,24 @@ nd = (; x = [-1.0, 0.0, 1.0])
 predict(fit, nd)                 # μ̂ at x = -1, 0, 1  (response scale)
 ```
 
-**Factors in `newdata`.** A factor is coded with the levels and contrasts of the
-data the model was fitted to, so `newdata` may hold any subset of the fitted
-levels, in any order, down to a single row. This holds for every family and for
-`predict_parameters`, as in drmTMB, whose `predict()` restores the fitted levels.
-A level the model never saw is an error that names the column, the level and the
-fitted levels (drmTMB: "unknown factor level"); it is never silently coded as the
-reference level.
+Without new data, `predict(fit)` returns the prediction for the rows used in the fit,
+as in drmTMB. There the random and structured effects are at their fitted modes, as in
+[`fitted`](@ref), so on a random-effect fit it differs from `predict(fit, data)`.
+
+**Factors in `newdata`.** Fixed-effect factor columns are coded with the levels
+and contrasts of the data the model was fitted to, so `newdata` may hold any
+subset of the fitted levels, in any order, down to a single row. This holds for
+every family and for `predict_parameters`, as in drmTMB, whose `predict()`
+restores the fitted levels. A fixed-effect level the model never saw is an error
+that names the column, the level and the fitted levels (drmTMB: "unknown factor
+level"); it is never silently coded as the reference level.
+
+**Grouping columns** (the site / group ID in a `(1 | g)` term) are not part of the
+fixed-effect design for population-level `predict`: labels are ignored and an
+unseen site or integer group code is allowed, with every random effect set to
+zero (see [`predict`](@ref) docstring). A site the model did see gets this same
+population-level value, so there is no warning for either. For values that include
+the fitted group effects, call `predict(fit)` without `newdata`.
 
 ### Standard errors (the delta method)
 
@@ -81,6 +92,10 @@ With `se = true` each entry becomes a `(; value, se)` pair:
 pp = predict_parameters(fit, nd; se = true)
 pp[:sigma].value, pp[:sigma].se  # fitted σ and its SE at x = -1, 0, 1
 ```
+
+Without new data, `predict_parameters(fit)` returns the parameters for the rows used in
+the fit. As in `predict(fit)`, the random and structured effects are at their fitted
+modes. An error names any parameter that the fit does not keep for each row.
 
 ## Sweeping a predictor: `prediction_grid`
 
@@ -143,11 +158,23 @@ rq = residuals(fit; type = :quantile)
     0.12 at 10 and 0.21 at 20. Read the residuals from those routes as
     approximate when σ̂_b/σ̂ is above about 3. Gaussian `(1 | g)` on the mean and
     Gaussian / LogNormal `phylo(1 | g)` already use the closed-form marginal and
-    are not affected. Separately, every continuous family computes
-    `Φ⁻¹(clamp(Φ(z), eps, 1 − eps))`, which loses upper-tail precision (error
-    about 6e-6 at z = 7 and 8e-3 at z = 8) and caps |r| at about 8.13.
+    are not affected. Separately, a fixed-effect or plug-in Gaussian fit returns the
+    exact standardised residual, and the other continuous families invert the
+    smaller tail probability directly instead of clipping it at (eps, 1 − eps), so
+    |r| is no longer capped at about 8.13; it is clipped (at about 37) only when the
+    tail probability underflows. The closed-form routes above are unchanged. The
+    Gauss–Hermite mixture routes still evaluate the mixture CDF numerically, so
+    their residuals are only as precise as that mixture.
 
 !!! note "Quantile residuals with a structured mean: DRModels.jl vs drmTMB"
+    **Decisions (Shinichi, 25 Oct and 17 Nov 2026, [#1101](https://github.com/itchyshin/DRModels.jl/issues/1101)):**
+    DRModels.jl keeps **marginal** PIT quantile residuals as the default; drmTMB's
+    `residuals(type = "quantile")` stays **conditional** on fitted modes. The
+    packages are not meant to match number-for-number. Use
+    `quantile_reference = :plugin` when you need the drmTMB-style conditional
+    residual in Julia. The full convention map is on
+    [Quantile residuals (PIT)](quantile-residuals.md).
+
     For a fit whose mean has a `phylo()`, `relmat()` or `animal()` random
     intercept, the two packages do not return the same numbers, although the
     fits agree (same log-likelihood to about 6e-8 on the checked Gaussian
@@ -165,8 +192,7 @@ rq = residuals(fit; type = :quantile)
     correlated, so read the whole set (a QQ plot, the SD) and do not hold each
     row to N(0, 1). Do not compare the two packages' quantile residuals number by number for
     these fits. [`residuals`](@ref) lists the convention for every other kind
-    of fit. Which convention drmTMB should use is an open drmTMB-side decision
-    ([#1101](https://github.com/itchyshin/DRModels.jl/issues/1101)).
+    of fit.
 
 ## Does the extra structure earn its keep?
 
@@ -202,6 +228,7 @@ length(coef(mean_only)) == length(coef(reduced))
 
 ## See also
 
+- [Quantile residuals (PIT)](quantile-residuals.md) — marginal vs conditional conventions ([#1101](https://github.com/itchyshin/DRModels.jl/issues/1101)).
 - [When variance carries signal](../tutorials/location-scale.md) — the model fit here, in depth.
 - [Rosetta (R ↔ Julia)](../rosetta.md) — the verb-by-verb drmTMB mapping.
 - [Model fitting & post-fit reference](../reference/model-fitting-and-postfit.md) — every accessor's docstring.

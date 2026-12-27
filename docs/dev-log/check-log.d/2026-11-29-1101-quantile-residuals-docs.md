@@ -1,0 +1,1 @@
+| 2026-11-29 | **#1101 option A — marginal PIT docs** (cursor-cloud-1129) | docs build not run (queue gate) | ✅ docs-only: manual page + docstring + rosetta; no code behaviour | Shannon |

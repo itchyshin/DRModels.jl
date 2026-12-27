@@ -1,0 +1,1 @@
+| 2026-12-01 | **Hurdle NB2 fitted() RE modes + drmTMB fitted() reference** (refs #1606, #1598; cursor-cloud-1129) | `test/test_zi_re_laplace_parity.jl` (391); `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 JULIA_NUM_THREADS=1`; drmTMB 0.8.1 `6fc0910ede9dff8312bd1bd0cd9ea5dd71d23c94` | ✅ 391/391 pass, 176s wall; hurdle fitted() parity 18/18 (required, not skipped) | Shannon |

@@ -148,7 +148,8 @@ end
 #   value = 0.5*(z/s)^2 + log(s) + 0.5*log(2pi)
 #   dz    = z/s^2
 @inline function _phylo_pen_cor(s::Float64, z::Real)
-    return (0.5 * (z / s)^2 + log(s) + 0.5 * log(2π), z / s^2)
+    q = z / s                      # standardise once: z / s^2 would underflow s^2 (W14D-02-F4)
+    return (0.5 * q^2 + log(s) + 0.5 * log(2π), q / s)
 end
 
 const _PHYLO_PEN_NO_COR_MSG =
@@ -204,7 +205,7 @@ function _phylo_pen_apply_coupled!(g, pen::PhyloPenalty, θ, i0::Int)
     logL11 = θ[i0]
     a      = θ[i0 + 1]              # L21
     b      = exp(θ[i0 + 2])         # L22
-    r      = sqrt(a * a + b * b)    # = sd_psi
+    r      = hypot(a, b)            # = sd_psi; hypot does not square a tiny b to zero (W14D-02-F3)
 
     # --- SD on the mean axis (its own coordinate, no chain rule) ---
     val, d11 = _phylo_pen_sd(pen.rate, logL11)
@@ -213,19 +214,18 @@ function _phylo_pen_apply_coupled!(g, pen::PhyloPenalty, θ, i0::Int)
     # --- SD on the sigma axis: penalise log(r), then push through r ---
     vr, dvr = _phylo_pen_sd(pen.rate, log(r))     # dvr = d(pen)/d(log r)
     val += vr
-    dpen_dr = dvr / r                              # d(pen)/dr
     if g !== nothing
-        g[i0 + 1] += dpen_dr * (a / r)             # dr/dL21
-        g[i0 + 2] += dpen_dr * (b * b / r)         # dr/dlogL22
+        g[i0 + 1] += dvr * (a / r) / r             # d(pen)/dr * dr/dL21, divided last so a tiny r cannot overflow
+        g[i0 + 2] += (dvr * (b / r)) * (b / r)     # d(pen)/dr * dr/dlogL22 = dvr * b^2/r^2, without squaring b/r first
     end
 
     # --- correlation, only when asked for ---
     if pen.cor_sd !== nothing
-        z = atanh(clamp(a / r, -0.999999999, 0.999999999))
+        z = asinh(a / b)       # = atanh(a / r), uncapped as in drmTMB, and exact as |cor| -> 1 (#1797)
         vc, dz = _phylo_pen_cor(pen.cor_sd, z)
         val += vc
         if g !== nothing
-            g[i0 + 1] += dz * (1.0 / r)            # dz/dL21
+            g[i0 + 1] += dz / r                    # dz/dL21; dz * (1 / r) is 0 * Inf at a subnormal r
             g[i0 + 2] += dz * (-a / r)             # dz/dlogL22
         end
     end
@@ -248,7 +248,9 @@ value and reports whether the conclusion moves as the prior tightens.
 Returns `(; summary, fits)`. `summary` is a `Vector{NamedTuple}` with fields
 `cor_sd`, `converged`, `vcov_posdef`, `loglik`, `cor`, and `error` — a failed fit
 contributes a row of `NaN`/`missing` plus its message rather than aborting the
-sweep. `fits` is a `Dict` keyed `"cor_sd=<value>"`.
+sweep. `fits` is a `Dict` keyed `"cor_sd=<value>"`, one entry per row of `summary`:
+a value that is repeated gets the key `"cor_sd=<value> (2)"`, `"cor_sd=<value> (3)"`
+and so on.
 
 `phylo_coupled = true` is the default because only the coupled mean↔σ block
 estimates a phylogenetic correlation at all; sweeping `cor_sd` over any other
@@ -292,9 +294,10 @@ function drm_phylo_penalty_sweep(f, fam; data,
 
     summary = NamedTuple[]
     fits = Dict{String,Any}()
-    for s in cs
+    for (i, s) in enumerate(cs)
         pen = drm_phylo_penalty(sd_u = sd_u, sd_alpha = sd_alpha, cor_sd = s)
-        key = "cor_sd=$(s)"
+        k = count(==(s), view(cs, 1:i))            # one fit per entry, repeats included (#1797)
+        key = k == 1 ? "cor_sd=$(s)" : "cor_sd=$(s) ($(k))"
         try
             fit = drm(f, fam; data = data, phylo_coupled = phylo_coupled, penalty = pen, kwargs...)
             fits[key] = fit
@@ -304,6 +307,7 @@ function drm_phylo_penalty_sweep(f, fam; data,
             push!(summary, (cor_sd = Float64(s), converged = fit.converged, vcov_posdef = pd,
                             loglik = loglik(fit), cor = ρ, error = nothing))
         catch e
+            e isa InterruptException && rethrow()
             fits[key] = e
             push!(summary, (cor_sd = Float64(s), converged = false, vcov_posdef = false,
                             loglik = NaN, cor = NaN, error = sprint(showerror, e)))

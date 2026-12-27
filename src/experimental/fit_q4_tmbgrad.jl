@@ -355,7 +355,8 @@ function marginal_and_exact_grad(theta::Vector{Float64},
             dot(gu, w)
         end
         correction = -ForwardDiff.gradient(scalar_of_theta, theta)
-    catch
+    catch _e
+        _e isa InterruptException && rethrow()
         return nll, cheap
     end
 

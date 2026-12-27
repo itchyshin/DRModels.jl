@@ -20,7 +20,8 @@ const _NSR_C = log(2.0)
 _nsr_logistic(x) = 1 / (1 + exp(-x))
 _nsr_names(fit) = reduce(vcat, [collect(String, v) for (_, v) in fit.coefnames])
 
-function _nsr_data(tag::Symbol; n = 600, seed = 9380)
+# Tweedie uses fewer rows: its `marginal = :Laplace` fits take minutes at 600.
+function _nsr_data(tag::Symbol; n = tag === :tweedie ? 150 : 600, seed = 9380)
     rng = StableRNG(seed)
     x = randn(rng, n)
     g = repeat(string.("g", 1:30), outer = cld(n, 30))[1:n]
@@ -94,10 +95,14 @@ const _NSR_ROUTES = [
     ("(1|g) + (1|h)",   "1 + x + (1 | g) + (1 | h)", "1 + x + offset(c) + (1 | g) + (1 | h)", (;)),
 ]
 
-# Routes #1211 documents as applying the offset; they must not regress to a refusal.
+# Routes documented as applying the offset (#1211 and later); they must not regress to a refusal.
 const _NSR_MUST_APPLY = Set([(:nb2, "(1|g)"), (:nb2, "(1|g) :Laplace"), (:poisson, "(1|g)"),
                              (:poisson, "(1|g) :Laplace"), (:gamma, "(1|g) :Laplace"),
-                             (:beta, "(1|g) :Laplace")])
+                             (:beta, "(1|g) :Laplace"),
+                             (:student, "(1|g)"), (:student, "(1|g) :Laplace"),
+                             (:lognormal, "(1|g)"), (:lognormal, "(1|g) :Laplace"),
+                             (:tweedie, "(1|g)"), (:tweedie, "(1|g) :Laplace"),
+                             (:zoib, "(1|g)"), (:zoib, "(1|g) :Laplace")])
 
 @testset "#938 no route estimates or drops offset(): random-effect routes" begin
     for (tag, fam) in _NSR_FAMILIES, (rname, r0, rc, kw) in _NSR_ROUTES
@@ -132,8 +137,9 @@ end
     @test_throws ArgumentError drm(biv(:y1, :y2), Gaussian(); data = dat)
     @test_throws ArgumentError drm(biv(:y1, :y2), Student(); data = dat)
     @test_throws ArgumentError drm(biv(:y1p, :y2p), DRModels.LogNormal(); data = dat)
-    @test_throws ArgumentError drm(bf(mu1 = @formula(y1 ~ 1 + x + offset(c)), mu2 = @formula(y2 ~ 1 + x)),
-                                   (Gaussian(), Gaussian()); data = dat)
+    # (Gaussian(), Gaussian()) is refused as a pair (#1767), so use a supported pair here.
+    @test_throws ArgumentError drm(bf(mu1 = @formula(y1 ~ 1 + x + offset(c)), mu2 = @formula(y2p ~ 1 + x)),
+                                   (Gaussian(), DRModels.Gamma()); data = dat)
     @test_throws ArgumentError drm(bf(mu1 = @formula(y1 ~ 1 + x + offset(c)), mu2 = @formula(y2p ~ 1 + x)),
                                    (Gaussian(), DRModels.LogNormal()); data = dat)
 end

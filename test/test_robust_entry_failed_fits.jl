@@ -75,9 +75,9 @@ end
     # a runaway positive value on a non-converged fit (Gaussian q2, x scaled by 1e6, was +3.6e76)
     runaway = _failed_copy(good, 3.6e76)
     @test isnan(@test_logs((:warn, r"NaN"), match_mode = :any, loglikelihood(runaway)))
-    # a non-converged fit with a plausible log-likelihood is NOT touched
+    # a non-converged fit with a plausible log-likelihood keeps its value and warns (#1542)
     plausible = _failed_copy(good, ll; converged = false)
-    @test @test_logs(loglikelihood(plausible)) == ll
+    @test @test_logs((:warn, r"convergence_status = not_converged"), loglikelihood(plausible)) == ll
     # the REPL display prints NaN, not the sentinel
     s = sprint(show, MIME"text/plain"(), _failed_copy(good, -1e18))
     @test occursin("logLik = NaN", s)
@@ -124,6 +124,16 @@ end
     dq = (; y = g[:y], x = g[:x], z0 = g[:z0], z1 = g[:z1], g = g[:g])
     fq = _quiet(() -> drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1),
                              @formula(sd(g, coef(intercept)) ~ z0), @formula(sd(g, coef(x)) ~ z1)), Gaussian(); data = dq))
+    # Like the spatial fit above, the outcome is rounding noise: it runs away on Linux x86-64
+    # (Julia 1.12.6, stored +2.9e63) and on Apple Silicon under Julia 1.10.12 (+3.6e76) and
+    # 1.13.4 (+9.5e105), and converges on Apple Silicon under Julia 1.12.6 (55 iterations,
+    # logLik -195.63); see test_review_fixes_wave6.jl (a). The contract holds either way; the
+    # failed-fit assertions below then run on the real fit where it failed, and on the same fit
+    # with the documented runaway value where it converged.
+    _check_loglik_contract(fq)
+    if fq.converged && isfinite(fq.loglik) && abs(fq.loglik) < 1e15
+        fq = _failed_copy(fq, 3.6e76)
+    end
     @test fq.converged == false
     @test abs(fq.loglik) >= 1e15                                # stored +3.6e76
     @test isnan(_quiet(() -> loglikelihood(fq)))

@@ -1,0 +1,31 @@
+Fixture for test/test_parity_jo_temporal_listwise_corpairs_1205.jl (refs #1689, 5 Dec 2026).
+Rows: jo_temporal_parameters, jo_drm_listwise, jo_corpairs_data.
+
+Data (generated data only, no package source):
+  temporal.csv, missresp.csv, biv.csv
+      Written by docs/dev-log/parity-scorecard/gen_data.R (seed 20261203) at
+      DRModels.jl branch claude/parity-scorecard-1202, commit 45c69da2da2190913d841ac37da3d7a3a238399e,
+      run in this environment (R 4.3.3, ape 5.7.1; ape 5.8.1 gives byte-identical temporal.csv and missresp.csv).
+      Columns are the scorecard panels: temporal (id, occ, elapsed, x, y, treatment),
+      missresp (y, x, z, f; 30 NA responses), biv (y1, y2, x, z, ...).
+      NOTE: biv.csv reproduces the scorecard exactly (drmTMB logLik -598.453829695497 for rho12 ~ x and
+      -621.055228579379 for rho12 ~ 1 match scorecard rows biv_gaussian_rho_x / biv_gaussian_const).
+      temporal.csv and missresp.csv do NOT reproduce the scorecard's own copies: the scorecard
+      rows tm_ar1 and opt_missing_response_drop record logLik -235.0606 and -378.8892, this
+      fixture's fits give -250.5161 and -384.7318. main.csv matches (fe_gaussian_ls logLik
+      identical to 15 digits), but phylo.csv does not (ph_gaussian logLik -139.7514 here vs -139.5298
+      in the scorecard), so the stream drifts in the tree/phylogeny block that precedes the temporal and
+      missing-data blocks. Cause not isolated. These pins are therefore on this committed data, not on the
+      scorecard's exact numbers.
+  missx.csv, temporal_iid.csv
+      Derived deterministically by make_reference.R from missresp.csv / temporal.csv
+      (fixed NA positions; fixed series offsets 0.8*sin(1.7*i)+0.4*cos(0.9*i)); no randomness.
+
+reference.csv: drmTMB outputs from make_reference.R.
+  Tools: R 4.3.3 (x86_64-pc-linux-gnu), drmTMB 0.9.0 built from itchyshin/drmTMB main at
+  8d950ba76517d6edf189fdf96404626fcf546e21, TMB 1.9.10, Matrix 1.6-5.
+  Command (from this directory):
+    OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 Rscript make_reference.R
+  TMB::openmp(1) is set before any fit. Seeds: none (inputs are the committed CSVs).
+  PAC lags for homtoep are the Durbin-Levinson partial autocorrelations of drmTMB's reported
+  lag correlations (drmTMB does not print PACs).

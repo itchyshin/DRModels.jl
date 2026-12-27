@@ -134,3 +134,68 @@ using Test, Random, LinearAlgebra
     @test_throws ErrorException DRModels._bootstrap_result(fit0, form, (; y, x), 5,
         0.95, MersenneTwister(4), false, forced_refit; failures = :error)
 end
+
+@testset "EM phylo-mean vcov and status, m = 2 fixture (#1224)" begin
+    Random.seed!(12)
+    G = 16; m = 2
+    phy = random_balanced_tree(G; branch_length = 0.2)
+    species = repeat(1:G, inner = m)
+    x_phy = randn(G * m)
+    u_phy = 0.8 .* (cholesky(Symmetric(DRModels._phylo_correlation(phy))).L * randn(G))
+    y_phy = 0.2 .+ 0.5 .* x_phy .+ u_phy[species] .+ 0.3 .* randn(G * m)
+    form = bf(@formula(y_phy ~ x_phy + phylo(1 | species)), @formula(sigma ~ 1))
+    data = (; y_phy, x_phy, species)
+    fit = drm(form, Gaussian(); data, tree = phy, algorithm = :em, g_tol = 1e-4)
+    @test all(isfinite, fit.vcov)
+    @test DRModels.convergence_status(fit) === :converged
+    @test DRModels.is_converged(fit)
+    # Same marginal as the sparse L-BFGS route: SEs agree to optimiser tolerance.
+    ref = drm(form, Gaussian(); data, tree = phy, algorithm = :sparse_lbfgs, g_tol = 1e-4)
+    @test sqrt.(diag(fit.vcov)) ≈ sqrt.(diag(ref.vcov)) rtol = 5e-3
+    # The beta-variance coupling is part of that covariance: the off-diagonal block is
+    # not zero, and a coupling that cannot be computed gives NaN, not a finite matrix
+    # that lacks it.
+    prob = fit.ranef.prob
+    n = length(y_phy)
+    @test DRModels._loconly_em_vcov(prob, fit.theta, 2, n) == fit.vcov
+    @test any(!iszero, fit.vcov[1:2, 3:4])
+    V_nocoupling = DRModels._loconly_em_vcov(prob, fit.theta, 2, n; beta_jacobian = (p, v) -> nothing)
+    @test size(V_nocoupling) == size(fit.vcov) && all(isnan, V_nocoupling)
+end
+
+# #1224: data with no phylogenetic signal. EM crawls towards a zero phylo SD and uses
+# all its steps about 0.03 log-likelihood units short of the optimum, so the fit was
+# `:not_converged` and the bootstrap dropped it. It is now finished with the default
+# optimiser from the EM point and ends as the boundary fit the default algorithm
+# reports.
+@testset "EM phylo-mean at a zero phylo SD is finished as a boundary fit (#1224)" begin
+    G = 16; m = 2
+    phy = random_balanced_tree(G; branch_length = 0.2)
+    species = repeat(1:G, inner = m)
+    rng = MersenneTwister(1)
+    x_phy = randn(rng, G * m)
+    y_phy = 0.2 .+ 0.5 .* x_phy .+ 0.3 .* randn(rng, G * m)
+    form = bf(@formula(y_phy ~ x_phy + phylo(1 | species)), @formula(sigma ~ 1))
+    data = (; y_phy, x_phy, species)
+    fit = drm(form, Gaussian(); data, tree = phy, algorithm = :em)
+    # EM alone does not stop on this data within its 500 steps.
+    X = hcat(ones(G * m), x_phy)
+    res0 = y_phy - X * (X \ y_phy)
+    s0 = sqrt(sum(abs2, res0) / (G * m - 1)) + eps()    # std(res0): the residuals sum to zero
+    r = DRModels.em_fit(fit.ranef.prob; β0 = X \ y_phy, σ²_phy0 = (s0 / 2)^2, σ²0 = s0^2,
+        max_iter = 500, reltol = 1e-12)
+    @test !r.converged
+    # The optimum is a zero phylo SD: the ML log-likelihood of ordinary least squares.
+    ols = -0.5 * G * m * (log(2pi) + 1 + log(sum(abs2, res0) / (G * m)))
+    @test r.loglik < ols - 0.01
+    @test loglik(fit) ≈ ols atol = 1e-6
+    @test DRModels.convergence_status(fit) === :boundary
+    ref = drm(form, Gaussian(); data, tree = phy)
+    @test DRModels.convergence_status(ref) === :boundary
+    @test loglik(fit) ≈ loglik(ref) atol = 1e-6
+    @test coef(fit)[1:3] ≈ coef(ref)[1:3] rtol = 1e-5
+    # Every refit of a zero-SD fit is such a draw; none is dropped.
+    br = bootstrap_result(fit; data, tree = phy, B = 3, rng = MersenneTwister(13),
+        algorithm = :em)
+    @test (br.attempted, br.used, br.failed) == (3, 3, 0)
+end

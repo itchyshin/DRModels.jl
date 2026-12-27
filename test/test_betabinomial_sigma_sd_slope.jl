@@ -32,17 +32,17 @@ end
     missing_selector = bf(@formula(cbind(successes, failures) ~ w),
                           @formula(sigma ~ 1 + (0 + x | group)),
                           @formula(sd(group, sigma) ~ z))
-    @test_throws ArgumentError drm(missing_selector, BetaBinomial(); data, se = false)
+    @test_throws ArgumentError drm(missing_selector, DRModels.BetaBinomial(); data, se = false)
 
     formula = bf(@formula(cbind(successes, failures) ~ w),
                  @formula(sigma ~ 1 + (0 + x | group)),
                  @formula(sd(group, sigma, coef(x)) ~ z))
     nonnumeric = merge(data, (; x = string.(data.x)))
-    @test_throws ArgumentError drm(formula, BetaBinomial(); data = nonnumeric, se = false)
+    @test_throws ArgumentError drm(formula, DRModels.BetaBinomial(); data = nonnumeric, se = false)
     x_nonfinite = copy(data.x)
     x_nonfinite[1] = NaN
     nonfinite = merge(data, (; x = x_nonfinite))
-    @test_throws ArgumentError drm(formula, BetaBinomial(); data = nonfinite, se = false)
+    @test_throws ArgumentError drm(formula, DRModels.BetaBinomial(); data = nonfinite, se = false)
 end
 
 @testset "BetaBinomial sigma random-slope SD regression" begin
@@ -50,7 +50,7 @@ end
     formula = bf(@formula(cbind(successes, failures) ~ w),
                  @formula(sigma ~ 1 + (0 + x | group)),
                  @formula(sd(group, sigma, coef(x)) ~ z))
-    fit = drm(formula, BetaBinomial(); data, se = false)
+    fit = drm(formula, DRModels.BetaBinomial(); data, se = false)
 
     @test fit.converged
     @test coef(fit, :sd) ≈ alpha atol = 0.65

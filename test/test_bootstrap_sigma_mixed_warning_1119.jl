@@ -16,16 +16,16 @@ using Test, Random, Logging
 
     # fit-based and formula-based forms both warn, and name the profile route
     @test_logs (:warn, r"profile") match_mode = :any bootstrap_ci(
-        fit; data, B = 3, rng = MersenneTwister(1), failures = :skip)
+        fit; data, B = 10, rng = MersenneTwister(1), failures = :skip)
     @test_logs (:warn, r"profile") match_mode = :any bootstrap_ci(
-        form, Gaussian(); data, B = 3, rng = MersenneTwister(1), failures = :skip)
+        form, Gaussian(); data, B = 10, rng = MersenneTwister(1), failures = :skip)
 
     # the interval itself is still the plain percentile interval (same rows as bootstrap_summary)
     ci = Logging.with_logger(Logging.NullLogger()) do
-        bootstrap_ci(fit; data, B = 3, rng = MersenneTwister(1), failures = :skip)
+        bootstrap_ci(fit; data, B = 10, rng = MersenneTwister(1), failures = :skip)
     end
     bs = Logging.with_logger(Logging.NullLogger()) do
-        bootstrap_summary(fit; data, B = 3, rng = MersenneTwister(1), failures = :skip)
+        bootstrap_summary(fit; data, B = 10, rng = MersenneTwister(1), failures = :skip)
     end
     @test [(r.param, r.coef, r.lower, r.upper) for r in ci] ==
           [(r.param, r.coef, r.lower, r.upper) for r in bs]
@@ -34,5 +34,5 @@ using Test, Random, Logging
     yf = 0.5 .* x .+ exp.(0.3 .* x) .* randn(rng, G * n_g)
     dataf = (; y = yf, x, g)
     formf = bf(@formula(y ~ 1 + x), @formula(sigma ~ 1 + x))
-    @test_logs bootstrap_ci(formf, Gaussian(); data = dataf, B = 3, rng = MersenneTwister(1))
+    @test_logs bootstrap_ci(formf, Gaussian(); data = dataf, B = 10, rng = MersenneTwister(1))
 end

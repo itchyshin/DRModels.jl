@@ -1,0 +1,1 @@
+- **A Ctrl-C during the ordinary Laplace polish now stops the fit.** The polish stage of the ordinary Laplace outer loop caught every exception and fell back to the unpolished result, so an `InterruptException` was swallowed and the fit ran on. It now rethrows interrupts; other polish failures still fall back as before (refs #1705).

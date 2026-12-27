@@ -1,0 +1,1 @@
+- **fit_mixed_family bootstrap Poisson draws are right at large rates (W10D-05-F1).** The parametric-bootstrap Poisson sampler used Knuth's product method for every rate; once exp(-λ) underflowed (rate above about 700) its draws clustered near 745 whatever the fitted rate was. Rates above 700 now use Distributions.Poisson; smaller rates keep the same random stream as before.

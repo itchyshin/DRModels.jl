@@ -141,7 +141,9 @@ end
 
 # --- M-step (b): conditional Newton on β (7 params) at fixed û leaves --------
 function mstep_beta(prob::AugProblem, u::Vector{Float64}, β; n_newton=25, tol=1e-10)
-    p = prob.p
+    # Every data row, not 1:prob.p (the level count): replicates of a level are rows too
+    # (W13D-04-F4; the joint likelihood and cond_newton_beta already loop over all rows).
+    p = length(prob.leaf_node)
     uL = [(u[4(prob.leaf_node[i]-1)+1], u[4(prob.leaf_node[i]-1)+2],
            u[4(prob.leaf_node[i]-1)+3], u[4(prob.leaf_node[i]-1)+4]) for i in 1:p]
     k1=size(prob.X1,2); k2=size(prob.X2,2); ks1=size(prob.Xs1,2); ks2=size(prob.Xs2,2); kr=size(prob.Xr,2)

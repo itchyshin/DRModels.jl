@@ -1,0 +1,1 @@
+- **A zero-precision ridge prior now contributes exactly zero to the fixed-effect prior value (W14D-01-F3).** With `lambda = 0` the row was scored as `0 * beta^2`, which is NaN when `beta^2` overflows at a large finite coefficient. Positive ridge, normal and Student-t priors are unchanged.

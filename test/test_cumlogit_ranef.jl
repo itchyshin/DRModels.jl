@@ -65,6 +65,7 @@ using DelimitedFiles: readdlm
 
 const FIXTURE = joinpath(@__DIR__, "parity", "fixtures", "cumlogit-mu-ranef")
 const FIXTURE_SLOPE = joinpath(@__DIR__, "parity", "fixtures", "cumlogit-mu-slope-ranef")
+const FIXTURE_POLISH = joinpath(@__DIR__, "parity", "fixtures", "cumlogit-mu-ranef-polish")
 
 function _load(dir)
     raw, header = readdlm(joinpath(dir, "data.csv"), ','; header = true)
@@ -144,6 +145,72 @@ end
             bf(@formula(y ~ x + (1 | id)), @formula(sd(other) ~ 1)),
             CumulativeLogit(); data = merge(data, (; other = data.id)))
     end
+end
+
+# Second (1 | g) fixture: the parity scorecard's `re_ord_int_s2` row (main2 data, seed 20261207;
+# n = 240, 12 unbalanced groups of 2 to 43 rows). drmTMB 0.7.0 on these data (TMB Laplace):
+# mu:x 0.505678901349344, mu:fb -0.305352492953781, cutpoint increments -1.09852815093583,
+# 0.176440641932913, -0.0653236955300743, sd(g) 0.147095266204811, logLik -319.743921840917,
+# converged. Before `_optimize_cumulative_re`, L-BFGS stopped on its objective-change test at
+# |g|_inf = 4.3e-8 > g_tol = 1e-8, so the fit reported converged = false at that same optimum.
+@testset "CumulativeLogit (1 | g), unbalanced groups: converged at drmTMB's optimum" begin
+    raw, _ = readdlm(joinpath(FIXTURE_POLISH, "data.csv"), ','; header = true)
+    d = (g = string.(raw[:, 1]), x = Float64[parse(Float64, string(v)) for v in raw[:, 2]],
+         f = string.(raw[:, 3]), y = Float64[parse(Float64, string(v)) for v in raw[:, 4]])
+    fit = drm(bf(@formula(y ~ x + f + (1 | g))), CumulativeLogit(); data = d, marginal = :Laplace)
+    @test is_converged(fit)
+    @test loglik(fit) ≈ -319.743921840917 atol = 1e-6
+    @test coef(fit)[1:5] ≈ [0.505678901349344, -0.305352492953781, -1.09852815093583,
+                             0.176440641932913, -0.0653236955300743] atol = 1e-6
+    @test re_sd(fit)[:g] ≈ 0.147095266204811 rtol = 1e-5
+end
+
+# `_optimize_cumulative_re` returns the first L-BFGS call untouched when it meets `g_tol`, so a fit
+# that already converged is bit-for-bit what the plain call gave (PR #1720). The objective-call
+# count would rise if a polish ran, so equal counts show it did not.
+@testset "_optimize_cumulative_re: a run that met g_tol is returned unchanged, no polish" begin
+    Optim = DRModels.Optim
+    f(x) = (1 - x[1])^2 + 100 * (x[2] - x[1]^2)^2
+    θ0 = [-1.2, 1.0]
+    ncalls = Ref(0)
+    counted(x) = (ncalls[] += 1; f(x))
+    plain = Optim.optimize(counted, θ0, Optim.LBFGS(), Optim.Options(g_tol = 1e-6); autodiff = :forward)
+    n_plain = ncalls[]
+    ncalls[] = 0
+    res, iters = DRModels._optimize_cumulative_re(counted, θ0, 1e-6)
+    @test DRModels.drm_optim_converged(plain)
+    @test DRModels.drm_optim_converged(res)
+    @test Optim.minimizer(res) == Optim.minimizer(plain)
+    @test Optim.minimum(res) == Optim.minimum(plain)
+    @test iters == Optim.iterations(plain)
+    @test ncalls[] == n_plain
+end
+
+# A polish that runs to its end but stops higher is not kept (the first result is returned), and
+# its iterations are still part of the reported count (PR #1720, 11 Dec audit: they were left out).
+# The objective here is shifted and moved after the first pass, so the second pass does real
+# iterations and ends 1.0 higher.
+@testset "_optimize_cumulative_re: a polish that ends higher is dropped, its iterations counted" begin
+    Optim = DRModels.Optim
+    f(x) = exp(x[1]) - 3 * x[1] + exp(-x[2]) + 2 * x[2]
+    f2(x) = f(x .- 0.5) + 1.0
+    θ0 = [0.0, 0.0]
+    ncalls = Ref(0)
+    switch_after = Ref(typemax(Int))
+    staged(x) = (ncalls[] += 1; ncalls[] > switch_after[] ? f2(x) : f(x))
+    # g_tol = 0: L-BFGS stops on its objective-change test, so the gradient test is not met.
+    first_pass = Optim.optimize(staged, θ0, Optim.LBFGS(), Optim.Options(g_tol = 0.0); autodiff = :forward)
+    @test !DRModels.drm_optim_converged(first_pass)
+    second_pass = Optim.optimize(f2, Optim.minimizer(first_pass), Optim.LBFGS(),
+                                 Optim.Options(g_tol = 0.0); autodiff = :forward)
+    @test Optim.iterations(second_pass) > 0
+    @test Optim.minimum(second_pass) > Optim.minimum(first_pass) + 0.5
+    switch_after[] = ncalls[]
+    ncalls[] = 0
+    res, iters = DRModels._optimize_cumulative_re(staged, θ0, 0.0)
+    @test Optim.minimizer(res) == Optim.minimizer(first_pass)        # first result kept
+    @test Optim.minimum(res) == Optim.minimum(first_pass)
+    @test iters == Optim.iterations(first_pass) + Optim.iterations(second_pass)
 end
 
 end # module

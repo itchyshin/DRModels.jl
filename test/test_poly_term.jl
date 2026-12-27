@@ -252,13 +252,13 @@ end
     # every refit builds its own basis, so the intervals equal those of a fresh formula object
     fresh = drm(mk(), Gaussian(); data = dB)
     ci_row(r) = (r.estimate, r.lower, r.upper)
-    bt_fit   = bootstrap_ci(fB; data = dB, B = 6, rng = Xoshiro(9))
-    bt_fresh = bootstrap_ci(fresh; data = dB, B = 6, rng = Xoshiro(9))
+    bt_fit   = bootstrap_ci(fB; data = dB, B = 10, rng = Xoshiro(9))
+    bt_fresh = bootstrap_ci(fresh; data = dB, B = 10, rng = Xoshiro(9))
     @test _pr_close(collect(Iterators.flatten(ci_row.(bt_fit))), collect(Iterators.flatten(ci_row.(bt_fresh))))
-    bt_f  = bootstrap_ci(f, Gaussian(); data = dB, B = 6, rng = Xoshiro(9))
-    bt_f2 = bootstrap_ci(mk(), Gaussian(); data = dB, B = 6, rng = Xoshiro(9))
+    bt_f  = bootstrap_ci(f, Gaussian(); data = dB, B = 10, rng = Xoshiro(9))
+    bt_f2 = bootstrap_ci(mk(), Gaussian(); data = dB, B = 10, rng = Xoshiro(9))
     @test _pr_close(collect(Iterators.flatten(ci_row.(bt_f))), collect(Iterators.flatten(ci_row.(bt_f2))))
-    bt_thr = bootstrap_ci(f, Gaussian(); data = dB, B = 6, rng = Xoshiro(9), threads = true)
+    bt_thr = bootstrap_ci(f, Gaussian(); data = dB, B = 10, rng = Xoshiro(9), threads = true)
     @test _pr_close(collect(Iterators.flatten(ci_row.(bt_thr))), collect(Iterators.flatten(ci_row.(bt_f2))))
     # profile likelihood on the reused-formula fit equals that of the fresh fit
     pr_a = confint(fB; method = :profile); pr_b = confint(fresh; method = :profile)

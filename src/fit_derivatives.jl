@@ -11,6 +11,12 @@ returns: in `coef(fit)` order, named by `coefnames(fit)`, on the scale `coef`
 reports (for example `log σ` for a `sigma` block, link-scale coefficients for
 the mean). `vcov(fit)` uses the same order and scale.
 
+The internal function `fit.nll` takes the parameters in this order too, with one
+exception (#1660). For a location-scale fit with linked random effects,
+`(1 | p | g)` in both `mu` and `sigma`, it takes the last three values as
+`L11, L21, L22`, while `coef(fit)` gives `L11, L22, L21`. So `fit.nll(fit.theta)` is not
+`-loglik(fit)` there. `gradient` and `hessian` allow for this.
+
 **Objective.** The objective is the negative log-likelihood the optimiser
 minimised: the ML negative log-likelihood on ML fits, including the prior-weighted
 one when `weights` were given; the negative REML criterion on REML fits; the
@@ -87,14 +93,20 @@ function hessian(fit::DrmFit)
                                          (x -> (g = zeros(length(x)); o = fit.nllgrad(g, x); o === nothing ? g : o))
         _fd_jacobian(gfun, θ)
     end
-    return Matrix{Float64}((H + H') / 2)
+    # (H + H') / 2 overflows for finite entries above floatmax / 2 (W10D-03-F2);
+    # _sym_mid halves first only then, so ordinary Hessians are bit-identical.
+    return Matrix{Float64}(_sym_mid.(H, H'))
 end
+
+# Midpoint of a and b: the plain (a + b) / 2 when the sum is finite, else halve
+# each first (finite operands whose sum overflows), W10D-03-F2 / W10D-04-F2.
+_sym_mid(a, b) = (s = a + b; isfinite(s) ? s / 2 : a / 2 + b / 2)
 
 function _fit_objective(fit::DrmFit, what::AbstractString)
     fit.nll === nothing && throw(ArgumentError(
         "$what(fit): this route did not store its objective (`fit.nll`), so the " *
         "$what cannot be evaluated"))
-    return fit.nll
+    return _public_order_objective(fit.nll)
 end
 
 function _fd_gradient(f, θ::Vector{Float64})

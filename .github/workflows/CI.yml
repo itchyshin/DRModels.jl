@@ -4,6 +4,10 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    # ready_for_review starts the suite when a draft is marked ready. Draft PRs
+    # skip the test shards; ci-ok still reports (CI speed-up, Shinichi approved
+    # recs 1-4, 4:14 PM MT 29 Nov 2026).
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     # Nightly full matrix (Julia 1.10 and 1) on main, so 1.10 stays covered
     # although pull requests run Julia 1 only.
@@ -83,6 +87,8 @@ jobs:
   test:
     name: Julia ${{ matrix.version }} - shard ${{ matrix.shard }}/4
     needs: changes
+    # Draft PRs skip the shards (ci-ok passes them as skipped by design).
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -114,15 +120,18 @@ jobs:
           # only. Nightly also runs Julia 1.10; uploading both versions of
           # the same src/ lines would double-count on Codecov. PRs already
           # run Julia 1 only. julia-runtest's default is coverage=true.
-          coverage: ${{ matrix.version == '1' }}
+          # 2026-11-29: coverage is off on pull requests (instrumented runs
+          # were ~445 runner-min per PR run). It stays on for the nightly
+          # schedule and manual dispatch on Julia 1.
+          coverage: ${{ matrix.version == '1' && github.event_name != 'pull_request' }}
         env:
           # test/runtests.jl treats an unset/empty value as "run everything", so
           # a local `julia test/runtests.jl` and Pkg.test() are unchanged.
           DRM_TEST_SHARD: ${{ format('{0}/4', matrix.shard) }}
-      - if: needs.changes.outputs.code == 'true' && matrix.version == '1'
+      - if: needs.changes.outputs.code == 'true' && matrix.version == '1' && github.event_name != 'pull_request'
         uses: julia-actions/julia-processcoverage@v1
       - name: Summarise shard lcov
-        if: needs.changes.outputs.code == 'true' && matrix.version == '1'
+        if: needs.changes.outputs.code == 'true' && matrix.version == '1' && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           test -f lcov.info
@@ -141,7 +150,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
       - name: Upload shard lcov artefact
-        if: needs.changes.outputs.code == 'true' && matrix.version == '1'
+        if: needs.changes.outputs.code == 'true' && matrix.version == '1' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v6
         with:
           name: coverage-lcov-julia1-shard${{ matrix.shard }}
@@ -170,9 +179,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Every shard must have succeeded
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+          # True only for a draft PR, where the shards are skipped by design.
+          # A ready PR (or any other event) still needs every shard to succeed.
+          IS_DRAFT_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
         run: |
-          echo "aggregate result of the test matrix: ${{ needs.test.result }}"
-          test "${{ needs.test.result }}" = "success"
+          echo "aggregate result of the test matrix: $TEST_RESULT (draft PR: $IS_DRAFT_PR)"
+          if [ "$IS_DRAFT_PR" = "true" ] && [ "$TEST_RESULT" = "skipped" ]; then
+            echo "Draft PR - Julia shards skipped by design; they run when the PR is marked ready for review."
+            exit 0
+          fi
+          test "$TEST_RESULT" = "success"
 
   # Julia 1.12 focused check. INFORMATIONAL: it is deliberately NOT in the
   # `needs` of `ci-ok`, and the job has `continue-on-error: true`, so a failure
@@ -210,7 +228,9 @@ jobs:
   julia-1-12:
     name: Julia 1.12 - focused list (informational)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'schedule'
+    # 2026-11-29: informational only, so it no longer runs on pull requests
+    # (~20 runner-min per PR run); nightly schedule and manual dispatch only.
+    if: needs.changes.outputs.code == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 30
@@ -291,10 +311,11 @@ jobs:
   codecov:
     name: codecov
     needs: [changes, test]
+    # 2026-11-29: PR shards no longer collect coverage, so the upload runs only
+    # for the nightly schedule and manual dispatch.
     if: >-
       needs.changes.outputs.code == 'true' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+      github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -1,6 +1,7 @@
 # `residuals(fit; type = :pearson)`: (y - E[Y]) / sqrt(Var[Y]) from the fitted distribution of each
 # observation for fixed-effect Gaussian, Poisson, NegBinomial2, Gamma and Beta fits; for LogNormal()
-# drmTMB standardises on the log scale (log y - mu) / sigma. The values are
+# drmTMB standardises on the log scale (log y - mu) / sigma, and for Binomial() on the proportion
+# scale (s / n - p) / sqrt(p (1 - p) / n). The values are
 # pinned from drmTMB 0.8.1 `residuals(fit, type = "pearson")` (generating script and data in
 # test/fixtures/pearson/). Other families and routes are refused by name.
 using DRModels, Test, Random, DelimitedFiles
@@ -41,6 +42,31 @@ end
     @test residuals(fit; type = :pearson) ≈ (data.y .- mu) ./ sqrt.(mu) rtol = 1e-12
 end
 
+@testset "Pearson residuals: Binomial() with varying trials matches drmTMB 0.8.1 (1e-6)" begin
+    m, _ = readdlm(joinpath(_PEARSON_DIR, "pearson_binomial.csv"), ','; header = true)
+    data = (; s = Float64.(m[:, 1]), fl = Float64.(m[:, 2]), x = Float64.(m[:, 3]))
+    fit = drm(bf(@formula(cbind(s, fl) ~ x)), DRModels.Binomial(); data)
+    @test fit.converged
+    @test length(unique(data.s .+ data.fl)) > 5
+    r = residuals(fit; type = :pearson)
+    @test length(r) == size(m, 1)
+    @test maximum(abs.(r .- Float64.(m[:, 4]))) < 1e-6
+end
+
+@testset "Pearson residuals: Binomial() uses drmTMB proportion-scale standardisation (#1365)" begin
+    xs = [0.843381, -0.885564, 0.116445, -0.252533, -0.093041, 0.252174, -0.66884, -0.341778,
+        0.079249, 0.943025, 0.642379, -0.641913, 0.990344, 0.63205, -0.116367, 0.853758,
+        -0.131609, 0.288373, -0.354713, 0.520755, 0.112061, 0.321753, -0.161323, -0.728472]
+    s = [3.0, 1.0, 2.0, 1.0, 0.0, 2.0, 4.0, 1.0, 3.0, 5.0, 2.0, 1.0, 4.0, 0.0, 3.0, 2.0,
+        1.0, 2.0, 1.0, 3.0, 2.0, 1.0, 0.0, 1.0]
+    fl = 8.0 .- s
+    data = (; x = xs, s, fl)
+    fit = drm(bf(@formula(cbind(s, fl) ~ x)), Binomial(); data)
+    p = fitted(fit)
+    r = residuals(fit; type = :pearson)
+    @test r ≈ (data.s ./ fit.scales[:trials] .- p) ./ sqrt.(p .* (1 .- p) ./ fit.scales[:trials]) rtol = 1e-12
+end
+
 @testset "Pearson residuals: LogNormal() uses drmTMB log-scale standardisation (#1365)" begin
     xs = [0.843381, -0.885564, 0.116445, -0.252533, -0.093041, 0.252174, -0.66884, -0.341778,
         0.079249, 0.943025, 0.642379, -0.641913, 0.990344, 0.63205, -0.116367, 0.853758,
@@ -79,12 +105,9 @@ end
     s = Float64.(rand(r, 0:8, n))
     d = (; x, g, y = yc, yp = ypos, yn = ycount, s, f = 8.0 .- s)
     student = drm(bf(@formula(y ~ x)), Student(); data = d)
-    binom = drm(bf(@formula(cbind(s, f) ~ x)), Binomial(); data = d)
-    for (label, fit) in (("Student()", student), ("Binomial()", binom))
-        msg = _pmsg(() -> residuals(fit; type = :pearson))
-        @test occursin("not implemented for $label", msg)
-        @test occursin("type = :quantile", msg)
-    end
+    msg = _pmsg(() -> residuals(student; type = :pearson))
+    @test occursin("not implemented for Student()", msg)
+    @test occursin("type = :quantile", msg)
     re = drm(bf(@formula(y ~ x + (1 | g))), DRModels.Gaussian(); data = d)
     msg = _pmsg(() -> residuals(re; type = :pearson))
     @test occursin("fixed-effect fits only", msg)
@@ -131,14 +154,19 @@ end
     yc = 1.0 .+ 0.5 .* x .+ randn(r, n)
     yz = Float64[rand(r) < 0.3 ? 0.0 : rand(r, 1:6) for _ in 1:n]
     ypos = Float64.(rand(r, 1:6, n))
-    d = (; x, g, v, yc, yz, ypos)
+    s = Float64.(rand(r, 0:8, n)); f = 8.0 .- s
+    d = (; x, g, v, yc, yz, ypos, s, f)
     fixed = ("fixed-effect fits only", "type = :quantile")
     cases = [
         ("zero inflation", () -> drm(bf(@formula(yz ~ x), @formula(zi ~ 1)), DRModels.Poisson(); data = d)),
-        ("hurdle", () -> drm(bf(@formula(yz ~ x), @formula(hu ~ 1)), DRModels.Poisson(); data = d)),
+        ("hurdle", () -> drm(bf(@formula(yz ~ x), @formula(hu ~ 1)), DRModels.NegBinomial2(); data = d)),
         ("scale random effect", () -> drm(bf(@formula(yc ~ x), @formula(sigma ~ 1 + (1 | g))), DRModels.Gaussian(); data = d)),
         ("meta_V with a random effect", () -> drm(bf(@formula(yc ~ x + meta_V(v) + (1 | g)), @formula(sigma ~ 1)), DRModels.Gaussian(); data = d)),
         ("mean random effect", () -> drm(bf(@formula(yc ~ x + (1 | g))), DRModels.Gaussian(); data = d)),
+        ("Binomial random intercept", () -> drm(bf(@formula(cbind(s, f) ~ x + (1 | g))), DRModels.Binomial(); data = d)),
+        # a correlated block is stored as `:recov`, not `:resd`
+        ("Binomial correlated slope", () -> drm(bf(@formula(cbind(s, f) ~ x + (1 + x | g))), DRModels.Binomial(); data = d)),
+        ("Poisson correlated slope", () -> drm(bf(@formula(yz ~ x + (1 + x | g))), DRModels.Poisson(); data = d)),
     ]
     for (label, mk) in cases
         fit = mk()

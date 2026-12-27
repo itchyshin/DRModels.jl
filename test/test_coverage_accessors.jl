@@ -41,6 +41,13 @@ using Test, LinearAlgebra, SparseArrays, Random
         @test eltype(nt.estimate) <: Real
     end
 
+    sigma = fixef(fit, :sigma)
+    expected_sigma = Dict(fe)[:sigma]
+    @test sigma == expected_sigma
+    @test sigma.names !== expected_sigma.names
+    @test sigma.estimate !== expected_sigma.estimate
+    @test_throws ArgumentError fixef(fit, :unknown)
+
     # recovers the data-generating coefficients (loose tolerance, single fit).
     mu = Dict(fixef(fit))[:mu].estimate
     @test mu[1] ≈ 0.5 atol = 0.15      # μ intercept

@@ -1,0 +1,1 @@
+| 2026-12-12 | **Gaussian meta_V ML zero weights** (CCE-24) | Native fixed-point R reference and Julia 1.12.6 bounds-checked tests | Red 3 pass, 3 fail. Green 6/6 new and 488/488 across six affected files. q=4 log likelihood −256.5084. | Codex |

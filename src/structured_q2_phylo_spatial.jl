@@ -214,7 +214,8 @@ function _default_structured_q2_sd(f::DrmFormula, fam; method = nothing)
     clean = try
         _, re, metav, st = _split_ranef(rest_rhs)
         isempty(re) && metav === nothing && st === nothing
-    catch
+    catch _e
+        _e isa InterruptException && rethrow()
         false
     end
     clean || return f
@@ -275,7 +276,8 @@ function _default_structured_q1_sd(f::DrmFormula, fam; method = nothing, K = not
     clean = try
         _, re, metav, st = _split_ranef(rest_rhs)
         isempty(re) && metav === nothing && st === nothing
-    catch
+    catch _e
+        _e isa InterruptException && rethrow()
         false
     end
     clean || return f

@@ -1,0 +1,1 @@
+| 2026-12-21 | Bivariate missing-response Rosetta guide, based on #1743 | Julia 1.10.14 bounds checks and local Documenter preview | The Lognormal draft passed weighting and missing-response regressions. The family-specific paragraph was verified in the combined 50-page preview. | Codex |

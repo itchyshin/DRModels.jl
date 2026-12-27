@@ -318,6 +318,7 @@ function drm_bridge_q2_phylo(; Y, X, species, tree, options = Dict{String,Any}()
         iterations = Int(get(opts, :iterations, 180)),
         g_tol = Float64(get(opts, :g_tol, 1e-4)),
         fd_h = Float64(get(opts, :fd_h, 1e-6)),
+        check_status = false,
     )
     return _bridge_q2_point_export(fit; family = "biv_gaussian",
                                    structured_type = "phylo")
@@ -363,6 +364,7 @@ function drm_bridge_q2_known_precision(; Y, X, group, Q,
         iterations = Int(get(opts, :iterations, 180)),
         g_tol = Float64(get(opts, :g_tol, 1e-4)),
         fd_h = Float64(get(opts, :fd_h, 1e-6)),
+        check_status = false,
     )
     out = _bridge_q2_point_export(
         fit;
@@ -452,6 +454,20 @@ function drm_bridge_inference(; formula, family::AbstractString, data,
     (!is_biv && (target === nothing || target.kind === :sd) && bridge_method == "profile" &&
      _bridge_has_sigma_phylo(bundle, fam)) &&
         (opts[:profile_ci] = true)
+    # Bivariate LogNormal with an ordinary `(1 | p | g)` is not fitted at all: say so, rather than
+    # the Gaussian route's "no single SD target" below.
+    is_biv && fam isa LogNormal && _refuse_biv_lognormal_ordinary_re(bundle)
+    # Bivariate ordinary `(1 | p | g)`: the group covariance is a 2x2 matrix, with no single SD row
+    # for the default target, and it has no SD block that `parm` could name. Refuse before the fit.
+    if is_biv && (target === nothing || target.kind !== :fixef) &&
+       any(ax -> _extract_ordinary_biv_re(Dict(bundle.forms), ax)[2] !== nothing,
+           ((:mu1, :mu2), (:sigma1, :sigma2)))
+        throw(ArgumentError(
+            "drm_bridge_inference: a bivariate fit with an ordinary `(1 | p | g)` pair has no single SD " *
+            "target (its group covariance is 2x2: two SDs and a correlation). Name a fixed-effect " *
+            "coefficient with `parm`, or read the group SDs and correlation from `group_covariance` in " *
+            "the `drm_bridge` result. Intervals for the group SDs are not exported by the bridge yet."))
+    end
     tree_obj = tree === nothing ? nothing : _bridge_tree(tree)
     fit = _bridge_fit(bundle, fam, dat; tree = tree_obj, K = K,
                       A = A, coords = coords, options = opts)
@@ -470,8 +486,10 @@ function drm_bridge_inference(; formula, family::AbstractString, data,
     if bridge_method == "profile"
         # Preserve the implicit SD target set, but an explicit fixed-effect
         # request must profile only that coefficient, not its entire block.
-        profile_parm = target === nothing ? [:resd_sigma, :resd, :resd_mu] :
+        profile_parm = target === nothing ? _present_blocks(fit, [:resd_sigma, :resd, :resd_mu]) :
             target.kind === :fixef ? rawtarget.param => rawtarget.coef : target.param
+        profile_parm isa AbstractVector && isempty(profile_parm) &&
+            throw(ArgumentError("drm_bridge_inference: no SD row in the result"))
         result = profile_result(fit; level = level, threads = threads, parm = profile_parm)
         row = target === nothing ? _bridge_pick_sd_row(result.ci) :
             target.kind === :fixef ? _bridge_pick_fixef_row(result.ci, rawtarget) :
@@ -548,7 +566,7 @@ function drm_bridge_inference(; formula, family::AbstractString, data,
             worker_threads = result.worker_threads,
             julia_threads = result.julia_threads,
             blas_threads = result.blas_threads,
-            message = "$(result.used)/$(result.attempted) successful refits",
+            message = _bootstrap_refit_message(result.used, result.attempted),
         )
     end
     throw(ArgumentError("drm_bridge_inference: unsupported method `$method`; " *
@@ -755,7 +773,7 @@ _bridge_has_sigma_phylo(bundle, fam) =
 # value there would silently do nothing. Like an unknown option key, it is refused by name
 # (the bridge fails closed rather than warning). The default value is always accepted.
 function _bridge_check_q4_f_reltol_route(bundle, fam, value::Float64, method::Symbol)
-    value == 1e-7 && return nothing
+    value == _Q4_F_RELTOL && return nothing
     (bundle isa BivariateDrmFormula && (fam isa Gaussian || fam isa LogNormal)) || return nothing
     marker = try
         _bivariate_q4_marker(Dict(bundle.forms))[2]
@@ -1808,8 +1826,8 @@ end
 """Actionable refusal text for a zero-inflated / hurdle family SPELLING.
 
 Zero-inflation (`zi`) and hurdle (`hu`) are FORMULA parts here, not families:
-the count family stays `poisson` / `nbinom2` and a keyed `zi ~ …` or `hu ~ …`
-entry adds the mixture (see `_bridge_formula` above, `test_zi.jl`,
+the count family stays `poisson` / `nbinom2` and a keyed `zi ~ …` or (`nbinom2` only)
+`hu ~ …` entry adds the mixture (see `_bridge_formula` above, `test_zi.jl`,
 `test_hurdle.jl`). drmTMB spells them the same way -- its `drm_family_type()`
 returns `"poisson"` for a zero-inflated Poisson, and `"zi_poisson"` is only its
 post-fit `model_type` -- so the R bridge never sends these tags. A caller
@@ -2433,6 +2451,9 @@ end
 # `Base.eval` on user-supplied text, which would run arbitrary code.
 function _bridge_eval_I(expr, ctx::_BridgeXlateCtx)
     expr isa Symbol && return _bridge_lookup_column(ctx, expr)
+    # R numeric literals are doubles even without a decimal point; a Julia Int literal
+    # would use wrapping Int arithmetic (2^63 -> -2^63), W13D-11-F3.
+    expr isa Integer && return Float64(expr)
     expr isa Number && return expr
     if expr isa Expr && expr.head === :call && expr.args[1] isa Symbol
         op = expr.args[1]
@@ -2794,6 +2815,11 @@ function _bridge_xlate(e::Expr, ctx::_BridgeXlateCtx;
     nested_scope = atom_scope === nothing ? source_label : atom_scope
     translated = Expr(:call, f, (_bridge_xlate(a, ctx;
         scalar_context = scalar_child, atom_scope = nested_scope) for a in e.args[2:end])...)
+    # R's log(x, base) is Julia's log(base, x): swap the arguments so the column is
+    # log_base(x), not its reciprocal. The public label stays R's spelling (W13D-11-F1).
+    if f === :log && length(translated.args) == 3
+        translated.args[2], translated.args[3] = translated.args[3], translated.args[2]
+    end
     return _bridge_record_scalar_label!(ctx, translated, source_label)
 end
 
@@ -2855,12 +2881,12 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
         "vcov" => V,
         "vcov_names" => cnames,
         # NaN (not the -1e18 sentinel) for a failed fit; the raw value stays on the DrmFit.
-        "loglik" => _bridge_loglik(fit.loglik, fit.converged),
-        "fit_failed" => _loglik_is_failed(fit.loglik, fit.converged),
-        "fit_failed_message" => _loglik_is_failed(fit.loglik, fit.converged) ?
+        "loglik" => fit.failed ? NaN : fit.loglik,
+        "fit_failed" => fit.failed,
+        "fit_failed_message" => fit.failed ?
             _BRIDGE_FIT_FAILED_MESSAGE : "",
-        "aic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : aic(fit),
-        "bic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : bic(fit),
+        "aic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : _aic_value(fit),
+        "bic" => fit.estim_method === :MAP && fit.penalty !== nothing ? NaN : _bic_value(fit),
         "df" => dof(fit),
         "nobs" => nobs(fit),
         # The optimiser-degeneracy-and-geometry gate, NOT `is_converged` (FX3b):
@@ -2878,7 +2904,7 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
         # fit had no signal that these were REML-restricted values — only a
         # Julia-side `@warn` that never crosses the boundary.
         "estim_method" => String(fit.estim_method),
-        "ml_loglik" => _loglik_is_failed(fit.loglik, fit.converged) ? NaN : fit.ml_loglik,
+        "ml_loglik" => fit.failed ? NaN : fit.ml_loglik,
         "infocrit_basis" => fit.estim_method === :MAP && fit.penalty !== nothing ? "unavailable" : fit.estim_method === :REML ? "reml" : "ml",
         # Optimiser iterations actually taken. -1 means the fitter does not record
         # it yet, which the R side must read as "unknown" -- NOT as zero. Before
@@ -2891,8 +2917,8 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
         # parity unless the engine reports it (Arc 2).
         "marginal" => String(fit.marginal),
         # `fitted()`/`residuals()`: DRModels.jl's own population-level values,
-        # except a zero-inflated count fit, which ships drmTMB's unconditional
-        # mean -- see `_bridge_fitted_marginal`. They are not drmTMB's values in
+        # except a zero-inflated, hurdle or zero-truncated count fit, which ships
+        # drmTMB's E[Y] -- see `_bridge_fitted_marginal`. They are not drmTMB's values in
         # general. In particular, for ordinary random-effect, phylogenetic,
         # covariance-block and AR1 / OU `temporal()` fits drmTMB's `fitted()`
         # adds the fitted modes and this payload does not. The structured
@@ -2929,7 +2955,7 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
     if fit.estim_method === :REML
         # A failed REML fit ships NaN (present), like `loglik` / `ml_loglik` above,
         # not the raw failure sentinel.
-        if _loglik_is_failed(fit.loglik, fit.converged)
+        if fit.failed
             out["reml_loglik"] = NaN
         else
             isnan(fit.reml_loglik) ||
@@ -3055,7 +3081,43 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
     if !isempty(q2_point_export)
         out["q2_point_export"] = q2_point_export
     end
+    group_covariance = _bridge_biv_ordinary_re_export(fit)
+    isempty(group_covariance) || (out["group_covariance"] = group_covariance)
     return out
+end
+
+# Bivariate Gaussian with an ordinary `(1 | p | g)` on mu1 and mu2: the 2x2 group covariance and the
+# fitted group effects. The coefficient vector carries this covariance only as three log-Cholesky
+# entries (`groupcov_Sigma_g:L11/L21/L22`), which are not drmTMB's two SDs and a correlation, and
+# `fitted` / `residuals` above are population level. This entry gives the R side the SDs, the
+# correlation and the per-row group effects (`eta_re`) it needs to report the pair as drmTMB does.
+#
+# The pair on sigma1 and sigma2 has the same entry with another `kind` and other `axes`: its SDs,
+# `effects` and `eta_re` are on the log sigma scale, so a reader of the mean pair cannot take it for one.
+function _bridge_biv_ordinary_re_export(fit)
+    onsigma = fit isa DrmFit && _is_biv_sigma_re_fit(fit)
+    (onsigma || (fit isa DrmFit && _is_biv_ordinary_re_fit(fit))) || return Dict{String,Any}()
+    ax1, ax2 = String.(fit.ranef.axes)
+    re = fit.ranef
+    Σ = Matrix{Float64}(re.Sigma_g)
+    d = sqrt.(max.(diag(Σ), 0.0))
+    U = Matrix{Float64}(re.effects[Symbol(re.group)])
+    gi = Vector{Int}(re.group_index)
+    return Dict{String,Any}(
+        "kind" => onsigma ? "biv_ordinary_sigma_re_v1" : "biv_ordinary_re_v1",
+        "group" => String(re.group),
+        "label" => String(re.tag),
+        "axes" => String[ax1, ax2],
+        "sigma_g" => Σ,
+        "sd" => Dict{String,Float64}(ax1 => d[1], ax2 => d[2]),
+        # NaN when a group SD is zero: the correlation is then not defined
+        "correlation" => d[1] > 0 && d[2] > 0 ? Σ[1, 2] / (d[1] * d[2]) : NaN,
+        "estimator" => String(fit.estim_method),
+        "n_groups" => size(U, 2),
+        "group_index" => gi,                       # 1-based level of each fitted row, first-appearance order
+        "effects" => U,                            # 2 x n_groups: one row per axis
+        "eta_re" => Dict{String,Any}(ax1 => U[1, gi], ax2 => U[2, gi]),
+    )
 end
 
 function _bridge_coef_vector(fit; labels::Union{Nothing,_BridgeFormulaLabels} = nothing,
@@ -3920,8 +3982,8 @@ end
     _bridge_fitted_marginal(fit) -> (fitted, residuals)
 
 `fitted()` and `residuals()` for the bridge payload. Returns DRModels.jl's own
-values unchanged for every fit except a zero-inflated count fit, whose mean is
-replaced by drmTMB's unconditional one (below).
+values unchanged for every fit except a zero-inflated, hurdle or zero-truncated
+count fit, whose mean is replaced by drmTMB's E[Y] (below).
 
 **Not drmTMB's values for every fit.** The payload is population level (`Xβ̂`,
 mapped to E[Y] since #1282) for every model, i.e. `fitted(fit; re = :zero)`.
@@ -3970,6 +4032,8 @@ zero-inflated count fits (`src/poisson.jl` `_fit_poisson_zi` stores
 and `scales[:zi]`). Hurdle fits store `scales[:hu]` instead and are
 repaired the same way (drmTMB's hurdle mean divides by `1 - P(0)` as well as
 scaling), through `_fitted_mean`, which is the E[Y] formula `fitted(fit)` uses.
+A zero-truncated Poisson or NB2 fit without a hurdle ships the truncated mean
+`mu / (1 - P(0))` through the same function (#1791).
 """
 function _bridge_fitted_marginal(fit::DrmFit)
     # Built on the stored component mean, not `fitted(fit)`: `fitted` is E[Y] for
@@ -3979,8 +4043,10 @@ function _bridge_fitted_marginal(fit::DrmFit)
     fit_vals = fit.means[:mu]
     fit_vals isa AbstractVector || return (fit_vals, residuals(fit; re = :zero))
     plain_resid = fit.obs[:mu] .- fit_vals
-    if haskey(fit.scales, :hu) && haskey(fit.obs, :mu)
+    if (haskey(fit.scales, :hu) || fit.family isa Union{TruncatedPoisson,TruncatedNegBinomial2}) &&
+            haskey(fit.obs, :mu)
         # Hurdle count fit: drmTMB's fitted() is E[Y] = (1 - hu) * mu / (1 - P(0)).
+        # Zero-truncated fit without a hurdle: E[Y] = mu / (1 - P(0)) (#1791).
         marginal = collect(float.(_fitted_mean(fit)))
         length(marginal) == length(fit.obs[:mu]) &&
             return (marginal, collect(float.(fit.obs[:mu])) .- marginal)
@@ -4541,7 +4607,7 @@ function _bridge_bivariate_inference(fit, dat, method::AbstractString;
             status = _bridge_bootstrap_status(result),
             attempted = result.attempted, used = result.used, failed = result.failed,
             elapsed = result.elapsed,
-            message = "$(result.used)/$(result.attempted) successful refits")
+            message = _bootstrap_refit_message(result.used, result.attempted))
     elseif method == "profile"
         # PROFILE-likelihood CIs for the among-axis SDs — hessian-free, so valid exactly
         # where the boundary Hessian is singular (a collapsed axis returns lower = 0).
@@ -4549,13 +4615,19 @@ function _bridge_bivariate_inference(fit, dat, method::AbstractString;
         # from gaussian_bivariate.jl), so no re-fit is needed.
         elapsed = @elapsed result = profile_sigma_a(fit; level = level)
         rows = result.summary
+        unresolved = count(r -> isnan(r.lower) && isnan(r.upper), rows)
+        message = fit.estim_method === :REML ?
+            "profile_sigma_a (ML profile-likelihood CIs; the fit is REML)" :
+            "profile_sigma_a (hessian-free profile-likelihood CIs)"
+        unresolved > 0 && (message *= "; both limits unresolved for $unresolved axes " *
+            "(for example when the fit is not at the best optimum)")
         return _bridge_inference_flatten_multi_profile(
             rows;
             method = "profile",
             status = "profile",
-            attempted = length(rows), used = length(rows), failed = 0,
+            attempted = length(rows), used = length(rows) - unresolved, failed = unresolved,
             elapsed = elapsed,
-            message = "profile_sigma_a (hessian-free profile-likelihood CIs)")
+            message = message)
     elseif method == "wald"
         throw(ArgumentError("drm_bridge_inference: `wald` CIs are not available for the " *
             "bivariate q=4 phylogenetic fit's among-axis SDs (boundary variance components — " *

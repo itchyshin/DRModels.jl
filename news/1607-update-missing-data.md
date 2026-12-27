@@ -1,0 +1,1 @@
+- **`update` without `data =` now throws an `ArgumentError` that says to pass the data (#1607).** It was a bare `UndefKeywordError`.

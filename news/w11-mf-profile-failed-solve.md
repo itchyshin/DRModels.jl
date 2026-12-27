@@ -1,0 +1,1 @@
+- **`fit_mixed_family` profile CI: a thrown inner solve is unresolved, not an error (W10D-05-F7).** When every inner profile solve throws, `_mf_profile_ci` now returns NaN endpoints instead of failing in `Optim.minimizer(nothing)`, and a warm-start rescue no longer reads the residual of an absent result. Solves that succeed are unchanged.

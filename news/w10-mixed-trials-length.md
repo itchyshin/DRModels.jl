@@ -1,0 +1,1 @@
+- **fit_mixed_family refuses trial-count vectors of the wrong length (W10D-05-F3).** trials1 and trials2 were checked for finiteness but not length, and the objective reads them for every pair under @inbounds, so a short vector could be read out of bounds. A length mismatch now throws a DimensionMismatch before fitting.
