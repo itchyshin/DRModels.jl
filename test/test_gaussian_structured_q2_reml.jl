@@ -18,6 +18,7 @@
 #   perturbations of the variance parameters (stationarity from outside the package).
 # Tolerances fixed before the first run: 1e-6 on log-likelihoods, 1e-6 on coefficients.
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 const _RQ2_BITS = 5   # 32 tips
@@ -42,10 +43,10 @@ function _rq2_grid(G)
 end
 
 function _rq2_fixture(C, ids; m = 10, seed = 20261108, rho = 0.0, sig_slope = 0.0)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     G = length(ids)
     z0 = repeat([-1.0, 1.0], G ÷ 2)
-    z1 = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]
+    z1 = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]  # StableRNG
     L = cholesky(Symmetric(C)).L
     n0 = randn(rng, G); n1 = randn(rng, G)
     u0 = exp.(log(0.6) .+ 0.4 .* z0) .* (L * n0)
@@ -54,7 +55,7 @@ function _rq2_fixture(C, ids; m = 10, seed = 20261108, rho = 0.0, sig_slope = 0.
     x = repeat(collect(range(-1.2, 1.2; length = m)), G)
     sig = exp.(log(0.5) .+ sig_slope .* x)
     y = 0.3 .+ 0.35 .* x .+ u0[gi] .+ x .* u1[gi] .+ sig .* randn(rng, length(x))
-    ord = randperm(rng, length(y))
+    ord = randperm(rng, length(y))  # StableRNG
     data = (; y = y[ord], x = x[ord], z0 = z0[gi][ord], z1 = z1[gi][ord], id = ids[gi][ord])
     return (; data, gi = gi[ord], z0, z1)
 end
@@ -136,7 +137,7 @@ end
             @test all(isfinite, stderror(fit))
             # Stationarity from outside the package: no perturbation of the variance
             # parameters improves the hand-built restricted likelihood.
-            rng = MersenneTwister(99)
+            rng = StableRNG(99)
             for _ in 1:6
                 s = 0.05
                 p = (sigc .+ s .* randn(rng, length(sigc)), a0 .+ s .* randn(rng, 2),

@@ -8,16 +8,17 @@
 # coefficient recovery |est - truth| < 1.0 (G = 30 levels, loose, no calibration
 # claim); fit sits at an optimum of the oracle surface (+/- 0.05 steps).
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function _gq2_fixture(; G = 30, m = 12, seed = 20261107)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     R = 0.4 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     s = collect(range(0.7, 1.6; length = G))
     C = Matrix(Diagonal(s) * R * Diagonal(s))
-    labels = ["id_$(i)" for i in randperm(rng, G)]
+    labels = ["id_$(i)" for i in randperm(rng, G)]  # StableRNG
     z0 = repeat([-1.0, 1.0], inner = G ÷ 2)
-    z1 = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]
+    z1 = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]  # StableRNG
     a0, a1 = [-0.7, 0.4], [-0.9, 0.5]
     L = cholesky(Symmetric(C)).L
     u0 = exp.(a0[1] .+ a0[2] .* z0) .* (L * randn(rng, G))
@@ -25,7 +26,7 @@ function _gq2_fixture(; G = 30, m = 12, seed = 20261107)
     gi = repeat(1:G, inner = m)
     x = randn(rng, G * m)
     y = 0.3 .+ 0.2 .* x .+ u0[gi] .+ x .* u1[gi] .+ 0.4 .* randn(rng, G * m)
-    ord = randperm(rng, length(y))
+    ord = randperm(rng, length(y))  # StableRNG
     group = labels[gi][ord]
     fitted = unique(group)
     orig = [findfirst(==(l), labels) for l in fitted]

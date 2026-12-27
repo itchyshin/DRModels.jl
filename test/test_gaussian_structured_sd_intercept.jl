@@ -11,6 +11,7 @@
 # the fitter's code. Candidate-level evidence: one fixture per route, no
 # calibration claim.
 using DRModels, Test, Random, LinearAlgebra, Statistics
+using StableRNGs
 import Distributions
 
 function _gsi_kernel(kind::Symbol, G::Int, rng)
@@ -27,9 +28,9 @@ function _gsi_kernel(kind::Symbol, G::Int, rng)
 end
 
 function _gsi_fixture(kind::Symbol; G = 24, m = 10, seed = 20261102)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     C, coords = _gsi_kernel(kind, G, rng)
-    labels = ["id_$(i)" for i in randperm(rng, G)]
+    labels = ["id_$(i)" for i in randperm(rng, G)]  # StableRNG
     zgroup = repeat([-1.0, 1.0], inner = G ÷ 2)
     alpha = [-0.4, 0.55]
     sdg = exp.(alpha[1] .+ alpha[2] .* zgroup)
@@ -39,7 +40,7 @@ function _gsi_fixture(kind::Symbol; G = 24, m = 10, seed = 20261102)
     y = 0.3 .+ 0.2 .* x .+ u[group_index] .+ 0.5 .* randn(rng, G * m)
     group = labels[group_index]
     # Shuffle rows; align the kernel (and coords) to the first-seen levels.
-    ord = randperm(rng, length(y))
+    ord = randperm(rng, length(y))  # StableRNG
     fitted_labels = unique(group[ord])
     orig = [findfirst(==(l), labels) for l in fitted_labels]
     gi = [findfirst(==(l), fitted_labels) for l in group[ord]]

@@ -30,7 +30,7 @@ function _nb2_animal_sd_fixture(alpha; G = 40, m = 24, seed = 20261024)
 
     # Scramble observation order while retaining explicit group IDs. The
     # predictor-to-provider ordering checks below must follow IDs, not rows.
-    order = randperm(rng, length(g))
+    order = randperm(rng, length(g))  # StableRNG
     fit_levels = unique(g[order])
     return (; y = Float64.(y[order]), x = x[order], z = z[order], g = g[order]),
            R[fit_levels, fit_levels], zgroup[fit_levels], fit_levels, alpha

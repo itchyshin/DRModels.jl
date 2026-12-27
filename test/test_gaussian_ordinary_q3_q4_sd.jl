@@ -11,13 +11,14 @@
 #   bug emulations (swapped SD columns, R = I) move the oracle by > 1 nat
 #   nesting: logLik(w model) >= logLik(constant-SD model) - 1e-6
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function _q34_fixture(q; G = 60, m = 8, seed = 20261107)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     Rm = q == 3 ? [1 0.4 -0.3; 0.4 1 0.2; -0.3 0.2 1.0] :
                   [1 0.4 -0.3 0.2; 0.4 1 0.2 -0.1; -0.3 0.2 1 0.3; 0.2 -0.1 0.3 1.0]
-    w = collect(range(-1.5, 1.5; length = G))[randperm(rng, G)]
+    w = collect(range(-1.5, 1.5; length = G))[randperm(rng, G)]  # StableRNG
     a0 = [-0.5, -0.8, -0.7, -0.6][1:q]
     a1 = [0.5, -0.4, 0.7, 0.3][1:q]
     n = G * m

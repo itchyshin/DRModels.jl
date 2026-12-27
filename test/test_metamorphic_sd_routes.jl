@@ -125,7 +125,7 @@ function gen_fixture(r::Route)
     C = r.level === :phylo ? tree_corr(G) : grid_kernel(grid_xy(G))
     return (; y = getc(col, Float64), x = getc("x", Float64), z = randn(rng, n), u = zeros(n),
             v = randn(rng, n) .* 0.5, gi, zs, C, ids = ["t$(lpad(i, 2, '0'))" for i in 1:G],
-            relname = ["lev_$(lpad(p, 3, '0'))" for p in randperm(rng, G)],
+            relname = ["lev_$(lpad(p, 3, '0'))" for p in randperm(rng, G)],  # StableRNG
             ord = collect(1:n), G, n)
 end
 
@@ -137,8 +137,8 @@ function gen(r::Route; seed = r.seed)
     C = r.level === :phylo ? tree_corr(G) : r.level === :spatial ? grid_kernel(grid_xy(G)) :
         r.level === :animal ? [0.3^abs(i - j) for i in 1:G, j in 1:G] : Matrix{Float64}(I, G, G)
     L = cholesky(Symmetric(C)).L
-    zs = [k == 1 ? ifelse.(randperm(rng, G) .<= G ÷ 2, -1.0, 1.0) :
-                   collect(range(-1.0, 1.0; length = G))[randperm(rng, G)] for k in 1:q]
+    zs = [k == 1 ? ifelse.(randperm(rng, G) .<= G ÷ 2, -1.0, 1.0) :  # StableRNG
+                   collect(range(-1.0, 1.0; length = G))[randperm(rng, G)] for k in 1:q]  # StableRNG
     gi = repeat(1:G, inner = m)
     x = repeat(collect(range(-1.2, 1.2; length = m)), G)
     z = randn(rng, n) .* 0.8; v = randn(rng, n) .* 0.5; u4 = randn(rng, n)
@@ -176,8 +176,8 @@ function gen(r::Route; seed = r.seed)
     else
         Float64.(rand(rng, n) .< 1 ./ (1 .+ exp.(-eta)))
     end
-    return (; y, x, z, u = u4, v, gi, zs, C, ids, relname = ["lev_$(lpad(p, 3, '0'))" for p in randperm(rng, G)],
-            ord = randperm(rng, n), G, n)
+    return (; y, x, z, u = u4, v, gi, zs, C, ids, relname = ["lev_$(lpad(p, 3, '0'))" for p in randperm(rng, G)],  # StableRNG
+            ord = randperm(rng, n), G, n)  # StableRNG
 end
 
 # Data and structural keywords for a row permutation and a level naming. `A` is in

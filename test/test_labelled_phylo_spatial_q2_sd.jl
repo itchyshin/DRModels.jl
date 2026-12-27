@@ -10,6 +10,7 @@
 # first run: -loglik vs oracle atol 1e-4 (Laplace) / 1e-6 (Gaussian); rho
 # recovery |rho_hat - 0.5| < 0.45; labelled loglik >= unlabelled - 1e-6.
 using DRModels, Test, Random, LinearAlgebra, Statistics
+using StableRNGs
 import Distributions
 
 const _LPS_BITS = 5                         # 32 tips, balanced binary tree
@@ -41,10 +42,10 @@ _lps_rho(eta) = 0.999999 * tanh(eta)
 # weakly; a boundary optimum is a property of that draw, not a fitter fault).
 # Seeds 1-3 all converge in the interior, with rho_hat between 0.19 and 0.71.
 function _lps_fixture_generate(C, ids; m = 12, seed = 1, rho = 0.5, sigma_nb = 0.45, sigma_g = 0.5)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     G = length(ids)
     z0 = repeat([-1.0, 1.0], G ÷ 2)
-    z1 = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]
+    z1 = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]  # StableRNG
     L = cholesky(Symmetric(C)).L
     n0, n1 = randn(rng, G), randn(rng, G)
     u0 = L * n0
@@ -58,7 +59,7 @@ function _lps_fixture_generate(C, ids; m = 12, seed = 1, rho = 0.5, sigma_nb = 0
     r = 1 / sigma_nb^2
     yn = Float64.([rand(rng, Distributions.NegativeBinomial(r, r / (r + exp(v)))) for v in eta])
     yg = eta .+ sigma_g .* randn(rng, length(eta))
-    ord = randperm(rng, length(yp))
+    ord = randperm(rng, length(yp))  # StableRNG
     data = (; yp = yp[ord], yn = yn[ord], yg = yg[ord], x = x[ord],
             z0 = z0[gi][ord], z1 = z1[gi][ord], id = ids[gi][ord])
     return (; data, gi = gi[ord])
@@ -174,7 +175,7 @@ end
                 s1 = exp.(hcat(ones(length(y)), data.z1) * theta[6:7])
                 v = exp(2 * theta[3]) .+ diag(C)[fx.gi] .* (s0 .^ 2 .+ data.x .^ 2 .* s1 .^ 2 .+
                                                          2 * rho .* data.x .* s0 .* s1)
-                Y = simulate(fit; nsim = 3000, rng = MersenneTwister(11), data, kw...)
+                Y = simulate(fit; nsim = 3000, rng = StableRNG(11), data, kw...)
                 vs = vec(var(Y; dims = 2))
                 for rows in (findall(>(0.9), data.x), findall(<(-0.9), data.x))
                     @test abs(mean(vs[rows]) / mean(v[rows]) - 1) < 0.05

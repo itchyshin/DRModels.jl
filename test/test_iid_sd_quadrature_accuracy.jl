@@ -78,7 +78,7 @@ function _iid_fixture(fam::String, kind::Symbol, seed::Int; G = 100, m = 5, a0 =
     rng = StableRNG(seed)
     g = repeat(1:G, inner = m)
     n = G * m
-    zg = randperm(rng, G) |> p -> range(-1, 1; length = G)[p]
+    zg = randperm(rng, G) |> p -> range(-1, 1; length = G)[p]  # StableRNG
     alpha = [a0, 0.7]
     sdg = exp.(alpha[1] .+ alpha[2] .* zg)
     u = sdg .* randn(rng, G)

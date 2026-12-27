@@ -29,7 +29,7 @@ end
 function _gss_fixture(kind::Symbol; G = 20, m = 10, seed = 20261101)
     rng = MersenneTwister(seed)
     C, coords = _gss_kernel(kind, G, rng)
-    labels = ["id_$(i)" for i in randperm(rng, G)]
+    labels = ["id_$(i)" for i in randperm(rng, G)]  # StableRNG
     zgroup = repeat([-1.0, 1.0], inner = G ÷ 2)
     alpha = [-0.4, 0.5]
     sdg = exp.(alpha[1] .+ alpha[2] .* zgroup)
@@ -39,7 +39,7 @@ function _gss_fixture(kind::Symbol; G = 20, m = 10, seed = 20261101)
     y = 0.3 .+ 0.2 .* x .+ x .* u[group_index] .+ 0.5 .* randn(rng, G * m)
     group = labels[group_index]
     # Shuffle rows; align the kernel (and coords) to the first-seen levels.
-    ord = randperm(rng, length(y))
+    ord = randperm(rng, length(y))  # StableRNG
     fitted_labels = unique(group[ord])
     orig = [findfirst(==(l), labels) for l in fitted_labels]
     gi = [findfirst(==(l), fitted_labels) for l in group[ord]]

@@ -12,6 +12,7 @@
 # |grad|_inf < 1e-6, Hessian PD; constant-SD fit equals the oracle with a
 # constant SD to 1e-5.
 using DRModels, Random, Test, LinearAlgebra, ForwardDiff
+using StableRNGs
 import Distributions
 using Distributions: Normal, NegativeBinomial, logpdf
 using Statistics: median
@@ -46,11 +47,11 @@ function _gps_tree(rng, labels; height = 1.0)
 end
 
 function _gps_fixture(provider::Symbol; seed, n_g = 48, n_each = 20)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     ids = [string("s", lpad(string(j), 2, '0')) for j in 1:n_g]
     tree = nothing; coords = nothing
     K = if provider === :phylo
-        tree, C = _gps_tree(rng, shuffle(rng, ids))
+        tree, C = _gps_tree(rng, shuffle(rng, ids))  # StableRNG
         Cl = similar(C)
         # C is in the shuffled tip order; reorder to ids order through labels
         lab_order = [m.match for m in eachmatch(r"s\d\d", tree)]
