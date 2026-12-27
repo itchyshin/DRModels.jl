@@ -21,7 +21,7 @@ using Test, Random, LinearAlgebra, StableRNGs, Logging
         id = String[]; t = Float64[]; x = Float64[]; y = Float64[]
         for s in 1:S
             k = rand(rng, 2:7)
-            ts = kind === :ar1 ? Float64.(sort(randperm(rng, 15)[1:k])) : sort(10 .* rand(rng, k))
+            ts = kind === :ar1 ? Float64.(sort(randperm(rng, 15)[1:k])) : sort(10 .* rand(rng, k))  # StableRNG
             R = kind === :ar1 ? [0.6^abs(a - b) for a in ts, b in ts] :
                                 [exp(-0.45 * abs(a - b)) for a in ts, b in ts]
             xs = randn(rng, k)
@@ -29,7 +29,7 @@ using Test, Random, LinearAlgebra, StableRNGs, Logging
             append!(id, fill("s$s", k)); append!(t, ts); append!(x, xs)
             append!(y, 0.8 .+ 0.4 .* xs .+ a .+ sb * randn(rng) .+ σ .* randn(rng, k))
         end
-        p = randperm(rng, length(y))
+        p = randperm(rng, length(y))  # StableRNG
         tt = kind === :ar1 ? Int.(t[p]) : t[p]
         return (y = y[p], x = x[p], id = id[p], occ = tt)
     end
@@ -89,7 +89,7 @@ using Test, Random, LinearAlgebra, StableRNGs, Logging
         cl = [(nwk = lev[i], h = 0.0, mem = [i]) for i in 1:m]
         h = 0.0
         while length(cl) > 1
-            i, j = randperm(rng, length(cl))[1:2]
+            i, j = randperm(rng, length(cl))[1:2]  # StableRNG
             a, b = cl[i], cl[j]
             h += 0.2 + rand(rng)
             for (c, l) in ((a, h - a.h), (b, h - b.h)), p in c.mem, q in c.mem
@@ -111,7 +111,7 @@ using Test, Random, LinearAlgebra, StableRNGs, Logging
             append!(sp, fill(lev[s], k)); append!(t, ts); append!(x, xs)
             append!(y, 0.25 .+ 0.45 .* xs .+ a[s] .+ b .+ 0.4 .* randn(rng, k))
         end
-        p = randperm(rng, length(y))
+        p = randperm(rng, length(y))  # StableRNG
         d = (y = y[p], x = x[p], species = sp[p], elapsed = t[p])
         f = bf(@formula(y ~ x + phylo(1 | species) + temporal(1 | species, elapsed, ou)),
                @formula(sigma ~ 1))

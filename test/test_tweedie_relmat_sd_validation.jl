@@ -1,15 +1,16 @@
 using DRModels, Test, LinearAlgebra, Random
+using StableRNGs
 using DRModels: Optim
 import Distributions
 
 function _tweedie_relmat_validation_fixture()
     G, m = 32, 8
-    rng = MersenneTwister(20261026)
-    order = randperm(rng, G)
+    rng = StableRNG(20261026)
+    order = randperm(rng, G)  # StableRNG
     group_labels = ["g$(i)" for i in order]
     group_id = repeat(1:G; inner = m)
     group = group_labels[group_id]
-    z_group = [zeros(G ÷ 2); ones(G ÷ 2)][randperm(rng, G)]
+    z_group = [zeros(G ÷ 2); ones(G ÷ 2)][randperm(rng, G)]  # StableRNG
     base_R = 0.45 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     kernel_sd = ifelse.(z_group .== 0, 1.0, 2.0)
     K = kernel_sd .* base_R .* kernel_sd'

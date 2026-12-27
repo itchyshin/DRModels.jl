@@ -22,7 +22,7 @@ using Distributions: MvNormal, logpdf
         cl = [(nwk = names[i], h = 0.0, mem = [i]) for i in 1:m]
         h = 0.0
         while length(cl) > 1
-            i, j = randperm(rng, length(cl))[1:2]
+            i, j = randperm(rng, length(cl))[1:2]  # StableRNG
             a, b = cl[i], cl[j]
             h += 0.2 + rand(rng)
             la = ultrametric ? h - a.h : 0.05 + rand(rng)
@@ -67,7 +67,7 @@ using Distributions: MvNormal, logpdf
             append!(sp, fill(lev[s], k)); append!(t, ts); append!(x, xs)
             append!(y, β[1] .+ β[2] .* xs .+ a[s] .+ b .+ σ .* randn(rng, k))
         end
-        p = randperm(rng, length(y))
+        p = randperm(rng, length(y))  # StableRNG
         return (y = y[p], x = x[p], species = sp[p], elapsed = t[p]), nwk, Cc, lev
     end
     fP = bf(@formula(y ~ x + phylo(1 | species) + temporal(1 | species, elapsed, ou)),

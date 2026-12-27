@@ -53,7 +53,7 @@ using Test, Random, LinearAlgebra, StableRNGs, Statistics, Logging
             append!(id, fill("site$(lpad(s, 3, '0'))", K)); append!(t, occ); append!(x, xs)
             append!(y, β[1] .+ β[2] .* xs .+ σ .* (L * randn(rng, K)))
         end
-        p = randperm(rng, length(y))
+        p = randperm(rng, length(y))  # StableRNG
         return (y = y[p], x = x[p], id = id[p], occ = t[p])
     end
     fT = bf(@formula(y ~ x + temporal(1 | id, occ, homtoep)), @formula(sigma ~ 1))
