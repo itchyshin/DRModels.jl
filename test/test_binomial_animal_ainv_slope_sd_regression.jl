@@ -1,13 +1,14 @@
 using DRModels, Test, Random, LinearAlgebra, SparseArrays
+using StableRNGs
 import Distributions
 
 function _binomial_animal_ainv_slope_sd_fixture(; G = 64, m = 32,
                                                  seed = 20261024)
-    rng = MersenneTwister(seed)
-    group_order = randperm(rng, G)
+    rng = StableRNG(seed)
+    group_order = randperm(rng, G)  # StableRNG
     group_index = repeat(1:G, inner = m)
     group = repeat(group_order, inner = m)
-    z_group = ifelse.(randperm(rng, G) .<= G ÷ 2, -1.0, 1.0)
+    z_group = ifelse.(randperm(rng, G) .<= G ÷ 2, -1.0, 1.0)  # StableRNG
     z = repeat(z_group, inner = m)
     x_within = collect(range(-1.2, 1.2; length = m))
     x = repeat(x_within, outer = G)
@@ -46,8 +47,8 @@ end
     # loading, so this checks more than the response range.
     draw_seed = 20261025
     simulator = DRModels._marginal_simulator_build(precision_fit, data; Ainv)
-    actual_draw = simulator(MersenneTwister(draw_seed))
-    oracle_rng = MersenneTwister(draw_seed)
+    actual_draw = simulator(StableRNG(draw_seed))
+    oracle_rng = StableRNG(draw_seed)
     qchol = cholesky(Symmetric(sparse(Ainv)))
     latent_draw = DRModels._binomial_animal_precision_draw(oracle_rng, qchol,
                                                            length(fixture.z_group))
@@ -60,7 +61,7 @@ end
     @test actual_draw == expected_draw
 
     boot = bootstrap_result(precision_fit; data, Ainv, B = 1,
-        rng = MersenneTwister(20261026), failures = :skip)
+        rng = StableRNG(20261026), failures = :skip)
     @test boot.attempted == 1
     @test boot.used == 1
     @test boot.failed == 0

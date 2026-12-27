@@ -73,7 +73,7 @@ function _bss_generate(C, ids; q, shuffle, m = 10, seed = 20261108)
     rng = StableRNG(seed)
     G = length(ids)
     z0 = repeat([-1.0, 1.0], G ÷ 2)
-    z1 = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]
+    z1 = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]  # StableRNG
     L = cholesky(Symmetric(C)).L
     u0 = exp.(log(0.5) .+ 0.35 .* z0) .* (L * randn(rng, G))
     u1 = q == 2 ? exp.(log(0.35) .- 0.3 .* z1) .* (L * randn(rng, G)) : zeros(G)
@@ -85,7 +85,7 @@ function _bss_generate(C, ids; q, shuffle, m = 10, seed = 20261108)
     y = [Distributions.quantile(Distributions.Beta(mu[i] * phi, (1 - mu[i]) * phi), rand(rng))
          for i in eachindex(mu)]
     y = clamp.(y, nextfloat(0.0), prevfloat(1.0))
-    ord = shuffle ? randperm(rng, length(y)) : collect(eachindex(y))
+    ord = shuffle ? randperm(rng, length(y)) : collect(eachindex(y))  # StableRNG
     return (; y = y[ord], x = x[ord], z0 = z0[gi][ord], z1 = z1[gi][ord],
             id = ids[gi][ord], gi = gi[ord])
 end

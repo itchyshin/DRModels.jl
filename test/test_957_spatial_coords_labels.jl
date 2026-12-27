@@ -6,10 +6,11 @@
 # is: `ids = [label of each row]`, or a Dict keyed by site label. An unlabelled
 # matrix keeps the first-seen convention and warns on every call.
 using DRModels
+using StableRNGs
 using Test, Random, LinearAlgebra
 
 @testset "#957: spatial coords matched to sites by label" begin
-    rng = MersenneTwister(957)
+    rng = StableRNG(957)
     G = 12; m = 5
     sites_sorted = ["s$(i)" for i in 1:G]                       # coords rows, sorted by id
     xy = rand(rng, G, 2) .* 10.0
@@ -47,13 +48,13 @@ using Test, Random, LinearAlgebra
 end
 
 @testset "#957: Poisson spatial coords matched by label" begin
-    rng = MersenneTwister(9571)
+    rng = StableRNG(9571)
     G = 25; m = 8
     sites_sorted = ["p$(i)" for i in 1:G]
     xy = rand(rng, G, 2) .* 10.0
     D = [sqrt(sum(abs2, xy[k, :] .- xy[l, :])) for k in 1:G, l in 1:G]
     u = 0.9 .* (cholesky(Symmetric(exp.(-D ./ 3.0) + 1e-8I)).L * randn(rng, G))
-    visit = randperm(rng, G)
+    visit = randperm(rng, G)  # StableRNG
     site_col = repeat(sites_sorted[visit], inner = m); n = length(site_col)
     x = randn(rng, n)
     λ = exp.(0.3 .+ 0.4x .+ u[indexin(site_col, sites_sorted)])

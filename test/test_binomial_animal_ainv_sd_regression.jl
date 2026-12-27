@@ -1,9 +1,10 @@
 using DRModels, Test, Random, LinearAlgebra, SparseArrays
+using StableRNGs
 import Distributions
 
 function _binomial_animal_ainv_sd_fixture(; G = 72, m = 24, seed = 20261023)
-    rng = MersenneTwister(seed)
-    order = randperm(rng, G)
+    rng = StableRNG(seed)
+    order = randperm(rng, G)  # StableRNG
     labels = ["animal_$(i)" for i in order]
     R = 0.4 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     marginal_sd = collect(range(0.7, 1.5; length = G))
@@ -41,7 +42,7 @@ end
 
     # 24000 draws put the 0.08 tolerance near four Monte Carlo standard
     # errors for the largest variance (2.25); 1500 draws left it near one.
-    oracle_rng = MersenneTwister(20261024)
+    oracle_rng = StableRNG(20261024)
     qchol = cholesky(Symmetric(sparse(Ainv)))
     latent_draws = hcat((DRModels._binomial_animal_precision_draw(
         oracle_rng, qchol, size(Ainv, 1)) for _ in 1:24000)...)
@@ -51,7 +52,7 @@ end
     @test diag(sample_cov)[diag_probe] ≈ diag(A)[diag_probe] atol = 0.08
     @test sample_cov[1, 2] ≈ A[1, 2] atol = 0.05
     simulated = DRModels._marginal_simulator(precision_fit, data; Ainv)(
-        MersenneTwister(20261026))
+        StableRNG(20261026))
     @test length(simulated) == length(data.y)
     @test all(in((0.0, 1.0)), simulated)
 
@@ -63,7 +64,7 @@ end
     @test coef(constant_Ainv, :sd) ≈ coef(constant_A, :sd) atol = 2e-5
 
     boot = bootstrap_result(precision_fit; data, Ainv, B = 1,
-        rng = MersenneTwister(20261025), failures = :skip)
+        rng = StableRNG(20261025), failures = :skip)
     @test boot.attempted == boot.used == 1
     @test boot.failed == 0
     @test Set(row.param for row in boot.summary) == Set([:mu, :sd])

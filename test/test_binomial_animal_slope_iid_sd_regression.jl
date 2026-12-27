@@ -62,7 +62,7 @@ end
     x = randn(rng, length(animal_index))
     animal_design = x
     correlation = [0.45^abs(i - j) for i in 1:G, j in 1:G]
-    animal_scale = randperm(rng, G) ./ G .+ 0.5
+    animal_scale = randperm(rng, G) ./ G .+ 0.5  # StableRNG
     A = Diagonal(animal_scale) * correlation * Diagonal(animal_scale)
     animal_u = cholesky(Symmetric(A)).L * randn(rng, G)
     iid_u = randn(rng, H)
@@ -117,7 +117,7 @@ end
     @test fit.loglik ≈ dense_loglik atol = 2e-5
 
     boot = bootstrap_result(fit; data, A, B = 1,
-        rng = MersenneTwister(20261028), failures = :error)
+        rng = StableRNG(20261028), failures = :error)
     @test boot.attempted == boot.used == 1
     @test boot.failed == 0
     @test Set(row.param for row in boot.summary) == Set([:mu; blocks])

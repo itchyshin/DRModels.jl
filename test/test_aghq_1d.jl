@@ -8,6 +8,7 @@
 # Default `marginal = :LA` stays today's GHQ-32. Capability row stays missing.
 
 using DRModels
+using StableRNGs
 using Test
 using Random
 using LinearAlgebra
@@ -48,7 +49,7 @@ const DA = DRModels
     end
 
     @testset "adaptive k=5 nll agrees with GHQ-32 on a tiny Poisson (1|g) — not recovery" begin
-        rng = MersenneTwister(448)
+        rng = StableRNG(448)
         G = 8; per = 6; n = G * per
         g = repeat(1:G, inner = per)
         x = randn(rng, n)
@@ -131,7 +132,7 @@ end
         @test DA._marginal_method(:VA) == DA.Variational()
     end
 
-    rng = MersenneTwister(44801)
+    rng = StableRNG(44801)
     G = 12; per = 6; n = G * per
     g = repeat(1:G, inner = per); x = randn(rng, n)
     β = [0.20, 0.35]; σb = 0.50
@@ -174,7 +175,7 @@ end
     end
 
     @testset "fail-loud: phylo / crossed / relmat / (1+x|g) / associate_pairs" begin
-        h = repeat(1:G, inner = per)[randperm(rng, n)]
+        h = repeat(1:G, inner = per)[randperm(rng, n)]  # StableRNG
         data2 = (; y, x, g, h)
 
         e_corr = _aghq_err(() -> drm(bf(@formula(y ~ x + (1 + x | g))), Poisson();

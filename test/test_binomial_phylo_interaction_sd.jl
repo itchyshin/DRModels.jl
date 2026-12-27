@@ -49,7 +49,7 @@ end
     polls = phy2.leaf_names
     host = String[]; pollinator = String[]; pair = String[]
     x = Float64[]; z = Float64[]
-    z_by_pair = shuffle!(rng, vcat(fill(-1.0, 32), fill(1.0, 32)))
+    z_by_pair = shuffle!(rng, vcat(fill(-1.0, 32), fill(1.0, 32)))  # StableRNG
     pair_index = 0
     for (ih, h) in enumerate(hosts), (ip, p) in enumerate(polls)
         pair_index += 1
@@ -69,7 +69,7 @@ end
     prob = 1 ./ (1 .+ exp.(-eta))
     successes = Float64.(rand.(Ref(rng), Distributions.Bernoulli.(prob)))
     failures = 1 .- successes
-    order = randperm(rng, length(x))
+    order = randperm(rng, length(x))  # StableRNG
     data = (; successes = successes[order], failures = failures[order],
         x = x[order], z = z[order], host = host[order],
         pollinator = pollinator[order], pair = pair[order])
@@ -93,25 +93,25 @@ end
     @test all(isfinite, vcov(fit))
     marginal_simulator = DRModels._marginal_simulator_build(
         fit, data; tree1, tree2)
-    simulated = marginal_simulator(MersenneTwister(20261028))
+    simulated = marginal_simulator(StableRNG(20261028))
     @test length(simulated) == length(data.successes)
     @test all(y -> y == 0 || y == 1, simulated)
     bootstrap = bootstrap_result(fit; data, tree1, tree2, B = 1,
-                                rng = MersenneTwister(20261029), failures = :skip)
+                                rng = StableRNG(20261029), failures = :skip)
     @test bootstrap.attempted == 1
     @test bootstrap.used == 1
     bootstrap_intervals = bootstrap_ci(
         fit; data, tree1, tree2, B = 2,
-        rng = MersenneTwister(20261030), failures = :skip)
+        rng = StableRNG(20261030), failures = :skip)
     @test !isempty(bootstrap_intervals)
     @test any(row -> row.param === :sd, bootstrap_intervals)
     bootstrap_summaries = bootstrap_summary(
         fit; data, tree1, tree2, B = 2,
-        rng = MersenneTwister(20261031), failures = :skip)
+        rng = StableRNG(20261031), failures = :skip)
     @test any(row -> row.param === :sd, bootstrap_summaries)
     formula_intervals = bootstrap_ci(
         formula, Binomial(); data, tree1, tree2, B = 2,
-        rng = MersenneTwister(20261101), failures = :skip)
+        rng = StableRNG(20261101), failures = :skip)
     @test any(row -> row.param === :sd, formula_intervals)
 
     for (link, seed_offset) in ((:probit, 1), (:cloglog, 2))
@@ -139,7 +139,7 @@ end
             coef(linked_fit, :sd)[1] .+ coef(linked_fit, :sd)[2] .* linked_data.z)
         @test linked_prediction[:sd] ≈ expected_linked_sd
         @test linked_fit.scales[:sd] ≈ expected_linked_sd
-        linked_simulation = simulate(linked_fit; rng = MersenneTwister(20261120 + seed_offset))
+        linked_simulation = simulate(linked_fit; rng = StableRNG(20261120 + seed_offset))
         @test length(linked_simulation) == length(linked_data.successes)
         @test all(y -> y == 0.0 || y == 1.0, linked_simulation)
     end

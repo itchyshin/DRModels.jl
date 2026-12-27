@@ -14,6 +14,7 @@
 # replication, so the row -> tip mapping is exercised (the balanced trees in
 # test_995_phylo_pit_centre.jl have one C_ii for every tip).
 using DRModels
+using StableRNGs
 using Test, Random, LinearAlgebra, Statistics
 
 const _tv995 = DRModels._loconly_row_tip_variance
@@ -39,12 +40,12 @@ end
 # A binary tree with p tips and random branch lengths in [0.05, 1.05]:
 # root-to-tip distances differ by tip (not ultrametric).
 function _tv995_random_tree(p; seed)
-    rng = Random.MersenneTwister(seed)
+    rng = StableRNG(seed)
     edges = Tuple{Int,Int,Float64}[]
     level = collect(1:p)
     next_id = p + 1
     while length(level) > 1
-        shuffle!(rng, level)
+        shuffle!(rng, level)  # StableRNG
         a, b = pop!(level), pop!(level)
         push!(edges, (next_id, a, 0.05 + rand(rng)))
         push!(edges, (next_id, b, 0.05 + rand(rng)))
@@ -55,7 +56,7 @@ function _tv995_random_tree(p; seed)
 end
 
 @testset "#995 tip variance C_ii: exact per row" begin
-    rng = Random.MersenneTwister(995)
+    rng = StableRNG(995)
     trees = (
         caterpillar = random_caterpillar_tree(40; branch_length = 0.3),
         random = _tv995_random_tree(37; seed = 9951),
@@ -64,8 +65,8 @@ end
         p = phy.n_leaves
         # Unequal replication (1 to 4 rows per tip), three tips left without
         # data, rows shuffled.
-        present = sort(randperm(rng, p)[1:(p - 3)])
-        species = shuffle(rng, reduce(vcat, [fill(k, rand(rng, 1:4)) for k in present]))
+        present = sort(randperm(rng, p)[1:(p - 3)])  # StableRNG
+        species = shuffle(rng, reduce(vcat, [fill(k, rand(rng, 1:4)) for k in present]))  # StableRNG
         Cii = diag(sigma_phy_dense(phy; σ²_phy = 1.0))
         @testset "$nm tree" begin
             @test maximum(Cii) / minimum(Cii) > 2          # C_ii genuinely varies by tip
@@ -97,12 +98,12 @@ end
     phy = random_caterpillar_tree(48; branch_length = 0.15)
     p = phy.n_leaves
     C = sigma_phy_dense(phy; σ²_phy = 1.0)
-    Random.seed!(20261016)
-    u = 0.8 .* (cholesky(Symmetric(C)).L * randn(p))
-    species = shuffle(repeat(1:p, inner = 3))
+    rng = StableRNG(20261016)
+    u = 0.8 .* (cholesky(Symmetric(C)).L * randn(rng, p))
+    species = shuffle(rng, repeat(1:p, inner = 3))  # StableRNG
     n = length(species)
-    x = randn(n)
-    y = 0.4 .+ 0.7 .* x .+ u[species] .+ 0.4 .* randn(n)
+    x = randn(rng, n)
+    y = 0.4 .+ 0.7 .* x .+ u[species] .+ 0.4 .* randn(rng, n)
     fit = drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ 1)), Gaussian();
               data = (; y, x, species), tree = phy)
     @test fit.ranef isa DRModels.LocOnlyRanef

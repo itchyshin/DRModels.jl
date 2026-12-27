@@ -4,7 +4,7 @@ using Test, LinearAlgebra, Random, SparseArrays, Serialization, StableRNGs
 @testset "Bernoulli animal q2 SD regression" begin
     rng = StableRNG(20261028)
     G, m = 32, 28
-    level_order = randperm(rng, G)
+    level_order = randperm(rng, G)  # StableRNG
     group_index = repeat(1:G, inner = m)
     group = repeat(level_order, inner = m)
     z0_group = repeat([-1.0, 1.0], inner = G ÷ 2)
@@ -166,8 +166,8 @@ end
             G, m = 80, 40
             group_index = repeat(1:G, inner = m)
             group = repeat(1:G, inner = m)
-            z0_group = shuffle(rng, repeat([-1.0, 1.0], inner = G ÷ 2))
-            z1_group = shuffle(rng, repeat([-1.0, 1.0], inner = G ÷ 2))
+            z0_group = shuffle(rng, repeat([-1.0, 1.0], inner = G ÷ 2))  # StableRNG
+            z1_group = shuffle(rng, repeat([-1.0, 1.0], inner = G ÷ 2))  # StableRNG
             z0, z1 = z0_group[group_index], z1_group[group_index]
             x = repeat(range(-0.8, 0.8; length = m), outer = G)
             A = [0.3^abs(i - j) for i in 1:G, j in 1:G]
@@ -213,7 +213,7 @@ end
 @testset "animal q2 bootstrap redraws with the fitted log-SD guard (W7D-W05-F2)" begin
     rng = StableRNG(20261213)
     G, m = 32, 28
-    level_order = randperm(rng, G)
+    level_order = randperm(rng, G)  # StableRNG
     group_index = repeat(1:G, inner = m)
     group = repeat(level_order, inner = m)
     z0_group = repeat([-1.0, 1.0], inner = G ÷ 2)

@@ -8,18 +8,19 @@
 # Data are simulated in Julia (the original drmTMB CSV is not in the repo); the
 # reference for the optimum is the GHQ default route, which fits the same model.
 using DRModels
+using StableRNGs
 using Test, Random, LinearAlgebra, Logging
 import Distributions
 
 function _sim_beta_1093(seed; G = 20, n = 400, nsq = 0, phi = 3.0, b0 = 0.3, b1 = 0.8, sdu = 0.5)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     g = repeat(1:G, inner = n ÷ G)
     x = randn(rng, n)
     u = sdu .* randn(rng, G)
     mu = 1 ./ (1 .+ exp.(-(b0 .+ b1 .* x .+ u[g])))
     y = [rand(rng, Distributions.Beta(m * phi, (1 - m) * phi)) for m in mu]
     if nsq > 0
-        idx = randperm(rng, n)[1:nsq]
+        idx = randperm(rng, n)[1:nsq]  # StableRNG
         y[idx[1:nsq÷2]] .= 1e-6
         y[idx[nsq÷2+1:end]] .= 1 - 1e-6
     end

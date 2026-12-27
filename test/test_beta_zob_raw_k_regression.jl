@@ -7,6 +7,7 @@
 # K left in label order, reversed group SD vector, bootstrap draws from the correlation
 # factor) must move the oracle or the draw far beyond the tolerance.
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 using SpecialFunctions: loggamma
 
@@ -45,12 +46,12 @@ function _b29_oracle(family::Symbol, y, Xmu, beta, logsigma, sdvec, gidx, K;
 end
 
 function _b29_fixture(seed; sdtrue = 0.8, G = 24, m = 8, groupsd = nothing)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     R = 0.5 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     scale = sqrt.(range(0.5, 2.5; length = G))          # K diagonal 0.5 ... 2.5
     Kbase = Diagonal(scale) * R * Diagonal(scale)        # in label order 1..G
     names = ["g" * lpad(string(i), 2, '0') for i in 1:G]
-    rows = shuffle(rng, repeat(1:G, inner = m))          # shuffled group order
+    rows = shuffle(rng, repeat(1:G, inner = m))          # shuffled group order  # StableRNG
     labels = names[rows]
     order = unique(rows)                                 # first-seen order of labels
     K = Matrix(Kbase[order, order])                      # K in first-seen order
@@ -92,7 +93,7 @@ end
 
 @testset "ZeroOneBeta relmat/animal(1 | g) intercept uses raw K (dense Laplace oracle)" begin
     fx = _b29_fixture(20261104; sdtrue = 0.8, m = 10)
-    rng = MersenneTwister(20261105)
+    rng = StableRNG(20261105)
     y = copy(fx.y)
     atom = rand(rng, length(y)) .< 0.15
     y[atom] .= ifelse.(rand(rng, count(atom)) .< 0.5, 0.0, 1.0)
@@ -151,12 +152,12 @@ end
     # fit, predict-side group SD, and bootstrap simulator agree on the raw scale
     simulator = DRModels._marginal_simulator_build(fit, data; A = fx.K)
     @test simulator !== nothing
-    draw = simulator(MersenneTwister(77))
-    rng = MersenneTwister(77)
+    draw = simulator(StableRNG(77))
+    rng = StableRNG(77)
     eta = predict(fit, data; type = :link)
     gsd = sdvec
     make(factor) = begin
-        r = MersenneTwister(77)
+        r = StableRNG(77)
         u = gsd .* (factor * randn(r, fx.G))
         mu = 1 ./ (1 .+ exp.(-clamp.(eta .+ u[fx.gidx], -30.0, 30.0)))
         DRModels._simulate_once(fit, r; mu)

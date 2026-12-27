@@ -1,4 +1,5 @@
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function _binomial_phylo_sd_test_newick(depth; height = 1.0)
@@ -57,7 +58,7 @@ function _binomial_phylo_ordinary_sd_dense_laplace(theta, y, X, ztip,
 end
 
 @testset "Binomial ordinary and phylogenetic SD regressions jointly" begin
-    rng = MersenneTwister(20261020)
+    rng = StableRNG(20261020)
     tree = _binomial_phylo_sd_test_newick(5)
     phy = DRModels.augmented_phy(tree)
     G = phy.n_leaves
@@ -100,8 +101,8 @@ end
     # either field while still returning a successful draw.
     draw_seed = 202610211
     simulator = DRModels._marginal_simulator_build(fit, data; tree)
-    actual_draw = simulator(MersenneTwister(draw_seed))
-    oracle_rng = MersenneTwister(draw_seed)
+    actual_draw = simulator(StableRNG(draw_seed))
+    oracle_rng = StableRNG(draw_seed)
     ordinary_group_order = unique(crossed_group)
     @test ordinary_group_order == collect(1:32)
     group_id = crossed_group
@@ -126,7 +127,7 @@ end
     @test length(ordinary_group_order) == length(w_group)
     @test actual_draw == expected_draw
     boot = bootstrap_result(fit; data, B = 1, tree,
-        rng = MersenneTwister(202610212), failures = :error,
+        rng = StableRNG(202610212), failures = :error,
         check_converged = true)
     @test boot.attempted == 1
     @test boot.used == 1
@@ -209,14 +210,14 @@ function _binomial_phylo_sd_dense_laplace(theta, y, X, ztip, tip_index, K)
 end
 
 @testset "Binomial phylogenetic intercept SD regression" begin
-    rng = MersenneTwister(20261019)
+    rng = StableRNG(20261019)
     depth = 5
     tree_height = 2.5
     tree = _binomial_phylo_sd_test_newick(depth; height = tree_height)
     phy = DRModels.augmented_phy(tree)
     G, m = phy.n_leaves, 20
     @test DRModels.phylo_tree_height(phy) ≈ tree_height
-    tip_order = randperm(rng, G)
+    tip_order = randperm(rng, G)  # StableRNG
     species = repeat(phy.leaf_names[tip_order], inner = m)
     tip_index = repeat(tip_order, inner = m)
     ztip = repeat([-1.0, 1.0], G ÷ 2)
@@ -288,13 +289,13 @@ end
 
     simulator = DRModels._marginal_simulator_build(fit, data; tree)
     @test simulator !== nothing
-    ysim = simulator(MersenneTwister(20261020))
+    ysim = simulator(StableRNG(20261020))
     @test length(ysim) == length(successes)
     @test all(y -> y == 0 || y == 1, ysim)
 end
 
 @testset "Binomial probit phylogenetic SD slope has finite profile endpoints" begin
-    rng = MersenneTwister(20261026)
+    rng = StableRNG(20261026)
     tree_height = 2.5
     tree = _binomial_phylo_sd_test_newick(5; height = tree_height)
     phy = DRModels.augmented_phy(tree)
