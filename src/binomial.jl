@@ -393,7 +393,9 @@ function _drm_binomial_fit(f::DrmFormula, fam::Binomial; data, tree = nothing,
         all(==(1), _ctl_weights(length(s))) || throw(ArgumentError("fixed-effect priors currently require unit weights"))
         rank(Xμ) == size(Xμ, 2) || throw(ArgumentError("fixed-effect priors require full-rank design matrices"))
         rows = _resolve_fixed_priors(priors, [:mu => nmμ], Dict(:mu => _fixed_intercept_index(f, :mu, fixed_mu, nmμ; cache=prior_cache)))
-        return _withformula(_fit_binomial(fam, s, ntr, Xμ, nmμ, g_tol; offset=_offset_for_fit(fam, offset_term, data, size(Xμ, 1)), prior_rows=rows), f)
+        return _withformula(_fit_binomial(fam, s, ntr, Xμ, nmμ, g_tol;
+            offset=_offset_for_fit(fam, offset_term, data, size(Xμ, 1)), prior_rows=rows,
+            optimizer_cache=f.schema_cache), f)
     end
     if st !== nothing
         fam.link === :logit || throw(ArgumentError(
@@ -469,7 +471,9 @@ function _drm_binomial_fit(f::DrmFormula, fam::Binomial; data, tree = nothing,
         end
     end
     isva && _va_reject(fam, "no random intercept (fixed-effects-only)")
-    return _withformula(_fit_binomial(fam, s, ntr, Xμ, nmμ, g_tol; offset = _offset_for_fit(fam, offset_term, data, size(Xμ, 1))), f)
+    return _withformula(_fit_binomial(fam, s, ntr, Xμ, nmμ, g_tol;
+        offset = _offset_for_fit(fam, offset_term, data, size(Xμ, 1)),
+        optimizer_cache = f.schema_cache), f)
 end
 
 # Successes and trials from a 0/1 Bernoulli response or `cbind(successes, failures)`.
@@ -494,7 +498,8 @@ function _binomial_response(f::DrmFormula, data)
     return s, ntr
 end
 
-function _fit_binomial(fam::Binomial, s, ntr, Xμ, nmμ, g_tol; offset = nothing, prior_rows = nothing)
+function _fit_binomial(fam::Binomial, s, ntr, Xμ, nmμ, g_tol;
+                       offset = nothing, prior_rows = nothing, optimizer_cache = nothing)
     n = length(s); pμ = size(Xμ, 2)
     pμ == 0 && _refuse_empty_mean("Binomial()")   # #1612
     active_prior = prior_rows !== nothing && !all(r -> r.kind === :ridge && r.precision == 0, prior_rows)
@@ -518,7 +523,7 @@ function _fit_binomial(fam::Binomial, s, ntr, Xμ, nmμ, g_tol; offset = nothing
     θ0 = zeros(pμ); θ0[1] = _binomial_start(fam, p̄)
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
-                       θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
+                       θ0; g_tol = g_tol, objective = nll, optimizer_cache = optimizer_cache)   # control: maxit / start / multi_start (#948 #994)
     θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
     # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
     H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)

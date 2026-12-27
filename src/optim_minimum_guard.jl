@@ -80,6 +80,30 @@ that converges on its last allowed iteration is not capped.
 """
 _optim_capped(res) = Optim.iteration_limit_reached(res) && !Optim.converged(res)
 
+# Reserved `schema_cache` key (#1977): the native Optim.jl stopping record from the
+# primary fixed-effect optimiser call of a route that records it.
+const _OPTIM_TERMINATION_KEY = :__optim_termination__
+
+"""
+    _drm_optim_termination(res) -> NamedTuple
+
+Native stopping snapshot from one `Optim.optimize` result: drmTMB-style `code`
+(`0` when `drm_optim_converged`, `1` otherwise), Optim's `termination_code` and
+`stopped_by`, and the iteration count.
+"""
+function _drm_optim_termination(res)
+    return (code = drm_optim_converged(res) ? 0 : 1,
+            termination_code = res.termination_code,
+            stopped_by = res.stopped_by,
+            iterations = Optim.iterations(res))
+end
+
+function _drm_store_optim_termination!(optimizer_cache, res)
+    optimizer_cache === nothing && return nothing
+    optimizer_cache[][_OPTIM_TERMINATION_KEY] = _drm_optim_termination(res)
+    return nothing
+end
+
 """
     _SCALE_RUNOFF_LOG_SPREAD
 

@@ -758,7 +758,7 @@ of `multi_start` is the default fit. `converged`, when given, is the route's own
 `res -> Bool` rule for the picker, the one that sets `converged` on its fit.
 """
 function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objective = nothing,
-                       first_run = nothing, converged = nothing)
+                       first_run = nothing, converged = nothing, optimizer_cache = nothing)
     s = _active_control_scope()
     if s === nothing || !_ctl_optim_requested(s.control)
         res = run(θ0, Optim.Options(g_tol = g_tol), Optim.LBFGS())
@@ -766,6 +766,7 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objectiv
             push!(s.optimizer_runs, _ctl_run_record(:lbfgs, :primary, 1, θ0, res, g_tol, nothing))
             s.selected_optimizer_stage = :primary
         end
+        _drm_store_optim_termination!(optimizer_cache, res)
         return res
     end
     c = s.control
@@ -814,6 +815,7 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objectiv
         error("drm: none of the $(c.multi_start) starts reached a finite objective")
     s.start_nll = nll; s.kept = kept
     s.selected_optimizer_stage = :start
+    _drm_store_optim_termination!(optimizer_cache, best)
     return best
 end
 

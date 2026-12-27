@@ -147,6 +147,13 @@ end
     @test zerofit.theta ≈ plain.theta atol=1e-7
     @test isequal(zerofit.vcov, plain.vcov)
     @test keys(zerofit.formula.schema_cache[]) == keys(plain.formula.schema_cache[])
+    term = get(plain.formula.schema_cache[], :__optim_termination__, nothing)
+    @test term !== nothing
+    @test term == get(zerofit.formula.schema_cache[], :__optim_termination__, nothing)
+    @test term.code == 0
+    native_plain = convergence_info(plain; optimizer=:native)
+    @test native_plain.optimizer_code == 0 && ismissing(native_plain.optimizer_message)
+    @test convergence_info(zerofit; optimizer=:native).optimizer_code == 0
     @test predict(zerofit, dat) ≈ predict(plain, dat)
 end
 
