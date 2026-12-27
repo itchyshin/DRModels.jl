@@ -219,8 +219,10 @@ function _fit_sigma_blocks_laplace(fam, y, Xμ, Xσ, blocks, nmμ, nmσ, g_tol, 
         end
     end
     if se
-        Hθ = _finite_hessian_from_gradient(grad!, θ̂; context = what)
-        V = all(isfinite, Hθ) ? Matrix(_vcov_from_hessian(Hθ)) : fill(NaN, ntheta, ntheta)
+        V = _ctl_se(θ̂) do
+            Hθ = _finite_hessian_from_gradient(grad!, θ̂; require_pd = false, context = what)
+            all(isfinite, Hθ) ? Matrix(_vcov_from_hessian(Hθ; context = what)) : fill(NaN, ntheta, ntheta)
+        end
     end
 
     # Conditional modes and fitted quantities at θ̂.
@@ -285,6 +287,12 @@ function _fit_sigma_blocks_laplace(fam, y, Xμ, Xσ, blocks, nmμ, nmσ, g_tol, 
         push!(fblocks, :cor => (pμ+pσ+nsd+1):ntheta); push!(fnames, :cor => cor_names)
     end
     fit = DrmFit(fam, fblocks, fnames, θ̂, V, -nllhat, n, conv, means, obs, scales)
+    # Tag `:Laplace` on Gaussian mean+sigma different-group fits, whose `drm(..., marginal = :Laplace)`
+    # front end accepts `:Laplace` (so `update(fit, ...)` and scorecard logLik comparison work).
+    # Other shapes here only accept the default `:LA` at their front ends, so keep `:LA` for `update`.
+    if fam isa Gaussian && any(b -> b.target == 1, blocks) && any(b -> b.target == 2, blocks)
+        fit = _withmarginal(fit, :Laplace)
+    end
     return _withranef(_withnll(fit, nll, grad!), ranef)
 end
 
