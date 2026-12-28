@@ -2742,6 +2742,7 @@ end
 function _marginal_simulator(fit::DrmFit, data; K=nothing, A=nothing, tree=nothing,
                              tree1=nothing, tree2=nothing,
                              Ainv=nothing, coords=nothing)
+    data = _marginal_table_data(data)
     fit = _scales_on_data_rows(fit, data)
     sim = _marginal_simulator_build(fit, data; K, A, Ainv, tree, tree1, tree2, coords)
     # Public `simulate` remains guarded for prior fits. For a Gaussian seed with
@@ -3472,7 +3473,7 @@ function _binomial_phylo_interaction_sd_marginal_simulator(fit::DrmFit, data,
     factor = cholesky(Symmetric(Q); check = false)
     issuccess(factor) || throw(ArgumentError(
         "bootstrap: the supplied tree pair gives a non-positive-definite interaction precision"))
-    ndr = merge(NamedTuple(pairs(data)),
+    ndr = merge(_as_columntable(data),
                 NamedTuple{(f.response,)}((zeros(fit.nobs),)))
     Zpair, names = _sd_group_design(f.response, target.rhs, data,
         pair_index, Gpair, target.target.group; schema_cache = f.schema_cache,
@@ -4296,6 +4297,7 @@ end
 function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
                                    Ainv=nothing, tree=nothing, tree1=nothing,
                                    tree2=nothing, coords=nothing)
+    data = _marginal_table_data(data)
     # temporal(): `simulate` already draws the full marginal model (a fresh chain
     # per series and a fresh `(1 | id)` intercept), so it IS the marginal simulator.
     _is_temporal_fit(fit) && return rng -> _temporal_simulate(fit, rng)

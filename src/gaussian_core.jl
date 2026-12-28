@@ -3862,6 +3862,24 @@ in `β̂` only; the random-effect variance is not added.
 # Row count of a table prepared by `_predict_prepare_newdata`: its columns have one length.
 _predict_table_nrows(nd::NamedTuple) = isempty(nd) ? 0 : length(first(nd))
 
+# Normalize a table or key-value mapping into a NamedTuple of columns (Refs #2074).
+# `NamedTuple` passes through unchanged so scalar-row `(; x = 0.5)` and mixed
+# scalar-metadata tables (for which `Tables.istable` is false) keep their exact shape.
+# Any other `Tables.jl` source (such as `DataFrame` or a row table) is converted via
+# `Tables.columntable`; non-table mappings fall back to `NamedTuple(pairs(data))`.
+_as_columntable(data::NamedTuple) = data
+function _as_columntable(data)
+    Tables.istable(data) && return Tables.columntable(data)
+    return NamedTuple(pairs(data))
+end
+
+# Table normalization for marginal simulators (Refs #2074): convert any `Tables.jl`
+# source into a `NamedTuple` so downstream `hasproperty`/`getproperty` and `predict`
+# calls see column vectors, while leaving non-tables untouched for existing validation.
+_marginal_table_data(data::NamedTuple) = data
+_marginal_table_data(::Nothing) = nothing
+_marginal_table_data(data) = Tables.istable(data) ? Tables.columntable(data) : data
+
 # Per-row columns of a prediction table. A table of scalars only, `(; x = 0.5)`, is one
 # row (#1577, #1591). Beside vector columns a scalar is metadata and is dropped, as extra
 # `data` fields are at `drm()` fit time (#1548), unless it is a fixed-effect predictor of
@@ -3871,7 +3889,7 @@ _predict_table_nrows(nd::NamedTuple) = isempty(nd) ? 0 : length(first(nd))
 # `zgroup`) is not a prediction row, so it is dropped when its length differs; it gives the
 # row count only when `newdata` holds no formula column (an intercept-only fit).
 function _predict_prepare_newdata(f, data; context::AbstractString = "predict")
-    nd = data isa NamedTuple ? data : NamedTuple(pairs(data))
+    nd = _as_columntable(data)
     one_row = !any(v -> v isa AbstractVector, values(nd))
     predictors = _formula_predictor_symbols(f)
     keep = Pair{Symbol,Any}[]
@@ -5077,7 +5095,7 @@ function _fit_for_simulate_newdata(fit::DrmFit, newdata)
 end
 
 function _simulate_newdata_trials(fit::DrmFit, newdata, n::Int)
-    nd = NamedTuple(pairs(newdata))
+    nd = _as_columntable(newdata)
     if haskey(nd, :trials)
         t = Float64.(vcat(nd.trials))   # a scalar is one row, as in `predict`
         length(t) == n || throw(ArgumentError(
