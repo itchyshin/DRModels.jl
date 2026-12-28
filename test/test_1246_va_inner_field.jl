@@ -56,6 +56,26 @@ end
         (converged = false, groups_not_solved = 1, max_ratio = Inf)
 end
 
+# Item 2. With the absolute rule `max|g| <= 1e-8` that #1050 replaced, 52 of 200 such data sets
+# passed for some row orders and not for others (125 of the 200 have the SD at zero).
+@testset "row order does not decide `converged` at a zero random-effect SD" begin
+    at_zero = 0
+    for seed in 1:12
+        rng = StableRNG(seed); G, m = 20, 6; n = G * m
+        g = repeat(1:G, inner = m); x = randn(rng, n); b = 0.05 .* randn(rng, G)
+        y = Float64.([rand(rng, Distributions.Poisson(exp(0.5 + 0.3x[i] + b[g[i]]))) for i in 1:n])
+        fits = map(0:3) do r
+            p = r == 0 ? collect(1:n) : randperm(StableRNG(1000seed + r), n)
+            drm(_form(DR.Poisson()), DR.Poisson(); data = (y = y[p], x = x[p], g = g[p]),
+                marginal = :VA, se = false)
+        end
+        @test all(f -> f.converged, fits)
+        @test length(unique(convergence_status.(fits))) == 1
+        at_zero += last(first(fits).theta) < -4
+    end
+    @test at_zero >= 3
+end
+
 @testset "other fits keep the ordinary report" begin
     d = _data(StableRNG(1246), DR.Poisson())
     fit = drm(_form(DR.Poisson()), DR.Poisson(); data = d, se = false)
