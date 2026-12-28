@@ -1,0 +1,6 @@
+drmtmb_source_commit = "01818d55ffdd94a0aa81c098c0b88c37a10ec8e4"
+drmtmb_version = "0.9.0"
+drmtmb_built = "R 4.5.3; aarch64-apple-darwin20.0.0; 2026-12-28 13:07:11 UTC; unix"
+drmtmb_code_hash = "44753e3acb76b4bb37fa897027853a06ffa802c7c634371f6f0bb693ad1bfab2"
+seed = 2050
+tmb_threads = 1
