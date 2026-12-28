@@ -3,7 +3,6 @@
 # exp(-d / median positive distance) + 1e-6 I, RAW, built from `coords` only.
 # The Laplace objective is checked against an independently coded dense oracle.
 using DRModels, Test, Random, LinearAlgebra, Statistics
-using StableRNGs
 import Distributions
 using SpecialFunctions: loggamma
 
@@ -36,7 +35,7 @@ function _nb2_native_spatial_kernel(coords)
 end
 
 @testset "NB2 coordinate spatial slope-only SD regression (native kernel, dense oracle)" begin
-    rng = StableRNG(20261106)
+    rng = MersenneTwister(20261106)
     G, m = 30, 20
     coords = hcat(mod.(0:(G - 1), 6), div.(0:(G - 1), 6)) .* 1.3
     C = _nb2_native_spatial_kernel(coords)
