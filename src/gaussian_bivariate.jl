@@ -1153,21 +1153,28 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             check_status = false,
         )
     end
-    fit_q2 = fit_from(Matrix(Symmetric([0.25 0.02; 0.02 0.25])))
-    # Second start on the rank-1 boundary (Cholesky L22 near zero, structured
-    # correlation near +-1, sign taken from the first fit). The q2 likelihood can
-    # be multimodal: on the phylo_t2b scorecard fixture the default start lands
-    # in an interior optimum 1.13 logLik below drmTMB's boundary optimum, which
-    # this start reaches. The second fit is kept only if its objective (ML or
-    # REML, whichever the route maximises) is strictly higher and it is not less
-    # converged, so the result is never worse than the default start alone.
-    s = fit_q2.Λ[1, 2] < 0 ? -1.0 : 1.0
-    Lr = [0.5 0.0; 0.5s 0.005]
-    fit_r1 = fit_from(Matrix(Symmetric(Lr * Lr')))
-    if isfinite(fit_r1.loglik) && fit_r1.loglik > fit_q2.loglik &&
-       (fit_r1.converged || !fit_q2.converged)
-        fit_q2 = fit_r1
+    fit_present = function ()
+        local fit_q2 = fit_from(Matrix(Symmetric([0.25 0.02; 0.02 0.25])))
+        # Second start on the rank-1 boundary (Cholesky L22 near zero, structured
+        # correlation near +-1, sign taken from the first fit). The q2 likelihood can
+        # be multimodal: on the phylo_t2b scorecard fixture the default start lands
+        # in an interior optimum 1.13 logLik below drmTMB's boundary optimum, which
+        # this start reaches. The second fit is kept only if its objective (ML or
+        # REML, whichever the route maximises) is strictly higher and it is not less
+        # converged, so the result is never worse than the default start alone.
+        s = fit_q2.Λ[1, 2] < 0 ? -1.0 : 1.0
+        Lr = [0.5 0.0; 0.5s 0.005]
+        fit_r1 = fit_from(Matrix(Symmetric(Lr * Lr')))
+        if isfinite(fit_r1.loglik) && fit_r1.loglik > fit_q2.loglik &&
+           (fit_r1.converged || !fit_q2.converged)
+            fit_q2 = fit_r1
+        end
+        return fit_q2
     end
+    engine = method === :REML ? _reml_engine_request() : nothing
+    fit_q2 = engine === nothing ? fit_present() :
+        _fit_q2_reml(engine, fit_present, prob, Q_cond, β0, [std(r1) + eps(), std(r2) + eps()], ρ0;
+                     g_tol = g_tol, iterations = 300)
 
     k = size(X1, 2)
     blocks = [

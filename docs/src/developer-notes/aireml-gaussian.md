@@ -107,17 +107,35 @@ Hessian = 2 AI - E + T,        average of Hessian and E = AI + T/2
 `T[k,l] = sum_m (df/dtheta_m) d2theta_m / dphi_k dphi_l`. `T` is thus 0 at an interior optimum, but
 not on the way there. As a variance goes to 0, the score on the log scale is O(sigma^2) and AI is
 O(sigma^4), so a plain AI step grows like 1/sigma^2 and `T` is the leading term of the Hessian. The
-solver is tried with and without `T/2`. The AI matrix is never used for standard errors.
+solver therefore uses `AI + T/2`; in trials plain AI took up to 190 steps where this took 5 to 12. The AI matrix is never used for standard errors.
 
-## 7. Step rule
+## 7. The loop
 
-1. Test convergence before stepping, with the scale-free rule of the present fitters.
-2. Scale the matrix to unit diagonal, solve for the step, and cap each move on the log scale.
-3. Accept if `f` falls, with a small allowance for rounding. Otherwise halve.
-4. Near an edge (a variance at 0, or a correlation at +-1), judge the score on the natural scale. Hold
-   the parameter only if the score points outward. Never report ordinary convergence there.
-5. Hand over to L-BFGS if the scaled matrix is not positive definite, if no halved step is accepted, or
-   at the iteration cap. L-BFGS runs from its own starts and from the best AI point.
+`_aireml_search(p, phi0; lo, hi)` works for any model `p` that supplies two functions:
+`_aireml_try(p, phi)`, the likelihood state or `nothing`, and `_aireml_derivatives(p, st)`, the score, the
+AI matrix and `T/2`. The first model type, `_AIREMLProblem`, covers one or two responses with one
+structured effect, dense or sparse. A model with several random effects would add its own type and reuse
+the loop.
+
+1. The step matrix is `AI + T/2`, scaled to unit diagonal. Where it is not positive definite, its
+   negative eigenvalues change sign, so the step still goes downhill.
+2. Each move is capped at 2 on the log scale. A step must lower `f` by at least a tenth of its predicted
+   gain, with an allowance for rounding. Otherwise it is halved.
+3. A group SD of 1e-6 of the residual SD, or a residual correlation within 1e-6 of +-1, is an edge. A
+   parameter is held there while its score points outward, and released otherwise. A residual SD has no
+   edge: if it heads to 0, the search is reported as not converged.
+4. The search ends when a further step would gain less than 1e-10. Near a residual correlation of +-1
+   rounding in the score hides this, so it also ends when no step lowers `f` measurably.
+
+Two responses use this loop from four starts and keep the highest end point. The responses are first
+divided by their residual SDs, so units do not matter. The scale-free gradient rule of
+`convergence_status` is then applied to the exact score. If it fails, the present L-BFGS fit runs from
+its own starts and from this end point, and the higher restricted likelihood is kept. Standard errors
+are computed as before.
+
+The restricted likelihood can have several peaks, and four starts do not always find the highest. This
+is most common for a relatedness matrix with one row per level: six of 220 simulated data sets, against
+ten with the first two starts alone.
 
 HSquared.jl (MIT) is the source of the working-variate form in section 5 (`src/likelihood.jl`,
 `_multi_reml_ai_information!`, commit 19ffdc37). Its one-effect fit already rejects steps that lower the

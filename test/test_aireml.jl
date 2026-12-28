@@ -166,7 +166,7 @@ if _aireml_run("G3R")
                  animal = () -> drm(bf(@formula(y ~ x + animal(1 | id)), @formula(sigma ~ 1)), Gaussian(); data = tab, A = base.K, method = :REML),
                  spatial = () -> drm(bf(@formula(y ~ x + spatial(1 | id)), @formula(sigma ~ 1)), Gaussian(); data = tab, coords = xy, method = :REML))
         for call in calls
-            old = call(); e = DRModels._REMLEngine(:decomposed); new = DRModels._with_reml_engine(call, e)
+            old = call(); e = DRModels._REMLEngine(:fast); new = DRModels._with_reml_engine(call, e)
             @test e.finished === :decomposed                    # no silent fallback
             @test new.converged && old.converged
             @test new.reml_loglik ≈ old.reml_loglik atol = 1e-8
@@ -251,16 +251,199 @@ if _aireml_run("G4R")
         @test f.reml_loglik > old.reml_loglik - 1e-6
         @test exp(2f.theta[end]) ≈ 0.676 atol = 2e-3            # Va reported in HSquared.jl#412
         # a forced failure reaches the present engine, and the record says so
-        d = _relmat_data(MersenneTwister(1), 12, 4); f, fin = _relmat_new(d; request = :decomposed_fail)
+        d = _relmat_data(MersenneTwister(1), 12, 4); f, fin = _relmat_new(d; request = :fast_fail)
         @test fin === :lbfgs
         @test f.converged
         @test f.reml_loglik ≈ _relmat_now(d).reml_loglik atol = 1e-8
         # sigma ~ 0 + x has one column but is not an intercept: never the new engine
-        x = 1 .+ rand(MersenneTwister(2), length(d.y)); e = DRModels._REMLEngine(:decomposed)
+        x = 1 .+ rand(MersenneTwister(2), length(d.y)); e = DRModels._REMLEngine(:fast)
         DRModels._with_reml_engine(e) do
             DRModels._fit_structured_gaussian(Gaussian(), d.y, d.X, reshape(x, :, 1), d.g, 12, d.K, ["a", "b"], ["x"], :id, 1e-8; reml = true)
         end
         @test e.finished === :none
     end
     println("AIREML G4R PASSED")
+end
+
+# ---- The general AI-REML loop ----
+
+# T/2 from the identity Hessian = 2 AI - E + T, everything on the right from the dense likelihood.
+function _aireml_dense_halfT(phi, d)
+    V = _aireml_dense_V(phi, d); m = length(phi); N = size(V, 1)
+    X = kron(d.X, Matrix(1.0I, d.q, d.q)); Vi = inv(V); P = Vi - Vi * X * ((X' * Vi * X) \ (X' * Vi))
+    J = reshape(ForwardDiff.jacobian(p -> vec(_aireml_dense_V(p, d)), phi), N, N, m)
+    E = [0.5 * tr(P * J[:, :, k] * P * J[:, :, l]) for k in 1:m, l in 1:m]
+    return 0.5 * (ForwardDiff.hessian(p -> _aireml_dense_nll(p, d), phi) - 2 * _aireml_dense_ai(phi, d) + E)
+end
+
+if _aireml_run("G2T")
+    @testset "correction term T/2 matches the dense Hessian" begin
+        for q in 1:2, (d, phi) in _aireml_cases(q)
+            prob, st = _aireml_state_at(d, phi)
+            H = DRModels._aireml_halfT(prob, st); ref = _aireml_dense_halfT(phi, d)
+            @test maximum(abs, H - ref) < 1e-7 * max(1, maximum(abs, ref))
+            bad = copy(H); k = argmax(abs.(H)); bad[k] = -bad[k]
+            @test !(maximum(abs, bad - ref) < 1e-7 * max(1, maximum(abs, ref)))
+        end
+    end
+    println("AIREML G2T PASSED")
+end
+
+# Best of 20 dense searches from random starts, on data scaled to unit residual SD.
+function _aireml_dense_best(d; starts = 20)
+    best = Inf; rng = MersenneTwister(99); m = d.q == 1 ? 2 : 6
+    f(p) = try v = _aireml_dense_nll(p, d); isfinite(v) ? v : 1e10 catch; 1e10 end
+    for _ in 1:starts
+        r = DRModels.Optim.optimize(f, 1.2 .* randn(rng, m), DRModels.Optim.LBFGS(linesearch = DRModels.Optim.LineSearches.BackTracking()), DRModels.Optim.Options(iterations = 400); autodiff = :forward)
+        best = min(best, DRModels.Optim.minimum(r))
+    end
+    return best
+end
+
+if _aireml_run("GL")
+    @testset "one loop, four kinds of model" begin
+        # one or two responses; a relatedness matrix or a tree with nodes that carry no data
+        for q in 1:2, make in (_aireml_toy, _aireml_tree_toy), seed in 1:3
+            d = make(q; seed); prob = DRModels._aireml_problem(d.Q, d.group, d.Y, d.X)
+            r = DRModels._aireml_search(prob, q == 1 ? [-0.7, 0.0] : [-0.7, 0.0, -0.7, 0.0, 0.0, 0.0])
+            @test r.ok
+            @test r.state.nll < _aireml_dense_best(d) + 1e-6
+            @test r.steps < 60
+        end
+        # a stationary start that is not a minimum is left, not reported
+        d = _aireml_toy(1); prob = DRModels._aireml_problem(d.Q, d.group, d.Y, d.X)
+        r = DRModels._aireml_search(prob, [-9.0, 0.3])
+        @test r.ok && r.state.nll < _aireml_dense_best(d) + 1e-6
+        # a parameter that starts at an edge is released when its score points inward
+        d = _aireml_toy(2); prob = DRModels._aireml_problem(d.Q, d.group, d.Y, d.X); best = _aireml_dense_best(d)
+        lo = [-14.0, -Inf, -14.0, -Inf, -Inf, -7.5]; hi = [Inf, Inf, Inf, Inf, Inf, 7.5]
+        for eta in (-7.5, 7.5)
+            r = DRModels._aireml_search(prob, [-0.7, 0.0, -0.7, 0.0, 0.0, eta]; lo, hi)
+            @test r.ok && abs(r.state.phi[6]) < 7 && r.state.nll < best + 1e-6
+        end
+    end
+    println("AIREML GL PASSED")
+end
+
+# ---- Two responses through drm() ----
+
+function _q2_data(seed; G = 16, m = 4, L = [0.8 0; 0.3 0.6], D = [0.7 0.2; 0.0 0.6], kind = :phylo, scale = (1.0, 1.0), xscale = 1.0, sizes = nothing)
+    rng = MersenneTwister(seed)
+    phy = kind === :phylo ? random_balanced_tree(G) : nothing
+    K = if kind === :phylo
+        Q, leaf, _ = DRModels.augmented_tree_precision(phy); Matrix(Symmetric(inv(Matrix(Q))))[leaf, leaf]
+    elseif kind === :spatial
+        nothing
+    else
+        A = randn(rng, G, 2G); C = A * A' / 2G; s = sqrt.(diag(C)); Matrix(Symmetric(C ./ (s * s')))
+    end
+    coords = kind === :spatial ? randn(rng, G, 2) : nothing
+    kind === :spatial && (K = DRModels._spatial_covariance_from_coords(:id, G, coords, nothing))
+    g = sizes === nothing ? repeat(1:G, inner = m) : reduce(vcat, [fill(i, sizes[mod1(i, length(sizes))]) for i in 1:G])
+    n = length(g); x = randn(rng, n)
+    U = cholesky(Symmetric(K)).L * randn(rng, G, 2) * L'
+    Y = [0.5 .+ 0.3x -0.2 .+ 0.4x] + U[g, :] + randn(rng, n, 2) * D
+    id = kind === :phylo ? phy.leaf_names[g] : g
+    return (; kind, phy, K, coords, g, tab = (; y1 = scale[1] .* Y[:, 1], y2 = scale[2] .* Y[:, 2], x = xscale .* x, id))
+end
+
+function _q2_fit(d; request = nothing, method = :REML)
+    t(k) = k === :phylo ? (@formula(y1 ~ x + phylo(1 | id)), @formula(y2 ~ x + phylo(1 | id))) :
+        k === :relmat ? (@formula(y1 ~ x + relmat(1 | id)), @formula(y2 ~ x + relmat(1 | id))) :
+        k === :animal ? (@formula(y1 ~ x + animal(1 | id)), @formula(y2 ~ x + animal(1 | id))) :
+        (@formula(y1 ~ x + spatial(1 | id)), @formula(y2 ~ x + spatial(1 | id)))
+    f1, f2 = t(d.kind)
+    form = bf(mu1 = f1, mu2 = f2, sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
+    kw = d.kind === :phylo ? (; tree = d.phy) : d.kind === :relmat ? (; K = d.K) : d.kind === :animal ? (; A = d.K) : (; coords = d.coords)
+    e = request === nothing ? nothing : DRModels._REMLEngine(request)
+    f = DRModels._with_reml_engine(() -> drm(form, Gaussian(); data = d.tab, method, kw...), e)
+    return f, e === nothing ? :none : e.finished
+end
+
+# Highest REML value known for the data: the loop from 12 further random starts, on the raw scale.
+# Its likelihood is the one G1 checks against the dense formula.
+function _q2_best(d, fits...)
+    best = maximum(f.reml_loglik for f in fits if isfinite(f.reml_loglik))
+    re = fits[1].ranef; X = [ones(length(d.g)) d.tab.x]; Y = [d.tab.y1 d.tab.y2]; r = Y - X * (X \ Y)
+    s = [sqrt(sum(abs2, r[:, j]) / size(r, 1)) for j in 1:2]
+    p = DRModels._aireml_problem(re.Q_cond, re.prob.leaf_node, Y ./ s', X); shift = -(size(X, 1) - 2) * sum(log, s)
+    rng = MersenneTwister(7)
+    for _ in 1:12
+        q = DRModels._aireml_search(p, 1.2 .* randn(rng, 6); lo = [-14.0, -Inf, -14.0, -Inf, -Inf, -7.5], hi = [Inf, Inf, Inf, Inf, Inf, 7.5])
+        q.state === nothing || (best = max(best, shift - q.state.nll))
+    end
+    return best
+end
+
+if _aireml_run("G3Q")
+    @testset "two responses: same answer through drm()" begin
+        nedge = 0
+        for kind in (:phylo, :relmat, :animal, :spatial), seed in 1:4
+            d = _q2_data(seed; kind); old, _ = _q2_fit(d); new, fin = _q2_fit(d; request = :fast)
+            @test fin === :aireml && new.converged
+            @test new.reml_loglik > _q2_best(d, old, new) - 1e-6
+            # same peak, so everything reported must agree
+            @test abs(new.reml_loglik - old.reml_loglik) < 1e-6
+            @test new.loglik ≈ old.loglik atol = 1e-3
+            @test new.theta[1:7] ≈ old.theta[1:7] atol = 2e-3
+            @test new.ranef.Sigma_a ≈ old.ranef.Sigma_a atol = 2e-3
+            @test new.ranef.effects[:id] ≈ old.ranef.effects[:id] atol = 2e-3
+            @test convergence_status(new) == convergence_status(old)
+            # standard errors of the means and residual parameters; all of them away from an edge
+            edge = cond(old.ranef.Sigma_a) > 1e6; k = edge ? (1:7) : (1:10); nedge += edge
+            a, b = sqrt.(max.(diag(new.vcov)[k], 0)), sqrt.(max.(diag(old.vcov)[k], 0))
+            @test all(isfinite, a) == all(isfinite, b)
+            all(isfinite, b) && @test maximum(abs, a - b) < 5e-3 * maximum(b)
+            # the end point against the dense likelihood, which shares no code with the package
+            n = length(d.g); Z = zeros(n, size(d.K, 1)); for i in 1:n; Z[i, d.g[i]] = 1; end
+            dd = (; q = 2, n, K = d.K, Z, X = [ones(n) d.tab.x], Y = [d.tab.y1 d.tab.y2])
+            phi = [new.theta[8:10]; new.theta[5:7]]
+            @test -_aireml_dense_nll(phi, dd) ≈ new.reml_loglik atol = 1e-6
+            @test maximum(abs, ForwardDiff.gradient(p -> _aireml_dense_nll(p, dd), phi)) < 1e-3
+        end
+        @test nedge <= 4                             # most of these data sets test every standard error
+        # ML never uses the new engine; a forced failure reaches the present one, and the record says so
+        d = _q2_data(1); old, _ = _q2_fit(d)
+        @test _q2_fit(d; request = :fast, method = :ML)[2] === :none
+        f, fin = _q2_fit(d; request = :fast_fail)
+        @test fin === :lbfgs && f.reml_loglik > old.reml_loglik - 1e-8
+    end
+    println("AIREML G3Q PASSED")
+end
+
+const _Q2_HARD = [
+    ("rank 1", s -> _q2_data(s; L = [0.8 0; 0.6 0.0])),
+    ("one group SD 0", s -> _q2_data(s; L = [0.0 0; 0.0 0.7])),
+    ("both group SDs 0", s -> _q2_data(s; L = zeros(2, 2))),
+    ("one row per tip", s -> _q2_data(s; G = 32, m = 1)),
+    ("rho12 near 1", s -> _q2_data(s; D = [0.7 0.6; 0.0 0.02])),
+    ("4 tips", s -> _q2_data(s; G = 4)),
+    ("8 tips", s -> _q2_data(s; G = 8)),
+    ("unbalanced", s -> _q2_data(s; sizes = (1, 1, 2, 9))),
+    ("small residual", s -> _q2_data(s; D = [0.02 0.01; 0.0 0.02])),
+    ("responses x 1e-3, 1e3", s -> _q2_data(s; scale = (1e-3, 1e3))),
+    ("predictor x 1e4", s -> _q2_data(s; xscale = 1e4)),
+    ("relmat, one row", s -> _q2_data(s; kind = :relmat, G = 24, m = 1)),
+    ("relmat, 6 levels", s -> _q2_data(s; kind = :relmat, G = 6)),
+]
+
+if _aireml_run("G4Q")
+    @testset "two responses: hard cases" begin
+        for (name, make) in _Q2_HARD
+            c = zeros(Int, 6)
+            for seed in 1:10
+                d = make(seed); new, fin = _q2_fit(d; request = :fast)
+                old = try _q2_fit(d)[1] catch; nothing end
+                fits = old === nothing ? (new,) : (old, new); best = _q2_best(d, fits...)
+                c .+= (fin !== :aireml, old === nothing, old !== nothing && old.reml_loglik < best - 1e-6,
+                       old !== nothing && new.reml_loglik < old.reml_loglik - 1e-6,
+                       new.reml_loglik < best - 1e-6, new.converged && new.reml_loglik < best - 1e-6)
+            end
+            println(rpad(name, 24), " of 10: fallback ", c[1], " | present: error ", c[2], ", short ", c[3],
+                    " | new: worse than present ", c[4], ", short ", c[5], ", short but called converged ", c[6])
+            @test c[4] == 0
+            @test c[6] == 0
+        end
+    end
+    println("AIREML G4Q PASSED")
 end

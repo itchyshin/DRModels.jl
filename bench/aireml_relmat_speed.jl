@@ -12,7 +12,7 @@ end
 form(p) = p == 2 ? bf(@formula(y ~ x1 + relmat(1 | id)), @formula(sigma ~ 1)) :
     bf(@formula(y ~ x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9 + relmat(1 | id)), @formula(sigma ~ 1))
 function fit(tab, K, p, new)
-    e = new ? DRModels._REMLEngine(:decomposed) : nothing
+    e = new ? DRModels._REMLEngine(:fast) : nothing
     t = @elapsed f = DRModels._with_reml_engine(() -> drm(form(p), Gaussian(); data = tab, K = K, method = :REML), e)
     new && e.finished !== :decomposed && error("the new engine fell back")
     return t, f
