@@ -622,11 +622,14 @@ function _twin_objective_curvature(fit::DrmFit)
 end
 
 """
-    convergence_status(fit::DrmFit) -> Symbol
+    convergence_status(fit::DrmFit; rule = :native) -> Symbol
 
 Classify a fitted model as `:converged`, `:not_converged`, `:boundary`, or
 `:degenerate` using optimizer completion, the Newton step in standard errors (at most
 `0.001`), parameter boundaries, fit geometry, and Hessian-based uncertainty checks.
+With `rule = :drmtmb`, q=4 structured bivariate fits use the engine diagnostic
+(the same rule as [`fit_q4_sparse_tmb`](@ref)'s `status` field), excluding
+pinned log-Cholesky coordinates; all other routes match the `:native` verdict.
 [`convergence_info`](@ref) returns the status with the values behind it. When a prior is
 active, the status checks the penalized fit objective. Use [`is_converged`](@ref)
 for the corresponding Boolean predicate. The raw optimizer flag is available
@@ -641,7 +644,28 @@ The low-level fitters `fit_coevolution`, `fit_coevolution_q2_residual`,
 `fit_q4_sparse_tmb` and `fit_q4_sparse_fisherz` return a `NamedTuple`,
 whose `status` field holds the result of the same rules.
 """
-convergence_status(fit::DrmFit) = _convergence_report(fit).status
+function convergence_status(fit::DrmFit; rule::Symbol = :native)
+    rule in (:native, :drmtmb) ||
+        throw(ArgumentError("convergence_status: `rule` must be :native or :drmtmb, got $(repr(rule))."))
+    rule === :native && return _convergence_report(fit).status
+    return _drmtmb_convergence_status(fit)
+end
+
+# drmTMB parity (#2040): q=4 structured bivariate fits use the engine diagnostic
+# (`_q4_fit_status`, pins excluded) rather than the twin Hessian on full `theta`.
+function _drmtmb_convergence_status(fit::DrmFit)
+    re = fit.ranef
+    if re isa NamedTuple && hasproperty(re, :prob) && re.prob !== nothing && hasproperty(re, :Q_cond)
+        lc_zero = hasproperty(re, :lc_zero) ? Vector{Int}(re.lc_zero) : Int[]
+        n_newton = hasproperty(re, :n_newton) ? Int(re.n_newton) : 40
+        k1, k2, ks1, ks2, kr = beta_widths(re.prob)
+        o6 = k1 + k2 + ks1 + ks2 + kr
+        θ_zero = o6 .+ lc_zero
+        return _q4_fit_status(re.prob, re.Q_cond, fit.theta, fit.loglik, fit.converged;
+                            pinned = θ_zero, n_newton = n_newton)
+    end
+    return _convergence_report(fit).status
+end
 
 # Every parameter at a boundary, as `(name, kind)`; the fit is at a boundary when there is one.
 # The kinds are drmTMB's (`:re_sd`, `:rho12`, `:heywood`, `:temporal`, `:gaussian_limit`), plus

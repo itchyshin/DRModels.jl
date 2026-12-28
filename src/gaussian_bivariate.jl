@@ -1512,6 +1512,7 @@ function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             nothing,
         prob = prob,
         n_newton = q4_n_newton,
+        lc_zero = lc_zero,
     )
     # #509: the optimiser reported success at a numerically singular Λ
     # (saturated fixture, cond(Λ) = 1.3e12). Gate the public flag on the same
@@ -1731,6 +1732,7 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
         species = species,
         prob = prob,                 # AugProblem — lets profile_sigma_a re-optimise the marginal
         n_newton = q4_n_newton,      # the inner-mode iteration count this fit used
+        lc_zero = lc_zero,
     )
     # #509: same Λ-admissibility gate as the structured constructor above.
     q4_converged = r.converged && _q2_lambda_admissible(Matrix{Float64}(r.Λ))

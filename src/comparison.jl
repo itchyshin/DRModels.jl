@@ -650,10 +650,10 @@ end
 # Each public accessor calls this once; internal callers read `fit.loglik` or
 # `_aic_value` / `_bic_value`, because the status can cost a Hessian evaluation
 # (`se = false`).
-function _unconverged_infocrit_warn(fit::DrmFit, which::AbstractString)
+function _unconverged_infocrit_warn(fit::DrmFit, which::AbstractString; rule::Symbol = :native)
     fit.failed && return nothing
     get(task_local_storage(), :drm_quiet_boundary, false) === true && return nothing
-    status = convergence_status(fit)
+    status = convergence_status(fit; rule = rule)
     status in (:converged, :boundary) && return nothing
     @warn "$which: the fit is not usable for model comparison (convergence_status = $status). " *
           "The value is returned for inspection only. Check `convergence_status(fit)` before " *
@@ -1058,13 +1058,13 @@ aicc(fit) > aic(fit)        # the correction is strictly positive
 isfinite(aicc(fit))         # finite whenever n - k - 1 > 0
 ```
 """
-function aicc(fit::DrmFit)
+function aicc(fit::DrmFit; rule::Symbol = :native)
     _va_infocrit_guard(fit, "aicc")
     _sentinel_infocrit_nan(fit, "aicc") && return NaN
     k = dof(fit)
     n = nobs(fit)
     n - k - 1 > 0 || return Inf
-    return aic(fit) + 2 * k * (k + 1) / (n - k - 1)
+    return aic(fit; rule = rule) + 2 * k * (k + 1) / (n - k - 1)
 end
 
 """

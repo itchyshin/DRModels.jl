@@ -5297,10 +5297,10 @@ finite stored value, and each call warns that the value is for inspection only. 
 [`deviance`](@ref) follow the same rule. For a fit made with `se = false` the check
 evaluates the Hessian on every call; read `fit.loglik` inside a loop.
 """
-function loglik(fit::DrmFit)
+function loglik(fit::DrmFit; rule::Symbol = :native)
     ll = fit.loglik
     if !fit.failed
-        _unconverged_infocrit_warn(fit, "loglik")
+        _unconverged_infocrit_warn(fit, "loglik"; rule = rule)
         return ll
     end
     get(task_local_storage(), :drm_quiet_boundary, false) === true && return NaN
@@ -5320,7 +5320,7 @@ dispatches on the generic `loglikelihood` (from the `StatsAPI.StatisticalModel`
 interface) can call it on a `DrmFit`. Returns exactly the same value as
 `loglik(fit)`, with the same REML caveat.
 """
-loglikelihood(fit::DrmFit) = loglik(fit)
+loglikelihood(fit::DrmFit; rule::Symbol = :native) = loglik(fit; rule = rule)
 
 """
     estimation_method(fit) -> Symbol
@@ -5427,9 +5427,9 @@ a one-time warning is emitted. Use ML for cross-mean-structure selection.
 `aic` is unavailable for penalized `:MAP` fits because `loglik` is the
 unpenalized data log-likelihood evaluated at a penalized estimate.
 """
-function aic(fit::DrmFit)
+function aic(fit::DrmFit; rule::Symbol = :native)
     value = _aic_value(fit)
-    _unconverged_infocrit_warn(fit, "aic")
+    _unconverged_infocrit_warn(fit, "aic"; rule = rule)
     return value
 end
 
@@ -5468,9 +5468,9 @@ On a **REML** fit this carries the same variance-only-comparison caveat as
 `bic` is unavailable for penalized `:MAP` fits because `loglik` is the
 unpenalized data log-likelihood evaluated at a penalized estimate.
 """
-function bic(fit::DrmFit)
+function bic(fit::DrmFit; rule::Symbol = :native)
     value = _bic_value(fit)
-    _unconverged_infocrit_warn(fit, "bic")
+    _unconverged_infocrit_warn(fit, "bic"; rule = rule)
     return value
 end
 
