@@ -1,0 +1,124 @@
+# AI-REML for Gaussian models with one structured effect
+
+Developer note for `src/aireml.jl` (issue 2065). Written before the solver, so that each term in the
+code can be checked against a line here.
+
+## 1. Model
+
+Row `i` has `q` responses (`q` is 1 or 2) and belongs to level `t = s(i)` of the structured effect:
+
+```
+y_i = B' x_i + u_t + e_i,    e_i ~ N(0, D),    u ~ N(0, Q^-1 (x) Lambda)
+V   = Z (Q^-1 (x) Lambda) Z' + I (x) D
+```
+
+`Q` is a known precision (a tree, or the inverse of a relatedness matrix). `Lambda` and `D` are `q x q`
+and do not depend on `i`, so `sigma` must be a true intercept: `sigma ~ 0 + x` also has one column, but
+its `D` varies by row. The average-information (AI) matrix needs an exactly Gaussian marginal with a
+known smooth `V`. A random effect on log sigma breaks that, so the q = 4 route is excluded. `V` is also
+linear in the entries of `Lambda` and `D`, which section 6 uses.
+
+Write `Lambda = L L'` with `L` lower triangular, and `u = (I (x) L) v`, so `v ~ N(0, Q^-1 (x) I)`.
+No formula below contains `Lambda^-1`, so all of them stay finite as `Lambda` approaches a singular
+matrix. This does not hold for `D`: as a residual variance goes to 0, or `rho` to +-1, `R^-1 e` and
+`n D^-1 - D^-1 M D^-1` lose digits by cancellation. The quadratic is therefore computed as
+`y'Py = sum_i e_i' D^-1 e_i + vhat' (Q (x) I) vhat`, and the solver hands over to L-BFGS when `D` is
+close to singular.
+
+## 2. Objective
+
+With `X` the stacked fixed-effect design (`r = kq` columns), `W = [Z(I (x) L), X]`, `R = I (x) D`:
+
+```
+C    = W' R^-1 W + blockdiag(Q (x) I, 0)
+H    = the v block of C,    F = H^-1 C_vb,    S = C_bb - C_bv F
+P    = V^-1 - V^-1 X (X'V^-1 X)^-1 X'V^-1
+f    = 1/2 [ (nq - r) log 2pi + n logdet D - q logdet Q + logdet H + logdet S + y'Py ]
+```
+
+`f` is the negative restricted log-likelihood. `logdet V = n logdet D - q logdet Q + logdet H`, and
+`S = X'V^-1 X`.
+
+## 3. Quantities at one parameter value
+
+Solve `C (vhat, bhat) = W' R^-1 y`. Then `e = y - W (vhat, bhat)` and
+
+```
+Py = R^-1 e =: a          (row i: a_i = D^-1 e_i)
+g  = Z' a                 (level t: g_t = sum of a_i over rows in t)
+(Q (x) I) vhat = (I (x) L') g
+```
+
+## 4. Score
+
+For any direction, `df = 1/2 [ tr(P dV) - a' dV a ]`.
+
+**Residual direction**, `dV = I (x) dD`:
+
+```
+a' dV a  = sum_i a_i' dD a_i
+tr(P dV) = tr( dD [ n D^-1 - D^-1 M D^-1 ] ),    M = sum_i W_i C^-1 W_i'
+```
+
+**Structured direction**, `dV = Z (Q^-1 (x) (dL L' + L dL')) Z'`:
+
+```
+a' dV a  = 2 sum_t g_t' dL vhat_t
+tr(P dV) = 2 sum_i tr( D^-1 dL [ A_t L' + B_t X_i' ] ),   A_t = (C^-1)_{v_t v_t},  B_t = (C^-1)_{v_t b}
+```
+
+The second line uses `(Q^-1 (x) L') Z' P = (C^-1 W' R^-1)_v`. With the factor of `H` reused:
+
+```
+(C^-1)_bb = S^-1,   B_t = -F_t S^-1,   A_t = (H^-1)_tt + F_t S^-1 F_t'
+```
+
+Only the diagonal blocks of `H^-1` for levels with data are needed. The Takahashi selected inverse
+supplies them for a sparse tree. A relatedness matrix has a dense `Q`, so dense code is used there.
+
+## 5. AI matrix
+
+```
+AI[k,l] = 1/2 h_k' P h_l,    h_k = dV_k a
+```
+
+- residual direction: row `i` of `h_k` is `dD_k a_i`;
+- structured direction: `h_k = Z z_k`, with
+  `z_k = (I (x) dL_k) vhat + (I (x) L)(Q^-1 (x) I)(I (x) dL_k') g`.
+
+`P h = R^-1 (h - W C^-1 W' R^-1 h)` costs one solve with the factors already in hand. A structured
+direction also needs one solve with `Q`, which is factored once per fit.
+
+## 6. Parameters
+
+The step is taken on `phi = (log-Cholesky of Lambda, log residual SDs, eta)`,
+`rho = RHO_GUARD tanh(eta)`, the scale of the present fitters. For q = 1 the present fitters store the
+residual parameter first, so the order is mapped explicitly. `dL_k` and `dD_k` are derivatives with
+respect to `phi_k`, so sections 4 and 5 give the score and the AI matrix on the `phi` scale.
+
+The AI matrix is not the Hessian of `f`. With `E[k,l] = 1/2 tr(P V_k P V_l)` and
+`T[k,l] = 1/2 [ tr(P V_kl) - a' V_kl a ]`, where `V_kl` is the second derivative of `V`:
+
+```
+Hessian = 2 AI - E + T,        average of Hessian and E = AI + T/2
+```
+
+`AI - E` is zero in expectation only. `V` is linear in `theta = (Lambda, D)`, so
+`T[k,l] = sum_m (df/dtheta_m) d2theta_m / dphi_k dphi_l`. `T` is thus 0 at an interior optimum, but
+not on the way there. As a variance goes to 0, the score on the log scale is O(sigma^2) and AI is
+O(sigma^4), so a plain AI step grows like 1/sigma^2 and `T` is the leading term of the Hessian. The
+solver is tried with and without `T/2`. The AI matrix is never used for standard errors.
+
+## 7. Step rule
+
+1. Test convergence before stepping, with the scale-free rule of the present fitters.
+2. Scale the matrix to unit diagonal, solve for the step, and cap each move on the log scale.
+3. Accept if `f` falls, with a small allowance for rounding. Otherwise halve.
+4. Near an edge (a variance at 0, or a correlation at +-1), judge the score on the natural scale. Hold
+   the parameter only if the score points outward. Never report ordinary convergence there.
+5. Hand over to L-BFGS if the scaled matrix is not positive definite, if no halved step is accepted, or
+   at the iteration cap. L-BFGS runs from its own starts and from the best AI point.
+
+HSquared.jl (MIT) is the source of the working-variate form in section 5 (`src/likelihood.jl`,
+`_multi_reml_ai_information!`, commit 19ffdc37). Its one-effect fit already rejects steps that lower the
+likelihood; its several-effect loop at that commit does not.
