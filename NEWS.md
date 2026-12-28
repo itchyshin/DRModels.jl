@@ -6,6 +6,8 @@ human-readable changelog.
 
 ## v0.9.0: Generalised prior table release (2026-12-01)
 
+- **A Gaussian `(1 | g)` fit beside an uncentred quadratic no longer stops short of the optimum on some CPUs (refs #936).** With one OpenBLAS kernel (`Haswell`) `y ~ year + year^2 + (1 | g)` stopped 0.058 log-likelihood units low and read `:converged`. The fitter now finishes with Newton steps, and `convergence_status` takes the gradient and the covariance in the same (centred) coordinates, so such a point reads `:not_converged`.
+
 - **`lrtest` and `anova` refuse two `marginal = :VA` fits.** A VA `loglik` is an ELBO, not a Laplace log-likelihood; the same-marginal early-return in `_marginal_compare_guard` no longer bypasses that check when both fits are `:VA` (#1036). Matches the existing refusal on `aic` / `bic` / `aicc`.
 
 - **Removed unreachable `_simulate_once` branches for `LogNormal`, `Student`, and `CumulativeLogit` in `gaussian_core.jl`.** Simulation for those families already dispatches to typed methods in `bivariate_lognormal.jl`, `bivariate_student.jl`, and `cumulative.jl` (#1297). No change to draws or bootstrap behaviour.

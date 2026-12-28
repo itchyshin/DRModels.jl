@@ -702,6 +702,7 @@ function _convergence_report(fit::DrmFit)
 
     # #936: the covariance of the model with centred predictors when the fit keeps the map.
     V = _status_vcov(fit)
+    A = _status_centring(fit)   # the coordinates of `V`; the Newton step needs the gradient there
     se = V isa AbstractMatrix ? _twin_standard_errors(V) : Float64[]
     hessian_pd = V isa AbstractMatrix && _twin_vcov_positive_definite(_twin_vcov_for_pd_test(fit, V))
     standard_errors_ok = !isempty(se) && all(isfinite, se)
@@ -719,6 +720,7 @@ function _convergence_report(fit::DrmFit)
             standard_errors_ok = curvature.finite_se
             inflated_se = false
             V = get(curvature, :covariance, nothing)
+            A = nothing   # this covariance is of the raw coefficients
         end
     end
 
@@ -733,8 +735,10 @@ function _convergence_report(fit::DrmFit)
     objective = _fitting_objective_value(fit)
     gradient_ok = gradient !== nothing && all(isfinite, gradient)
     step = kkt === true ?
-        _twin_stationary(projected, V, vcat(constraints.lower, constraints.upper),
-                         g -> _fit_relative_gradient(fit, g, fit.theta, objective)) :
+        _twin_stationary(A === nothing ? projected : A' * projected, V,
+                         vcat(constraints.lower, constraints.upper),
+                         g -> _fit_relative_gradient(fit, A === nothing ? g : A' \ g,
+                                                     fit.theta, objective)) :
         (stationary = false, step = gradient_ok ? NaN : Inf)
 
     status = _fit_convergence_status(
