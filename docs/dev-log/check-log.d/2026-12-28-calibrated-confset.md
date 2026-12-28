@@ -1,0 +1,1 @@
+| 2026-12-28 | Experimental Gaussian variance and repeatability calibration | `test/test_calibrated_confset.jl` and native ML/REML comparison | All 68 focused checks passed and verify exact candidates, dense likelihood agreement, singular limits and failed draws. Both native likelihoods agree within 2e-14 on the matched one-kernel design. | Codex |
