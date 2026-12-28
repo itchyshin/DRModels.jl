@@ -1,13 +1,14 @@
-# exceedance — Pr(Y > threshold) for a univariate Gaussian
-# (man/exceedance.Rd). A thin wrapper over the population cdf.
+# exceedance — Pr(Y > threshold) for a univariate fit (man/exceedance.Rd).
+# A thin wrapper over the per-row cdf: conditional on the random-effect modes
+# on the fitted rows, population level on `newdata`, as drmTMB does.
 
-using Distributions: Normal, cdf, ccdf
+using Distributions: Distributions, Normal, cdf, ccdf
 
 """
     ExceedanceVector
 
-Row-wise exceedance probabilities. `calibrated` is `false`: these are the
-fitted population probabilities, not a calibrated forecast.
+Row-wise exceedance probabilities. `calibrated` is `false`: these are plug-in
+probabilities at the fitted parameters, not a calibrated forecast.
 """
 struct ExceedanceVector <: AbstractVector{Float64}
     values::Vector{Float64}
@@ -19,33 +20,147 @@ Base.getindex(v::ExceedanceVector, i::Int) = v.values[i]
 """
     exceedance(fit, threshold, newdata=nothing, lower_tail=false, response=nothing)
 
-`Pr(Y > threshold)` for a univariate `Gaussian()` fit, the same call as
+`Pr(Y > threshold)` for each row of a univariate fit, the same call as
 drmTMB's `exceedance(object, threshold, newdata, lower.tail, response)`.
 `lower_tail=true` returns `Pr(Y ≤ threshold)`. The result is an
 [`ExceedanceVector`](@ref) with `calibrated == false`.
 
-`newdata` follows [`predict_parameters`](@ref) at `type=:response`. Omit it
-to use the fitted rows. `response` must be omitted on a univariate model.
+`threshold` is one number, or a vector with one value per row. It is on the
+response scale: a count for `Binomial()` and `BetaBinomial()`, a category code
+`1:K` for `CumulativeLogit()` (a fractional cutoff is floored, so
+`Pr(Y ≤ 1.75) = Pr(Y ≤ 1)`).
 
-Only fixed-effect fits are covered, as in [`fitted_distribution`](@ref): a fit
-with a random or structured term on `mu` or `sigma`, or with [`meta_V`](@ref),
-is refused with an `ArgumentError`.
+The parameters are those drmTMB uses:
+
+- `newdata` omitted: the fitted rows, **conditional** on the random-effect
+  modes, as in [`predict`](@ref)`(fit)`. A route that does not keep its modes
+  throws an `ArgumentError`.
+- `newdata` given: **population level**, with random and structured effects at
+  zero, as in [`predict_parameters`](@ref)`(fit, newdata)`. It is not averaged
+  over the random effect. `Binomial()` and `BetaBinomial()` also need a
+  `trials` column.
+
+Covered families: `Gaussian()`, `LogNormal()`, `CumulativeLogit()`,
+`Student()`, `Gamma()`, `Beta()`, `Poisson()`, `NegBinomial2()`, `Binomial()`
+and `BetaBinomial()`. Other families, zero-inflated and hurdle fits,
+[`meta_V`](@ref) fits and bivariate fits throw an `ArgumentError`. `response`
+must be omitted on a univariate model.
 
 # Example
 ```julia
 data = (; y = [0.2, 0.5, 1.1, 1.4], x = [-1.0, -0.5, 0.0, 0.5])
 fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian(); data)
 exceedance(fit, 1.0)
+exceedance(fit, 1.0, (x = [0.0, 1.0],))
 ```
 """
-function exceedance(fit::DrmFit, threshold::Real, newdata=nothing,
-                    lower_tail::Bool=false, response=nothing)
-    mu, sigma = _exceedance_gaussian_parameters(fit, newdata, response)
-    values = Vector{Float64}(undef, length(mu))
-    for i in eachindex(mu)
-        values[i] = _exceedance_probability(threshold, mu[i], sigma[i], lower_tail)
+function exceedance(fit::DrmFit, threshold::Union{Real,AbstractVector{<:Real}},
+                    newdata=nothing, lower_tail::Bool=false, response=nothing)
+    _check_exceedance_fit(fit, response)
+    probability = _exceedance_rows(fit, newdata)
+    n = length(probability.rows)
+    if threshold isa AbstractVector && !(length(threshold) in (1, n))
+        throw(ArgumentError(
+            "exceedance: `threshold` must have length 1 or one value per row ($n)."))
+    end
+    values = Vector{Float64}(undef, n)
+    for (j, i) in enumerate(probability.rows)
+        t = threshold isa Real ? threshold :
+            length(threshold) == 1 ? only(threshold) : threshold[begin + j - 1]
+        values[j] = probability.p(i, t, lower_tail)
     end
     return ExceedanceVector(values, false)
+end
+
+const _EXCEEDANCE_FAMILIES = Union{Gaussian,LogNormal,CumulativeLogit,Student,Gamma,Beta,
+                                   Poisson,NegBinomial2,Binomial,BetaBinomial}
+
+function _check_exceedance_fit(fit::DrmFit, response)
+    fit.formula isa DrmFormula || throw(ArgumentError(
+        "exceedance: a bivariate model is not implemented; only univariate fits are."))
+    response === nothing || throw(ArgumentError(
+        "exceedance: `response` must be omitted for a univariate model (got $response)."))
+    fit.family isa _EXCEEDANCE_FAMILIES || throw(ArgumentError(
+        "exceedance: $(nameof(typeof(fit.family))) is not implemented."))
+    any(k -> haskey(fit.scales, k), (:zi, :hu)) && throw(ArgumentError(
+        "exceedance: zero-inflated and hurdle fits are not implemented."))
+    any(_rhs_has_meta_V, last.(fit.formula.forms)) && throw(ArgumentError(
+        "exceedance: a `meta_V(...)` fit is not implemented."))
+    return nothing
+end
+
+# `(; rows, p)`: the row indices, and `p(row, threshold, lower_tail)`.
+function _exceedance_rows(fit::DrmFit, newdata)
+    fam = fit.family
+    if fam isa CumulativeLogit
+        eta = newdata === nothing ? predict(fit; type = :link) :
+              predict(fit, newdata; type = :link)
+        cuts = _cumulative_cuts(coef(fit, :cutpoints))
+        return (rows = eachindex(eta),
+                p = (i, t, lower) -> _exceedance_ordinal(t, eta[i], cuts, lower))
+    end
+    # `mu` on the scale of `fit.means[:mu]`, which for LogNormal is the median.
+    mu = newdata !== nothing ? predict_parameters(fit, newdata)[:mu] :
+         predict(fit; type = fam isa LogNormal ? :median : :response)
+    scales = _exceedance_scales(fit, newdata, length(mu))
+    if fam isa Gaussian
+        sigma = scales[:sigma]
+        return (rows = eachindex(mu),
+                p = (i, t, lower) -> _exceedance_probability(t, mu[i], sigma[i], lower))
+    end
+    gsis = _gamma_sigma_is_shape(fit)
+    dist = i -> _conditional_dist(fam, i; μ = mu, scales = scales, obs = nothing,
+                                  gamma_sigma_is_shape = gsis)
+    return (rows = eachindex(mu),
+            p = (i, t, lower) -> _exceedance_tail(dist(i), t, lower))
+end
+
+# The other per-row parameters of the family's distribution.
+function _exceedance_scales(fit::DrmFit, newdata, n::Int)
+    fam = fit.family
+    names = fam isa Student ? (:sigma, :nu) :
+            fam isa Union{Poisson,Binomial} ? () : (:sigma,)
+    pred = newdata === nothing || isempty(names) ? nothing : predict_parameters(fit, newdata)
+    scales = Dict{Symbol,Vector{Float64}}()
+    for p in names
+        value = pred === nothing ? _fitted_row_parameter(fit, p, n) : pred[p]
+        value === nothing && throw(ArgumentError(
+            "exceedance: this fit does not keep `$p` for each fitted row; pass `newdata` " *
+            "for the values with random effects at zero."))
+        scales[p] = value
+    end
+    fam isa Union{Binomial,BetaBinomial} &&
+        (scales[:trials] = _exceedance_trials(fit, newdata, n))
+    return scales
+end
+
+function _exceedance_trials(fit::DrmFit, newdata, n::Int)
+    newdata === nothing && return _fitted_used_rows(fit, fit.scales[:trials])
+    hasproperty(newdata, :trials) || throw(ArgumentError(
+        "exceedance: this fit needs the number of trials for every new row; add a " *
+        "`trials` column to `newdata`."))
+    trials = collect(Float64, newdata.trials)
+    length(trials) == n || throw(ArgumentError(
+        "exceedance: the `trials` column of `newdata` must have one value per row ($n)."))
+    return trials
+end
+
+# Pr(Y ≤ k) = logistic(θ_k − η), k = floor(t): drmTMB's `drm_cumulative_logit_p`.
+function _exceedance_ordinal(t::Real, eta::Real, cuts, lower_tail::Bool)
+    isnan(t) && return NaN
+    k = floor(t)
+    k < 1 && return lower_tail ? 0.0 : 1.0
+    k > length(cuts) && return lower_tail ? 1.0 : 0.0
+    z = cuts[Int(k)] - eta
+    return _logistic(lower_tail ? z : -z)
+end
+
+# A discrete cdf is taken at floor(t), formed in the threshold's own precision.
+function _exceedance_tail(dist, t::Real, lower_tail::Bool)
+    isnan(t) && return NaN
+    isinf(t) && return (t > 0) == lower_tail ? 1.0 : 0.0
+    x = Float64(dist isa Distributions.DiscreteUnivariateDistribution ? floor(t) : t)
+    return Float64(lower_tail ? cdf(dist, x) : ccdf(dist, x))
 end
 
 # (t - μ) / σ is formed in the threshold's precision, then the normal tail is
@@ -91,21 +206,3 @@ _exceedance_sigbits(x::Rational) =
     max(_exceedance_sigbits(numerator(x)), _exceedance_sigbits(denominator(x)))
 _exceedance_sigbits(x::BigFloat) = max(256, precision(x) + 64)
 _exceedance_sigbits(x::Real) = 256
-
-function _exceedance_gaussian_parameters(fit::DrmFit, newdata, response)
-    if !(fit.formula isa DrmFormula)
-        throw(ArgumentError(
-            "exceedance: a bivariate model needs `response` in (1, 2). " *
-            "This function implements the univariate Gaussian only."))
-    end
-    response === nothing || throw(ArgumentError(
-        "exceedance: `response` must be omitted for a univariate model (got $response)."))
-    fit.family isa Gaussian || throw(ArgumentError(
-        "exceedance: only Gaussian() is implemented (got $(typeof(fit.family)))."))
-    _require_fixed_effect_gaussian(fit, "exceedance")
-    if newdata === nothing
-        return copy(fit.means[:mu]), copy(fit.scales[:sigma])
-    end
-    pred = predict_parameters(fit, newdata; type = :response)
-    return pred[:mu], pred[:sigma]
-end
