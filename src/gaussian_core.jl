@@ -5274,7 +5274,7 @@ function _guard_loglik_field(ll::Float64, fit::DrmFit, accessor::AbstractString)
 end
 
 """
-    loglik(fit) -> Float64
+    loglik(fit; rule = :native) -> Float64
 
 Maximised log-likelihood of the fitted model.
 
@@ -5296,8 +5296,13 @@ finite stored value, and each call warns that the value is for inspection only. 
 `:boundary` fit (a variance at zero, say) does not warn. [`aic`](@ref), [`bic`](@ref) and
 [`deviance`](@ref) follow the same rule. For a fit made with `se = false` the check
 evaluates the Hessian on every call; read `fit.loglik` inside a loop.
+
+`rule = :drmtmb` returns the same likelihood value. The matching parameter count
+for that rule is [`dof`](@ref)`(fit; rule = :drmtmb)`, which drops zero-pinned
+q=4 covariance coordinates. The default `rule = :native` is unchanged.
 """
-function loglik(fit::DrmFit)
+function loglik(fit::DrmFit; rule::Symbol = :native)
+    _infocrit_rule(rule, "loglik")
     ll = fit.loglik
     if !fit.failed
         _unconverged_infocrit_warn(fit, "loglik")
@@ -5313,14 +5318,15 @@ function loglik(fit::DrmFit)
 end
 
 """
-    loglikelihood(fit) -> Float64
+    loglikelihood(fit; rule = :native) -> Float64
 
 The StatsAPI/StatsBase-facing alias for [`loglik`](@ref) — anything that
 dispatches on the generic `loglikelihood` (from the `StatsAPI.StatisticalModel`
 interface) can call it on a `DrmFit`. Returns exactly the same value as
-`loglik(fit)`, with the same REML caveat.
+`loglik(fit)`, with the same REML caveat. `rule = :drmtmb` is accepted and
+returns that same value; the drmTMB parameter count is [`dof`](@ref).
 """
-loglikelihood(fit::DrmFit) = loglik(fit)
+loglikelihood(fit::DrmFit; rule::Symbol = :native) = loglik(fit; rule = rule)
 
 """
     estimation_method(fit) -> Symbol
@@ -5376,12 +5382,65 @@ runaway stored value) returns `NaN` with a warning; the raw number stays in `fit
 """
 ml_loglik(fit::DrmFit) = _guard_loglik_field(fit.ml_loglik, fit, "ml_loglik")
 
-"""
-    dof(fit) -> Int
+# Optional reporting rule shared by likelihood metadata and information criteria
+# (#2041). `:native` keeps the Julia storage width. `:drmtmb` drops q=4
+# log-Cholesky coordinates that a split block pins at zero.
+function _infocrit_rule(rule::Symbol, accessor::AbstractString)
+    rule in (:native, :drmtmb) || throw(ArgumentError(
+        "$accessor: `rule` must be :native or :drmtmb, got $(repr(rule))."))
+    return rule
+end
 
-Degrees of freedom — the number of estimated parameters (length of θ).
+# Number of zero-pinned q=4 covariance coordinates. Full (untagged or
+# same-tag) blocks pin nothing; a location/scale split pins the four
+# cross-block log-Cholesky entries.
+function _q4_pinned_covariance_count(fit::DrmFit)
+    any(pair -> first(pair) === :phylocov, fit.blocks) || return 0
+    f = fit.formula
+    f isa BivariateDrmFormula || return 0
+    forms = Dict{Symbol,Any}(f.forms)
+    all(p -> haskey(forms, p), (:mu1, :mu2, :sigma1, :sigma2, :rho12)) || return 0
+    marker = last(_bivariate_q4_marker(forms))
+    marker === nothing && return 0
+    kind = first(marker)
+    if kind === :phylo_q4
+        lc_zero = length(marker) >= 3 ? marker[3] : Int[]
+        return length(lc_zero)
+    elseif kind === :structured_q4
+        lc_zero = length(marker) >= 4 ? marker[4] : Int[]
+        return length(lc_zero)
+    end
+    return 0
+end
+
 """
-dof(fit::DrmFit) = length(fit.theta)
+    dof(fit; rule = :native) -> Int
+
+Degrees of freedom — the number of estimated parameters.
+
+The default `rule = :native` is the storage width, `length(fit.theta)`.
+`rule = :drmtmb` reports the free count used by drmTMB: on a split Gaussian
+four-axis fit the four zero-pinned covariance coordinates are excluded, so a
+17-coordinate working vector counts as 13 free parameters. Full q=4 blocks
+and non-q=4 fits keep the storage width under both rules.
+
+# Example
+```julia
+n = 40
+x = randn(n)
+y = 0.5 .+ 0.4 .* x .+ 0.3 .* randn(n)
+fit = drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1)), Gaussian(); data = (; y, x))
+dof(fit)                         # native storage width
+dof(fit; rule = :drmtmb)         # same count when nothing is pinned
+aic(fit; rule = :drmtmb)         # uses that free count
+```
+"""
+function dof(fit::DrmFit; rule::Symbol = :native)
+    _infocrit_rule(rule, "dof")
+    storage = length(fit.theta)
+    rule === :native && return storage
+    return storage - _q4_pinned_covariance_count(fit)
+end
 
 # REML model-selection guard (issue #11): AIC/BIC built on a REML log-likelihood
 # are only meaningful when comparing models with the SAME fixed-effect (mean)
@@ -5415,10 +5474,13 @@ function _va_infocrit_guard(fit::DrmFit, which::AbstractString)
 end
 
 """
-    aic(fit) -> Float64
+    aic(fit; rule = :native) -> Float64
 
 Akaike information criterion, `-2·loglik + 2·dof`. Lower is better; compares
 models fit by **ML** (not REML) on the same data.
+
+`rule = :drmtmb` uses the free parameter count from [`dof`](@ref)`(fit; rule = :drmtmb)`.
+The default native rule keeps `k = length(fit.theta)`.
 
 On a **REML** fit this uses the restricted log-likelihood and is only valid for
 comparing models that differ in **variance structure only** (same mean structure);
@@ -5427,20 +5489,21 @@ a one-time warning is emitted. Use ML for cross-mean-structure selection.
 `aic` is unavailable for penalized `:MAP` fits because `loglik` is the
 unpenalized data log-likelihood evaluated at a penalized estimate.
 """
-function aic(fit::DrmFit)
-    value = _aic_value(fit)
+function aic(fit::DrmFit; rule::Symbol = :native)
+    value = _aic_value(fit; rule = rule)
     _unconverged_infocrit_warn(fit, "aic")
     return value
 end
 
 # `aic` without the convergence warning, for callers that report the status themselves.
-function _aic_value(fit::DrmFit)
+function _aic_value(fit::DrmFit; rule::Symbol = :native)
+    _infocrit_rule(rule, "aic")
     fit.estim_method === :MAP && fit.penalty !== nothing && throw(ArgumentError(
         "aic is unavailable for penalized MAP fits; refit without the penalty"))
     _va_infocrit_guard(fit, "aic")
     _reml_infocrit_warn(fit, "aic")
     _sentinel_infocrit_nan(fit, "aic") && return NaN
-    return -2 * fit.loglik + 2 * length(fit.theta)
+    return -2 * fit.loglik + 2 * dof(fit; rule = rule)
 end
 
 # Rows that carry a positive prior weight. Unweighted fits use `fit.nobs`, which
@@ -5453,12 +5516,15 @@ function _bic_effective_n(fit::DrmFit)
 end
 
 """
-    bic(fit) -> Float64
+    bic(fit; rule = :native) -> Float64
 
 Bayesian (Schwarz) information criterion, `-2·loglik + k·log(n)` with
 `k = dof(fit)` and `n` the number of rows whose prior weight is `> 0` (every
 row when the fit is unweighted). This `n` is not `sum(weights(fit))` and is
 not [`nobs`](@ref) when some prior weights are zero: `nobs` counts those rows.
+
+`rule = :drmtmb` uses the free parameter count from [`dof`](@ref)`(fit; rule = :drmtmb)`.
+The default native rule keeps `k = length(fit.theta)`.
 
 Prior weights are **not** frequency weights: a weighted fit and a row-expanded
 dataset can share `loglik` and `aic` but not `bic` (drmTMB #1863, #1878).
@@ -5468,19 +5534,20 @@ On a **REML** fit this carries the same variance-only-comparison caveat as
 `bic` is unavailable for penalized `:MAP` fits because `loglik` is the
 unpenalized data log-likelihood evaluated at a penalized estimate.
 """
-function bic(fit::DrmFit)
-    value = _bic_value(fit)
+function bic(fit::DrmFit; rule::Symbol = :native)
+    value = _bic_value(fit; rule = rule)
     _unconverged_infocrit_warn(fit, "bic")
     return value
 end
 
-function _bic_value(fit::DrmFit)
+function _bic_value(fit::DrmFit; rule::Symbol = :native)
+    _infocrit_rule(rule, "bic")
     fit.estim_method === :MAP && fit.penalty !== nothing && throw(ArgumentError(
         "bic is unavailable for penalized MAP fits; refit without the penalty"))
     _va_infocrit_guard(fit, "bic")
     _reml_infocrit_warn(fit, "bic")
     _sentinel_infocrit_nan(fit, "bic") && return NaN
-    return -2 * fit.loglik + length(fit.theta) * log(_bic_effective_n(fit))
+    return -2 * fit.loglik + dof(fit; rule = rule) * log(_bic_effective_n(fit))
 end
 
 # A predictor-dependent random-effect SD block: `:sd` / `:sd_phylo` (Gaussian and the
