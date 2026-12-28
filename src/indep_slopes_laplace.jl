@@ -323,7 +323,11 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         θ0[1:k0] .= _starting_fit(() -> _indep_fixed_start(kind, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol))[1:k0]
     end
     offset === nothing || (θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset))   # #938
-    base = kind isa Val{:student} ? θ0[pμ+1] : log(0.3)
+    # #2049: a random effect on an identity-link mean is in the units of y, so its SD starts at a
+    # fraction of the residual spread. An absolute 0.3 made the fit depend on those units: far too
+    # wide, the first BFGS step ran to the -30 wall; far too narrow, the score was flat at the start.
+    base = kind isa Val{:student} ? θ0[pμ+1] :
+           kind isa Val{:skew} ? log(0.3) + log(std(yv - _eta_with_offset(Xμ, θ0[1:pμ], offset)) + eps()) : log(0.3)
     for k in 1:K
         sw = all(==(1.0), W[k]) ? 1.0 : max(std(W[k]), 1e-8)
         θ0[sdoffs[k]+1] = base - log(sw)
