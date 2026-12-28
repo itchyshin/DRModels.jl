@@ -169,19 +169,29 @@ t.pvalue       # < 0.05 when x is truly predictive
 ```
 """
 function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
-    _reml_compare_guard(reduced, full, "lrtest")
-    _prior_weights_compare_guard(reduced, full, "lrtest")
-    _sentinel_compare_guard(reduced, full, "lrtest")
-    _marginal_compare_guard(reduced, full, "lrtest")
-    _map_compare_guard(reduced, full, "lrtest")
-    _nobs_compare_guard(reduced, full, "lrtest")
-    _predictor_compare_guard(reduced, full, "lrtest")
-    _family_compare_guard(reduced, full, "lrtest")
-    _unconverged_compare_warn(reduced, full, "lrtest")
-    Δdof = dof(full) - dof(reduced)
+    return _lrtest_pair(reduced, full; mixture = mixture, verb = "lrtest",
+                        npar = dof)
+end
+
+# Shared nested LRT body. `npar` is the parameter count used to order and to
+# form Δdof: native comparisons keep `dof` (storage width); the explicit
+# drmTMB ANOVA rule uses the free count (#2042).
+function _lrtest_pair(reduced::DrmFit, full::DrmFit; mixture::Bool = false,
+                      verb::AbstractString = "lrtest", npar = dof)
+    _reml_compare_guard(reduced, full, verb)
+    _prior_weights_compare_guard(reduced, full, verb)
+    _sentinel_compare_guard(reduced, full, verb)
+    _marginal_compare_guard(reduced, full, verb)
+    _map_compare_guard(reduced, full, verb)
+    _nobs_compare_guard(reduced, full, verb)
+    _predictor_compare_guard(reduced, full, verb)
+    _family_compare_guard(reduced, full, verb)
+    _unconverged_compare_warn(reduced, full, verb)
+    Δdof = npar(full) - npar(reduced)
     Δdof > 0 || throw(ArgumentError(
-        "lrtest: `full` must have more parameters than `reduced` " *
-        "(dof(full) = $(dof(full)), dof(reduced) = $(dof(reduced)); " *
+        "$verb: `full` must have more parameters than `reduced` " *
+        "($(npar === dof ? "dof" : "npar")(full) = $(npar(full)), " *
+        "$(npar === dof ? "dof" : "npar")(reduced) = $(npar(reduced)); " *
         "did you pass the arguments as (reduced, full)?)"))
     statistic = 2 * (full.loglik - reduced.loglik)   # failed fits were refused above
     if mixture
@@ -193,7 +203,7 @@ function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
         # nested or a fit did not converge. The mixture would report p = 0.5 for it.
         scale = max(1.0, abs(full.loglik), abs(reduced.loglik))
         statistic < -1e-6 * scale && throw(ArgumentError(
-            "lrtest: `mixture = true` got a negative statistic ($statistic): `reduced` " *
+            "$verb: `mixture = true` got a negative statistic ($statistic): `reduced` " *
             "fits clearly better than `full`, so the pair is not nested or a fit did " *
             "not converge. Check both fits (`reduced` must be `full` with one " *
             "variance component removed) and refit before testing."))
@@ -202,9 +212,45 @@ function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
         return (; statistic, dof = Δdof, pvalue = chibar_pvalue(statistic, 1),
                   pvalue_naive, reference = :chibar_0_1)
     end
-    _boundary_vc_warn(reduced, full, "lrtest")
+    _boundary_vc_warn(reduced, full, verb)
     pvalue = ccdf(Chisq(Δdof), max(statistic, 0))
     return (; statistic, dof = Δdof, pvalue)
+end
+
+# Log-Cholesky pins of a fitted q=4 structured block. Empty when the fit is
+# not a split four-axis model. Recovered from the stored formula tags so a
+# split fit's four cross-block zeros are not counted as free parameters.
+function _q4_fit_lc_zero(fit::DrmFit)
+    f = fit.formula
+    f isa BivariateDrmFormula || return Int[]
+    rhs = Dict{Symbol,Any}(f.forms)
+    marker = try
+        last(_bivariate_q4_marker(rhs))
+    catch
+        return Int[]
+    end
+    marker === nothing && return Int[]
+    if marker[1] === :phylo_q4
+        return length(marker) >= 3 ? Int[Int(i) for i in marker[3]] : Int[]
+    elseif marker[1] === :structured_q4
+        return length(marker) >= 4 ? Int[Int(i) for i in marker[4]] : Int[]
+    end
+    return Int[]
+end
+
+"""
+    _comparison_npar(fit; rule = :native) -> Int
+
+Parameter count used to order and compare nested fits. `rule = :native` is
+the storage width [`dof`](@ref). `rule = :drmtmb` subtracts q=4 coordinates
+pinned at zero in a split location/scale covariance (13 free vs 17 stored on
+that layout). Public `dof`, AIC, and BIC are unchanged.
+"""
+function _comparison_npar(fit::DrmFit; rule::Symbol = :native)
+    rule in (:native, :drmtmb) ||
+        throw(ArgumentError("`rule` must be :native or :drmtmb, got $(repr(rule))."))
+    rule === :native && return dof(fit)
+    return dof(fit) - length(_q4_fit_lc_zero(fit))
 end
 
 # `lrtest(...; mixture = true)` applies the 0.5 χ²(0) + 0.5 χ²(1) reference, which is
@@ -1020,18 +1066,41 @@ function _marginal_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
 end
 
 """
-    anova(reduced::DrmFit, full::DrmFit) -> NamedTuple
+    anova(fit_a::DrmFit, fit_b::DrmFit; rule = :native) -> NamedTuple
 
 Alias for [`lrtest`](@ref), matching drmTMB's `anova(reduced, full)` spelling for
 a nested likelihood-ratio test. Returns the same
 `(; statistic, dof, pvalue)` NamedTuple.
+
+The default `rule = :native` keeps the Julia comparison: the caller passes
+`(reduced, full)`, and the degrees of freedom are `dof(full) - dof(reduced)`
+from the stored working coordinates.
+
+`rule = :drmtmb` matches drmTMB's ANOVA ordering: the two fits are sorted by
+the free parameter count, so a nested pair may be passed in either order.
+A split four-axis Gaussian fit stores 17 coordinates and pins four of them,
+so the free counts are 13 (split) and 17 (full). Equal free counts are
+refused with `anova needs strictly increasing parameter counts`. The
+chi-square reference uses that free-count difference. Native `dof`, AIC,
+BIC, and `lrtest(...; mixture = true)` are unchanged.
 
 # Example
 ```julia
 anova(reduced, full) == lrtest(reduced, full)   # true
 ```
 """
-anova(reduced::DrmFit, full::DrmFit) = lrtest(reduced, full)
+function anova(fit_a::DrmFit, fit_b::DrmFit; rule::Symbol = :native)
+    rule in (:native, :drmtmb) ||
+        throw(ArgumentError("anova: `rule` must be :native or :drmtmb, got $(repr(rule))."))
+    rule === :native && return lrtest(fit_a, fit_b)
+    n_a = _comparison_npar(fit_a; rule = :drmtmb)
+    n_b = _comparison_npar(fit_b; rule = :drmtmb)
+    n_a == n_b && throw(ArgumentError(
+        "anova needs strictly increasing parameter counts"))
+    reduced, full = n_a < n_b ? (fit_a, fit_b) : (fit_b, fit_a)
+    npar(fit) = _comparison_npar(fit; rule = :drmtmb)
+    return _lrtest_pair(reduced, full; verb = "anova", npar = npar)
+end
 
 """
     aicc(fit::DrmFit) -> Float64
