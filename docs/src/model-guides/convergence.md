@@ -151,6 +151,12 @@ and the identified coefficients are unchanged (the covariance is still the
 pseudo-inverse); drop or recode the aliased column and refit. This matches
 drmTMB's `convergence_status() == "degenerate"` for the same designs.
 
+A predictor that takes one value on every row used in the fit is the simplest case:
+next to an intercept its effect cannot be estimated. The warning then says that the
+predictor never varies. This includes a predictor that varies only on rows dropped
+for a missing response. In an `sd()` formula it is an error, not a warning, and the
+message names the predictor.
+
 ### Stopped early
 
 If `converged` is `false` but `max_abs_grad` is still sizable, the optimiser ran
