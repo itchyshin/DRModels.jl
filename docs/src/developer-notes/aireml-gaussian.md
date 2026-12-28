@@ -22,8 +22,8 @@ Write `Lambda = L L'` with `L` lower triangular, and `u = (I (x) L) v`, so `v ~ 
 No formula below contains `Lambda^-1`, so all of them stay finite as `Lambda` approaches a singular
 matrix. This does not hold for `D`: as a residual variance goes to 0, or `rho` to +-1, `R^-1 e` and
 `n D^-1 - D^-1 M D^-1` lose digits by cancellation. The quadratic is therefore computed as
-`y'Py = sum_i e_i' D^-1 e_i + vhat' (Q (x) I) vhat`, and the solver hands over to L-BFGS when `D` is
-close to singular.
+`y'Py = sum_i e_i' D^-1 e_i + vhat' (Q (x) I) vhat`, and `rho` stops at the
+edge given in section 7. If a residual variance goes to 0, the solver hands over to L-BFGS.
 
 ## 2. Objective
 
@@ -133,9 +133,18 @@ divided by their residual SDs, so units do not matter. The scale-free gradient r
 its own starts and from this end point, and the higher restricted likelihood is kept. Standard errors
 are computed as before.
 
+If the best end point has a group SD near 0 or a group correlation near +-1, a further check follows.
+The score in `phi` vanishes at such an edge whether or not it is a maximum. So the solver looks at the
+derivative of `f` in `Lambda` itself. If that matrix has a negative eigenvalue, some small change of
+`Lambda` lowers `f`, and the search starts again from there.
+
+The residual correlation stops at +-0.9999994. In data sets of 6 to 13 rows this can cost up to 3e-5 in
+log-likelihood against the present engine.
+
 The restricted likelihood can have several peaks, and four starts do not always find the highest. This
 is most common for a relatedness matrix with one row per level: six of 220 simulated data sets, against
-ten with the first two starts alone.
+ten with the first two starts alone. In 1420 random designs of 4 to 14 levels the new engine was called
+converged below the best known value in 12, and the present engine in 114.
 
 HSquared.jl (MIT) is the source of the working-variate form in section 5 (`src/likelihood.jl`,
 `_multi_reml_ai_information!`, commit 19ffdc37). Its one-effect fit already rejects steps that lower the
@@ -156,7 +165,8 @@ now.
 For a fixed ratio `h = log(t / s)` the residual variance has the closed form `y'Py / (n - p)`, so the
 search is over `h` alone. The restricted likelihood can have two peaks in `h`, one of them at a zero
 variance. The solver scans the slope over 21 values of `h`, narrows every sign change to a root, follows
-an end where the likelihood still rises, and keeps the best point. Convergence and standard errors use
+an end where the likelihood still rises, and keeps the best point. It cannot see two sign changes between
+neighbouring values (one of 5790 random designs). `y` is first divided by its residual SD. Convergence and standard errors use
 the same tests as the present fitter, on the same objective in `(beta, log s, log t)`.
 
 If that point does not pass the convergence test, the present L-BFGS fit runs from its own start and

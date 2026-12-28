@@ -216,6 +216,7 @@ const _RELMAT_HARD = [
     "8 levels"            => s -> _relmat_data(MersenneTwister(s), 8, 5),
     "unbalanced, unseen levels" => s -> _relmat_data(MersenneTwister(s), 15, 1; group = [1, 1, 1, 1, 1, 1, 1, 2, 3, 3, 4, 5, 5, 5, 7, 8, 9, 9, 11, 12, 12, 12]),
     "response x 1e-3"     => s -> (d = _relmat_data(MersenneTwister(s), 12, 4); (; d..., y = 1e-3 .* d.y)),
+    "response x 1e-7"     => s -> (d = _relmat_data(MersenneTwister(s), 12, 4); (; d..., y = 1e-7 .* d.y)),
     "response x 1e3"      => s -> (d = _relmat_data(MersenneTwister(s), 12, 4); (; d..., y = 1e3 .* d.y)),
     "predictor x 1e4"     => s -> (d = _relmat_data(MersenneTwister(s), 12, 4); (; d..., X = d.X .* [1.0 1e4])),
     "near-singular K"     => s -> begin
@@ -239,6 +240,7 @@ if _aireml_run("G4R")
             println(rpad(name, 28), " fallback ", nfall, "  worse than now ", nworse, "  falsely converged ", nfalse, "  better than now by > 1e-4: ", ngain)
             @test nworse == 0
             @test nfalse == 0
+            @test nfall <= 2                                  # the fallback must not do the work
         end
         # two peaks of nearly equal height, where a search from one start can settle on the lower
         for (k, seed) in ((2, 13), (2, 1151), (3, 1107), (3, 1120), (7, 1334), (7, 1376))
@@ -255,6 +257,19 @@ if _aireml_run("G4R")
         @test fin === :lbfgs
         @test f.converged
         @test f.reml_loglik ≈ _relmat_now(d).reml_loglik atol = 1e-8
+        # estimates do not depend on the units of y
+        for u in (1e-9, 1e-6, 1e50)
+            a, _ = _relmat_new(d); b, fin = _relmat_new((; d..., y = u .* d.y))
+            @test fin === :decomposed && b.converged
+            @test b.theta ≈ [u .* a.theta[1:2]; a.theta[3:4] .+ log(u)] rtol = 1e-7
+            @test sqrt.(diag(b.vcov)) ≈ [u .* sqrt.(diag(a.vcov)[1:2]); sqrt.(diag(a.vcov)[3:4])] rtol = 1e-6
+        end
+        # where the new engine cannot run, the present one answers: two rows, two coefficients
+        f, fin = _relmat_new((; y = [0.3, -0.7], X = [1.0 0.3; 1.0 -1.2], g = [1, 2], K = Matrix(1.0I, 2, 2)))
+        @test fin === :lbfgs
+        # the record is cleared when the object is used again
+        e = DRModels._REMLEngine(:fast); DRModels._with_reml_engine(() -> _relmat_now(d), e); @test e.finished === :decomposed
+        DRModels._with_reml_engine(() -> nothing, e); @test e.finished === :none
         # sigma ~ 0 + x has one column but is not an intercept: never the new engine
         x = 1 .+ rand(MersenneTwister(2), length(d.y)); e = DRModels._REMLEngine(:fast)
         DRModels._with_reml_engine(e) do
@@ -388,7 +403,8 @@ if _aireml_run("G3Q")
             @test new.theta[1:7] ≈ old.theta[1:7] atol = 2e-3
             @test new.ranef.Sigma_a ≈ old.ranef.Sigma_a atol = 2e-3
             @test new.ranef.effects[:id] ≈ old.ranef.effects[:id] atol = 2e-3
-            @test convergence_status(new) == convergence_status(old)
+            # `convergence_status` calls both not converged (issue 2025), so it would test nothing here
+            @test new.converged && old.converged
             # standard errors of the means and residual parameters; all of them away from an edge
             edge = cond(old.ranef.Sigma_a) > 1e6; k = edge ? (1:7) : (1:10); nedge += edge
             a, b = sqrt.(max.(diag(new.vcov)[k], 0)), sqrt.(max.(diag(old.vcov)[k], 0))
@@ -427,8 +443,51 @@ const _Q2_HARD = [
     ("relmat, 6 levels", s -> _q2_data(s; kind = :relmat, G = 6)),
 ]
 
+# Small random designs. In these a group SD often goes to 0, where a search on the log scale can stop at a
+# point that is not a maximum.
+function _q2_small(seed)
+    rng = MersenneTwister(seed); G = rand(rng, 4:14); m = rand(rng, 1:3); kind = rand(rng, 1:4)
+    K = kind == 1 ? Matrix(1.0I, G, G) :
+        kind == 2 ? 0.98 .* [(i <= G ÷ 2) == (j <= G ÷ 2) for i in 1:G, j in 1:G] + 0.02I :
+        kind == 3 ? (A = randn(rng, G, 2); C = A * A' + 1e-4I; s = sqrt.(diag(C)); Matrix(Symmetric(C ./ (s * s')))) :
+        (z = 3 .* randn(rng, G); Matrix(Symmetric([exp(-abs(a - b)) for a in z, b in z] + 1e-6I)))
+    g = repeat(1:G, m); n = length(g); L = [exp(randn(rng)) 0; randn(rng) exp(randn(rng) - 1)]; x = randn(rng, n)
+    Y = [x -x] + (cholesky(Symmetric(K)).L * randn(rng, G, 2) * L')[g, :] + randn(rng, n, 2) * [1 randn(rng); 0 0.5]
+    return (; kind = :relmat, K, g, tab = (; y1 = Y[:, 1], y2 = Y[:, 2], x, id = g))
+end
+
 if _aireml_run("G4Q")
+    @testset "two responses: a false edge is left" begin
+        # each of these stopped with a group SD of 0, up to 9e-4 below the maximum, and was called converged
+        for seed in (782, 1053, 1101)
+            d = _q2_small(seed); new, fin = _q2_fit(d; request = :fast); old, _ = _q2_fit(d)
+            @test fin === :aireml && new.converged
+            @test new.reml_loglik > old.reml_loglik - 1e-6
+        end
+        low = 0; nfall = 0
+        for seed in 1:60
+            d = _q2_small(seed); length(d.g) >= 6 || continue
+            new, fin = _q2_fit(d; request = :fast); old, _ = _q2_fit(d)
+            low += new.reml_loglik < old.reml_loglik - 1e-6; nfall += fin !== :aireml
+        end
+        @test low == 0
+        @test nfall <= 5
+        # a predictor with a large mean
+        d = _q2_data(1; kind = :relmat, G = 12); a, _ = _q2_fit(d; request = :fast)
+        b, fin = _q2_fit(merge(d, (; tab = merge(d.tab, (; x = 1e4 .+ d.tab.x)))); request = :fast)
+        @test fin === :aireml
+        @test b.reml_loglik ≈ a.reml_loglik atol = 1e-6
+        # 60 tips, with more than one peak under ML (fixture of test_q2_phylo_rank1_start.jl)
+        dir = joinpath(@__DIR__, "fixtures", "q2_phylo_rank1"); rows = [split(l, ",") for l in eachline(joinpath(dir, "data.csv"))]
+        col(nm) = [strip(r[findfirst(==(nm), strip.(rows[1], '"'))], '"') for r in rows[2:end]]
+        num(nm) = parse.(Float64, col(nm)); sp = String.(col("species"))
+        d = (; kind = :phylo, phy = augmented_phy(strip(read(joinpath(dir, "tree.nwk"), String))), tab = (; y1 = num("y"), y2 = num("y2"), x = num("x"), id = sp))
+        f, fin = _q2_fit(d; request = :fast)
+        @test fin === :aireml && f.converged
+        @test f.reml_loglik ≈ -524.4687675097103 atol = 1e-6
+    end
     @testset "two responses: hard cases" begin
+        nfall = 0
         for (name, make) in _Q2_HARD
             c = zeros(Int, 6)
             for seed in 1:10
@@ -443,7 +502,9 @@ if _aireml_run("G4Q")
                     " | new: worse than present ", c[4], ", short ", c[5], ", short but called converged ", c[6])
             @test c[4] == 0
             @test c[6] == 0
+            nfall += c[1]
         end
+        @test nfall <= 3
     end
     println("AIREML G4Q PASSED")
 end

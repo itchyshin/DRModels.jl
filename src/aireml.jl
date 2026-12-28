@@ -199,14 +199,15 @@ function _aireml_derivatives(p::_AIREMLProblem, st::_AIREMLState)
     return _aireml_score(st, G), Matrix(_aireml_information(p, st)), _aireml_halfT(st, G)
 end
 
-# The AI-REML loop, for any model with the two functions above. The step matrix is AI + T/2, the average
-# of the observed and expected Hessians. Where it is not positive definite its negative eigenvalues
-# change sign, so the step still goes downhill, away from a saddle. Every accepted step lowers the
-# objective by at least a tenth of its predicted gain (to rounding). `ok` means that the step matrix has no
-# negative eigenvalue and that a further step would gain less than `tol`. Near a residual correlation of +-1
-# rounding in the score hides that, so it is also enough that a predicted gain below `loose[1]` brings no
-# measurable fall, or one below `loose[2]` brings none at any of 30 step lengths. A parameter at `lo` or `hi` is held there while its
-# score points outward, and released otherwise.
+# The AI-REML loop, for any model with the two functions above. The step matrix is AI + T/2, the
+# average of the observed and expected Hessians. Where it is not positive definite its negative
+# eigenvalues change sign, so the step still goes downhill, away from a saddle. Every accepted step
+# lowers the objective by at least a tenth of its predicted gain (to rounding). `ok` means that the
+# step matrix has no negative eigenvalue and that a further step would gain less than `tol`. Near a
+# residual correlation of +-1 rounding in the score hides that, so it is also enough that a
+# predicted gain below `loose[1]` brings no measurable fall, or one below `loose[2]` brings none at
+# any of 30 step lengths. A parameter at `lo` or `hi` is held there while its score points outward,
+# and released otherwise.
 function _aireml_search(p, phi0::AbstractVector; lo = fill(-Inf, length(phi0)), hi = fill(Inf, length(phi0)),
                         tol = 1e-10, loose = (1e-7, 1e-4), cap = 2.0, maxsteps = 100)
     st = _aireml_try(p, clamp.(phi0, lo, hi)); g = fill(NaN, length(phi0))
@@ -236,6 +237,28 @@ function _aireml_search(p, phi0::AbstractVector; lo = fill(-Inf, length(phi0)), 
     end
 end
 
+# A group covariance Lambda at the edge of its range (an SD of 0, or a correlation of +-1) is a minimum of
+# the objective f only if adding a little covariance in any direction does not lower f, that is, if
+# df/dLambda has no negative eigenvalue. The score in phi cannot show this: it vanishes with the diagonal
+# of L, and at l1 = 0 the sign of l2 no longer matters to f but decides which way raising l1 goes. This
+# returns a lower starting point, or `nothing`. It tries adding covariance in the direction of the
+# negative eigenvalue, and turning Lambda = w w' towards the direction e at right angles to w by the
+# amount that is best to second order. df/dLambda comes from df/dL = 2 (df/dLambda) L, slightly inside
+# the edge, where L can be inverted.
+function _aireml_escape(p::_AIREMLProblem, st::_AIREMLState)
+    Λ = st.L * st.L'; at(M) = _aireml_try(p, [cov_to_lc(Matrix(Symmetric(M))); st.phi[4:6]])
+    inside = at(Λ + 1e-6I); inside === nothing && return nothing
+    G = _aireml_natural_score(p, inside)[1] / inside.L ./ 2
+    all(isfinite, G) || return nothing
+    G = (G + G') ./ 2; E = eigen(Symmetric(G)); E.values[1] < 0 || return nothing
+    v = E.vectors[:, 1]; W = eigen(Symmetric(Λ)); e = W.vectors[:, 1]; w = sqrt(max(W.values[2], 0)) .* W.vectors[:, 2]
+    turn = -dot(e, G, w) / max(abs(dot(e, G, e)), 1e-12); low = st
+    for h in (1.0, 1e-1, 1e-2, 1e-3, 1e-4), M in (Λ + h * v * v', (w + h * turn * e) * (w + h * turn * e)')
+        q = at(M + 1e-12I); q !== nothing && q.nll < low.nll && (low = q)
+    end
+    return low.nll < st.nll - 1e-9 ? low.phi : nothing
+end
+
 # Two responses sharing one structured effect. The search runs on responses divided by their
 # residual SD, from the present engine's two starts and two more, with a large shared effect and
 # strong residual correlation of either sign. The restricted likelihood can have several peaks,
@@ -244,12 +267,16 @@ end
 # so no small set of starts is a guarantee. The fields returned are those of
 # `fit_coevolution_q2_reml`, computed at the end point by the same functions.
 function _fit_q2_aireml(prob::CoevoProblem, Q::SparseMatrixCSC, β0, σ0, rho0)
-    Ys = prob.Y ./ σ0'; p = _aireml_problem(Q, prob.leaf_node, Ys, prob.X)
+    Ys = prob.Y ./ σ0'
+    # orthonormal columns span the same means; the objective changes by a constant, and a predictor with
+    # a large mean costs no digits
+    p = _aireml_problem(Q, prob.leaf_node, Ys, Matrix(qr(prob.X).Q))
     sprob = CoevoProblem(prob.q, prob.N, prob.p, prob.k, prob.leaf_node, Ys, prob.X)
     eta = atanh(rho0 / RHO_GUARD); best = nothing; steps = 0
-    # Edges with a finite limit: a group SD of 1e-6 of the residual SD, and a residual correlation within
-    # 1e-6 of +-1. Past them the likelihood changes by less than its rounding error. A residual SD has no
-    # such edge: if it heads to 0 the search runs out of steps and is not converged.
+    # Edges with a finite limit: a group SD of 1e-6 of the residual SD, where the likelihood no longer
+    # changes, and a residual correlation of +-0.9999994. Beyond that one the likelihood can still rise,
+    # by up to 3e-5 in data sets of 6 to 13 rows, but rounding hides whether the search has converged. A
+    # residual SD has no such edge: if it heads to 0 the search runs out of steps and is not converged.
     lo = [-14.0, -Inf, -14.0, -Inf, -Inf, -7.5]; hi = [Inf, Inf, Inf, Inf, Inf, 7.5]
     sgn = 1.0
     for k in 1:4
@@ -265,6 +292,13 @@ function _fit_q2_aireml(prob::CoevoProblem, Q::SparseMatrixCSC, β0, σ0, rho0)
         (gap < -1e-6 || (gap < 1e-6 && r.ok && !best.ok) || (gap < 0 && r.ok == best.ok)) && (best = r)
     end
     best === nothing && return nothing
+    for _ in 1:3
+        min(best.state.phi[1], best.state.phi[3]) < -4 || break
+        from = _aireml_escape(p, best.state); from === nothing && break
+        r = _aireml_search(p, from; lo, hi); steps += r.steps
+        (r.state !== nothing && r.state.nll < best.state.nll - 1e-9) || break
+        best = r
+    end
     phi = copy(best.state.phi)
     # The present engine refuses a nearly singular Lambda (condition number above 1e12). At a boundary
     # optimum the search goes past that limit, so come back to it; the likelihood changes by about 1e-10.
@@ -323,7 +357,10 @@ mutable struct _REMLEngine
 end
 _REMLEngine(request::Symbol) = _REMLEngine(request, :none)
 const _REML_ENGINE_KEY = :drm_reml_engine
-_with_reml_engine(f, e::Union{Nothing,_REMLEngine}) = task_local_storage(f, _REML_ENGINE_KEY, e)
+function _with_reml_engine(f, e::Union{Nothing,_REMLEngine})
+    e === nothing || (e.finished = :none)
+    return task_local_storage(f, _REML_ENGINE_KEY, e)
+end
 _reml_engine_request() = get(task_local_storage(), _REML_ENGINE_KEY, nothing)
 
 struct _DecomposedRelmat
@@ -395,7 +432,8 @@ end
 # The best peak of the restricted likelihood over h. It can have two, one of them where a variance is
 # 0, and a search from one start can settle on the lower. So the slope is scanned over 21 values of h,
 # each sign change is narrowed to a root, and an end where the likelihood still rises is followed
-# outwards until the slope is below `tol`, as the present engine does near a zero variance.
+# outwards until the slope is below `tol`, as the present engine does near a zero variance. Two sign
+# changes between neighbouring values of h are not seen.
 function _decomposed_search(s::_DecomposedRelmat; tol = 1e-9)
     hs = collect((-8.0:12.0) .- 0.5 * log(mean(s.lam)))
     P = [_decomposed_profile(s, h) for h in hs]
@@ -429,35 +467,50 @@ end
 function _fit_relmat_decomposed(fam::Gaussian, y, X, Xσ, gidx, K, nmμ, nmσ, grp)
     _checked_relmat_chol(K, grp)     # same refusals as the present engine
     p = size(X, 2); s = _decompose_relmat(y, X, gidx, Matrix{Float64}(K))
-    v = _decomposed_search(s); th = [_decomposed_reml(s, v)[3]; v]
+    # The search, the convergence test and the Hessian use y divided by its residual SD c, so that the
+    # units of y do not matter. The stored objective and the results are in the units of y.
+    c = std(y - X * (X \ y)); c > 0 || (c = 1.0)
+    sc = _DecomposedRelmat(s.lam, s.U, s.yb ./ c, s.Xb, [s.Rw[:, 1:p] s.Rw[:, p+1] ./ c], s.dfw, s.n, p, s.obs, s.rootN)
+    v = _decomposed_search(sc); tc = [_decomposed_reml(sc, v)[3]; v]
+    v = v .+ log(c); th = [c .* tc[1:p]; v]
     nll_reml(t) = _decomposed_nll(s, t; reml = true)
     nll_ml(t) = _decomposed_nll(s, t; reml = false)
-    H = ForwardDiff.hessian(nll_reml, th)
-    converged = _unitfree_converged(H, ForwardDiff.gradient(nll_reml, th))
+    obj(t) = _decomposed_nll(sc, t; reml = true)
+    H = ForwardDiff.hessian(obj, tc); unit = [fill(c, p); 1.0; 1.0]
+    converged = _unitfree_converged(H, ForwardDiff.gradient(obj, tc))
     blocks = [:mu => 1:p, :sigma => (p+1):(p+1), :resd => (p+2):(p+2)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     s2, t2 = exp(2v[1]), exp(2v[2]); w = 1 ./ (s2 .+ t2 .* s.lam)
     modes = t2 .* (K[:, s.obs] * (s.rootN .* (s.U * (w .* (s.yb - s.Xb * th[1:p])))))
     scales = Dict(:sigma => exp.(Xσ * th[(p+1):(p+1)]))
     _record_cond_fit!(scales, modes[gidx])
-    fit = _withnll(DrmFit(fam, blocks, names, th, _vcov_from_hessian(H), -nll_ml(th), length(y), converged,
+    fit = _withnll(DrmFit(fam, blocks, names, th, _vcov_from_hessian(H) .* (unit .* unit'), -nll_ml(th), length(y), converged,
                           Dict(:mu => X * th[1:p]), Dict(:mu => Vector{Float64}(y)), scales),
                    _reml_fit_nll(nll_reml, nll_ml))
     return _withreml(fit, -nll_reml(th), -nll_ml(th))
 end
 
 # The new engine, then the present one if it did not converge: from its own start and from the new
-# engine's end point. The higher restricted likelihood wins, with ties going to the present engine.
+# engine's end point. The higher restricted likelihood wins, with ties going to the present engine. A
+# numerical failure of the new engine, or a refusal of K, also goes to the present engine, which then
+# gives its own answer or its own error.
 function _fit_relmat_reml(e::_REMLEngine, present, args...)
-    new = _fit_relmat_decomposed(args...)
+    new = try
+        _fit_relmat_decomposed(args...)
+    catch err
+        err isa Union{ErrorException,ArgumentError,LinearAlgebra.SingularException,LinearAlgebra.PosDefException,
+                      LinearAlgebra.LAPACKException} || rethrow()
+        e.finished = :lbfgs
+        return present(nothing)
+    end
     if new.converged && e.request !== :fast_fail
         e.finished = :decomposed
         return new
     end
     old = present(nothing)
     again = all(isfinite, new.theta) ? present(new.theta) : old
-    best = again.reml_loglik > old.reml_loglik ? again : old
-    keep = new.reml_loglik > best.reml_loglik + 1e-6
+    best = again.reml_loglik > old.reml_loglik && (again.converged || !old.converged) ? again : old
+    keep = new.reml_loglik > best.reml_loglik + 1e-6 && (new.converged || !best.converged)
     e.finished = keep ? :decomposed : :lbfgs
     return keep ? new : best
 end
