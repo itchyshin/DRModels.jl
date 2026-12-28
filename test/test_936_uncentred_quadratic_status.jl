@@ -122,6 +122,18 @@ import Distributions
         @test convergence_info(off).max_gradient > 0.01
     end
 
+    @testset "`DRMControl` settings that do not bind keep the finished fit" begin
+        # Where the optimiser stalls (OpenBLAS `Haswell` kernel), the fit is finished with Newton
+        # steps. A `maxit` that is not reached, and start 1 of `multi_start`, must be finished too.
+        f = bf(@formula(yg ~ year + year^2 + (1 | g)))
+        fit = quietly(() -> drm(f, G; data = d))
+        roomy = quietly(() -> drm(f, G; data = d, control = DRMControl(maxit = 5000)))
+        @test roomy.theta == fit.theta
+        ms = quietly(() -> drm(f, G; data = d, control = DRMControl(multi_start = 2)))
+        @test control_info(ms).start_logliks[1] == quietly(() -> loglik(fit))
+        @test convergence_status(roomy) === convergence_status(ms) === :converged
+    end
+
     @testset "an optimiser that stops at the optimum" begin
         # Rounding keeps the gradient above 1e-8 with `year^2`, so the optimiser can stop at the
         # optimum without passing its own test. A limit that the user sets is still reported.

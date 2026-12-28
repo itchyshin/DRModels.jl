@@ -775,9 +775,13 @@ For a converged run the two are identical.
 its whole default procedure there (a conditional restart, a refit), so that the first start
 of `multi_start` is the default fit. `converged`, when given, is the route's own
 `res -> Bool` rule for the picker, the one that sets `converged` on its fit.
+
+`finish`, when given, maps a result to the point the route reports (Newton steps after the
+optimiser, #936). Each start is then scored and judged at that point. It needs `objective`.
 """
 function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objective = nothing,
-                       first_run = nothing, converged = nothing)
+                       first_run = nothing, converged = nothing, finish = nothing)
+    point = finish === nothing ? Optim.minimizer : finish
     s = _active_control_scope()
     if s === nothing || !_ctl_optim_requested(s.control)
         res = run(θ0, Optim.Options(g_tol = g_tol), Optim.LBFGS())
@@ -819,11 +823,16 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objectiv
                                      g_tol = Float64(g_tol), maxit = c.maxit, status = :error))
             continue
         end
-        v = _ctl_start_score(objective, res)
-        push!(s.optimizer_runs, _ctl_run_record(method, :start, k, xk, res, g_tol, c.maxit; objective = v))
+        v = _ctl_start_score(objective, res, point)
+        # The gradient at the point that is scored: it differs from the optimiser's after `finish`.
+        ginf = finish === nothing || !isfinite(v) || point(res) == Optim.minimizer(res) ?
+               Optim.g_residual(res) :
+               maximum(abs, ForwardDiff.gradient(objective, point(res)))
+        push!(s.optimizer_runs, _ctl_run_record(method, :start, k, xk, res, g_tol, c.maxit;
+                                                objective = v, gradient_inf = ginf))
         isfinite(v) || continue
         nll[k] = v
-        rank = c.multi_start > 1 ? _ctl_start_rank(objective, res, converged) : 0
+        rank = c.multi_start > 1 ? _ctl_start_rank(objective, res, converged, point) : 0
         if best === nothing || _restart_prefer(rank, v, best_rank, best_v)
             best = res; kept = k; best_v = v; best_rank = rank
         end
@@ -837,7 +846,7 @@ end
 
 """
     _ctl_optimize_nll(nll, θ0; g_tol, cache = nothing, first_run = nothing,
-                      converged = nothing, run = nothing) -> Optim result
+                      converged = nothing, run = nothing, finish = nothing) -> Optim result
 
 Outer optimiser of a random-effect route that minimises a plain `nll(θ)` with ForwardDiff
 (#1219, #1508). Without an active `maxit` / `start` / `multi_start` this is the route's
@@ -850,9 +859,13 @@ cases.
 of an adaptive quadrature), if it keeps one. Every start then begins from a zeroed cache, as
 a default fit does, and the cache is put back to what the kept start left, so the kept start
 and everything computed after it do not depend on the other starts.
+
+`finish`, when given, is the route's `res -> θ` step after the optimiser; see `_ctl_optimize`.
+The caller applies it to the returned result itself.
 """
 function _ctl_optimize_nll(nll, θ0::AbstractVector; g_tol::Real, cache = nothing,
-                           first_run = nothing, converged = nothing, run = nothing)
+                           first_run = nothing, converged = nothing, run = nothing,
+                           finish = nothing)
     plain = run === nothing ?
         ((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward)) : run
     s = _active_control_scope()
@@ -866,6 +879,7 @@ function _ctl_optimize_nll(nll, θ0::AbstractVector; g_tol::Real, cache = nothin
         r
     end
     res = _ctl_optimize(fresh(plain), θ0; g_tol = g_tol, objective = nll, converged = converged,
+                        finish = finish,
                         first_run = first_run === nothing ? nothing : fresh(first_run))
     for (r, state) in left
         r === res && copyto!(cache, state)
@@ -875,12 +889,12 @@ end
 
 # Score of one start: the objective evaluated at the returned minimizer when the route
 # supplies it (W16D-03-F1), else the cached `Optim.minimum(res)`.
-function _ctl_start_score(objective, res)
+function _ctl_start_score(objective, res, point = Optim.minimizer)
     objective === nothing && return Optim.minimum(res)
     # An objective that cannot be evaluated at the returned point leaves that start unscorable
     # (NaN); the stale cached value is not used as a stand-in.
     return try
-        objective(Optim.minimizer(res))
+        objective(point(res))
     catch e
         e isa InterruptException && rethrow()
         NaN
@@ -896,13 +910,13 @@ _ctl_start_converged(objective, res) = _ctl_start_rank(objective, res, nothing) 
 # Rank of one start for `_restart_prefer`: whether it converged, by the route's own rule
 # `converged` or by the check above, and whether its Hessian is positive definite. Without a
 # Hessian (no evaluable objective) a converged start has rank 1.
-function _ctl_start_rank(objective, res, converged)
+function _ctl_start_rank(objective, res, converged, point = Optim.minimizer)
     if converged === nothing
         _optim_capped(res) && return 0
     else
         converged(res)::Bool || return 0
     end
-    θ = Optim.minimizer(res)
+    θ = point(res)
     H = objective === nothing ? nothing : try
         ForwardDiff.hessian(objective, θ)
     catch e
@@ -918,10 +932,11 @@ function _ctl_start_rank(objective, res, converged)
     return _restart_rank(ok, ok && H !== nothing && _restart_hessian_pd(H))
 end
 
-_ctl_run_record(method, stage, k, start, res, g_tol, maxit; objective = Optim.minimum(res)) =
+_ctl_run_record(method, stage, k, start, res, g_tol, maxit; objective = Optim.minimum(res),
+                gradient_inf = Optim.g_residual(res)) =
     (method = method, stage = stage, start_index = k, start = Tuple(Float64.(start)),
      iterations = Optim.iterations(res), converged = Optim.converged(res),
-     objective = objective, gradient_inf = Optim.g_residual(res),
+     objective = objective, gradient_inf = gradient_inf,
      g_tol = Float64(g_tol), maxit = maxit,
      status = isfinite(objective) && all(isfinite, Optim.minimizer(res)) ?
               :finite : :nonfinite)
