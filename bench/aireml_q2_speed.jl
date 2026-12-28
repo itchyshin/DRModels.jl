@@ -25,19 +25,36 @@ function fit((tab, extra), kind, new)
     t = @elapsed f = D._with_reml_engine(() -> drm(form, Gaussian(); data = tab, method = :REML, extra...), e)
     return t, f, new ? e.finished : :lbfgs
 end
+# With AIREML_DATA set, the data go to that folder for bench/aireml_drmtmb_speed.R.
+const DATA = get(ENV, "AIREML_DATA", "")
+write_rows(f, rows, head = nothing) = open(io -> (head === nothing || println(io, join(head, ",")); foreach(r -> println(io, join(r, ",")), rows)), joinpath(DATA, f), "w")
+function newick(phy)                              # an edge of length b is the entry -1/b of Q_topology
+    Q = phy.Q_topology; name = Dict(zip(phy.leaf_indices, phy.leaf_names))
+    function go(v, from)
+        kids = [u for u in findall(!iszero, Q[:, v]) if u != v && u != from]
+        body = isempty(kids) ? name[v] : "(" * join((go(u, v) for u in kids), ",") * ")"
+        return from == 0 ? body : body * ":" * string(-1 / Q[v, from])
+    end
+    return go(phy.root_index, 0) * ";"
+end
+function save_data(name, tab, extra)
+    DATA == "" && return
+    write_rows(name * ".csv", zip(tab...), keys(tab))
+    haskey(extra, :tree) ? write(joinpath(DATA, name * ".nwk"), newick(extra.tree)) : write_rows(name * "_K.csv", eachrow(extra.K))
+end
 out, kind, G, m = ARGS[1], ARGS[2], parse(Int, ARGS[3]), parse(Int, ARGS[4])
 nr = 5; rng = MersenneTwister(1)
 for new in (false, true); fit(make(kind, 16, 4, 1), kind, new); end
-rows = ["kind,levels,rows,dataset,present_s,new_s,ratio,loglik_new_minus_present,max_rel_se_gap,finished,present_converged,new_converged"]
+rows = ["kind,levels,rows,dataset,present_s,new_s,ratio,loglik_new_minus_present,max_rel_se_gap,finished,present_converged,new_converged,new_loglik"]
 r = Float64[]
 for k in 1:10
-    d = make(kind, G, m, 100G + k); T = [Inf, Inf]; F = Any[nothing, nothing]; fin = :none
+    d = make(kind, G, m, 100G + k); save_data("two_$(kind)_$(G)_$k", d...); T = [Inf, Inf]; F = Any[nothing, nothing]; fin = :none
     for _ in 1:nr, i in shuffle(rng, 1:2)
         t, F[i], e = fit(d, kind, i == 2); T[i] = min(T[i], t); i == 2 && (fin = e)
     end
     push!(r, T[1] / T[2]); se(f) = sqrt.(abs.(diag(f.vcov)))
-    push!(rows, @sprintf("%s,%d,%d,%d,%.6f,%.6f,%.2f,%.2e,%.2e,%s,%s,%s", kind, G, G * m, k, T..., r[end],
-        F[2].reml_loglik - F[1].reml_loglik, maximum(abs, se(F[1]) ./ se(F[2]) .- 1), fin, F[1].converged, F[2].converged))
+    push!(rows, @sprintf("%s,%d,%d,%d,%.6f,%.6f,%.2f,%.2e,%.2e,%s,%s,%s,%.12f", kind, G, G * m, k, T..., r[end],
+        F[2].reml_loglik - F[1].reml_loglik, maximum(abs, se(F[1]) ./ se(F[2]) .- 1), fin, F[1].converged, F[2].converged, F[2].reml_loglik))
     write(out, join(rows, "\n") * "\n")
 end
 l = log.(r); @printf("%s %d: geometric mean ratio %.1f, lower 95%% limit %.1f, lowest %.1f\n", kind, G, exp(mean(l)), exp(mean(l) - 2.262 * std(l) / sqrt(10)), minimum(r))

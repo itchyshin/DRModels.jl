@@ -123,7 +123,7 @@ end
 # The present and the new engine on the same call; `finished` names the engine whose answer was kept.
 _relmat_now(d) = DRModels._fit_structured_gaussian(Gaussian(), d.y, d.X, ones(length(d.y), 1), d.g, size(d.K, 1), d.K,
     ["b$j" for j in axes(d.X, 2)], ["(Intercept)"], :id, 1e-8; reml = true)
-function _relmat_new(d; request = :decomposed)
+function _relmat_new(d; request = :fast)
     e = DRModels._REMLEngine(request)
     f = DRModels._with_reml_engine(() -> _relmat_now(d), e)
     return f, e.finished
@@ -446,4 +446,60 @@ if _aireml_run("G4Q")
         end
     end
     println("AIREML G4Q PASSED")
+end
+
+# drmTMB (R) as an outside judge: 7 models x 3 data sets, stored by fixtures/aireml_drmtmb/gen_ref.R.
+const _DRMTMB_DIR = joinpath(@__DIR__, "fixtures", "aireml_drmtmb")
+function _drmtmb_csv(f)
+    rows = [split(l, ",") for l in eachline(joinpath(_DRMTMB_DIR, f)) if !isempty(l)]
+    num(v) = all(x -> tryparse(Float64, x) !== nothing, v) ? parse.(Float64, v) : String.(v)
+    return (; (Symbol(rows[1][j]) => num([r[j] for r in rows[2:end]]) for j in eachindex(rows[1]))...)
+end
+function _drmtmb_fit(kind, q, tab)
+    lev = String.(split(readline(joinpath(_DRMTMB_DIR, "K.csv")), ",")); M(f) = reduce(hcat, collect(_drmtmb_csv(f)))
+    kw = kind == "phylo" ? (; tree = augmented_phy(strip(read(joinpath(_DRMTMB_DIR, "tree.nwk"), String)))) :
+        kind == "relmat" ? (; K = M("K.csv")) : kind == "animal" ? (; A = M("A.csv")) : (; coords = M("coords.csv"))
+    kind == "phylo" || (tab = merge(tab, (; id = Int.(indexin(tab.id, lev)))))      # rows of the matrix
+    form = if q == 1
+        bf(kind == "relmat" ? @formula(y1 ~ x + relmat(1 | id)) : kind == "animal" ? @formula(y1 ~ x + animal(1 | id)) :
+           @formula(y1 ~ x + spatial(1 | id)), @formula(sigma ~ 1))
+    else
+        f1, f2 = kind == "phylo" ? (@formula(y1 ~ x + phylo(1 | id)), @formula(y2 ~ x + phylo(1 | id))) :
+            kind == "relmat" ? (@formula(y1 ~ x + relmat(1 | id)), @formula(y2 ~ x + relmat(1 | id))) :
+            kind == "animal" ? (@formula(y1 ~ x + animal(1 | id)), @formula(y2 ~ x + animal(1 | id))) :
+            (@formula(y1 ~ x + spatial(1 | id)), @formula(y2 ~ x + spatial(1 | id)))
+        bf(mu1 = f1, mu2 = f2, sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
+    end
+    e = DRModels._REMLEngine(:fast)
+    f = DRModels._with_reml_engine(() -> drm(form, Gaussian(); data = tab, method = :REML, kw...), e)
+    return f, e.finished
+end
+
+if _aireml_run("G5")
+    @testset "same REML answer as drmTMB" begin
+        ref = _drmtmb_csv("drmtmb_reference.csv")
+        for q in 1:2, kind in ("phylo", "relmat", "animal", "spatial"), seed in 1:3
+            (q == 1 && kind == "phylo") && continue
+            at = (ref.kind .== kind) .& (ref.q .== q) .& (ref.seed .== seed)
+            r = Dict(zip(ref.quantity[at], ref.value[at]))
+            f, finished = _drmtmb_fit(kind, q, _drmtmb_csv("$(kind)_q$(q)_s$(seed).csv")); t = f.theta
+            if q == 1
+                @test f.reml_loglik ≈ r["loglik"] atol = 1e-4
+                @test abs(t[1] - r["b0"]) < 0.02r["se0"] && abs(t[2] - r["b1"]) < 0.02r["se1"]
+                @test exp(t[3]) ≈ r["sigma"] rtol = 0.01
+                @test exp(t[4]) ≈ r["sd"] rtol = 0.01
+                @test sqrt.(diag(f.vcov)[1:2]) ≈ [r["se0"], r["se1"]] rtol = 1e-4
+            else
+                S = f.ranef.Sigma_a; sd = sqrt.(diag(S))
+                @test f.reml_loglik ≈ r["loglik"] atol = (kind == "phylo" ? 2e-4 : 1e-5)
+                @test t[1:4] ≈ [r["b10"], r["b11"], r["b20"], r["b21"]] atol = 1e-4
+                @test exp.(t[5:6]) ≈ [r["sigma1"], r["sigma2"]] atol = 1e-4
+                @test tanh(t[7]) ≈ r["rho12"] atol = 1e-4
+                @test sd ≈ [r["sd1"], r["sd2"]] atol = 1e-4
+                @test S[1, 2] / prod(sd) ≈ r["cor"] atol = 1e-4
+            end
+            @test finished === (q == 1 ? :decomposed : :aireml)          # the new engine, not the fallback
+        end
+    end
+    println("AIREML G5 PASSED")
 end

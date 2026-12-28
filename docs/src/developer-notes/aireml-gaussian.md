@@ -164,3 +164,36 @@ from this point, and the higher restricted likelihood is kept.
 
 The method is an internal switch, off by default. It does not cover predictors on `sigma`, slopes, or
 a second random effect.
+
+## 9. Comparison with drmTMB, and timings
+
+`test/fixtures/aireml_drmtmb/` stores REML fits from drmTMB 0.9.0 (R): `relmat`, `animal` and `spatial`
+with one response, the same three and `phylo` with two, three data sets each. The new engine gives the
+same restricted likelihood to 1.6e-5 or better. The largest gap is at a group correlation of 1, where the
+new engine is higher. Means, SDs and correlations agree to 6e-6. With one response, standard errors agree
+to 3e-9. Two-response standard errors were not compared.
+
+Whole-fit times in seconds, standard errors included, on one core of the same machine. Each entry is the
+median over 10 data sets of the fastest repeat, except 500 levels, which is a single fit. Julia engines
+ran in random order; drmTMB ran afterwards on the same data. There were four rows per level.
+
+| Model | Levels | Present engine | New engine | drmTMB |
+|:--|--:|--:|--:|--:|
+| `relmat`, one response | 50 | 0.057 | 0.0010 | 0.056 |
+| `relmat`, one response | 100 | 0.39 | 0.0019 | 0.088 |
+| `relmat`, one response | 200 | 2.5 | 0.0040 | 0.23 |
+| `relmat`, one response, 10 coefficients | 50 | 0.45 | 0.0020 | 0.075 |
+| `relmat`, one response | 500 | 56 | 0.022 | 1.2 |
+| `phylo`, two responses | 32 | 0.21 | 0.021 | 0.13 |
+| `phylo`, two responses | 128 | 0.50 | 0.060 | 0.34 |
+| `phylo`, two responses | 512 | 2.7 | 0.16 | 0.92 |
+| `relmat`, two responses | 50 | 0.91 | 0.11 | 0.22 |
+| `relmat`, two responses | 100 | 3.0 | 0.27 | 0.35 |
+| `relmat`, two responses | 200 | 14 | 1.4 | 1.4 |
+
+With two responses and a dense relatedness matrix the new engine loses its lead over drmTMB as the number
+of levels grows. Most of its time then goes to the standard errors, which use finite differences.
+
+A simpler method was also tried for two responses: L-BFGS with the exact score, from the same four
+starts. Its search took 5 to 7 times as long as the AI-REML loop and reached the same likelihood
+(`bench/aireml_q2_exact_lbfgs.jl`; gradient tolerance 1e-6).
