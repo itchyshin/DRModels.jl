@@ -65,25 +65,30 @@ function plot_corpairs(fit; kwargs...)
 end
 
 """
-    worm_plot(fit; seed = nothing, nsim = 1, response = nothing, kwargs...)
+    worm_plot(fit; seed = nothing, nsim = 1, response = nothing, rule = :native, kwargs...)
 
 drmTMB-named worm plot (detrended QQ plot) of randomized quantile residuals:
 [`worm_data`](@ref) then [`drm_figure`](@ref) (`kind = :worm`). Hollow points,
 dotted zero line, cubic trend; a pale envelope across realizations when `nsim > 1`.
+`rule` is passed to [`worm_data`](@ref): `:native` ranks finite residuals first;
+`:drmtmb` keeps drmTMB plotting positions when infinite residuals are omitted.
 Requires Makie + AlgebraOfGraphics (via `DRModelsMakieExt`).
 """
-function worm_plot(fit; seed=nothing, nsim::Integer=1, response=nothing, kwargs...)
-    return drm_figure(worm_data(fit; seed, nsim, response); kind=:worm, kwargs...)
+function worm_plot(fit; seed=nothing, nsim::Integer=1, response=nothing,
+                   rule::Symbol=:native, kwargs...)
+    return drm_figure(worm_data(fit; seed, nsim, response, rule); kind=:worm, kwargs...)
 end
 
 """
-    qq_plot(fit; seed = nothing, nsim = 1, response = nothing, kwargs...)
+    qq_plot(fit; seed = nothing, nsim = 1, response = nothing, rule = :native, kwargs...)
 
 drmTMB-named normal QQ plot of randomized quantile residuals: [`qq_data`](@ref) then
-[`drm_figure`](@ref) (`kind = :qq`). Requires Makie + AlgebraOfGraphics.
+[`drm_figure`](@ref) (`kind = :qq`). `rule` is passed to [`qq_data`](@ref).
+Requires Makie + AlgebraOfGraphics.
 """
-function qq_plot(fit; seed=nothing, nsim::Integer=1, response=nothing, kwargs...)
-    return drm_figure(qq_data(fit; seed, nsim, response); kind=:qq, kwargs...)
+function qq_plot(fit; seed=nothing, nsim::Integer=1, response=nothing,
+                 rule::Symbol=:native, kwargs...)
+    return drm_figure(qq_data(fit; seed, nsim, response, rule); kind=:qq, kwargs...)
 end
 
 """

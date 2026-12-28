@@ -10,24 +10,59 @@ function _ppoints(m::Integer)
     return [(i - a) / (m + 1 - 2a) for i in 1:m]
 end
 
+function _check_qq_rule(rule::Symbol, caller)
+    rule in (:native, :drmtmb) || throw(ArgumentError(
+        "$caller: `rule` must be :native or :drmtmb, got $(repr(rule))."))
+    return rule
+end
+
+# Rank one residual realization for the Q–Q / worm tables.
+# `:native` (default) drops every nonfinite residual, then assigns ppoints on the
+# remaining finite sample. `:drmtmb` matches drmTMB: NaN has no rank, Inf is
+# sorted with the others, ppoints is computed on that ranked length, and the
+# same finite mask is then applied to rank, theoretical, and sample.
+function _qq_rank_realization(z, rule::Symbol)
+    zf = Float64.(z)
+    N = Distributions.Normal()
+    if rule === :native
+        zz = sort(filter(isfinite, zf))
+        m = length(zz)
+        theoretical = m == 0 ? Float64[] :
+            Distributions.quantile.(N, _ppoints(m))
+        rank = collect(1:m)
+        return (; rank, theoretical, sample = zz, deviation = zz .- theoretical)
+    end
+    ranked = sort(filter(!isnan, zf))
+    m = length(ranked)
+    theoretical_all = m == 0 ? Float64[] :
+        Distributions.quantile.(N, _ppoints(m))
+    keep = findall(isfinite, ranked)
+    sample = ranked[keep]
+    theoretical = theoretical_all[keep]
+    rank = collect(1:m)[keep]
+    return (; rank, theoretical, sample, deviation = sample .- theoretical)
+end
+
 # drmTMB's drm_quantile_residual_qq_data(): one row per (realization, rank) with the
 # sorted finite residual, its N(0,1) order-statistic quantile qnorm(ppoints(m)) and
 # their difference.
-function _quantile_residual_qq_data(fit::DrmFit, seed, nsim::Integer, response, caller)
+function _quantile_residual_qq_data(fit::DrmFit, seed, nsim::Integer, response, caller;
+                                    rule::Symbol = :native)
     nsim >= 1 || throw(ArgumentError("$caller: `nsim` must be a positive integer (got $nsim)"))
     response === nothing || throw(ArgumentError(
         "$caller: `response` must be `nothing`; DRModels quantile residuals are univariate-only " *
         "(drmTMB's `response = 1 | 2` selects a biv_gaussian margin)"))
+    _check_qq_rule(rule, caller)
     rng = seed === nothing ? Random.default_rng() : Random.MersenneTwister(seed)
     sim = Int[]; rank = Int[]; theoretical = Float64[]; sample = Float64[]
     for j in 1:nsim
         z = residuals(fit; type = :quantile, rng)
-        zz = sort(Float64.(filter(isfinite, z)))
-        m = length(zz)
+        ranked = _qq_rank_realization(z, rule)
+        m = length(ranked.sample)
         append!(sim, fill(j, m))
-        append!(rank, 1:m)
-        append!(theoretical, Distributions.quantile.(Distributions.Normal(), _ppoints(m)))
-        append!(sample, zz)
+        append!(rank, ranked.rank)
+        append!(theoretical, ranked.theoretical)
+        append!(sample, ranked.sample)
     end
     return (; sim, rank, theoretical, sample, deviation = sample .- theoretical)
 end
@@ -44,7 +79,7 @@ function _adequacy_envelope(d::NamedTuple, y::AbstractVector)
 end
 
 """
-    worm_data(fit; seed = nothing, nsim = 1, response = nothing) -> NamedTuple
+    worm_data(fit; seed = nothing, nsim = 1, response = nothing, rule = :native) -> NamedTuple
 
 The numbers behind [`worm_plot`](@ref), mirroring drmTMB's `worm_plot()` data
 (`drm_quantile_residual_qq_data()`). Returns `(sim, rank, theoretical, sample,
@@ -52,6 +87,12 @@ deviation, kind = :worm)`: one entry per (realization, rank), where `sample` is 
 sorted finite randomized quantile residual ([`residuals`](@ref) with
 `type = :quantile`), `theoretical` is `quantile(Normal(), ppoints(m))` with R's
 `ppoints` rule, and `deviation = sample - theoretical` is what the worm plot draws.
+
+`rule = :native` (the default) drops nonfinite residuals first and then assigns
+plotting positions on the remaining finite sample. `rule = :drmtmb` assigns
+plotting positions on the ranked sample, including infinite residuals, and only
+then omits the nonfinite points, so the remaining theoretical coordinates match
+drmTMB. NaN residuals have no rank under `:drmtmb`.
 
 `nsim` realizations are drawn from one RNG seeded with `seed` (or the default RNG).
 For continuous families without atoms every realization is identical. Random draws
@@ -62,19 +103,25 @@ are univariate-only here.
 Fixed-effect adequacy only: a flat worm is "no detectable departure from N(0,1)",
 not a validity or calibration claim.
 """
-function worm_data(fit::DrmFit; seed = nothing, nsim::Integer = 1, response = nothing)
-    return (; _quantile_residual_qq_data(fit, seed, nsim, response, "worm_data")..., kind = :worm)
+function worm_data(fit::DrmFit; seed = nothing, nsim::Integer = 1, response = nothing,
+                   rule::Symbol = :native)
+    return (; _quantile_residual_qq_data(fit, seed, nsim, response, "worm_data"; rule)...,
+            kind = :worm)
 end
 
 """
-    qq_data(fit; seed = nothing, nsim = 1, response = nothing) -> NamedTuple
+    qq_data(fit; seed = nothing, nsim = 1, response = nothing, rule = :native) -> NamedTuple
 
 The numbers behind [`qq_plot`](@ref): the same table as [`worm_data`](@ref) (drmTMB's
 `drm_quantile_residual_qq_data()`), tagged `kind = :qq`. The QQ plot draws `sample`
-against `theoretical` with the `y = x` reference line.
+against `theoretical` with the `y = x` reference line. `rule` is the same plotting-
+position switch as [`worm_data`](@ref): `:native` ranks finite residuals first;
+`:drmtmb` keeps the full-sample theoretical grid when infinite residuals are omitted.
 """
-function qq_data(fit::DrmFit; seed = nothing, nsim::Integer = 1, response = nothing)
-    return (; _quantile_residual_qq_data(fit, seed, nsim, response, "qq_data")..., kind = :qq)
+function qq_data(fit::DrmFit; seed = nothing, nsim::Integer = 1, response = nothing,
+                 rule::Symbol = :native)
+    return (; _quantile_residual_qq_data(fit, seed, nsim, response, "qq_data"; rule)...,
+            kind = :qq)
 end
 
 # Families whose response quantile follows from predict_parameters() alone.

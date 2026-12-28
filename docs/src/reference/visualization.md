@@ -36,5 +36,6 @@ pc = profile_curve(fit, 2)
 fig = drm_figure(pc; kind = :profile)   # Confidence Eye on the profile interval
 # or: plot_profile(fit, 2)
 worm_plot(fit; seed = 1, nsim = 20)         # residual adequacy; qq_plot takes the same arguments
+# rule = :drmtmb keeps drmTMB plotting positions when infinite residuals are omitted
 centile_chart(fit, data; covariate = :x)    # Gaussian and Student fits; `data` is the fitted table
 ```
