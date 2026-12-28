@@ -120,7 +120,7 @@ function _psd_factor(C::AbstractMatrix)
 end
 
 function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, nmσ, grp, g_tol;
-                                  reml::Bool = false)
+                                  reml::Bool = false, start = nothing)
     n = length(y)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     # #548: with a NON-CONSTANT residual scale the Woodbury quadratic below
@@ -133,6 +133,15 @@ function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, 
         return _fit_structured_gaussian_lss(fam, y, Xμ, Xσ, ones(G, 1), gidx, G, K,
                                             nmμ, nmσ, [String(grp)], grp, g_tol;
                                             block = :resd)
+    end
+    # #2065: internal REML engine, off unless asked for. `sigma ~ 0 + x` also has one column, so
+    # the column itself is checked.
+    engine = _reml_engine_request()
+    if reml && start === nothing && engine !== nothing && all(==(1), Xσ)
+        present(θ) = _with_reml_engine(nothing) do
+            _fit_structured_gaussian(fam, y, Xμ, Xσ, gidx, G, K, nmμ, nmσ, grp, g_tol; reml = true, start = θ)
+        end
+        return _fit_relmat_reml(engine, present, fam, y, Xμ, Xσ, gidx, K, nmμ, nmσ, grp)
     end
     Kfac = _checked_relmat_chol(K, grp)
     Kinv = inv(Kfac)            # constant (K fixed)
@@ -215,6 +224,7 @@ function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, 
     θ0[1:pμ] .= βμ0
     θ0[pμ+1] = log(std(res0) + eps())
     θ0[pμ+pσ+1] = log(std(res0) / 2 + eps())
+    start === nothing || (θ0 .= start)
     res = Optim.optimize(nll_opt, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     θ̂ = Optim.minimizer(res)
     H = ForwardDiff.hessian(nll_opt, θ̂)

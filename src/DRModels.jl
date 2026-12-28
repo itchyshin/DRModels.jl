@@ -71,7 +71,6 @@ include("fisherz_q4.jl")
 # sparse precision (kron(Q_tree, Λ⁻¹)) with a q×q Λ and an EXACT conjugate-Gaussian
 # Laplace marginal. Independent of the q=4 location-scale leaf code above.
 include("coevolution_q.jl")
-include("aireml.jl")   # #2065: exact score and AI matrix for the REML engine (internal)
 include("reml_q2.jl")  # #470: REML for the bivariate q=2 structured residual-correlation route
 
 # Gaussian location–scale front end (public bf()/drm() API).
@@ -96,6 +95,7 @@ include("aghq_1d.jl")            # #448: 1-D Liu–Pierce AGHQ around `_gauss_he
 include("adaptive_ghq.jl")       # #834: per-group q-dim AGHQ for the (1 + x | g) routes
 include("gaussian_meta.jl")
 include("gaussian_structured.jl")
+include("aireml.jl")            # #2065: faster REML engine, internal switch (score, AI matrix, relatedness models)
 include("temporal.jl")          # D-310/D-311: temporal(1 | id, time, ar1|ou|homtoep) (+ paired phylo) on the Gaussian mean (twin of drmTMB)
 include("structured_markers.jl") # #1375: one membership list for structured / temporal formula markers
 include("gaussian_sparse_lss.jl")

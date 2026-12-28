@@ -122,3 +122,27 @@ solver is tried with and without `T/2`. The AI matrix is never used for standard
 HSquared.jl (MIT) is the source of the working-variate form in section 5 (`src/likelihood.jl`,
 `_multi_reml_ai_information!`, commit 19ffdc37). Its one-effect fit already rejects steps that lower the
 likelihood; its several-effect loop at that commit does not.
+
+## 8. Relatedness models: decompose once
+
+For `relmat`, `animal` and `spatial` with one response and `sigma ~ 1`, a simpler method replaces
+sections 5 to 7. Let `N` hold the number of rows per observed level. The data split into two parts:
+
+- deviations from the level means, with variance `s2`;
+- level means times `N^(1/2)`, with variance `s2 I + t2 N^(1/2) K N^(1/2)`.
+
+One eigendecomposition `N^(1/2) K N^(1/2) = U diag(lambda) U'` makes the second part diagonal for every
+`(s2, t2)`. Each value, score or Hessian then costs `O(G p^2)`. `K` itself must be positive definite, as
+now.
+
+For a fixed ratio `h = log(t / s)` the residual variance has the closed form `y'Py / (n - p)`, so the
+search is over `h` alone. The restricted likelihood can have two peaks in `h`, one of them at a zero
+variance. The solver scans the slope over 21 values of `h`, narrows every sign change to a root, follows
+an end where the likelihood still rises, and keeps the best point. Convergence and standard errors use
+the same tests as the present fitter, on the same objective in `(beta, log s, log t)`.
+
+If that point does not pass the convergence test, the present L-BFGS fit runs from its own start and
+from this point, and the higher restricted likelihood is kept.
+
+The method is an internal switch, off by default. It does not cover predictors on `sigma`, slopes, or
+a second random effect.
