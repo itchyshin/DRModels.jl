@@ -679,8 +679,11 @@ end
 # direction that LBFGS can stop a fraction of a standard error short of the optimum, and where it
 # stops depends on the BLAS kernel. Finish with full Newton steps, each kept only if it lowers the
 # objective. A point that met `g_tol`, whose Newton step is within `_UNITFREE_SE_TOL` standard
-# errors, or whose Hessian is not positive definite, is returned unchanged.
+# errors, or whose Hessian is not positive definite, is returned unchanged, and so is every point
+# under a user's `maxit`, which stays the limit of the work done.
 function _newton_finish(nll, θ::AbstractVector, g_tol::Real; maxsteps::Int = 5)
+    scope = _active_control_scope()
+    scope !== nothing && scope.control.maxit !== nothing && return θ
     x, fx = θ, nll(θ)
     isfinite(fx) || return θ
     for _ in 1:maxsteps
@@ -1012,10 +1015,7 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
     j0σ = findfirst(==("(Intercept)"), nmσ)
     _y_rescale_layout!(1:pμ, j0σ === nothing ? [pμ + pσ + 1] : [pμ + j0σ, pμ + pσ + 1])
     res = _re_lbfgs_with_restart(nll, θ0, θ0_restart, g_tol, pμ + pσ + 1, std(res0))
-    # A `maxit` set by the user stays the limit of the work done.
-    scope = _active_control_scope()
-    θ̂ = scope !== nothing && scope.control.maxit !== nothing ? Optim.minimizer(res) :
-        _newton_finish(nll, Optim.minimizer(res), g_tol)
+    θ̂ = _newton_finish(nll, Optim.minimizer(res), g_tol)
     H = ForwardDiff.hessian(nll, θ̂)
     # #1114 (#968 convention): sigma running off to 0 overflows the Hessian; withhold
     # the vcov and report converged = false instead of the LAPACK ArgumentError.

@@ -110,16 +110,16 @@ import Distributions
             true, fit.means, fit.obs, fit.scales, fit.formula, fit.nll, fit.nllgrad, fit.ranef,
             fit.estim_method, fit.reml_loglik, fit.ml_loglik, fit.marginal)
         @test convergence_status(off) === :not_converged
-        # A third of a standard error short, along the direction in which the raw gradient stays
+        # 0.02 standard errors short (20 times the tolerance), along the direction in which the raw gradient stays
         # tiny. The status must take the gradient to the centred coordinates of its covariance.
         fit = quietly(() -> drm(bf(@formula(yg ~ year + year^2 + (1 | g))), G; data = d))
-        θ = fit.theta .+ 0.3 .* fit.vcov[:, 1] ./ sqrt(fit.vcov[1, 1])
+        θ = fit.theta .+ 0.02 .* fit.vcov[:, 1] ./ sqrt(fit.vcov[1, 1])
         off = DRModels.DrmFit(fit.family, fit.blocks, fit.coefnames, θ, fit.vcov, -fit.nll(θ), fit.nobs,
             true, fit.means, fit.obs, fit.scales, fit.formula, fit.nll, fit.nllgrad, fit.ranef,
             fit.estim_method, fit.reml_loglik, fit.ml_loglik, fit.marginal)
-        @test loglik(fit) - quietly(() -> loglik(off)) > 0.02
+        @test loglik(fit) - quietly(() -> loglik(off)) > 1e-4
         @test convergence_status(off) === :not_converged
-        @test convergence_info(off).max_gradient > 0.1
+        @test convergence_info(off).max_gradient > 0.01
     end
 
     @testset "an optimiser that stops at the optimum" begin
