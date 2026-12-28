@@ -71,6 +71,7 @@ include("fisherz_q4.jl")
 # sparse precision (kron(Q_tree, Λ⁻¹)) with a q×q Λ and an EXACT conjugate-Gaussian
 # Laplace marginal. Independent of the q=4 location-scale leaf code above.
 include("coevolution_q.jl")
+include("aireml.jl")   # #2065: exact score and AI matrix for the REML engine (internal)
 include("reml_q2.jl")  # #470: REML for the bivariate q=2 structured residual-correlation route
 
 # Gaussian location–scale front end (public bf()/drm() API).
