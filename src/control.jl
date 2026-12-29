@@ -59,7 +59,7 @@ drmTMB's `drm_control()`.
 |:--|:--|
 | `maxit` | Iteration cap of the outer optimiser (`nothing` = the route's default cap). |
 | `start` | Starting values: a vector on the internal parameter scale, in `coef(fit)` order of a default fit. `fit.coefnames` groups its labels by parameter block. `nothing` = the route's own start. |
-| `multi_start` | Number of starts. `1` = a single start. With `k > 1`, the first start is `start` (or the route's own start), and starts `2:k` add reproducible perturbations to it. The converged fit with a positive-definite Hessian and the lowest objective is kept. If there is none, the converged fit with the lowest objective is kept, and if no start converged, the fit with the lowest objective. A start at a flat or singular point can therefore be passed over although its log-likelihood is higher; `control_info(fit).start_logliks` shows every start. |
+| `multi_start` | Positive whole number of starts (e.g. `2` or `2.0`). `1` = a single start. With `k > 1`, the first start is `start` (or the route's own start), and starts `2:k` add reproducible perturbations to it. The converged fit with a positive-definite Hessian and the lowest objective is kept. If there is none, the converged fit with the lowest objective is kept, and if no start converged, the fit with the lowest objective. A start at a flat or singular point can therefore be passed over although its log-likelihood is higher; `control_info(fit).start_logliks` shows every start. |
 | `se` | `false` skips the standard errors. `vcov(fit)` is then all `NaN`. |
 | `seed` | Seed of the perturbations for `multi_start` (a DRModels.jl extension). |
 | `jitter` | Perturbation size for `multi_start`. Start `j > 1` is `x0 .+ jitter .* max.(abs.(x0), 1) .* z`, where `z` is standard normal (a DRModels.jl extension). The perturbation is **coefficient-relative**: a coordinate at 20 is moved by SD `jitter * 20`, while drmTMB's default restart perturbation is absolute (SD 0.5 on every coordinate). This is deliberate (it keeps the restarts unit-free); the two packages therefore search different regions for the same `multi_start` count. To compare packages without depending on random draws, give both identical explicit restart vectors (see below). |
@@ -139,9 +139,17 @@ struct DRMControl
     function DRMControl(maxit, start, multi_start, se, seed, jitter, optimizer)
         maxit === nothing || maxit >= 1 ||
             throw(ArgumentError("DRMControl: `maxit` must be a positive integer or `nothing`; got $maxit"))
-        multi_start >= 1 ||
-            throw(ArgumentError("DRMControl: `multi_start` must be at least 1; got $multi_start"))
+        # Julia's Bool is an Integer, but drm_control distinguishes flags from counts.
+        (multi_start isa Real && !(multi_start isa Bool) && isinteger(multi_start) &&
+         1 <= multi_start <= typemax(Int)) ||
+            throw(ArgumentError("DRMControl: `multi_start` must be a whole number of at least 1; got $multi_start"))
+        se isa Bool || throw(ArgumentError("DRMControl: `se` must be true or false"))
         if start !== nothing
+            (start isa AbstractVector{<:Real} && !(start isa AbstractVector{Bool})) ||
+                throw(ArgumentError("DRMControl: `start` must be a real vector on the internal " *
+                                    "parameter scale, in `coef(fit)` order; got $(typeof(start))"))
+            # Check the stored values, since finite inputs can overflow Float64.
+            start = Vector{Float64}(start)
             isempty(start) && throw(ArgumentError("DRMControl: `start` is empty"))
             all(isfinite, start) ||
                 throw(ArgumentError("DRMControl: `start` must contain only finite values"))
@@ -158,16 +166,12 @@ end
 DRMControl(maxit, start, multi_start, se, seed, jitter) =
     DRMControl(maxit, start, multi_start, se, seed, jitter, :default)
 
-function DRMControl(; maxit = nothing, start = nothing, multi_start::Integer = 1,
+function DRMControl(; maxit = nothing, start = nothing, multi_start::Real = 1,
                     se::Bool = true, seed::Integer = 1, jitter::Real = 0.5,
                     optimizer::Symbol = :default)
     maxit === nothing || maxit isa Integer ||
         throw(ArgumentError("DRMControl: `maxit` must be a positive integer or `nothing`; got $(repr(maxit))"))
-    st = start === nothing ? nothing :
-        start isa AbstractVector{<:Real} ? Vector{Float64}(start) :
-        throw(ArgumentError("DRMControl: `start` must be a real vector on the internal " *
-                            "parameter scale, in `coef(fit)` order; got $(typeof(start))"))
-    return DRMControl(maxit === nothing ? nothing : Int(maxit), st, Int(multi_start), se,
+    return DRMControl(maxit === nothing ? nothing : Int(maxit), start, multi_start, se,
                       Int(seed), Float64(jitter), optimizer)
 end
 
@@ -293,7 +297,7 @@ _active_control_scope() = get(task_local_storage(), _CTL_KEY, nothing)
 
 function _check_prior_weights(w)
     w === nothing && return nothing
-    w isa AbstractVector{<:Real} ||
+    (w isa AbstractVector{<:Real} && !(w isa AbstractVector{Bool})) ||
         throw(ArgumentError("drm: `weights` must be a vector of non-negative real numbers, " *
                             "one per row of `data`; got $(typeof(w))"))
     wv = Vector{Float64}(w)

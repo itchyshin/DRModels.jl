@@ -91,8 +91,32 @@ const _DESIGN_RANK_SKIP_KEY = :drm_design_rank_skip_precheck
 
 _design_rank_pending() = get(task_local_storage(), _DESIGN_RANK_KEY, nothing) !== nothing
 
+# The aliased columns that take one value on every row: a predictor that never varies (next
+# to an intercept) or is zero throughout. A constant column that is not aliased, as in
+# `0 + z`, is estimable and is not listed.
+_never_varying(X, names, aliased) =
+    String[String(names[j]) for j in axes(X, 2)
+           if String(names[j]) in aliased && allequal(view(X, :, j))]
+
+_never_varies_message(cols) = join(("`$c`" for c in cols), ", ") *
+    (length(cols) == 1 ? " never varies, so its effect cannot be estimated" :
+     " never vary, so their effects cannot be estimated") *
+    " (one value on every row used in the fit)"
+
+# An `sd()` formula with such a predictor is refused, like any other rank-deficient
+# group-level design. `X` holds the rows used in the fit.
+function _refuse_never_varying_sd(X, names, grp)
+    r = _design_rank(X, names)
+    r === nothing && return nothing
+    cols = _never_varying(X, names, r.aliased)
+    isempty(cols) || throw(ArgumentError("drm: sd($grp): " * _never_varies_message(cols) *
+        ". Remove it from the `sd()` formula, or check the data."))
+    return nothing
+end
+
 function _design_rank_message(f)
-    parts = ["`$(b.param)` block: $(join(b.aliased, ", ")) (design rank $(b.rank) of $(b.ncol) columns)"
+    parts = ["`$(b.param)` block: $(join(b.aliased, ", ")) (design rank $(b.rank) of $(b.ncol) columns)" *
+             (isempty(get(b, :constant, ())) ? "" : "; " * _never_varies_message(b.constant))
              for b in f]
     return "fixed_effect_rank_deficiency: a fixed-effect design is rank-deficient, so some " *
            "coefficients are not identified. Aliased coefficient(s): " * join(parts, "; ") *
@@ -115,7 +139,8 @@ function _check_fixed_design_rank(designs...)
     found = NamedTuple[]
     for (param, X, nms) in designs
         r = _design_rank(X, nms)
-        r === nothing || push!(found, (param = param, r...))
+        r === nothing ||
+            push!(found, (param = param, r..., constant = _never_varying(X, nms, r.aliased)))
     end
     if !isempty(found)
         task_local_storage(_DESIGN_RANK_KEY, found)
@@ -136,6 +161,7 @@ function _precheck_design_rank(f, fam, data)
     # so the warning is printed once and the inner fit consumes the record.
     get(task_local_storage(), _DESIGN_RANK_SKIP_KEY, false) === true && return nothing
     delete!(task_local_storage(), _DESIGN_RANK_KEY)
+    f isa BivariateDrmFormula && return _precheck_bivariate_design_rank(f, data)
     (f isa DrmFormula && !(fam isa Gaussian)) || return nothing
     designs = Tuple{Symbol,Matrix{Float64},Vector{String}}[]
     try
@@ -152,6 +178,36 @@ function _precheck_design_rank(f, fam, data)
             _, X, nms = _design(f.response, fixed, data)
             length(nms) == size(X, 2) || return nothing
             push!(designs, (p, Matrix{Float64}(X), String.(nms)))
+        end
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
+    end
+    isempty(designs) || _check_fixed_design_rank(designs...)
+    return nothing
+end
+
+# The same advisory check for a two-response formula, on the rows that inform each parameter:
+# its own response for `mu1`/`sigma1` and `mu2`/`sigma2`, both for `rho12`, either otherwise.
+function _precheck_bivariate_design_rank(f, data)
+    designs = Tuple{Symbol,Matrix{Float64},Vector{String}}[]
+    try
+        obs1, obs2 = map((f.response1, f.response2)) do resp
+            last(_coerce_response_column(_table_column(data, resp); name = String(resp)))
+        end
+        for (p, rhs) in f.forms
+            p in (:mu1, :sigma1, :mu2, :sigma2, :rho12, :nu) || continue
+            fixed = first(_split_ranef(rhs; allow_phylo_slope = true, allow_temporal = true,
+                allow_animal_slope = true, allow_animal_intercept_slope = true,
+                allow_relmat_slope = true, allow_relmat_intercept_slope = true,
+                allow_spatial_slope = true, allow_spatial_intercept_slope = true,
+                allow_labelled_intercept_slope = true))
+            fixed, _ = _extract_offset(fixed)
+            rows = p in (:mu1, :sigma1) ? obs1 : p in (:mu2, :sigma2) ? obs2 :
+                   p === :rho12 ? obs1 .& obs2 : obs1 .| obs2
+            resp = p in (:mu2, :sigma2) ? f.response2 : f.response1
+            _, X, nms = _design(resp, fixed, data)
+            push!(designs, (p, Matrix{Float64}(X[rows, :]), String.(nms)))
         end
     catch err
         err isa InterruptException && rethrow()
