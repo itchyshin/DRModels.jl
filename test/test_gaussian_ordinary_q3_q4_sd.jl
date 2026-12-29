@@ -11,10 +11,11 @@
 #   bug emulations (swapped SD columns, R = I) move the oracle by > 1 nat
 #   nesting: logLik(w model) >= logLik(constant-SD model) - 1e-6
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function _q34_fixture(q; G = 60, m = 8, seed = 20261107)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     Rm = q == 3 ? [1 0.4 -0.3; 0.4 1 0.2; -0.3 0.2 1.0] :
                   [1 0.4 -0.3 0.2; 0.4 1 0.2 -0.1; -0.3 0.2 1 0.3; 0.2 -0.1 0.3 1.0]
     w = collect(range(-1.5, 1.5; length = G))[randperm(rng, G)]
@@ -141,11 +142,11 @@ end
         fit_q3 = drm(bf(@formula(y ~ x + z + (1 + x + z | id)), @formula(sigma ~ 1)), Gaussian(); data = d, method = :REML)
         @test fit_q3.estim_method === :REML && fit_q3.converged
         # q5 block
-        d5 = merge(d, (u = randn(length(d.y)), v = randn(length(d.y))))
+        d5 = merge(d, (u = randn(StableRNG(83), length(d.y)), v = randn(StableRNG(84), length(d.y))))
         @test_throws ArgumentError drm(bf(@formula(y ~ x + z + (1 + x + z + u + v | id)),
             @formula(sigma ~ 1), sdI), Gaussian(); data = d5)
         # SD predictor varying within group
-        dv = merge(d, (w = randn(length(d.y)),))
+        dv = merge(d, (w = randn(StableRNG(81), length(d.y)),))
         @test_throws ArgumentError drm(base(sdI, sdx), Gaussian(); data = dv)
         # an extra random INTERCEPT beside the block now fits (dense route, ML; agreement with R in
         # test_gaussian_sd_gaps.jl); an extra independent slope beside the block is still refused

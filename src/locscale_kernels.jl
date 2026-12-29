@@ -91,7 +91,14 @@ end
 # Gamma: mean μ = exp η, shape α = exp ψ, rate = α/μ  (so E[y] = μ, CV = 1/√α).
 # ---------------------------------------------------------------------------
 
+@inline function _ls_positive_response(y)
+    y isa Real && isfinite(y) && y > 0 ||
+        throw(DomainError(y, "Gamma and log-normal responses must be finite and strictly positive"))
+    return y
+end
+
 function _ls_nll(::Val{:gamma}, y, η, ψ)
+    _ls_positive_response(y)
     μ = exp(clamp(η, -LS_CLAMP, LS_CLAMP))
     α = exp(clamp(ψ, -LS_CLAMP, LS_CLAMP))
     logp = α * log(α) - α * log(μ) - loggamma(α) + (α - 1) * log(y) - α * y / μ
@@ -99,6 +106,7 @@ function _ls_nll(::Val{:gamma}, y, η, ψ)
 end
 
 function _ls_grad(::Val{:gamma}, y, η, ψ)
+    _ls_positive_response(y)
     μ = exp(clamp(η, -LS_CLAMP, LS_CLAMP))
     α = exp(clamp(ψ, -LS_CLAMP, LS_CLAMP))
     gη = α - α * y / μ
@@ -109,6 +117,7 @@ function _ls_grad(::Val{:gamma}, y, η, ψ)
 end
 
 function _ls_hess(::Val{:gamma}, y, η, ψ)
+    _ls_positive_response(y)
     μ = exp(clamp(η, -LS_CLAMP, LS_CLAMP))
     α = exp(clamp(ψ, -LS_CLAMP, LS_CLAMP))
     hηη = α * y / μ
@@ -183,7 +192,15 @@ end
 # and, in the large-φ limit, vs the `:binomial` η-axis Laplace kernels.
 # ---------------------------------------------------------------------------
 
-@inline _ls_bb_sn(y) = (Int(round(y[1])), Int(round(y[2])))
+@inline function _ls_bb_sn(y)
+    (y isa Tuple || y isa AbstractArray || y isa NamedTuple || y isa Pair) && length(y) == 2 ||
+        throw(ArgumentError("beta-binomial response must be a (successes, trials) pair"))
+    s, n = y
+    s isa Real && n isa Real && isfinite(s) && isfinite(n) &&
+        isinteger(s) && isinteger(n) && 0 <= s <= n <= typemax(Int) ||
+        throw(DomainError(y, "beta-binomial counts must be finite integers with 0 <= successes <= trials in Int range"))
+    return Int(s), Int(n)
+end
 
 function _ls_nll(::Val{:betabinomial}, y, η, ψ)
     s, n = _ls_bb_sn(y)
@@ -237,13 +254,13 @@ end
 # ---------------------------------------------------------------------------
 
 function _ls_nll(::Val{:lognormal}, y, η, ψ)
-    ly = log(y)
+    ly = log(_ls_positive_response(y))
     r = ly - η
     return ψ + 0.5 * r * r * exp(-2 * ψ) + 0.5 * log(2π) + ly   # +log y Jacobian
 end
 
 function _ls_grad(::Val{:lognormal}, y, η, ψ)
-    r = log(y) - η
+    r = log(_ls_positive_response(y)) - η
     e = exp(-2 * ψ)
     gη = -r * e                         # ∂nll/∂η
     gψ = 1 - r * r * e                  # ∂nll/∂ψ  (d/dψ of ψ + ½r²e^{-2ψ})
@@ -251,7 +268,7 @@ function _ls_grad(::Val{:lognormal}, y, η, ψ)
 end
 
 function _ls_hess(::Val{:lognormal}, y, η, ψ)
-    r = log(y) - η
+    r = log(_ls_positive_response(y)) - η
     e = exp(-2 * ψ)
     hηη = e                             # ∂²nll/∂η²
     hηψ = 2 * r * e                     # ∂²nll/∂η∂ψ

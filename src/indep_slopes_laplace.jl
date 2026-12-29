@@ -114,6 +114,12 @@ _indep_nu_scale(::Val{:student}, ην) = 2 .+ exp.(ην)
 _indep_nu_scale(::Val{:tweedie}, ην) = _reported_tweedie_power(ην)
 _indep_sigma_scale(::Val, ησ) = exp.(ησ)
 _indep_sigma_scale(::Val{:tweedie}, ησ) = _reported_sigma(ησ, -15.0, 15.0)   # the scored value (#1795)
+# Clamps in `_indep_obs_terms`, recorded with `_record_clamps!` (#1796); Gamma, Student and SkewNormal
+# use the raw log sigma.
+_indep_clamps(::Val) = (;)
+_indep_clamps(::Val{:nb2}) = (; sigma = (-10.0, 10.0))
+_indep_clamps(::Union{Val{:beta},Val{:tweedie}}) = (; sigma = (-15.0, 15.0))
+_indep_clamps(::Union{Val{:zinb},Val{:tnb},Val{:hnb}}) = (; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
 _indep_obsval(::Val, yv) = yv
 _indep_nu_block(::Val) = :nu
 _indep_sigma_block(::Val) = :sigma
@@ -373,6 +379,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     scales = has_sigma ? Dict(:sigma => _indep_sigma_scale(kind, Xσ * θ̂[(pμ+1):(pμ+pσ)])) : Dict{Symbol,Vector{Float64}}()
     has_nu && (scales[nublock] = _indep_nu_scale(kind, Xν * θ̂[(pμ+pσ+1):k0]))
     means, scales = _indep_post(kind, yv, means, scales, ημ̂, θ̂, pμ, pσ)
+    _record_clamps!(scales; _indep_clamps(kind)...)
     kind isa Val{:binomial} && (scales[:trials] = Float64[t for (_, t) in yv])   # per-row trials, as every other Binomial route
     if _indep_records_modes(kind)
         # Conditional modes at θ̂ (a fresh inner solve from zero, the same solver as the objective),

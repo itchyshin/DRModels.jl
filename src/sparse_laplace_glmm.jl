@@ -268,6 +268,9 @@ _dispersion_clamp(::Val{:beta_hetero}) = 4.0
 # The σ these routes score, and so the σ they store (D-268; #1770, W12D-05-F3): `aux_from`
 # holds `-2 log σ` in [-8, 8]. The coefficient itself is reported as the optimiser left it.
 _sparse_scored_sigma(logσ) = exp(clamp(logσ, -4.0, 4.0))
+# The same band as a `(lo, hi)` record for `_record_clamps!` (#1796).
+_kind_sigma_clamp(k::Val) = (-_dispersion_clamp(k), _dispersion_clamp(k))
+_kind_sigma_clamp(::Val{:zeroonebeta_fixed}) = (-4.0, 4.0)
 _dispersion_clamp(k::Val) = throw(ArgumentError(
     "_dispersion_clamp: no log-dispersion bound registered for family kind $(typeof(k).parameters[1]); " *
     "add one before routing it through a Laplace SE path"))
@@ -1363,6 +1366,7 @@ function _fit_general_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, Q,
     means = Dict(:mu => [_laplace_mean(kind, dot(@view(Xμ[i, :]), θ̂[1:pμ])) for i in 1:n])
     obs = Dict(:mu => [_laplace_obs(kind, auxhat, i) for i in 1:n])
     scales = merge(Dict(:sigma => fill(sigma_scale(θ̂[pμ+1]), n)), extra_scales)
+    _record_clamps!(scales; sigma = _kind_sigma_clamp(kind))
     record_modes && _record_laplace_modes!(scales, (θ, b0) -> _phylo_mean_laplace_nuisance_fg(
         kind, aux_from, n, Xμ, leaf_node, Q, logdetQ, θ; grad = false, b0 = b0), θ̂, last_b, leaf_node)   # for `fitted(fit)`
     fit = DrmFit(fam, blocks, names, θ̂, Matrix(V), -nllhat, n, converged, means, obs, scales)
@@ -1582,6 +1586,7 @@ function _fit_phylo_mean_laplace_hetero(fam, kind, aux_from, n::Int, Xμ, Xσ,
     means = Dict(:mu => [_laplace_mean(kind, dot(@view(Xμ[i, :]), θ̂[1:pμ])) for i in 1:n])
     obs = Dict(:mu => [_laplace_obs(kind, auxhat, i) for i in 1:n])
     scales = Dict(:sigma => [sigma_scale(ησ̂[i]) for i in 1:n])
+    _record_clamps!(scales; sigma = _kind_sigma_clamp(kind))
     record_modes && _record_laplace_modes!(scales, (θ, b0) -> _phylo_mean_laplace_hetero_fg(
         kind, aux_from, n, Xμ, Xσ, leaf_node, Q, logdetQ, θ; grad = false, b0 = b0), θ̂, last_b, leaf_node)   # for `fitted(fit)`
     fit = DrmFit(fam, blocks, names, θ̂, Matrix(V), -nllhat, n, converged, means, obs, scales)
@@ -4302,6 +4307,7 @@ function _fit_crossed_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, gi
     means = Dict(:mu => [_laplace_mean(kind, dot(@view(Xμ[i, :]), θ̂[1:pμ])) for i in 1:n])
     obs = Dict(:mu => [_laplace_obs(kind, auxhat, i) for i in 1:n])
     scales = merge(Dict(:sigma => fill(sigma_scale(θ̂[pμ+1]), n)), extra_scales)
+    _record_clamps!(scales; sigma = _kind_sigma_clamp(kind))
     # fitted-row modes for `fitted(fit)` (conditional default): fresh mode solve at θ̂ (step tolerance 1e-8)
     let (bm, _, _, okm) = _crossed_mean_mode(kind, auxhat, Xμ * θ̂[1:pμ], gidx, G, hidx, Hh,
                                              clamp.(θ̂[pμ+2:pμ+3], -8.0, 3.0);
@@ -4309,7 +4315,7 @@ function _fit_crossed_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, gi
         okm ? _record_cond_fit!(scales, bm[gidx] .+ bm[G .+ hidx]) : (scales[:cond_fit_failed] = [1.0])
     end
     fit = DrmFit(fam, blocks, names, θ̂, Matrix(V), -nllhat, n, converged, means, obs, scales)
-    _warn_laplace_clamp(fit; logsigma = θ̂[pμ+1:pμ+1])   # #959: say when a clamp is active
+    _warn_laplace_clamp(fit; logsigma = θ̂[pμ+1:pμ+1], bound = _dispersion_clamp(kind))   # #959: say when a clamp is active
     return _withnll(fit, nll, grad!)
 end
 
@@ -4518,6 +4524,7 @@ function _fit_crossed_mean_aghq_nuisance(fam, kind, aux_from, n::Int, Xμ, comps
     means = Dict(:mu => [_laplace_mean(kind, dot(@view(Xμ[i, :]), θ̂[1:pμ])) for i in 1:n])
     obs = Dict(:mu => [_laplace_obs(kind, auxhat, i) for i in 1:n])
     scales = merge(Dict(:sigma => fill(sigma_scale(θ̂[pμ+1]), n)), extra_scales)
+    _record_clamps!(scales; sigma = _kind_sigma_clamp(kind))
     fit = DrmFit(fam, blocks, names, θ̂, Matrix(V), -nllhat, n, converged, means, obs, scales)
     _warn_laplace_clamp(fit; logsigma = θ̂[pμ+1:pμ+1])   # #959: say when a clamp is active
     return _withiterations(_withmarginal(_withnll(fit, nll, grad!), :AGHQ), Optim.iterations(res))
