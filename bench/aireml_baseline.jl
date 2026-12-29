@@ -1,10 +1,10 @@
-# Timing baseline for the present Gaussian ML and REML fits (before an AI-REML solver).
+# Timing baseline for the present Gaussian ML and REML fits (explicit L-BFGS or automatic selection).
 #
-#   julia --project=. bench/aireml_baseline.jl [--solver=lbfgs] [--method=REML|ML]
+#   julia --project=. bench/aireml_baseline.jl [--solver=lbfgs|auto] [--method=REML|ML]
 #         [--route=R --size=N --pmean=2|10] [--smoke] [--shared]
 #
 # Routes: phylo (size = tips), relmat (size = levels), ranef (size = groups), q2 (size = tips).
-# pmean = number of mean coefficients in total (2 or 10; q2 splits them over two responses).
+# pmean = number of mean coefficients in total (2 or 10, 4 or 10 for q2).
 # The 10-coefficient case is run at the middle size only. p_fixed in the CSV is pmean.
 # Output: bench/out/aireml/cell_<solver>_<method>_<route>_<size>_p<pmean>.csv (one row per seed;
 # minimum over 3 repeats) and raw_<...>.csv (every repeat, flushed as made).
@@ -14,7 +14,7 @@
 # and se_seconds are timed on a REPLICA of the fitter's optimiser block and SE block, built here
 # from the package internals (src/ is not edited). The replica's theta and vcov are compared with
 # the drm() fit (`CHECK` lines); if they do not match, the split is written as NA.
-# total - search - SE is set-up, data handling and post-processing.
+# The replica runs separately. Its times need not add up to the whole fit.
 # For q2 the search is the two `fit_coevolution_q2_*` calls and SE is the finite-difference
 # Hessian of `fit.nll`.
 #
@@ -28,23 +28,23 @@
 #           `coevo_marginal_cov` for ML); calls made from inside the finite-difference gradient
 #           are not values: gradient_evals = those calls / (2 * number of outer parameters).
 # outer_iterations for ranef is that of the kept LBFGS run only; other routes sum all runs.
-# For any other solver (passed to drm() as `algorithm`), the replica does not apply:
-# optimiser_seconds = total - se (so it includes set-up), and the counts are NA. q2 is skipped,
-# because the bivariate drm() takes no `algorithm` keyword.
+# For automatic selection, report only measured whole-fit time. Neither
+# subtracting a separate SE computation nor timing the L-BFGS replica
+# measures the search of an eigendecomposition or AI-REML fit.
 
 using DRModels
 using LinearAlgebra, Random, Statistics, SparseArrays, Printf
 using Optim, ForwardDiff
 const D = DRModels
 
-BLAS.set_num_threads(1)
+include("aireml_parity.jl")
 
 const SIZES = (phylo = [64, 512, 4096], relmat = [50, 200, 500],
                ranef = [50, 500, 5000], q2 = [32, 128, 512])
 const SEEDS = (1, 2, 3)
 const NREP = 3
 const NPER = 4
-const HEADER = "route,q,n_groups,n_obs,p_fixed,solver,method,rep,outer_iterations,objective_evals,gradient_evals,optimiser_seconds,se_seconds,total_seconds,reml_loglik,converged,fallback_used,git_sha,julia_version,blas_threads,host"
+const HEADER = "route,q,n_groups,n_obs,p_fixed,solver,method,rep,outer_iterations,objective_evals,gradient_evals,optimiser_seconds,se_seconds,total_seconds,reml_loglik,converged,fallback_used,git_sha,julia_version,blas_threads,host,finished,fastest_repeat"
 
 opt(name, default) = begin
     for a in ARGS
@@ -62,11 +62,14 @@ const OUTDIR = opt("out", joinpath(@__DIR__, "out", "aireml"))
 const GIT_SHA = get(ENV, "GIT_SHA") do
     try readchomp(`git -C $(@__DIR__) rev-parse --short HEAD`) catch; "NA" end
 end
-algo_kw() = SOLVER == "lbfgs" ? NamedTuple() : (algorithm = Symbol(SOLVER),)
+const ALGORITHM = Symbol(SOLVER)
+# These two univariate routes have no fast REML alternative. In particular,
+# the sparse phylo L-BFGS fitter is selected by the default keyword only.
+default_route_kw() = ALGORITHM === :lbfgs ? NamedTuple() : (algorithm = ALGORITHM,)
 
 timed(f) = (GC.gc(); t = time_ns(); v = f(); ((time_ns() - t) / 1e9, v))
-maxdiff(a, b) = size(a) != size(b) ? Inf :
-    maximum((isfinite(x) || isfinite(y)) ? abs(x - y) : 0.0 for (x, y) in zip(a, b))
+maxdiff(a, b) = size(a) != size(b) || !all(isfinite, a) || !all(isfinite, b) ? Inf :
+    maximum(abs(x - y) for (x, y) in zip(a, b))
 scaleof(a) = max(1.0, maximum((isfinite(x) ? abs(x) : 0.0) for x in a))
 
 # Extra mean predictors for the 10-coefficient cases (true coefficient 0.2 each).
@@ -89,7 +92,7 @@ function make_phylo(p, seed, pmean)
     f = pmean == 2 ? @formula(y ~ x + phylo(1 | species)) :
         @formula(y ~ x + z1 + z2 + z3 + z4 + z5 + z6 + z7 + z8 + phylo(1 | species))
     form = bf(f, @formula(sigma ~ 1))
-    fit = () -> drm(form, Gaussian(); data = dat, tree = phy, method = METHOD, algo_kw()...)
+    fit = () -> drm(form, Gaussian(); data = dat, tree = phy, method = METHOD, default_route_kw()...)
     return (; fit, n = length(y), p_fixed = pmean, q = 1, dat, phy, X = design(x, z))
 end
 
@@ -183,7 +186,7 @@ function make_relmat(G, seed, pmean)
     f = pmean == 2 ? @formula(y ~ x + relmat(1 | id)) :
         @formula(y ~ x + z1 + z2 + z3 + z4 + z5 + z6 + z7 + z8 + relmat(1 | id))
     form = bf(f, @formula(sigma ~ 1))
-    fit = () -> drm(form, Gaussian(); data = dat, K = K, method = METHOD, algo_kw()...)
+    fit = () -> drm(form, Gaussian(); data = dat, K = K, method = METHOD, algorithm = ALGORITHM)
     return (; fit, n = length(y), p_fixed = pmean, q = 1, dat, K, G, X = design(x, z))
 end
 
@@ -265,7 +268,7 @@ function make_ranef(G, seed, pmean)
     f = pmean == 2 ? @formula(y ~ x + (1 | g)) :
         @formula(y ~ x + z1 + z2 + z3 + z4 + z5 + z6 + z7 + z8 + (1 | g))
     form = bf(f, @formula(sigma ~ 1))
-    fit = () -> drm(form, Gaussian(); data = dat, method = METHOD, algo_kw()...)
+    fit = () -> drm(form, Gaussian(); data = dat, method = METHOD, default_route_kw()...)
     return (; fit, n = length(y), p_fixed = pmean, q = 1, dat, G, X = design(x, z))
 end
 
@@ -366,7 +369,7 @@ function make_q2(p, seed, pmean)
     form = bf(mu1 = f1, mu2 = f2,
               sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
               rho12 = @formula(rho12 ~ 1))
-    fit = () -> drm(form, Gaussian(); data = dat, tree = phy, method = METHOD)
+    fit = () -> drm(form, Gaussian(); data = dat, tree = phy, method = METHOD, algorithm = ALGORITHM)
     return (; fit, n, p_fixed = pmean, q = 2, dat, phy, X, Y)
 end
 
@@ -433,46 +436,29 @@ function replica(route, c, ref)
     return replica_q2(c, ref)
 end
 
-# Non-lbfgs solvers: only the SE block is replicated (at the fitted theta).
-function se_only(route, c, ref)
-    θ = ref.theta
-    if route === :phylo
-        phy, _ = D._phylo_mean_correlation_tree(c.phy)
-        prob = D.make_loc_problem(phy, c.dat.y, c.X; species = D._phylo_mean_leaf_index(phy, c.dat.species))
-        return timed() do
-            v̂ = θ[end-1:end]
-            gv!(g, v) = (g .= (REML ? D._loconly_reml_fg(prob, v[1], v[2]) :
-                               D._loconly_profile_fg(prob, v[1], v[2]))[2]; g)
-            D._finite_hessian_from_gradient(gv!, v̂; require_pd = false, context = "bench")
-            D._loconly_beta_jacobian(prob, v̂)
-        end[1]
-    end
-    obj = route === :relmat ?
-        relmat_objective(c.dat.y, c.X, ones(c.n, 1), c.dat.id, c.G, c.K) :
-        ranef_objective(c.dat.y, c.X, ones(c.n, 1), c.dat.g, c.G, ones(c.n))
-    return timed(() -> (ForwardDiff.hessian(obj, θ); ForwardDiff.gradient(obj, θ)))[1]
-end
-
 function one_repeat(route, c)
-    total, fit = timed(c.fit)
-    if SOLVER == "lbfgs"
+    GC.gc()
+    measured = measure_fit(c.fit, ALGORITHM)
+    fit = measured.fit
+    if ALGORITHM === :lbfgs
+        measured.engine === :lbfgs || error("L-BFGS requested, got $(measured.engine)")
         r = replica(route, c, fit)
         dθ = maxdiff(r.θ̂, fit.theta); dV = maxdiff(r.V, fit.vcov)
         match = dθ <= 1e-8 * scaleof(fit.theta) && dV <= 1e-6 * scaleof(fit.vcov)
         na = route === :q2    # q2 counts come from the separate counting run
-        return (; total, fit, t_opt = r.t_opt, t_se = r.t_se, it = r.it,
-                nf = na ? "NA" : r.nf, ng = na ? "NA" : r.ng,
+        return (; measured..., t_opt = r.t_opt, t_se = r.t_se, it = match ? r.it : "NA",
+                nf = na || !match ? "NA" : r.nf, ng = na || !match ? "NA" : r.ng,
                 dθ, dV, match)
     end
-    t_se = se_only(route, c, fit)
-    return (; total, fit, t_opt = total - t_se, t_se, it = "NA", nf = "NA", ng = "NA",
-            dθ = NaN, dV = NaN, match = true)
+    return (; measured..., t_opt = NaN, t_se = NaN, it = "NA", nf = "NA", ng = "NA",
+            dθ = NaN, dV = NaN, match = missing)
 end
 
 say(a...) = (println(a...); flush(stdout))
 
-function run_cell(route::Symbol, size_::Int, pmean::Int)
-    route === :q2 && SOLVER != "lbfgs" && return say("SKIP q2: drm() takes no algorithm keyword here")
+function run_cell(route::Symbol, size_::Int, pmean::Int, pending_counts)
+    METHOD in (:ML, :REML) || error("method must be ML or REML")
+    pmean in (2, 10) || (route === :q2 && pmean == 4) || error("unsupported pmean")
     pm = route === :q2 && pmean == 2 ? 4 : pmean    # q2: two coefficients per response at least
     mkpath(OUTDIR)
     tag = "$(SOLVER)_$(METHOD)_$(route)_$(size_)_p$(pm)"
@@ -484,7 +470,7 @@ function run_cell(route::Symbol, size_::Int, pmean::Int)
     end
     writerows()
     open(joinpath(OUTDIR, "raw_$tag.csv"), "w") do raw
-        println(raw, "route,method,n_groups,p_fixed,seed,repeat,optimiser_seconds,se_seconds,total_seconds,theta_diff,vcov_diff,match,converged")
+        println(raw, "route,method,n_groups,p_fixed,seed,repeat,optimiser_seconds,se_seconds,total_seconds,theta_diff,vcov_diff,match,converged,finished")
         flush(raw)
         w, _ = timed(() -> one_repeat(route, MAKE[route](first(SIZES[route]), 99, pm)))
         say("warm-up $tag: $(round(w, digits = 1)) s")
@@ -493,39 +479,50 @@ function run_cell(route::Symbol, size_::Int, pmean::Int)
             rs = map(1:NREP) do k
                 r = one_repeat(route, c)
                 println(raw, join((route, METHOD, size_, pm, seed, k, r.t_opt, r.t_se, r.total,
-                                   r.dθ, r.dV, r.match, r.fit.converged), ","))
+                                   r.dθ, r.dV, r.match, r.fit.converged, r.engine), ","))
                 flush(raw)
                 say(@sprintf("%s seed %d rep %d: opt %.4f se %.4f total %.4f", tag, seed, k,
                              r.t_opt, r.t_se, r.total))
                 r
             end
-            r = first(rs)
-            match = all(x.match for x in rs)
+            best = argmin([x.total for x in rs])
+            r = rs[best]
+            match = all(x -> x.match === true, rs)
+            expected = route === :q2 ? :aireml : :decomposed
+            fallback = REML && ALGORITHM === :auto && route in (:relmat, :q2) ?
+                       r.engine !== expected : "NA"
             say(@sprintf("CHECK %s seed %d: match %s max|dtheta| %.3g max|dV| %.3g converged %s", tag,
-                         seed, match, r.dθ, r.dV, r.fit.converged))
-            ll = REML ? reml_loglik(r.fit) : loglik(r.fit)    # the column holds the ML loglik when method = ML
+                         seed, r.match, r.dθ, r.dV, r.fit.converged))
+            ll = REML ? reml_loglik(r.fit) : loglikelihood(r.fit)    # ML for method = ML
             push!(rows, Any[route, c.q, size_, c.n, c.p_fixed, SOLVER, METHOD, seed, r.it, r.nf, r.ng,
-                            match ? @sprintf("%.6f", minimum(x.t_opt for x in rs)) : "NA",
-                            match ? @sprintf("%.6f", minimum(x.t_se for x in rs)) : "NA",
-                            @sprintf("%.6f", minimum(x.total for x in rs)),
-                            @sprintf("%.6f", ll), r.fit.converged, "NA",
-                            GIT_SHA, VERSION, BLAS.get_num_threads(), gethostname()])
+                            match ? @sprintf("%.6f", r.t_opt) : "NA",
+                            match ? @sprintf("%.6f", r.t_se) : "NA",
+                            @sprintf("%.6f", r.total),
+                            @sprintf("%.15g", ll), r.fit.converged, fallback,
+                            GIT_SHA, VERSION, BLAS.get_num_threads(), gethostname(), r.engine, best])
             writerows()
         end
     end
     if route === :q2 && SOLVER == "lbfgs"
-        Base.invokelatest(install_q2_hook)
-        for (k, seed) in enumerate(SEEDS)
-            c = MAKE[route](size_, seed, pm)
-            ref = c.fit()
-            r = Base.invokelatest(replica_q2, c, ref)    # nf/ng: replica search only
-            npar = REML ? 6 : 2 * (pm ÷ 2) + 6
-            ok = maxdiff(r.θ̂, ref.theta) <= 1e-8 * scaleof(ref.theta)
-            r.ng % (2npar) == 0 || say("WARN $tag: gradient calls $(r.ng) not a multiple of $(2npar)")
-            ok && (rows[k][10] = r.nf; rows[k][11] = r.ng / (2npar))
-            say("COUNT $tag seed $seed: values $(r.nf) gradients $(r.ng / (2npar)) theta match $ok")
-        end
-        writerows()
+        # Install the counting hook only after *all* timed cells. Otherwise a
+        # second size includes a stack walk on every likelihood evaluation.
+        push!(pending_counts, function ()
+            for (k, seed) in enumerate(SEEDS)
+                c = MAKE[route](size_, seed, pm)
+                ref = c.fit()
+                r = Base.invokelatest(replica_q2, c, ref)    # nf/ng: replica search only
+                npar = REML ? 6 : 2 * (pm ÷ 2) + 6
+                ok = maxdiff(r.θ̂, ref.theta) <= 1e-8 * scaleof(ref.theta)
+                if ok && r.ng > 0 && r.ng % (2npar) == 0
+                    rows[k][10] = r.nf
+                    rows[k][11] = r.ng ÷ (2npar)
+                else
+                    say("WARN $tag: cannot validate counts for seed $seed")
+                end
+                say("COUNT $tag seed $seed: values $(r.nf) gradients $(r.ng / (2npar)) theta match $ok")
+            end
+            writerows()
+        end)
     end
     say("DONE $tag")
 end
@@ -574,17 +571,27 @@ function write_shared()
     say("shared: theta $θ se $se converged $(fit.converged)")
 end
 
-const ROUTE = opt("route", "")
-if "--shared" in ARGS
-    write_shared()
-elseif !isempty(ROUTE)
-    run_cell(Symbol(ROUTE), parse(Int, opt("size", string(first(SIZES[Symbol(ROUTE)])))),
-             parse(Int, opt("pmean", "2")))
-else
-    for route in keys(SIZES)
-        for s in ("--smoke" in ARGS ? SIZES[route][1:1] : SIZES[route])
-            run_cell(route, s, 2)
+function main()
+    BLAS.set_num_threads(1)
+    ROUTE = opt("route", "")
+    pending_counts = Function[]
+    if "--shared" in ARGS
+        write_shared()
+    elseif !isempty(ROUTE)
+        run_cell(Symbol(ROUTE), parse(Int, opt("size", string(first(SIZES[Symbol(ROUTE)])))),
+                 parse(Int, opt("pmean", "2")), pending_counts)
+    else
+        for route in keys(SIZES)
+            for s in ("--smoke" in ARGS ? SIZES[route][1:1] : SIZES[route])
+                run_cell(route, s, 2, pending_counts)
+            end
+            "--smoke" in ARGS || run_cell(route, SIZES[route][2], 10, pending_counts)
         end
-        "--smoke" in ARGS || run_cell(route, SIZES[route][2], 10)
+    end
+    if !isempty(pending_counts)
+        install_q2_hook()
+        foreach(Base.invokelatest, pending_counts)
     end
 end
+
+abspath(PROGRAM_FILE) == (@__FILE__) && main()
