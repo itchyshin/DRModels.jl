@@ -1203,7 +1203,7 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         :phylocov => _q2_phylocov_names(),
     ]
     θ̂ = _q2_structured_theta(fit_q2, k, method)
-    nll = function (θ)
+    objective = function (θ, gls)
         β = hcat(θ[blocks[1].second], θ[blocks[2].second])
         # Build the Λ factor straight from θ (never `L L'`): #857 site K
         # follow-up (draft #862) -- `lc_to_cov` here would form Λ in Float64
@@ -1219,8 +1219,11 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         # REML (D-342): the objective that was minimised, -(ML log-likelihood at beta) + log|X'V^-1 X| / 2.
         # It is smallest over beta at the GLS coefficients, where it equals minus the REML log-likelihood.
         fix = _q2_profile_and_schur(prob, Q_cond, chΛ, D, β)
-        return fix.ok ? -ℓ + 0.5 * logdet(fix.ch_S) - k * log(2π) : Inf
+        fix.ok || return Inf
+        gls && (ℓ = first(coevo_marginal_cov(prob, Q_cond, fix.β̂, chΛ, D)))
+        return -ℓ + 0.5 * logdet(fix.ch_S) - k * log(2π)
     end
+    nll = method === :REML ? _Q2REMLObjective(objective) : θ -> objective(θ, false)
     # Observed-information vcov by finite differences of the marginal ML NLL.
     # ForwardDiff is not available on this route: `coevo_marginal_cov` factorises a
     # sparse H_uu through CHOLMOD (coevolution_q.jl), which accepts Float64 and
