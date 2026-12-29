@@ -1215,7 +1215,11 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         ρ = RHO_GUARD * tanh(θ[blocks[5].second][1])
         D = Matrix(Symmetric([σ1^2 ρ * σ1 * σ2; ρ * σ1 * σ2 σ2^2]))
         ℓ, = coevo_marginal_cov(prob, Q_cond, β, chΛ, D)
-        return -ℓ
+        method === :ML && return -ℓ
+        # REML (D-342): the objective that was minimised, -(ML log-likelihood at beta) + log|X'V^-1 X| / 2.
+        # It is smallest over beta at the GLS coefficients, where it equals minus the REML log-likelihood.
+        fix = _q2_profile_and_schur(prob, Q_cond, chΛ, D, β)
+        return fix.ok ? -ℓ + 0.5 * logdet(fix.ch_S) - k * log(2π) : Inf
     end
     # Observed-information vcov by finite differences of the marginal ML NLL.
     # ForwardDiff is not available on this route: `coevo_marginal_cov` factorises a
@@ -1233,10 +1237,9 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     # gives 1.17e-9 max relative error against 5.54e-9 for the n step (ML arm);
     # below 400 rows both clamp to 1e-4 and are bit-identical.
     #
-    # ESTIMATOR: under method = :REML this is the ML curvature evaluated at the
-    # REML point -- the restricted-penalty curvature is omitted, exactly as the q=4
-    # sibling documents at its `_q4_fd_vcov` call site below. REML Wald intervals
-    # on this route are therefore mildly anti-conservative.
+    # ESTIMATOR: under method = :REML this is the curvature of the REML objective, as in
+    # drmTMB, from exact first derivatives (`_q2_reml_hessian`, src/aireml.jl). The q=4
+    # sibling still uses the ML curvature at its REML point.
     #
     # KNOWN WART: `_finite_hessian` hardcodes the prefix "sparse-Laplace vcov:" on
     # its own FD-quality warnings (sparse_laplace_glmm.jl). On this route that label
@@ -1244,7 +1247,9 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     # singularity warning; correcting the helper's prefix needs a shared file that
     # is out of scope for this change.
     V = if isfinite(fit_q2.loglik)
-        _vcov_from_fd_hessian(_finite_hessian(nll, θ̂; h = _fd_hessian_step(2 * length(y1)));
+        H = method === :REML ? _q2_reml_hessian(prob, Q_cond, θ̂) :
+            _finite_hessian(nll, θ̂; h = _fd_hessian_step(2 * length(y1)))
+        _vcov_from_fd_hessian(H;
                            context = "bivariate Gaussian q=2 structured ($kind) " *
                                      "finite-difference Hessian")
     else
