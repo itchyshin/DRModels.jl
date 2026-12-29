@@ -2122,7 +2122,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         phylo_mean_only = structured !== nothing && structured[1] === :phylo &&
             structured_slope === nothing && length(all_structured) == 1 &&
             isempty(re) && isempty(sigma_re) && metav === nothing &&
-            size(Xσ, 2) == 1 && (!has_missing_response || miss_obs) &&
+            _is_intercept_design(Xσ) && (!has_missing_response || miss_obs) &&
             algorithm in (:auto, :sparse_lbfgs)
         # (d) a single correlated Gaussian mean random slope `(1 + x | g)` with no sigma RE
         # (`_fit_correlated_ranef_gaussian(; reml = true)`, ML path unchanged).
@@ -2224,7 +2224,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             throw(ArgumentError("drm: algorithm = :$algorithm is implemented only for the Gaussian " *
                 "phylogenetic-mean cell — a single `phylo(1 | g)` structured mean random " *
                 "effect with a tree. Use algorithm = :auto for any other structure."))
-        (isempty(sigma_re) && size(Xσ, 2) == 1) ||
+        (isempty(sigma_re) && _is_intercept_design(Xσ)) ||
             throw(ArgumentError("drm: algorithm = :$algorithm requires a CONSTANT residual scale " *
                 "(`sigma ~ 1` and no random effect on sigma)."))
         isempty(re) && metav === nothing ||
@@ -2250,7 +2250,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         # design was built, #1089.)
         phylo_mean_cell = structured !== nothing && structured[1] === :phylo &&
             length(all_structured) == 1 && isempty(re) && isempty(sigma_re) &&
-            metav === nothing && size(Xσ, 2) == 1 &&
+            metav === nothing && _is_intercept_design(Xσ) &&
             algorithm in (:auto, :em, :sparse, :sparse_lbfgs)
         # The same observed-rows fit for ONE relmat / animal / spatial term (and the
         # dense phylo fallback, i.e. a non-constant sigma design), with nothing else
@@ -2516,7 +2516,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             tree === nothing && error("phylo(1 | $grp) needs `tree = …`")
             use_sparse_phylo = algorithm in (:auto, :em, :sparse, :sparse_lbfgs) &&
                 isempty(re) && metav === nothing &&
-                isempty(sigma_re) && size(Xσ, 2) == 1
+                isempty(sigma_re) && _is_intercept_design(Xσ)
             if use_sparse_phylo
                 phy = tree isa AbstractString ? augmented_phy(tree) : tree
                 # #979: report `sd_phylo` on the tip-CORRELATION scale like every other

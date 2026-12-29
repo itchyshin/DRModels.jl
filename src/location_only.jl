@@ -3532,13 +3532,17 @@ function _loconly_em_vcov(prob::LocOnlyProblem, θ̂::AbstractVector, pμ::Int, 
     end
 end
 
+# `sigma ~ 1`. One column is not enough: `sigma ~ 0 + x` also has one, and the sparse phylo
+# fitters below read no `sigma` design, so they would ignore `x`.
+_is_intercept_design(X::AbstractMatrix) = size(X, 2) == 1 && all(isone, X)
+
 function _fit_structured_gaussian_em(
     fam::Gaussian, y, Xμ, Xσ, gidx, G, phy::AugmentedPhy, nmμ, nmσ, grp, g_tol
 )
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
-    pσ == 1 || error(
+    _is_intercept_design(Xσ) || error(
         "algorithm = :em supports a CONSTANT residual scale only " *
-        "(`sigma ~ 1`); got a $(pσ)-column `sigma` design",
+        "(`sigma ~ 1`); got a `sigma` design with $(pσ) column(s) that is not an intercept",
     )
     G == phy.n_leaves || error(
         "algorithm = :em: the number of `$grp` levels ($G) must equal the tree's " *
@@ -3626,9 +3630,9 @@ function _fit_structured_gaussian_sparse_lbfgs(
     # byte-for-byte the path it was.
     (!reml || penalty === nothing) || throw(ArgumentError(
         "drm: `penalty` and `method = :REML` cannot be combined on the sparse phylo-mean route"))
-    pσ == 1 || error(
+    _is_intercept_design(Xσ) || error(
         "algorithm = :sparse_lbfgs supports a CONSTANT residual scale only " *
-        "(`sigma ~ 1`); got a $(pσ)-column `sigma` design",
+        "(`sigma ~ 1`); got a `sigma` design with $(pσ) column(s) that is not an intercept",
     )
     G == phy.n_leaves || error(
         "algorithm = :sparse_lbfgs: the number of `$grp` levels ($G) must equal " *
