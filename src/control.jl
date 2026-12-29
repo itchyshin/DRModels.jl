@@ -485,7 +485,9 @@ function _ctl_preflight(scope::_ControlScope, f, fam)
         "(the rest of mixed-model support is #1219). This is " *
         kind * " ($(typeof(fam))), so the fit was refused before it started, not run " *
         "with the field ignored. drmTMB's `drm_control(multi_start =)` does accept these " *
-        "fields on mixed models. `control = DRMControl(se = false)` works on every route." * meta_mix))
+        "fields on mixed models. `control = DRMControl(se = false)` works on every route." *
+        (f isa BivariateDrmFormula && fam isa Gaussian ? " For an iteration cap on a residual-only " *
+         "bivariate Gaussian ML fit, use `drm(...; iterations = ...)`." : "") * meta_mix))
 end
 
 # ---------------------------------------------------------------------------

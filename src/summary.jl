@@ -140,8 +140,10 @@ function rho12(fit::DrmFit; type::Symbol = :response)
     return _rho12_eta(fit)
 end
 
-# The guard in ρ12 = guard * tanh(η): RHO_GUARD, except under an LKJ prior on rho12.
+# The guard in ρ12 = guard * tanh(η): RHO_GUARD, except under an LKJ prior on rho12 or when
+# the fit was made with `rho12_guard` (#2019).
 function _rho12_guard(fit::DrmFit)
+    haskey(fit.scales, :rho12_guard) && return only(fit.scales[:rho12_guard])
     meta = fit.penalty
     meta isa NamedTuple && hasproperty(meta, :correlation_row) &&
         meta.correlation_row !== nothing || return RHO_GUARD

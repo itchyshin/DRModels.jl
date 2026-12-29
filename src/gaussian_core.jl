@@ -3673,7 +3673,7 @@ function _scales_bookkeeping_key(k::Symbol)
           :sigma_fixed, :sigma_random_effect,
           :sigma_random_effect_slope, :sigma_group_index,
           :sigma_population, :mu_population,
-          :eta_rho12,
+          :eta_rho12, :rho12_guard,
           :reml_fd_zero_fill) && return true
     k in _COND_FIT_KEYS && return true
     startswith(String(k), "sdtarget_") && return true
@@ -4391,7 +4391,7 @@ function _fitted_row_parameter_link(fit::DrmFit, p::Symbol, val::Vector{Float64}
     p === :nu && fam isa SkewNormal && return val
     logit(v) = log(v) - log1p(-v)
     link = is_sd || p in (:sigma, :sigma1, :sigma2) ? log :
-           p === :rho12 ? v -> atanh(v / RHO_GUARD) :
+           p === :rho12 ? v -> atanh(v / _rho12_guard(fit)) :
            p === :nu ? (fam isa Tweedie ? v -> logit(v - 1) : v -> log(v - 2)) : logit
     refuse() = throw(ArgumentError(
         "predict_parameters: the linear predictor of `$p` cannot be recovered from the kept values " *
@@ -4623,7 +4623,7 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
         Xp, ηp = _predict_design(fit, resp, fixed_p, ndr, p, f.schema_cache, off;
                                  drop_intercept = fit.family isa CumulativeLogit && p === :mu)   # #1000
         val = type === :link ? ηp : _param_response(fit.family, p, ηp)
-        # A fit with an LKJ prior on rho12 has its own guard, not RHO_GUARD.
+        # A fit with an LKJ prior on rho12 or with `rho12_guard` has its own guard, not RHO_GUARD.
         gscale = p === :rho12 && type !== :link ? _rho12_guard(fit) / RHO_GUARD : 1.0
         gscale == 1.0 || (val = gscale .* val)
         if se

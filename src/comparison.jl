@@ -1266,6 +1266,7 @@ function _update_stored_options(fit::DrmFit)
     fit.marginal === :LA || push!(kw, :marginal => fit.marginal)
     nagq = _stored_nagq(fit)
     nagq === nothing || push!(kw, :nAGQ => nagq)
+    haskey(fit.scales, :rho12_guard) && push!(kw, :rho12_guard => _rho12_guard(fit))   # #2019
     return NamedTuple(kw)
 end
 
