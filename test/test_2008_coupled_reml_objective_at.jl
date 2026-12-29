@@ -1,6 +1,6 @@
 # Refs #2008: the coupled mean + sigma random-intercept REML fit keeps its restricted objective.
 using DRModels
-using Test
+using Test, LinearAlgebra
 
 @testset "objective_at on a coupled Gaussian REML fit (#2008)" begin
     i = 1:189
@@ -30,13 +30,21 @@ using Test
         return sum(η .+ 0.5 .* r .^ 2 .* exp.(-2 .* η)) + 189 / 2 * log(2π) +
                quad / (2 * (1 - ρ^2)) + 9 * log(c * d * sqrt(1 - ρ^2))
     end
-    w = zeros(21); w[19:21] .= vcat(coef(fit, :mu), coef(fit, :sigma))
-    for _ in 1:50
-        w .-= DRModels.ForwardDiff.hessian(F, w) \ DRModels.ForwardDiff.gradient(F, w)
+    # damped Newton from the fitted effects
+    w = vcat(fit.ranef[:g], fit.ranef[:g_logsigma], coef(fit, :mu), coef(fit, :sigma))
+    for _ in 1:200
+        H = Symmetric(DRModels.ForwardDiff.hessian(F, w))
+        δ = (H + (isposdef(H) ? 0.0 : 1 - minimum(eigvals(H))) * I) \
+            DRModels.ForwardDiff.gradient(F, w)
+        t = 1.0
+        while !(F(w .- t .* δ) <= F(w)) && t > 1e-8
+            t /= 2
+        end
+        w .-= t .* δ
     end
     @test maximum(abs, DRModels.ForwardDiff.gradient(F, w)) < 1e-8
     H = DRModels.ForwardDiff.hessian(F, w)
-    ref = F(w) + 0.5 * DRModels.logdet(DRModels.cholesky(DRModels.Symmetric(H))) - 1.5 * log(2π)
+    ref = F(w) + 0.5 * logdet(cholesky(Symmetric(H))) - 1.5 * log(2π)
     moved = objective_at(fit; at = Dict("fixef:cor:cor(mu, sigma | g)" => α[3]))
     @test moved ≈ ref atol = 1e-5
     @test moved > -loglik(fit)
