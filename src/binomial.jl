@@ -529,7 +529,8 @@ function _fit_binomial(fam::Binomial, s, ntr, Xμ, nmμ, g_tol; offset = nothing
     separated = false
     if !active_prior
         V, separated = _separation_check(Xμ, s, ntr, θ̂, V, means[:mu], nmμ;
-                                         near_logit = fam.link === :logit)
+                                         near_logit = fam.link === :logit,
+                                         weights = w)
     end
     obs = Dict(:mu => s ./ ntr)                            # observed proportion (for residuals)
     scales = Dict(:trials => Float64.(nint))
