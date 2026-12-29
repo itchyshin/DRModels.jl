@@ -1,1 +1,1 @@
-- **`lrt_boundary()` returns a readable result (Refs #2081).** It now returns an `LrtBoundaryResult` instead of a `NamedTuple`; `LrtBoundaryResult` and `format_lrt_boundary` are newly exported.
+- **`format_lrt_boundary` display helper added (Refs #2081).** `format_lrt_boundary` was added as a display helper that formats the result of `lrt_boundary()` as readable text; the `NamedTuple` returned by `lrt_boundary()` is unchanged.

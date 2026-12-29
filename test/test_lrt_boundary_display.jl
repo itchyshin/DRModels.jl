@@ -1,4 +1,6 @@
-# Readable display for boundary likelihood-ratio test results (Refs #2081).
+# Readable display helper for boundary likelihood-ratio test results (Refs #2081).
+# `format_lrt_boundary` is a display helper only; `lrt_boundary` keeps returning
+# the `NamedTuple` it returns on main.
 using DRModels
 using Test, Random
 using Distributions: Chisq, ccdf
@@ -25,6 +27,15 @@ function _lrt_disp_value_for(txt::AbstractString, prefix::AbstractString)
     error("line starting with $(repr(prefix)) not found in:\n$txt")
 end
 
+# The return type and fields of `lrt_boundary` on main: a NamedTuple with exactly
+# these four fields, in this order.
+const _LRT_MAIN_KEYS = (:statistic, :q, :pvalue, :pvalue_naive)
+
+function _lrt_matches_main_shape(res)
+    return res isa NamedTuple && keys(res) == _LRT_MAIN_KEYS &&
+           fieldnames(typeof(res)) == _LRT_MAIN_KEYS
+end
+
 @testset "lrt_boundary readable display (Refs #2081)" begin
     @testset "one-component boundary case (q = 1, df_diff = 1)" begin
         Random.seed!(208101)
@@ -41,50 +52,49 @@ end
         @test Δdof == 1
 
         res = lrt_boundary(full, reduced; q = 1)
-        @test res isa LrtBoundaryResult
+        # Return type and fields match main.
+        @test _lrt_matches_main_shape(res)
+        @test typeof(res) == NamedTuple{_LRT_MAIN_KEYS, Tuple{typeof(res.statistic), typeof(res.q), typeof(res.pvalue), typeof(res.pvalue_naive)}}
+        @test !isdefined(DRModels, :LrtBoundaryResult)
+        @test :format_lrt_boundary in names(DRModels)
+        @test !(:LrtBoundaryResult in names(DRModels))
+
         @test res.statistic ≈ 2 * (loglik(full) - loglik(reduced)) atol = 1e-10
         @test res.statistic > 0
         @test res.q == 1
-        @test res.df_diff == 1
         @test res.pvalue == chibar_pvalue(res.statistic, 1)
         @test res.pvalue_naive == ccdf(Chisq(1), max(res.statistic, 0.0))
+        # Values match the computation main performs.
+        @test res == (; statistic = 2 * (full.loglik - reduced.loglik), q = 1,
+                      pvalue = DRModels._chibar_shifted_pvalue(2 * (full.loglik - reduced.loglik), 1, Δdof - 1),
+                      pvalue_naive = ccdf(Chisq(Δdof), max(2 * (full.loglik - reduced.loglik), 0.0)))
 
-        # NamedTuple-compatible accessors and destructuring stay intact.
-        (; statistic, q, pvalue, pvalue_naive, df_diff) = res
+        # NamedTuple accessors and destructuring stay as on main.
+        (; statistic, q, pvalue, pvalue_naive) = res
         @test statistic == res.statistic
         @test q == 1
-        @test df_diff == 1
         @test pvalue == res.pvalue
         @test pvalue_naive == res.pvalue_naive
-        @test keys(res) == (:statistic, :q, :pvalue, :pvalue_naive, :df_diff)
-        @test haskey(res, :statistic) && haskey(res, :df_diff) && !haskey(res, :missing_key)
         @test res[:pvalue] == res.pvalue
-        @test_throws KeyError res[:missing_key]
-        nt = NamedTuple(res)
-        @test nt.statistic == res.statistic && nt.df_diff == 1
 
-        # MIME"text/plain" display matches format_lrt_boundary exactly.
-        plain = sprint(show, MIME"text/plain"(), res)
+        # format_lrt_boundary labels the NamedTuple.
         formatted = format_lrt_boundary(res)
-        @test plain == formatted
-        @test occursin("Boundary likelihood-ratio test", plain)
-        @test _lrt_disp_value_for(plain, "LR statistic") == @sprintf("%.4f", res.statistic)
-        @test parse(Float64, _lrt_disp_value_for(plain, "LR statistic")) ≈ res.statistic atol = 1e-4
-        @test _lrt_disp_value_for(plain, "Boundary variance components (q)") == "1"
-        @test _lrt_disp_value_for(plain, "Parameter-count difference (df_diff)") == "1"
-        @test _lrt_disp_value_for(plain, "Reference distribution") == "0.5·χ²(0) + 0.5·χ²(1)"
-        @test _lrt_disp_value_for(plain, "p-value (chi-bar-square)") == @sprintf("%.4g", res.pvalue)
-        @test parse(Float64, _lrt_disp_value_for(plain, "p-value (chi-bar-square)")) ≈ res.pvalue rtol = 1e-3 atol = 1e-12
-        @test _lrt_disp_value_for(plain, "p-value (standard χ²(1))") == @sprintf("%.4g", res.pvalue_naive)
-        @test parse(Float64, _lrt_disp_value_for(plain, "p-value (standard χ²(1))")) ≈ res.pvalue_naive rtol = 1e-3 atol = 1e-12
-        @test !occursin("negative", plain)
+        @test occursin("Boundary likelihood-ratio test", formatted)
+        @test _lrt_disp_value_for(formatted, "LR statistic") == @sprintf("%.4f", res.statistic)
+        @test parse(Float64, _lrt_disp_value_for(formatted, "LR statistic")) ≈ res.statistic atol = 1e-4
+        @test _lrt_disp_value_for(formatted, "Boundary variance components (q)") == "1"
+        @test _lrt_disp_value_for(formatted, "Parameter-count difference (df_diff)") == "1"
+        @test _lrt_disp_value_for(formatted, "Reference distribution") == "0.5·χ²(0) + 0.5·χ²(1)"
+        @test _lrt_disp_value_for(formatted, "p-value (chi-bar-square)") == @sprintf("%.4g", res.pvalue)
+        @test parse(Float64, _lrt_disp_value_for(formatted, "p-value (chi-bar-square)")) ≈ res.pvalue rtol = 1e-3 atol = 1e-12
+        @test _lrt_disp_value_for(formatted, "p-value (standard χ²(1))") == @sprintf("%.4g", res.pvalue_naive)
+        @test parse(Float64, _lrt_disp_value_for(formatted, "p-value (standard χ²(1))")) ≈ res.pvalue_naive rtol = 1e-3 atol = 1e-12
+        @test !occursin("negative", formatted)
 
-        # Compact show includes the type name and all stored fields.
-        compact = sprint(show, res)
-        @test occursin("LrtBoundaryResult", compact)
-        @test occursin("q = 1", compact)
-        @test occursin("df_diff = 1", compact)
-        @test occursin(@sprintf("%.4f", res.statistic), compact)
+        # The IO method writes the same text.
+        @test sprint(io -> format_lrt_boundary(io, res)) == formatted
+        # Formatting does not change the result.
+        @test _lrt_matches_main_shape(res)
     end
 
     @testset "two-component boundary case (q = 2, df_diff = 2)" begin
@@ -101,14 +111,13 @@ end
         @test dof(full) - dof(reduced) == 2
 
         res = lrt_boundary(full, reduced; q = 2)
+        @test _lrt_matches_main_shape(res)
         @test res.q == 2
-        @test res.df_diff == 2
         @test res.statistic > 0
         @test res.pvalue == chibar_pvalue(res.statistic, 2)
         @test res.pvalue_naive == ccdf(Chisq(2), max(res.statistic, 0.0))
 
-        txt = sprint(show, MIME"text/plain"(), res)
-        @test txt == format_lrt_boundary(res)
+        txt = format_lrt_boundary(res)
         @test _lrt_disp_value_for(txt, "LR statistic") == @sprintf("%.4f", res.statistic)
         @test _lrt_disp_value_for(txt, "Boundary variance components (q)") == "2"
         @test _lrt_disp_value_for(txt, "Parameter-count difference (df_diff)") == "2"
@@ -129,16 +138,18 @@ end
         # Full adds one regular slope (x) plus one boundary variance ((1 | g)): df_diff = 2, q = 1.
         full = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), Gaussian(); data)
         reduced = drm(bf(@formula(y ~ 1), @formula(sigma ~ 1)), Gaussian(); data)
-        @test dof(full) - dof(reduced) == 2
+        Δdof = dof(full) - dof(reduced)
+        @test Δdof == 2
 
         res = lrt_boundary(full, reduced; q = 1)
+        @test _lrt_matches_main_shape(res)
         @test res.q == 1
-        @test res.df_diff == 2
         s = max(res.statistic, 0.0)
         @test res.pvalue == 0.5 * ccdf(Chisq(1), s) + 0.5 * ccdf(Chisq(2), s)
         @test res.pvalue_naive == ccdf(Chisq(2), s)
 
-        txt = sprint(show, MIME"text/plain"(), res)
+        # The NamedTuple does not store df_diff, so pass it to the display helper.
+        txt = format_lrt_boundary(res; df_diff = Δdof)
         @test _lrt_disp_value_for(txt, "LR statistic") == @sprintf("%.4f", res.statistic)
         @test _lrt_disp_value_for(txt, "Boundary variance components (q)") == "1"
         @test _lrt_disp_value_for(txt, "Parameter-count difference (df_diff)") == "2 (1 regular + 1 boundary)"
@@ -146,12 +157,12 @@ end
         @test _lrt_disp_value_for(txt, "p-value (chi-bar-square)") == @sprintf("%.4g", res.pvalue)
         @test _lrt_disp_value_for(txt, "p-value (standard χ²(2))") == @sprintf("%.4g", res.pvalue_naive)
 
-        # Also verify q = 2, df_diff = 3 (1 regular + 2 boundary).
+        # Also verify q = 2, df_diff = 3 (1 regular + 2 boundary) on a NamedTuple.
         stat23 = 3.5
         p23 = DRModels._chibar_shifted_pvalue(stat23, 2, 1)
         pn23 = ccdf(Chisq(3), stat23)
-        res23 = LrtBoundaryResult(stat23, 2, p23, pn23, 3)
-        txt23 = sprint(show, MIME"text/plain"(), res23)
+        res23 = (statistic = stat23, q = 2, pvalue = p23, pvalue_naive = pn23)
+        txt23 = format_lrt_boundary(res23; df_diff = 3)
         @test _lrt_disp_value_for(txt23, "Boundary variance components (q)") == "2"
         @test _lrt_disp_value_for(txt23, "Parameter-count difference (df_diff)") == "3 (1 regular + 2 boundary)"
         @test _lrt_disp_value_for(txt23, "Reference distribution") == "0.25·χ²(1) + 0.5·χ²(2) + 0.25·χ²(3)"
@@ -176,12 +187,13 @@ end
         # Force negative LR statistics through the ordinary lrt_boundary workflow.
         neg_full1 = _lrt_disp_with_loglik(full1, loglik(reduced_x) - 0.125)
         res_q1 = lrt_boundary(neg_full1, reduced_x; q = 1)
+        @test _lrt_matches_main_shape(res_q1)
         @test res_q1.statistic ≈ -0.25 atol = 1e-12
-        @test res_q1.q == 1 && res_q1.df_diff == 1
+        @test res_q1.q == 1
         @test res_q1.pvalue == 0.5
         @test res_q1.pvalue_naive == 1.0
 
-        txt_q1 = sprint(show, MIME"text/plain"(), res_q1)
+        txt_q1 = format_lrt_boundary(res_q1)
         @test _lrt_disp_value_for(txt_q1, "LR statistic") == "-0.2500"
         @test _lrt_disp_value_for(txt_q1, "p-value (chi-bar-square)") == "0.5"
         @test _lrt_disp_value_for(txt_q1, "p-value (standard χ²(1))") == "1"
@@ -192,12 +204,13 @@ end
 
         neg_full2 = _lrt_disp_with_loglik(full2, loglik(reduced_x) - 0.25)
         res_q2 = lrt_boundary(neg_full2, reduced_x; q = 2)
+        @test _lrt_matches_main_shape(res_q2)
         @test res_q2.statistic ≈ -0.5 atol = 1e-12
-        @test res_q2.q == 2 && res_q2.df_diff == 2
+        @test res_q2.q == 2
         @test res_q2.pvalue == 0.75
         @test res_q2.pvalue_naive == 1.0
 
-        txt_q2 = sprint(show, MIME"text/plain"(), res_q2)
+        txt_q2 = format_lrt_boundary(res_q2)
         @test _lrt_disp_value_for(txt_q2, "LR statistic") == "-0.5000"
         @test _lrt_disp_value_for(txt_q2, "p-value (chi-bar-square)") == "0.75"
         @test _lrt_disp_value_for(txt_q2, "p-value (standard χ²(2))") == "1"
@@ -207,12 +220,13 @@ end
         # Negative statistic when q < df_diff (r = 1 regular parameter): no atom at 0 -> both p = 1.
         neg_full_shift = _lrt_disp_with_loglik(full1, loglik(reduced_1) - 0.3)
         res_shift = lrt_boundary(neg_full_shift, reduced_1; q = 1)
+        @test _lrt_matches_main_shape(res_shift)
         @test res_shift.statistic ≈ -0.6 atol = 1e-12
-        @test res_shift.q == 1 && res_shift.df_diff == 2
+        @test res_shift.q == 1
         @test res_shift.pvalue == 1.0
         @test res_shift.pvalue_naive == 1.0
 
-        txt_shift = sprint(show, MIME"text/plain"(), res_shift)
+        txt_shift = format_lrt_boundary(res_shift; df_diff = dof(neg_full_shift) - dof(reduced_1))
         @test _lrt_disp_value_for(txt_shift, "LR statistic") == "-0.6000"
         @test _lrt_disp_value_for(txt_shift, "Parameter-count difference (df_diff)") == "2 (1 regular + 1 boundary)"
         @test _lrt_disp_value_for(txt_shift, "p-value (chi-bar-square)") == "1"
@@ -222,7 +236,7 @@ end
         @test occursin("1 regular parameter", txt_shift)
 
         # Tiny negative statistic preserves sign rather than rounding to "-0.0000".
-        tiny_neg = LrtBoundaryResult(-1e-6, 1, 0.5, 1.0, 1)
+        tiny_neg = (statistic = -1e-6, q = 1, pvalue = 0.5, pvalue_naive = 1.0)
         txt_tiny = format_lrt_boundary(tiny_neg)
         @test _lrt_disp_value_for(txt_tiny, "LR statistic") == "-1e-06"
         @test occursin("negative", txt_tiny)
@@ -244,7 +258,7 @@ end
         txt_dof = format_lrt_boundary(nt_dof)
         @test _lrt_disp_value_for(txt_dof, "p-value (standard χ²(2))") == @sprintf("%.4g", pn)
 
-        # Legacy 4-field NamedTuple without df_diff accepts keyword override.
+        # The 4-field NamedTuple that lrt_boundary returns accepts the keyword override.
         nt_legacy = (statistic = 4.2, q = 1, pvalue = p, pvalue_naive = pn)
         txt_override = format_lrt_boundary(nt_legacy; df_diff = 2)
         @test txt_override == txt_dof
@@ -252,7 +266,6 @@ end
         # Contradictory df_diff override or invalid dimensions are refused.
         @test_throws ArgumentError format_lrt_boundary(nt_dof; df_diff = 3)
         @test_throws ArgumentError format_lrt_boundary((statistic = 1.0, q = 2, df_diff = 1, pvalue = 0.5))
-        @test_throws ArgumentError LrtBoundaryResult(1.0, 2, 0.5, 0.6, 1)
-        @test_throws ArgumentError LrtBoundaryResult(1.0, 0, 0.5, 0.6, 1)
+        @test_throws ArgumentError format_lrt_boundary((statistic = 1.0, q = 0, pvalue = 0.5))
     end
 end

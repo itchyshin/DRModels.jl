@@ -72,8 +72,8 @@ const API_EXPERIMENTAL = [
     # and that decision has not been made. Promising the boundaries under SemVer
     # before deciding them would be the wrong claim.
     "r2_constant_sigma",
-    # readable display type and text formatter for lrt_boundary (Refs #2081)
-    "LrtBoundaryResult", "format_lrt_boundary",
+    # readable display helper for the lrt_boundary NamedTuple (Refs #2081)
+    "format_lrt_boundary",
     # objective_at(fit, at): the negative log-likelihood at chosen coefficients (#1698)
     "objective_at",
     # R bridge (ledger r_bridge_status: experimental)

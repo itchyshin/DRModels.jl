@@ -41,61 +41,6 @@
 using Distributions: Chisq, ccdf
 using Printf: @sprintf
 
-"""
-    LrtBoundaryResult
-
-Result of a boundary-corrected likelihood-ratio test returned by
-[`lrt_boundary`](@ref).
-
-Fields:
-- `statistic::Float64` — the likelihood-ratio statistic `2 · (ℓ_full − ℓ_reduced)`.
-- `q::Int` — the number of boundary variance components tested.
-- `pvalue::Float64` — the chi-bar-square (`χ̄²`) p-value.
-- `pvalue_naive::Float64` — the standard `χ²(df_diff)` p-value.
-- `df_diff::Int` — the parameter-count difference `dof(fit_full) − dof(fit_reduced)`.
-
-Displays as a readable summary via `show(io, MIME"text/plain"(), res)` and
-[`format_lrt_boundary`](@ref), labelling the statistic, `q`, `df_diff`, both
-p-values, the reference mixture, and how p-values are calculated when
-`statistic < 0`. Field access (`res.statistic`, `res.q`, `res.pvalue`,
-`res.pvalue_naive`, `res.df_diff`), symbol indexing (`res[:statistic]`), and
-named destructuring work like a `NamedTuple`.
-"""
-struct LrtBoundaryResult
-    statistic::Float64
-    q::Int
-    pvalue::Float64
-    pvalue_naive::Float64
-    df_diff::Int
-    function LrtBoundaryResult(statistic::Real, q::Integer, pvalue::Real,
-                               pvalue_naive::Real, df_diff::Integer)
-        qi = Int(q)
-        di = Int(df_diff)
-        qi > 0 || throw(ArgumentError(
-            "LrtBoundaryResult: `q` must be a positive integer (got q = $q)"))
-        di >= qi || throw(ArgumentError(
-            "LrtBoundaryResult: `df_diff` must satisfy df_diff >= q " *
-            "(got df_diff = $df_diff, q = $q)"))
-        return new(Float64(statistic), qi, Float64(pvalue), Float64(pvalue_naive), di)
-    end
-end
-
-LrtBoundaryResult(statistic::Real, q::Integer, pvalue::Real, pvalue_naive::Real) =
-    LrtBoundaryResult(statistic, q, pvalue, pvalue_naive, q)
-
-Base.keys(::LrtBoundaryResult) = (:statistic, :q, :pvalue, :pvalue_naive, :df_diff)
-Base.haskey(::LrtBoundaryResult, k::Symbol) =
-    k === :statistic || k === :q || k === :pvalue || k === :pvalue_naive || k === :df_diff
-Base.getindex(r::LrtBoundaryResult, k::Symbol) =
-    haskey(r, k) ? getfield(r, k) : throw(KeyError(k))
-Base.NamedTuple(r::LrtBoundaryResult) = (
-    statistic = r.statistic,
-    q = r.q,
-    pvalue = r.pvalue,
-    pvalue_naive = r.pvalue_naive,
-    df_diff = r.df_diff,
-)
-
 function _format_lrt_stat(x::Real)
     fx = float(x)
     isfinite(fx) || return isnan(fx) ? "NaN" : (fx > 0 ? "Inf" : "-Inf")
@@ -185,20 +130,19 @@ end
     format_lrt_boundary(res; df_diff = nothing) -> String
     format_lrt_boundary(io::IO, res; df_diff = nothing)
 
-Format the result of [`lrt_boundary`](@ref) (either an [`LrtBoundaryResult`](@ref)
-or a compatible `NamedTuple`) as a readable multi-line summary.
+Format the `NamedTuple` returned by [`lrt_boundary`](@ref) (or a compatible
+`NamedTuple`) as a readable multi-line summary. This is a display helper only:
+`lrt_boundary` still returns its original `NamedTuple`.
 
 The formatted text labels:
 - the likelihood-ratio statistic (`statistic`),
 - the number of boundary variance components (`q`),
 - the parameter-count difference (`df_diff`, also read from `df` or `dof` on a
-  `NamedTuple`, or passed via the `df_diff` keyword when absent),
+  `NamedTuple`, or passed via the `df_diff` keyword when absent; when neither is
+  given it defaults to `q`),
 - the chi-bar-square (`χ̄²`) reference distribution and p-value (`pvalue`),
 - the standard `χ²(df_diff)` p-value (`pvalue_naive`, when present), and
 - an explanation of how the p-values are calculated when `statistic < 0`.
-
-`Base.show(io, MIME"text/plain"(), res)` on an [`LrtBoundaryResult`](@ref) calls
-this helper directly.
 
 # Example
 ```julia
@@ -268,17 +212,6 @@ end
 
 format_lrt_boundary(res; df_diff::Union{Nothing,Integer} = nothing) =
     sprint(io -> format_lrt_boundary(io, res; df_diff = df_diff))
-
-function Base.show(io::IO, r::LrtBoundaryResult)
-    print(io, "LrtBoundaryResult(statistic = ", _format_lrt_stat(r.statistic),
-          ", q = ", r.q, ", df_diff = ", r.df_diff,
-          ", pvalue = ", _format_lrt_pvalue(r.pvalue),
-          ", pvalue_naive = ", _format_lrt_pvalue(r.pvalue_naive), ")")
-    return nothing
-end
-
-Base.show(io::IO, ::MIME"text/plain", r::LrtBoundaryResult) =
-    format_lrt_boundary(io, r)
 
 """
     chibar_pvalue(stat::Real, q::Integer = 1) -> Float64
@@ -357,7 +290,7 @@ function _chibar_shifted_pvalue(stat::Real, q::Integer, r::Integer)
 end
 
 """
-    lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1) -> LrtBoundaryResult
+    lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1) -> NamedTuple
 
 Boundary-corrected likelihood-ratio test for `q` **variance components = 0**,
 comparing two **nested**, **ML**-fitted models. `fit_reduced` is `fit_full`
@@ -367,9 +300,7 @@ with those `q` variance components removed (e.g. dropping a random effect
 variance-component tests — this uses the chi-bar-square mixture appropriate to
 a parameter on the boundary of its space.
 
-Returns an [`LrtBoundaryResult`](@ref) with fields
-`(statistic, q, pvalue, pvalue_naive, df_diff)` (which displays readably in the
-REPL and via [`format_lrt_boundary`](@ref)):
+Returns a `NamedTuple` `(; statistic, q, pvalue, pvalue_naive)`:
 
 - `statistic = 2 · (loglik(fit_full) − loglik(fit_reduced))` — the LR statistic.
 - `q` — the number of boundary variance components tested (the mixture order).
@@ -382,8 +313,6 @@ REPL and via [`format_lrt_boundary`](@ref)):
 - `pvalue_naive = ccdf(Chisq(r + q), max(statistic, 0))` — the naive
   `χ²(r + q)` p-value (`χ²(q)` when `r = 0`). Always `pvalue ≤ pvalue_naive`
   (the boundary correction is less conservative than that chi-square).
-- `df_diff = dof(fit_full) − dof(fit_reduced)` — the parameter-count difference
-  (`r + q`).
 
 # Assumptions
 Same as [`chibar_pvalue`](@ref): the `q` dropped parameters are variances tested
@@ -462,5 +391,5 @@ function lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1)
     # r regular restrictions plus q boundary restrictions (Self & Liang).
     pvalue = _chibar_shifted_pvalue(statistic, q, Δdof - q)
     pvalue_naive = ccdf(Chisq(Δdof), max(statistic, 0.0))
-    return LrtBoundaryResult(statistic, Int(q), pvalue, pvalue_naive, Int(Δdof))
+    return (; statistic, q, pvalue, pvalue_naive)
 end
