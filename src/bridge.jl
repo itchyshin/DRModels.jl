@@ -182,8 +182,9 @@ The drmTMB R wrapper is `drm_julia_reml_objective_at()`.
 `formula`, `family`, `data`, `tree`, `options` are exactly the payload
 `drm_bridge` takes for a bivariate q=4 phylogenetic model (a formula with
 `phylo(...)` markers shared by `mu1`, `mu2`, `sigma1`, `sigma2`); `options` is
-accepted for positional parity with that payload but is not otherwise used —
-this is a read-only diagnostic, not a fitting route.
+accepted for positional parity with that payload and its values are not used —
+this is a read-only diagnostic, not a fitting route. A key that `drm_bridge` does
+not know is refused by name, as `drm_bridge` refuses it.
 
 `beta`, `Lambda`, `rho12` are the outer evaluation POINT, in the SAME
 (fixed-effect, among-axis-covariance, residual-correlation) parameterisation
@@ -215,6 +216,8 @@ function drm_bridge_objective_at(formula, family::AbstractString, data, tree,
     tree === nothing && throw(ArgumentError(
         "drm_bridge_objective_at: `tree` is required for the bivariate q=4 " *
         "phylogenetic REML objective-at diagnostic"))
+    _bridge_check_option_keys("drm_bridge_objective_at", _bridge_options(options),
+                              _BRIDGE_KNOWN_OPTION_KEYS)   # #1011
     dat = _bridge_data(data)
     bundle, dat2, _ = _bridge_formula(formula, family, dat; labels = true)
     bundle isa BivariateDrmFormula || throw(ArgumentError(
@@ -642,10 +645,7 @@ function _bridge_fit(bundle, fam, data; tree, K, A, Ainv = nothing,
     # Fail closed on an unknown option key (#527-adjacent): a typo'd or
     # not-yet-wired key must error loudly and NAME the key, rather than being
     # silently dropped and the caller left believing it took effect.
-    unknown = setdiff(keys(options), _BRIDGE_KNOWN_OPTION_KEYS)
-    isempty(unknown) || throw(ArgumentError(
-        "drm_bridge: unknown option key(s) `$(join(sort(String.(unknown)), "`, `"))`; " *
-        "known keys are: $(join(sort(String.(collect(_BRIDGE_KNOWN_OPTION_KEYS))), ", "))."))
+    _bridge_check_option_keys("drm_bridge", options, _BRIDGE_KNOWN_OPTION_KEYS)
     kwargs = Dict{Symbol,Any}()
     haskey(options, :priors) && (kwargs[:priors] = options[:priors])
     tree !== nothing && (kwargs[:tree] = _bridge_tree(tree))
@@ -1767,11 +1767,14 @@ const _BRIDGE_Q2_KNOWN_OPTION_KEYS = Set((:iterations, :g_tol, :fd_h))
 
 # Fail closed on an unknown option key, as `_bridge_fit` does: a misspelled key
 # must error and name itself, not be dropped while the default is used.
-function _bridge_q2_check_option_keys(caller::AbstractString, opts)
-    unknown = setdiff(keys(opts), _BRIDGE_Q2_KNOWN_OPTION_KEYS)
+_bridge_q2_check_option_keys(caller::AbstractString, opts) =
+    _bridge_check_option_keys(caller, opts, _BRIDGE_Q2_KNOWN_OPTION_KEYS)
+
+function _bridge_check_option_keys(caller::AbstractString, opts, known)
+    unknown = setdiff(keys(opts), known)
     isempty(unknown) || throw(ArgumentError(
         "$caller: unknown option key(s) `$(join(sort(String.(unknown)), "`, `"))`; " *
-        "known keys are: $(join(sort(String.(collect(_BRIDGE_Q2_KNOWN_OPTION_KEYS))), ", "))."))
+        "known keys are: $(join(sort(String.(collect(known))), ", "))."))
     return opts
 end
 

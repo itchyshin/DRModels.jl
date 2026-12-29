@@ -317,7 +317,7 @@ end
     @test !haskey(DRModels._bootstrap_bivariate_refit_kwargs(NamedTuple()), :weights)
 end
 
-@testset "profile likelihood: ML works, REML is refused (the stored objective is the ML one)" begin
+@testset "profile likelihood: ML and REML both work, each on its own likelihood" begin
     d = _BRW_D
     d2 = (; g = d.g, x1 = d.x1, x2 = d.x2, y1 = d.y1, y2 = d.y2)
     f_ml = drm(_BRE_F0, Gaussian(); data = d2, weights = d.w)
@@ -328,15 +328,14 @@ end
         confint(f_ml; method = :profile, parm = :sigma1)
     end
     @test length(ci) == 1 && ci[1].lower < ci[1].estimate < ci[1].upper
-    # REML: refused by every profile entry point, with a message that names REML and the way out
-    for thunk in (() -> confint(f_reml; method = :profile),
-                  () -> confint(f_reml; method = :profile, parm = :sigma1),
-                  () -> profile_result(f_reml),
-                  () -> profile_curve(f_reml, 1))
-        err = try thunk(); nothing catch e e end
-        @test err isa ArgumentError
-        msg = sprint(showerror, err)
-        @test occursin("REML", msg) && occursin("method = :wald", msg) && occursin("method = :ML", msg)
+    # REML: the interval ends sit where the restricted likelihood has dropped by qchisq(0.95, 1) / 2
+    cr = with_logger(() -> only(confint(f_reml; method = :profile, parm = :sigma1)), NullLogger())
+    @test cr.lower < cr.estimate < cr.upper
+    k = first(only(r for (p, r) in f_reml.blocks if p === :sigma1)); free = setdiff(eachindex(f_reml.theta), k)
+    for e in (cr.lower, cr.upper)
+        at(z) = (t = zeros(eltype(z), length(f_reml.theta)); t[free] = z; t[k] = e; f_reml.nll(t))
+        r = DRModels.Optim.optimize(at, f_reml.theta[free], DRModels.Optim.BFGS(); autodiff = :forward)
+        @test 2 * (DRModels.Optim.minimum(r) + f_reml.reml_loglik) ≈ 3.841459 atol = 5e-3
     end
     # Wald intervals on the REML fit are unaffected
     cw = confint(f_reml; method = :wald)

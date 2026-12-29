@@ -243,7 +243,7 @@ function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, 
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))
     _record_cond_fit!(scales, _structured_gaussian_modes(y, Xμ, Xσ, gidx, G, Kinv, θ̂, pμ, pσ)[gidx])   # for `fitted(fit)`
     fit = _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales),
-                   reml ? _reml_fit_nll(nll_reml, nll) : nll)
+                   reml ? _reml_fit_nll(nll_reml) : nll)
     reml && return _withreml(fit, -nll_reml(θ̂), -nll(θ̂))
     return fit
 end
@@ -500,7 +500,7 @@ function _fit_phylo_slope_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, C, xs, n
     haskey(scales, :cond_blup_unavailable) ||
         _record_cond_fit!(scales, Z * blup[Symbol(grp)] .+ Zx * blup[Symbol("$(grp):$(var)")])   # fitted-row modes for `fitted(fit)`
     fit = DrmFit(fam, blocks, names, θ̂, Vθ, -nll(θ̂), n, converged, means, obs, scales)
-    fit = _withranef(_withnll(fit, reml ? _reml_fit_nll(nll_reml, nll) : nll), blup)
+    fit = _withranef(_withnll(fit, reml ? _reml_fit_nll(nll_reml) : nll), blup)
     reml && return _withreml(fit, -nll_reml(θ̂), -nll(θ̂))
     return fit
 end
