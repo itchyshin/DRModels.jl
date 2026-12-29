@@ -631,8 +631,11 @@ Classify a fitted model as `:converged`, `:not_converged`, `:boundary`, or
 active, the status checks the penalized fit objective. Use [`is_converged`](@ref)
 for the corresponding Boolean predicate. The raw optimizer flag is available
 as `fit.converged`. A [`Student`](@ref) fit (univariate or bivariate) whose fitted
-degrees of freedom exceed `1000` in every row (`1/nu < 1e-3`, the Gaussian limit) is
+degrees of freedom exceed `1000` in every row (`1/nu < 1e-3`, the Gaussian limit) or
+reach the lower finite-variance boundary in every row (`nu - 2 < 1e-6` on the working
+coordinate while published `nu > 2`) is
 `:boundary` instead of `:converged`; a fit already `:not_converged` or `:degenerate`
+(including one with an invalid response-scale `nu <= 2` or `NaN`)
 keeps that status. If standard errors were skipped, this check evaluates the
 objective Hessian when available; it does not add standard errors to the fit.
 This curvature check can be expensive for models with many parameters.
@@ -671,6 +674,9 @@ function _status_boundary_params(fit::DrmFit, active_bounds, geometry_ok::Bool)
     # #969: the likelihood is flat in the nu coefficients there, so there is no
     # interior optimum and no valid Wald SE. A failed geometry stays `:degenerate`.
     geometry_ok && _student_all_gaussian_limit(fit) && add("nu", :gaussian_limit)
+    # Refs #2070: Student ν at the lower finite-variance boundary (ν → 2⁺, η → −∞).
+    # Gated on geometry_ok so an invalid response-scale nu <= 2 or NaN stays :degenerate.
+    geometry_ok && _student_all_lower_boundary(fit) && add("nu", :finite_variance_boundary)
     geometry_ok && haskey(fit.scales, :nb2_poisson_limit) && add("sigma", :nb2_poisson_limit)
     return unique!(out)
 end
@@ -752,7 +758,7 @@ end
 - `converged`: `convergence_status === :converged`, as [`is_converged`](@ref).
 - `convergence_status`: the status.
 - `boundary_params`: a vector of `(name, kind)`, one for each parameter at a boundary. `kind` is
-  `:re_sd`, `:re_cor`, `:rho12`, `:heywood`, `:temporal`, `:gaussian_limit`, `:nb2_poisson_limit` or `:zero_mass`.
+  `:re_sd`, `:re_cor`, `:rho12`, `:heywood`, `:temporal`, `:gaussian_limit`, `:finite_variance_boundary`, `:nb2_poisson_limit` or `:zero_mass`.
 - `pd_hessian`: whether the Hessian is positive definite; `missing` when it was not computed.
 - `max_gradient`: how far one more Newton step would move any parameter, in standard errors,
   `max_i |(H⁻¹ g)_i| / SE_i`. The status needs at most `0.001`. This is not the raw gradient. It is

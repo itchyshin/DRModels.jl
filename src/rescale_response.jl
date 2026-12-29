@@ -20,7 +20,7 @@
 #   nll(theta)   = nll*(theta*) + n log(s),  theta* the inverse map above
 
 const _RESCALE_WINDOW = (1e-2, 1e2)
-const _RESCALE_SCALE_KEYS = (:sigma, :nu, :cond_fit_eta_re)
+const _RESCALE_SCALE_KEYS = (:sigma, :nu, :eta_nu, :cond_fit_eta_re)
 
 # A control scope keeps the ordinary path, with one exception (#1508): `maxit`, `start` or
 # `multi_start` on a Gaussian model with one `(1 | g)`, no weights and no explicit optimizer.
@@ -182,7 +182,7 @@ function _y_rescale_restore(fit, plan)
     nll = nll_s === nothing ? nothing : (θ -> nll_s(to_int(θ)) + n * ls)
     θ = to_orig(fit.theta)
     V = _derived_vcov(v -> v .* (mscale * mscale'), fit.vcov, 1:p)
-    scl(d) = Dict{Symbol,Vector{Float64}}(k => (k === :nu ? copy(v) : v .* s) for (k, v) in d)
+    scl(d) = Dict{Symbol,Vector{Float64}}(k => ((k === :nu || k === :eta_nu) ? copy(v) : v .* s) for (k, v) in d)
     means = Dict{Symbol,Vector{Float64}}(k => v .* s for (k, v) in fit.means)
     obs = Dict{Symbol,Vector{Float64}}(k => v .* s for (k, v) in fit.obs)
     ranef = fit.ranef === nothing ? nothing :

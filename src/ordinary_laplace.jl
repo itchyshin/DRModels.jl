@@ -746,8 +746,10 @@ function _fit_student_ordinary_laplace(fam::Student, y, Xμ, Xσ, Xν, gidx, G, 
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):k, :resd => (k+1):(k+1)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [String(grp)]]
     means = Dict(:mu => _eta_with_offset(Xμ, θ̂[1:pμ], offset)); obs = Dict(:mu => yv)       # population μ (b = 0)
+    ην_hat = Float64.(Xν * θ̂[(pμ+pσ+1):k])
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]),
-                  :nu => 2 .+ exp.(Xν * θ̂[(pμ+pσ+1):k]))
+                  :nu => _student_nu_response.(ην_hat),
+                  :eta_nu => ην_hat)
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, Matrix(V), -nllhat, n, converged, means, obs, scales), nll),
         Optim.iterations(res))

@@ -190,6 +190,7 @@ function _nondegenerate_fit(fit::DrmFit)
     # `fit.converged` agree when a coefficient is non-finite.
     _coefficients_finite(fit.theta) || return false
     _design_rank_deficient(fit) && return false   # #1110: aliased fixed-effect column
+    _student_nu_response_valid(fit) || return false   # Refs #2070: Student nu must satisfy nu > 2
     fit.family isa Gaussian || return true
     # A temporal Gaussian puts the response variance in the AR/OU term. A
     # residual SD near 0 is that split (`sigma_ratio` in `_temporal_boundary`),
@@ -372,6 +373,12 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
             println(io, "  boundary (limit): 1/ν < ", _STUDENT_NU_BOUNDARY_INV,
                     " (Gaussian limit); these Std.Error / z / p values are not valid,")
             println(io, "  a Std.Error of 0 means 'not computable'. Compare with Gaussian() by a 0.5χ²₀ + 0.5χ²₁ LRT.")
+        end
+        # Refs #2070: flag the Student ν finite-variance lower boundary under the `nu` block.
+        if p === :nu && _student_nu_lower_boundary(fit) !== nothing
+            println(io, "  boundary (limit): ν → 2⁺ (ν − 2 < ", _STUDENT_NU_LOWER_BOUNDARY_EXCESS,
+                    ", finite-variance boundary); published ν is kept > 2 (nextfloat(2.0) on Float64 underflow),")
+            println(io, "  response variance σ²·ν/(ν − 2) diverges and these Std.Error / z / p values are not valid.")
         end
         # Build the rows for this block.
         labels = String[]; c1 = String[]; c2 = String[]; c3 = String[]; c4 = String[]
