@@ -404,12 +404,11 @@ _withformula(fit::DrmFit, f) = DrmFit(fit.family, fit.blocks, fit.coefnames, fit
     fit.estim_method, fit.reml_loglik, fit.ml_loglik, fit.marginal, fit.phylo_penalty, fit.penalty, fit.iterations, fit.phylo_scale,
     fit.uncertainty, fit.geometry)
 
-# REML fits that store the ML objective in `fit.nll` make the stationarity gate of
-# `convergence_status` differentiate the wrong function at the REML optimum (#1706).
-# Keep both roles: calling the wrapper gives the ML objective (profile / inference),
-# `.objective` and `.gradient!` give the restricted objective that was optimised.
-_reml_fit_nll(nll_reml, nll_ml) =
-    _FitObjectiveGradient(nll_reml, (g, θ) -> ForwardDiff.gradient!(g, nll_reml, θ), nll_ml)
+# `fit.nll` of an exact Gaussian REML fit is the restricted objective at the mean coefficients in `θ`,
+# R(β, φ) = ML nll(β, φ) + ½ log|X'V⁻¹X| - ½ p log 2π (D-342, #1706). It is smallest over β at the GLS
+# coefficients, where it equals `-loglik(fit)`. Status, derivatives and profiles all read it.
+_reml_fit_nll(nll_reml) =
+    _FitObjectiveGradient(nll_reml, (g, θ) -> ForwardDiff.gradient!(g, nll_reml, θ), nll_reml)
 
 # Attach the (negative) log-likelihood closure so profile intervals can re-optimise
 # the nuisance parameters at each fixed value. nll(θ) must accept the full θ vector.
@@ -3002,6 +3001,9 @@ function _fit_fixed_gaussian_reml(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol)
     # Profiled β̂_μ(β_σ): weighted least squares with W = diag(exp(-2 ησ)).
     # Returns (β̂_μ, residuals, logdet(Xμ' W Xμ)) — all differentiable in β_σ.
     function profile_bmu(βσ)
+        # `w`, `βμ` and `r` are local: the enclosing function assigns the same name later, and a
+        # captured `w` would be shared by threaded calls of the stored objective.
+        local w, βμ, r
         ησ = Xσ * βσ
         w = exp.(-2 .* ησ)                 # σ_i^{-2}
         XtW = Xμ' * (w .* Xμ)              # pμ × pμ, Xμ' W Xμ
@@ -3035,8 +3037,7 @@ function _fit_fixed_gaussian_reml(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol)
         return s + const_2pi + 0.5 * ld - 0.5 * pμ * log(2π)
     end
 
-    # The returned fit retains the full ML objective for profile inference, but
-    # convergence is judged on the restricted objective actually optimized.
+    # Convergence is judged on the restricted objective with the mean profiled out.
     reml_full_nll(θ) = nll_reml(view(θ, (pμ + 1):length(θ)))
     function reml_full_grad!(g, θ)
         fill!(g, 0.0)
@@ -3104,8 +3105,8 @@ function _fit_fixed_gaussian_reml(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol)
     means = Dict(:mu => Xμ * βμ̂)
     obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => exp.(ησ̂))
-    # Reconstruct a full-θ ML objective closure for profile intervals (matches the
-    # ML fitter's nll layout): the standard location–scale negative log-likelihood.
+    # The restricted objective at the mean coefficients in θ, for derivatives and profile
+    # intervals: the location–scale negative log-likelihood plus the restriction term.
     function nll_full(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
         ημ = Xμ * βμ; eσ = Xσ * βσ
@@ -3114,7 +3115,7 @@ function _fit_fixed_gaussian_reml(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol)
             rr = y[i] - ημ[i]
             s += eσ[i] + 0.5 * rr * rr * exp(-2 * eσ[i])
         end
-        return s + const_2pi
+        return s + const_2pi + 0.5 * profile_bmu(βσ)[4] - 0.5 * pμ * log(2π)
     end
     # #1170: unit-free converged flag, as on the ML route (#983). The Newton step of the
     # restricted objective in SE units replaces the absolute `g_tol` gradient test and the

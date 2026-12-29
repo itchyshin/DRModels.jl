@@ -416,6 +416,18 @@ function _glsp_stored_profile_rows(fit::DrmFit; level::Real = _GLSP_STORED_PROFI
     return rows
 end
 
+# The REML fits that rest on a Laplace approximation (q = 4, a phylogenetic effect on `sigma`) keep the
+# ML objective in `fit.nll`. A profile of it is an ML profile around the REML estimate: say so.
+function _warn_ml_profile_of_reml(fit::DrmFit, what::AbstractString)
+    fit.estim_method === :REML && fit.nll isa _FitObjectiveGradient || return nothing
+    gap = abs(fit.nll(copy(fit.theta)) + fit.loglik)
+    gap <= 1e-6 * max(1.0, abs(fit.loglik)) && return nothing
+    @warn "$what: this REML fit stores only its ML likelihood for profiling, so the profile is that of the " *
+          "ML likelihood, measured from the REML estimate. It is not a REML interval. Prefer " *
+          "`method = :wald`, or refit with `method = :ML`." maxlog = 5
+    return nothing
+end
+
 """
     profile_result(fit; level = 0.95, threads = false, parm = nothing)
 
@@ -449,7 +461,6 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
     _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("profile_result: likelihood profiles are not qualified for $(_prior_kind_label(fit)) fits"))
     level = _validate_ci_level(level; what="profile_result")
     _refuse_selected_optimizer_refit(fit, "profile_result")
-    _refuse_reml_profile_biv_re(fit, "profile_result")
     threads && _binomial_sd_threaded_profile_unsupported(fit) &&
         throw(ArgumentError("profile_result: threaded profiling is not supported for structured Binomial random-effect SD fits; " *
                             "use `threads = false`."))
@@ -498,6 +509,7 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
             "(σ-phylo location-scale: fit with profile_ci=true to get boundary-aware SD CIs)",
         ),
     )
+    _warn_ml_profile_of_reml(fit, "profile_result")
     nll = fit.nll
     nllgrad = fit.nllgrad
     θ̂ = copy(fit.theta)

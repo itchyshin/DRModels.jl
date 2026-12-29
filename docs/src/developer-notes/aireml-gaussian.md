@@ -271,3 +271,17 @@ over 5 data sets of the fastest of 3 repeats:
 | `relmat`, two responses | 200 | 1.3 | 0.65 |
 | `phylo`, two responses | 128 | 0.056 | 0.028 |
 | `phylo`, two responses | 512 | 0.20 | 0.094 |
+
+## 11. The same objective for the other REML models
+
+Every exact Gaussian REML fit now stores `R(beta, phi)` of section 10 in `fit.nll`: fixed effects,
+ordinary, crossed and structured effects, `meta_V`, `sd()` formulas, and two responses with fixed effects
+or `(1 | p | g)`. Some of them search with the mean profiled out. Their `fit.nll.objective` is
+`R(b(phi), phi)`, whose gradient in the mean slots is zero, and calling `fit.nll` gives `R(beta, phi)`.
+
+`objective_at` moves `beta` to `b(phi)`. As `R` is quadratic in `beta`, one Newton step from central
+differences is exact apart from rounding, and it works for objectives that do not take dual numbers.
+
+Two kinds of fit are different, because their likelihood is a Laplace approximation: q = 4, and a
+phylogenetic effect on `sigma`. For them `gradient` reads the REML criterion, and calling `fit.nll`
+still gives the ML value.

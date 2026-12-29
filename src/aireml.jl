@@ -538,7 +538,7 @@ function _fit_relmat_decomposed(fam::Gaussian, y, X, Xσ, gidx, K, nmμ, nmσ, g
     _record_cond_fit!(scales, modes[gidx])
     fit = _withnll(DrmFit(fam, blocks, names, th, _vcov_from_hessian(H) .* (unit .* unit'), -nll_ml(th), length(y), converged,
                           Dict(:mu => X * th[1:p]), Dict(:mu => Vector{Float64}(y)), scales),
-                   _reml_fit_nll(nll_reml, nll_ml))
+                   _reml_fit_nll(nll_reml))
     return _withreml(fit, -nll_reml(th), -nll_ml(th))
 end
 

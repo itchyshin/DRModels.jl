@@ -64,7 +64,7 @@ end
             @test DRModels.convergence_status(fit) === :converged
             # the stored objective is the negative log-likelihood in the units of the data
             @test (method === :REML ? fit.nll.objective : fit.nll)(fit.theta) ≈ -fit.loglik atol = 1e-8
-            @test fit.nll(fit.theta) ≈ -fit.ml_loglik atol = 1e-8
+            @test fit.nll(fit.theta) ≈ -fit.loglik atol = 1e-8
         end
     end
 end
