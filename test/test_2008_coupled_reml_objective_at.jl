@@ -18,16 +18,25 @@ using Test
     # drmTMB 99bb72f65, values quoted in the issue
     @test loglik(fit) ≈ -12.044785904936717 atol = 1e-6
     @test objective_at(fit; at = Dict("fixef:resd:g" => log(0.47))) ≈ 12.046477693208949 atol = 1e-6
-    # a moved correlation, against the second parametrisation of the same criterion
+    # a moved correlation, against the Laplace value written out here: latent w = (a, b, beta),
+    # a mean shifts, b log-SD shifts, (a, b) bivariate normal per group
     α = copy(fit.theta[end-2:end]); α[3] += 0.3
-    Xμ = hcat(ones(189), x); Xσ = ones(189, 1)
-    joint = (w, deriv) -> DRModels._gmsc_joint_reml_prior(y, Xμ, Xσ, group, 9, exp(α[1]), exp(α[2]),
-                                                          tanh(α[3]), w; deriv = deriv)
-    w0 = zeros(21); w0[19:20] .= Xμ \ y; w0[21] = coef(fit, :sigma)[1]
-    w, ok = DRModels._gsl_mode(joint, w0)
-    @test ok
-    F, _, H = joint(w, true)
-    ref = F + 0.5 * DRModels.logdet(DRModels.cholesky(DRModels.Symmetric(H))) - 1.5 * log(2π)
+    c, d, ρ = exp(α[1]), exp(α[2]), tanh(α[3])
+    function F(w)
+        a, b = w[1:9], w[10:18]
+        η = w[21] .+ b[group]
+        r = y .- w[19] .- w[20] .* x .- a[group]
+        quad = sum(abs2, a ./ c) - 2ρ * sum(a .* b) / (c * d) + sum(abs2, b ./ d)
+        return sum(η .+ 0.5 .* r .^ 2 .* exp.(-2 .* η)) + 189 / 2 * log(2π) +
+               quad / (2 * (1 - ρ^2)) + 9 * log(c * d * sqrt(1 - ρ^2))
+    end
+    w = zeros(21); w[19:21] .= vcat(coef(fit, :mu), coef(fit, :sigma))
+    for _ in 1:50
+        w .-= DRModels.ForwardDiff.hessian(F, w) \ DRModels.ForwardDiff.gradient(F, w)
+    end
+    @test maximum(abs, DRModels.ForwardDiff.gradient(F, w)) < 1e-8
+    H = DRModels.ForwardDiff.hessian(F, w)
+    ref = F(w) + 0.5 * DRModels.logdet(DRModels.cholesky(DRModels.Symmetric(H))) - 1.5 * log(2π)
     moved = objective_at(fit; at = Dict("fixef:cor:cor(mu, sigma | g)" => α[3]))
     @test moved ≈ ref atol = 1e-5
     @test moved > -loglik(fit)
