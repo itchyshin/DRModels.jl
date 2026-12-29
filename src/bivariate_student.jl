@@ -67,8 +67,8 @@ parameters (log link) — not standard deviations; for `ν > 2` the marginal
 `atanh` link), and `nu` is the shared degrees of freedom on the `logm2` scale
 `ν = 2 + exp(η)`, so `ν > 2` and the variance is finite. In `Float64`, `2 + exp(η)`
 rounds to `2.0` once `exp(η) <= 2^-52`; public fitted scales and response-scale
-predictions floor the published `ν` at `nextfloat(2.0)` for finite working coordinates,
-keeping `ν` strictly above `2`, while the working coordinate `η` and likelihood evaluation
+predictions floor the published `ν` at `nextfloat(2.0)` for finite working coordinates, so published `ν`
+stays strictly above `2`, while the working coordinate `η` and likelihood evaluation
 remain unmodified. Near the `ν → 2⁺` boundary (`ν − 2 < 1e-6`), marginal variances
 `σ²·ν/(ν − 2)` diverge and `convergence_status` is `:boundary`.
 
