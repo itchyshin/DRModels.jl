@@ -1974,6 +1974,12 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 algorithm = algorithm, sparse = sparse), f)
         end
     end
+    # REML with an ordinary mean intercept and crossed / phylogenetic log-sigma intercepts (#2054). Before the
+    # σ-phylo route and the generic REML gate, which refuse these shapes; ML still reaches them (#2051).
+    if method === :REML && _reml_mean_sigma_blocks_shape(f)
+        return _drm_gaussian_mean_sigma_blocks_reml(f, fam, y, Xμ, Xσ, re, sigma_re, structured_sigma,
+            nmμ, nmσ, data, tree, g_tol; algorithm, sparse, profile_ci, phylo_coupled, has_missing_response)
+    end
     # σ-phylo location-scale (B0–B2): a structured phylo marker on `sigma` routes to
     # the Gaussian location-scale Laplace engine (separate / coupled / asymmetric
     # blocks + boundary-aware profile CIs). The 4th `_split_ranef` value used to be
@@ -2185,7 +2191,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 "intercepts (constant sigma); a single Gaussian mean random " *
                 "intercept `(1 | g)`, slope `(0 + x | g)` or correlated slope `(1 + x | g)`, several independent " *
                 "scalar terms, a correlated block of 3 or 4 coefficients `(1 + x + z | g)` alone or beside random " *
-                "intercepts on other groupings, the labelled pair `(1 | p | g)` in both mu and sigma (fixed-effect predictors, no sd() formula), `relmat(1 | g)` / `animal(1 | g)`, `phylo(1 + x | g)` (each with a " *
+                "intercepts on other groupings, the labelled pair `(1 | p | g)` in both mu and sigma (fixed-effect predictors, no sd() formula), a mean `(1 | h)` with sigma `(1 | g) + (1 | j)`, `phylo(1 | g)` or `(1 | j) + phylo(1 | g)` on other groupings, `relmat(1 | g)` / `animal(1 | g)`, `phylo(1 + x | g)` (each with a " *
                 "constant residual scale and no sd() formula); `relmat` / `animal` / `spatial(1 | g)` with " *
                 "`sd(g, <level>) ~ …`; the bare unlabelled `relmat` / `animal` / `spatial(1 + x | g)`; every sd() LSS route (`sd(g)`, `sd_phylo` dense and " *
                 "sparse, and the multi-component sd() router); the bivariate structured " *

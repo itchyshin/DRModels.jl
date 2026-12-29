@@ -120,6 +120,12 @@ function _variance_component_indices(fit::DrmFit)
     slope_nm === nothing || error("heritability/repeatability: this fit has a random slope on " *
         "`sigma` (`$(_resd_names(fit)[slope_nm])`), so the residual variance depends on the " *
         "covariate and σ²_resid is not a single scalar")
+    # REML with unlabelled random intercepts on both axes integrates the `sigma` intercept out with the random
+    # effects, so the likelihood has no single residual-scale parameter; drmTMB refuses the ratio too (#2054).
+    fit.estim_method === :REML && !isempty(comps) && !isempty(omega) && !haskey(have, :cor) &&
+        error("heritability/repeatability: could not locate a single residual scale parameter. This REML fit has " *
+            "random intercepts on the mean and on `sigma`, and its restricted likelihood integrates the `sigma` " *
+            "coefficients out, so no variance ratio is reported (as in drmTMB).")
     isempty(comps) && error("heritability/repeatability: no structured variance " *
         "components found in this fit (need phylo/relmat/animal/spatial random " *
         "intercepts; have blocks $(first.(fit.blocks)))")
