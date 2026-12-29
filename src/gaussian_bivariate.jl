@@ -168,8 +168,8 @@ missing says nothing more about it). With `method = :REML` the fit is then the r
 likelihood of the observed values, which drmTMB 0.8.1 does not offer. REML needs a
 full-rank mean design on the used rows of each response and refuses by name otherwise.
 Compare REML log-likelihoods only between fits with the same mean design and the same used
-values. `confint(fit; method = :profile)` is refused on a REML fit of this route, because
-the stored objective is the ML likelihood. `V`, `priors`, and a second pair on
+values. `confint(fit; method = :profile)` on a REML fit profiles the restricted likelihood.
+`V`, `priors`, and a second pair on
 `sigma1`/`sigma2` are refused. So are data with one row in
 every group unless at least two of `sigma1`, `sigma2` and `rho12` change over rows:
 only the sum of the group covariance and the residual covariance is identified
@@ -837,8 +837,7 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
         return _ml_nll(β, a, b, c, logdetS) + 0.5 * logdet(F) - 0.5 * pβ * log(2π)
     end
 
-    # Keep the full ML closure for profile inference, and report stationarity
-    # against the restricted objective over the profiled mean and scale blocks.
+    # Stationarity is reported against the restricted objective with the mean profiled out.
     reml_full_nll(θ) = nll_reml(view(θ, (pβ + 1):length(θ)))
     function reml_full_grad!(g, θ)
         fill!(g, 0.0)
@@ -887,11 +886,13 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
                   :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(5)]),
                   :eta_rho12 => Xr * θ̂[rng(5)])
 
-    # Full-theta PLAIN ML objective for profile intervals, in the same theta
-    # layout the ML fitter uses (so downstream inference code sees one layout).
+    # The restricted objective at the mean coefficients in theta, for derivatives and
+    # profile intervals, in the same theta layout the ML fitter uses.
     function nll_full(θ)
         a, b, c, logdetS = _weights(θ[(pβ+1):(pβ+pφ)])
-        return _ml_nll(θ[1:pβ], a, b, c, logdetS)
+        F = cholesky(Symmetric(_hessian_rhs(a, b, c)[1]); check = false)
+        issuccess(F) || return oftype(logdetS, Inf)
+        return _ml_nll(θ[1:pβ], a, b, c, logdetS) + 0.5 * logdet(F) - 0.5 * pβ * log(2π)
     end
 
     fit = DrmFit(fam, blocks, names, θ̂, V, reml_ll, n_like, Optim.converged(res), means, obs, scales)

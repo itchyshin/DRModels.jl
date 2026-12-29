@@ -49,7 +49,7 @@ end
             f = drm(_BRO_F, Gaussian(); data = d, method = method)
             @test f.converged
             @test f.loglik ≈ f0.loglik atol = 1e-3
-            @test f.nll(f.theta) ≈ (method === :ML ? -f.loglik : -f.ml_loglik) atol = 1e-3   # stored objective takes original-scale coefficients
+            @test f.nll(f.theta) ≈ -f.loglik atol = 1e-3   # stored objective takes original-scale coefficients
             # the reported ML log-likelihood is the dense multivariate-normal value at the fitted parameters
             @test f.ml_loglik ≈ _bro_dense_ll(f, d.y1, d.y2, gi) atol = 1e-3
             # only the two intercepts (theta[1], theta[3]) move with the shift; everything else is unchanged

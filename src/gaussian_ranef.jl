@@ -1060,13 +1060,8 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
         _unitfree_converged(H, score) &&
         (sd_prior === nothing || (_sd_prior_interior(θ̂[end]) &&
             _sd_prior_stationary(score, θ̂, map_objective)))
-    # Profile intervals use the full ML objective, while stationarity for an
-    # unpenalized REML fit is assessed against the restricted objective that was
-    # optimized. Keep both roles in a callable objective so inference still sees
-    # ML and the convergence gate sees REML.
-    reml_full_grad!(g, θ) = ForwardDiff.gradient!(g, nll_reml, θ)
     fit_nll = if reml && prior_rows === nothing && sd_prior === nothing
-        _FitObjectiveGradient(nll_reml, reml_full_grad!, nll_ml)
+        _reml_fit_nll(nll_reml)
     else
         prior_rows === nothing ? nll_ml : nll
     end
@@ -1701,12 +1696,12 @@ function _fit_multi_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ
         # where the optimiser itself targets `nll_opt`.
         converged = _multi_sd_prior_converged(converged, score, θ̂, sd_priors, nll(θ̂))
     end
-    fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, converged, means, obs, scales), nll, grad!), blup)
+    fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, converged, means, obs, scales),
+        reml && !penalized ? nll_reml : nll, reml && !penalized ? nothing : grad!), blup)
     if penalized
         return isempty(sd_priors) ? _with_fixed_priors(fit, prior_rows, data_nll; preserve_grad=true) :
                _with_multi_sd_priors(fit, prior_rows, sd_priors, data_nll, prior_specs)
     end
-    # Profile intervals reuse the ML nll (same convention as the `(1 | g)` REML route).
     reml && return _withreml(fit, -nll_reml(θ̂), -nll(θ̂))
     return fit
 end

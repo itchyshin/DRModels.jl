@@ -499,9 +499,10 @@ end
 
 (fg::_FitObjectiveGradient)(θ) = fg.profile_objective(θ)
 
-# The objective the optimiser minimised, in the order of `fit.theta`. Some REML fitters keep the
-# full ML objective in `fit.nll` for profile inference, while the optimiser targeted the
-# restricted one; calling `fit.nll` there gives the ML value. Every status check (finite
+# The objective the optimiser minimised, in the order of `fit.theta`. An exact Gaussian REML fit
+# stores the restricted objective in both slots, with or without the mean coefficients profiled out
+# (D-342). The q = 4 and the phylogenetic-sigma REML fits are Laplace approximations: calling their
+# `fit.nll` still gives the ML value. Every status check (finite
 # objective, gradient, curvature) reads this one (refs #1798, W14D-04-F5).
 function _fitting_objective(fit::DrmFit)
     fit.estim_method === :MAP && return θ -> _map_objective_nll(fit, θ)
