@@ -1507,7 +1507,7 @@ function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         copyto!(g, gg)
         return g
     end
-    V = q4_vcov ? _q4_fd_vcov(prob, Q_cond, θ̂; n_newton = q4_n_newton) :
+    V = q4_vcov ? _q4_fd_vcov(prob, Q_cond, θ̂; n_newton = q4_n_newton, pinned = rng(6)[lc_zero]) :
         fill(NaN, length(θ̂), length(θ̂))
 
     β̂ = r.β
@@ -1537,6 +1537,7 @@ function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             nothing,
         prob = prob,
         n_newton = q4_n_newton,
+        lc_zero = lc_zero,
     )
     # #509: the optimiser reported success at a numerically singular Λ
     # (saturated fixture, cond(Λ) = 1.3e12). Gate the public flag on the same
@@ -1729,7 +1730,8 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
     # at θ̂. Under method = :REML this is θ̂_reml, so V is the ML curvature at the
     # REML point; the restricted-penalty curvature (−0.5·∂²logdet S/∂θ²) is
     # omitted, mirroring the q=2 σ-phylo REML route (gaussian_locscale_phylo.jl).
-    V = q4_vcov ? _q4_fd_vcov(prob, Q_cond, θ̂; n_newton = q4_n_newton, u0 = u_hat) :
+    V = q4_vcov ? _q4_fd_vcov(prob, Q_cond, θ̂; n_newton = q4_n_newton, u0 = u_hat,
+                              pinned = rng(6)[lc_zero]) :
         fill(NaN, length(θ̂), length(θ̂))
 
     β̂ = r.β
@@ -1756,6 +1758,7 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
         species = species,
         prob = prob,                 # AugProblem — lets profile_sigma_a re-optimise the marginal
         n_newton = q4_n_newton,      # the inner-mode iteration count this fit used
+        lc_zero = lc_zero,
     )
     # #509: same Λ-admissibility gate as the structured constructor above.
     q4_converged = r.converged && _q2_lambda_admissible(Matrix{Float64}(r.Λ))
@@ -1808,8 +1811,28 @@ end
 
 _q2_phylocov_names() = ["Sigma_a:L11", "Sigma_a:L21", "Sigma_a:L22"]
 
+# The coordinates of `fit.theta` that the fit held at 0 instead of estimating: the cross-block
+# log-Cholesky entries of a split q = 4 fit (`_q4_block_lc_zero`). Empty for every other fit.
+function _pinned_coords(fit)
+    re = fit.ranef
+    (re isa NamedTuple && haskey(re, :lc_zero)) || return Int[]
+    return collect(Int, _block_range(fit, :phylocov)[re.lc_zero])
+end
+
+# The block of `V` (indexed as `fit.theta`) that belongs to the estimated coordinates.
+function _estimated_block(fit, V::AbstractMatrix)
+    pinned = _pinned_coords(fit)
+    (isempty(pinned) || size(V, 1) != length(fit.theta)) && return V
+    free = setdiff(axes(V, 1), pinned)
+    return V[free, free]
+end
+
+# `pinned` coordinates were held at 0 by the optimiser. The likelihood is not at a maximum in
+# them, so only the Hessian of the other coordinates is a curvature at the optimum (#2024).
+# Their rows and columns are NaN: no variance was estimated.
 function _q4_fd_vcov(prob::AugProblem, Q_cond::SparseMatrixCSC, θ::Vector{Float64};
-                     h::Real = 1e-4, n_newton::Int = 40, u0 = nothing)
+                     h::Real = 1e-4, n_newton::Int = 40, u0 = nothing,
+                     pinned::AbstractVector{<:Integer} = Int[])
     # S5 change (c): warm u0 into every perturbed evaluation's inner Newton
     # (u0 = nothing, the pre-S5 default, is unaffected -- still goes
     # straight to the cold robust path).
@@ -1821,7 +1844,20 @@ function _q4_fd_vcov(prob::AugProblem, Q_cond::SparseMatrixCSC, θ::Vector{Float
             return Float64[]      # a failed probe: reported as `ok = false` below
         end
     end
-    return _q4_fd_vcov_from_grad(grad_at, θ; h = h)
+    isempty(pinned) && return _q4_fd_vcov_from_grad(grad_at, θ; h = h)
+    n = length(θ)
+    free = setdiff(1:n, pinned)
+    function grad_free(t)
+        full = copy(θ)
+        full[free] = t
+        g = grad_at(full)
+        return isempty(g) ? g : g[free]
+    end
+    return _derived_vcov(_q4_fd_vcov_from_grad(grad_free, θ[free]; h = h), free) do v
+        out = fill(NaN, n, n)
+        out[free, free] .= v
+        out
+    end
 end
 
 # Guarded FD Hessian -> vcov. A failed / empty / non-finite gradient probe gives the

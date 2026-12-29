@@ -610,12 +610,14 @@ function _twin_objective_curvature(fit::DrmFit)
             Hml === nothing && return nothing
             H[profiled, profiled] = Hml[profiled, profiled]
         end
-        F = cholesky(Symmetric(H); check=false)
+        free = setdiff(axes(H, 1), _pinned_coords(fit))
+        F = cholesky(Symmetric(H[free, free]); check=false)
         isposdef(F) || return (positive_definite=false, finite_se=false, inflated_se=false)
-        V = inv(F)
-        se = _twin_standard_errors(V)
+        V = fill(NaN, size(H))
+        V[free, free] = inv(F)
+        se = _twin_standard_errors(V)[free]
         return (positive_definite=true, finite_se=!isempty(se) && all(isfinite, se),
-                inflated_se=_twin_inflated_se(se), covariance=Matrix(V))
+                inflated_se=_twin_inflated_se(se), covariance=V)
     catch err
         err isa InterruptException && rethrow()
         return nothing
@@ -686,9 +688,13 @@ function _convergence_report(fit::DrmFit)
     at_boundary = !isempty(boundary_params)
 
     V = fit.vcov
+    # Coordinates held at 0 are not estimated: they have no standard error, and their score is
+    # not zero at the optimum (#2024).
+    pinned = _pinned_coords(fit)
     se = V isa AbstractMatrix ? _twin_standard_errors(V) : Float64[]
-    hessian_pd = V isa AbstractMatrix && _twin_vcov_positive_definite(_twin_vcov_for_pd_test(fit, V))
-    standard_errors_ok = !isempty(se) && all(isfinite, se)
+    hessian_pd = V isa AbstractMatrix &&
+        _twin_vcov_positive_definite(_estimated_block(fit, _twin_vcov_for_pd_test(fit, V)))
+    standard_errors_ok = !isempty(se) && all(isfinite, se[setdiff(eachindex(se), pinned)])
     inflated_se = length(se) == length(fit.theta) ?
         _twin_inflated_se(se ./ _twin_se_scales(fit)) : _twin_inflated_se(se)
     hessian_known = fit.uncertainty !== :skipped
@@ -716,7 +722,7 @@ function _convergence_report(fit::DrmFit)
     kkt = projected === nothing ? nothing : projected !== false
     objective = _fitting_objective_value(fit)
     step = kkt === true ?
-        _twin_stationary(projected, V, vcat(constraints.lower, constraints.upper),
+        _twin_stationary(projected, V, vcat(constraints.lower, constraints.upper, pinned),
                          g -> _fit_relative_gradient(fit, g, fit.theta, objective)) :
         (stationary = false, step = gradient === nothing ? Inf : NaN)
 

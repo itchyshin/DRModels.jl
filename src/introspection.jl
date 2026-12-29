@@ -240,7 +240,8 @@ fabricated zero or `NaN` standing in for it:
   `max_abs_grad` is `missing` (not `NaN`) when `grad_source` is `:none` or
   `:unavailable`, i.e. no gradient was actually produced.
 - `vcov_complete` — whether `fit.vcov` is finite throughout (`check_drm`'s
-  `vcov_complete`).
+  `vcov_complete`). Covariance entries a split bivariate fit holds at 0 are not
+  estimated and are left out of this and the next two items and of `boundary`.
 - `vcov_posdef`, `min_eigval`, `cond` — `check_drm`'s positive-definiteness /
   eigenvalue / condition-number trio, but `missing` (not `check_drm`'s
   documented `false`/`NaN`/`Inf` placeholders) whenever `vcov_complete` is
@@ -262,7 +263,7 @@ d.grad_source  # e.g. :stored
 function bridge_diagnostics(fit::DrmFit)
     grad = _check_max_abs_grad(fit)
     iters = niterations(fit)
-    V = fit.vcov
+    V = _estimated_block(fit, fit.vcov)
     vcov_complete = all(isfinite, V)
     vcov_posdef, min_eigval, cond_num = if vcov_complete
         S = Symmetric(V)
@@ -272,8 +273,8 @@ function bridge_diagnostics(fit::DrmFit)
     else
         (false, NaN, Inf)
     end
-    d = diag(V)
-    boundary = findall(i -> !isfinite(d[i]) || d[i] < 0, eachindex(d))
+    d = diag(fit.vcov)
+    boundary = setdiff(findall(i -> !isfinite(d[i]) || d[i] < 0, eachindex(d)), _pinned_coords(fit))
     no_gradient = grad.source in (:none, :unavailable)
     return (
         route = fit.nll === nothing ? "none" : String(nameof(typeof(fit.nll))),
