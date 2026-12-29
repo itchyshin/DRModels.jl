@@ -173,6 +173,13 @@ _indep_primal(x::Real) = Float64(x)
 const _INDEP_LOGSD_GUARD = 30.0
 const _INDEP_WALL_TOL = 1.0
 
+_warn_indep_logsd_wall() =
+    @warn "A random-effect log SD reached the lower search bound ($(-_INDEP_LOGSD_GUARD)): the fitted SD is " *
+          "effectively zero, so this is a boundary fit (see `convergence_status(fit)`) and " *
+          "Wald standard errors are not reliable. To test that variance against zero use " *
+          "`lrt_boundary(fit, reduced)` with a reduced fit that drops the term (50:50 chi-bar " *
+          "mixture). Profile intervals may not converge at the wall."
+
 """
     _fit_indep_re_laplace(fam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol) -> DrmFit
 
@@ -190,7 +197,7 @@ end
 (f::_IndepReNll)(θ) = f.warm(θ)
 
 function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol;
-                               start = nothing, offset = nothing)
+                               start = nothing, offset = nothing, warn_wall::Bool = true)
     n = length(y); yv = _indep_response(kind, y)
     has_nu = Xν !== nothing
     has_sigma = Xσ !== nothing                         # Poisson and Binomial have no dispersion
@@ -389,11 +396,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     lsg_hat = vcat([Zs[k] * θ̂[sdoffs[k]+1:sdoffs[k+1]] for k in 1:K]...)
     if nllhat < 1e17 && minimum(lsg_hat) <= -(_INDEP_LOGSD_GUARD - _INDEP_WALL_TOL)
         scales[:cond_logsd_wall] = [minimum(lsg_hat)]
-        @warn "A random-effect log SD reached the lower search bound ($(-_INDEP_LOGSD_GUARD)): the fitted SD is " *
-              "effectively zero, so this is a boundary fit (`convergence_status(fit)` is `:boundary`) and " *
-              "Wald standard errors are not reliable. To test that variance against zero use " *
-              "`lrt_boundary(fit, reduced)` with a reduced fit that drops the term (50:50 chi-bar " *
-              "mixture). Profile intervals may not converge at the wall."
+        warn_wall && _warn_indep_logsd_wall()
     end
     fit = DrmFit(fam, blocks, names, θ̂, V, -nllhat, n, converged, means, obs, scales)
     nll_out = _IndepReNll(nll, nll_cold)
