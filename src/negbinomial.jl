@@ -1254,6 +1254,27 @@ end
 # log sigma at or below this is the Poisson limit: size r = exp(-2 log sigma) > ~1e7,
 # so the NB2 and Poisson log-likelihoods differ by far less than any tolerance.
 const _NB2_POISSON_LIMIT_LOGSIGMA = -8.0
+const _NB2_POISSON_LIMIT_EXCESS = 1e-3
+const _NB2_POISSON_LIMIT_RANK_TOL = 1e-8
+
+# Twin rule with drmTMB `drm_nb2_poisson_limit_params` (#1072 / drmTMB #1535 / #1554):
+# Var(y) = mu + sigma^2 * mu^2, so a row sits at the Poisson limit only when
+# log(sigma) <= -8 AND the relative excess variance sigma^2 * mu = exp(2*eta_sigma + eta_mu) < 1e-3.
+# A fixed-effect NB2 fit is at the dispersion boundary when the rows away from the
+# limit leave at least one column of X_sigma undetermined (singular value <= tol * max(d)).
+function _nb2_poisson_limit_undetermined(Xσ::AbstractMatrix{<:Real}, ησ::AbstractVector{<:Real}, ημ::AbstractVector{<:Real})
+    n, p = size(Xσ)
+    (n == 0 || p == 0 || length(ησ) != n || length(ημ) != n) && return false
+    at_limit = [isfinite(ησ[i]) && isfinite(ημ[i]) && ησ[i] <= _NB2_POISSON_LIMIT_LOGSIGMA &&
+                exp(2 * ησ[i] + ημ[i]) < _NB2_POISSON_LIMIT_EXCESS for i in 1:n]
+    any(at_limit) || return false
+    keep = findall(!, at_limit)
+    # Only existence matters here. A nontrivial null space leaves at least one
+    # coefficient undetermined, so we can skip computing the singular vectors.
+    length(keep) < p && return true
+    d = svdvals(Matrix{Float64}(Xσ[keep, :]))
+    return minimum(d) <= _NB2_POISSON_LIMIT_RANK_TOL * maximum(d)
+end
 # interior start used to test whether the plateau hides a higher-likelihood sigma
 const _NB2_INTERIOR_LOGSIGMA = -4.0
 
@@ -1621,9 +1642,14 @@ function _fit_negbin2(fam::NegBinomial2, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset 
     θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     names = [:mu => nmμ, :sigma => nmσ]
-    means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))  # response-scale μ̂
+    ημ_hat = _eta_with_offset(Xμ, θ̂[1:pμ], offset)
+    ησ_hat = Xσ * θ̂[(pμ+1):(pμ+pσ)]
+    means = Dict(:mu => exp.(ημ_hat)); obs = Dict(:mu => Vector{Float64}(y))
     V, nonexistent = _count_mle_existence_guard(Xμ, y, V, nmμ; idx = 1:pμ)   # sibling of #1109
-    scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -20.0, 20.0, 3.0))
+    scales = Dict{Symbol,Vector{Float64}}(:sigma => _reported_sigma(ησ_hat, -20.0, 20.0, 3.0))
+    if !nonexistent && all(isfinite, θ̂) && _nb2_poisson_limit_undetermined(Xσ, ησ_hat, ημ_hat)
+        scales[:nb2_poisson_limit] = Float64[1.0]
+    end
     fit = _warn_nb2_poisson_limit(_withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
         Optim.iterations(res)))   # #1072
