@@ -1382,6 +1382,9 @@ Random-effect covariance summary per grouping factor.
 - Correlated block beside independent intercepts (`(1 + x | g) + (1 | h)`): the block's 2×2
   covariance under `:g` and each intercept's 1×1 variance under its own grouping, as for
   the same terms fitted alone. `re_sd` returns the matching SDs.
+- Ordinary terms with an intercept-only SD formula for each coefficient
+  (`sd(g, coef(intercept)) ~ 1`, `sd(g, coef(x)) ~ 1`): the same entries as the model without
+  the formulas. An SD formula with a covariate is refused.
 - Scalar / structured variance components (`(1 | g)`, `relmat`/`animal`/`phylo`):
   a 1×1 matrix holding that component's variance `σ²`. A fit with two structured
   components (e.g. `phylo(1|species) + relmat(1|id)`) reports both, keyed by
@@ -1392,12 +1395,19 @@ function vc(fit::DrmFit)
     # covariates, so a single component matrix is ill-defined -- refuse.
     split_logsd = _split_logsd_decode(fit)
     corr_theta = _corr_theta_decode(fit)
-    split_logsd === nothing && corr_theta === nothing && _has_sd_regression_block(fit) &&
+    const_sd = _indep_constant_sd_decode(fit)
+    split_logsd === nothing && corr_theta === nothing && const_sd === nothing &&
+        _has_sd_regression_block(fit) &&
         throw(ArgumentError("vc: this fit models the random-effect SD with covariates " *
             "(`sd(group) ~ ...`); use `coef(fit, :sd)` for the log-SD coefficients."))
     d = Dict{Symbol,Matrix{Float64}}()
     isd = _intercept_only_sd(fit)
     isd === nothing || (d[isd.group] = fill(isd.sd^2, 1, 1))
+    if const_sd !== nothing
+        for (lab, j) in const_sd
+            d[lab] = fill(exp(fit.theta[j])^2, 1, 1)
+        end
+    end
     # q=4 phylogenetic coevolution: the raw 4×4 group-level Σ_a is stashed on
     # `ranef` (axes mu1,mu2,sigma1,sigma2); surface it here per #192.
     if fit.ranef isa NamedTuple && haskey(fit.ranef, :Sigma_a)
