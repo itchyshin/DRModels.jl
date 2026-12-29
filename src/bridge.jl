@@ -2846,8 +2846,30 @@ function _bridge_parse_formula_part(part::AbstractString, ctx::_BridgeXlateCtx)
     return nothing => (form, copy(ctx.function_labels))
 end
 
+# StatsModels' `@formula` keeps one copy of an exactly repeated term, so `(1 | g) + (1 | g)` must be
+# caught in the source text. `_refuse_repeated_re` catches the repeats that are spelled differently.
+const _BRIDGE_RE_CALLS = (:|, :relmat, :animal, :phylo, :spatial, :temporal, :phylo_interaction)
+function _bridge_refuse_repeated_re(rhs)
+    seen = Set{Any}()
+    function visit(e)
+        e isa Expr && e.head === :call || return
+        if e.args[1] === :+
+            foreach(visit, e.args[2:end])
+        elseif e.args[1] === :- && length(e.args) == 3
+            visit(e.args[2])                     # `a - b` adds `a` only
+        elseif e.args[1] in _BRIDGE_RE_CALLS
+            e in seen && throw(ArgumentError(
+                "drm: repeated random-effect term `$e`: the same term appears twice, so its variance " *
+                "would enter the model twice. Keep one of them."))
+            push!(seen, e)
+        end
+    end
+    visit(rhs)
+end
+
 function _bridge_formula_from_expr(expr, ctx::_BridgeXlateCtx)
     (expr isa Expr && expr.head === :call && expr.args[1] === :~) || return nothing
+    _bridge_refuse_repeated_re(expr.args[end])
     expr = _bridge_xlate(expr, ctx)
     return eval(Expr(:macrocall, Symbol("@formula"), LineNumberNode(0), expr))
 end

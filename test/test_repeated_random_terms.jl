@@ -33,6 +33,25 @@ import StatsModels
               @formula(y ~ x + (0 + x | g) + (0 + w | g)), @formula(y ~ x + (0 + x | g) + (0 + x | h)))
         @test gauss(f) == "no error"
     end
-    # Known limit: the exact repeat is one term by the time `drm()` receives it.
+    # Known limit: with `@formula` the exact repeat is one term by the time `drm()` receives it.
     @test length(@formula(y ~ x + (1 | g) + (1 | g)).rhs) == 2
+
+    # The R bridge has the formula text, so it refuses the exact repeat as well.
+    K = [0.4^abs(i - j) for i in 1:G, j in 1:G]
+    function bridge(mu; sigma = "sigma ~ 1", kw...)
+        try
+            DRModels.drm_bridge(; formula = (; mu, sigma), family = "gaussian", data = merge(base, (; y)), kw...)
+            "no error"
+        catch e
+            e isa ArgumentError ? e.msg : rethrow()
+        end
+    end
+    for rhs in ("(1 | g) + (1 | g)", "(1 | g) + w + (1|g)", "(0 + x | g) + (0 + x | g)",
+                "(1 + x | g) + (1 + x | g)", "(1 | g) + (1 | g) - 1")
+        @test occursin("repeated random-effect term", bridge("y ~ x + $rhs"))
+    end
+    @test occursin("repeated random-effect term", bridge("y ~ x + relmat(1 | g) + relmat(1 | g)"; K))
+    @test occursin("repeated random-effect term", bridge("y ~ x"; sigma = "sigma ~ 1 + (1 | g) + (1 | g)"))
+    @test bridge("y ~ x + x + (1 | g) + (1 | h)") == "no error"       # a repeated FIXED term is harmless
+    @test bridge("y ~ x + (1 | g) + (0 + x | g)") == "no error"
 end
