@@ -61,6 +61,9 @@ REML results with `algorithm = :lbfgs` are bit-identical to those from before th
 - No small set of starts always finds the highest peak. In 1420 small random two-response designs the new
   engine was called converged below the best known value in 12, the present engine in 114. It was below
   the present engine in 3: twice by at most 3e-5, once by 0.006 (a second peak, 10 rows).
+- 6000 further random designs (5 to 300 rows, new seeds): with two responses the new engine was called
+  converged but more than 1e-4 short in 6 of 3006, all under 20 rows; L-BFGS in 108. Table in section 7 of
+  the developer note.
 - Two-response standard errors were not compared with drmTMB.
 - The timing table was measured before the review fixes. Five spot timings afterwards were within 6% of
   the values just before them.

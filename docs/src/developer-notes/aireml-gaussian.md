@@ -147,6 +147,23 @@ ten with the first two starts alone. In 1420 random designs of 4 to 14 levels th
 converged below the best known value in 12, and the present engine in 114. It was
 below the present engine in 3 of them: twice by at most 3e-5, once by 0.006.
 
+A wider comparison used `bench/aireml_random_designs.jl`: 5 to 60 levels, 5 to 300 rows, all four kinds of
+effect. On 3006 two-response data sets (seeds 10001 to 16000) the reference was the best of both fits and
+12 further random starts. "Short" means called converged but more than 1e-4 below it:
+
+| Rows | Data sets | New engine short | L-BFGS short |
+|:--|--:|--:|--:|
+| under 20 | 583 | 6 | 56 |
+| 20 to 49 | 654 | 0 | 12 |
+| 50 to 99 | 804 | 0 | 21 |
+| 100 or more | 965 | 0 | 19 |
+
+The worst of the 6 was 0.23 short, on 9 rows. Of the 6, 4 had under 10 percent of the variance of some response due to
+the group effect. L-BFGS was more than 0.01 short in 74. The new engine called every fit converged; L-BFGS
+did not in 77. In 2994 one-response data sets from the same seeds the new engine was never lower by more
+than 1e-6, and L-BFGS was lower in 5. Seeds 1001 to 7000 gave the same picture, plus two data sets where
+both engines stop with an error.
+
 HSquared.jl (MIT) is the source of the working-variate form in section 5 (`src/likelihood.jl`,
 `_multi_reml_ai_information!`, commit 19ffdc37). Its one-effect fit already rejects steps that lower the
 likelihood; its several-effect loop at that commit does not.
