@@ -443,15 +443,24 @@ function _decompose_relmat(y, X, gidx, K)
                              E.vectors' * (r .* mX[obs, :]), Matrix(qr(W).R), n - length(obs), n, p, obs, r)
 end
 
-# REML objective, score and GLS coefficients at v = (log residual SD, log group SD).
-function _decomposed_reml(s::_DecomposedRelmat, v::AbstractVector)
-    s2, t2 = exp(2v[1]), exp(2v[2]); w = 1 ./ (s2 .+ t2 .* s.lam); p = s.p
+# Weighted GLS in the rotated coordinates. Keep the squared residuals separate
+# from the leverages: the profile needs their sum even when it is tiny.
+function _decomposed_gls(s::_DecomposedRelmat, s2, t2)
+    w = 1 ./ (s2 .+ t2 .* s.lam); p = s.p
     M = [s.Rw[:, 1:p] ./ sqrt(s2); sqrt.(w) .* s.Xb]
     z = [s.Rw[:, p+1] ./ sqrt(s2); sqrt.(w) .* s.yb]
     F = qr(M); R = UpperTriangular(F.R); b = F \ z
     e2 = abs2.(z - M * b); lev = vec(sum(abs2, M / R; dims = 2)); m = size(s.Rw, 1)
-    f = 0.5 * (s.dfw * log(s2) - sum(log, w) + 2 * sum(log ∘ abs, diag(R)) + sum(e2) + (s.n - p) * log(2π))
+    ld = s.dfw * log(s2) - sum(log, w) + 2 * sum(log ∘ abs, diag(R))
     ew, eb, hw, hb = sum(e2[1:m]), e2[m+1:end], sum(lev[1:m]), lev[m+1:end]
+    return (; ld, w, b, ew, eb, hw, hb)
+end
+
+# REML objective, score and GLS coefficients at v = (log residual SD, log group SD).
+function _decomposed_reml(s::_DecomposedRelmat, v::AbstractVector)
+    s2, t2 = exp(2v[1]), exp(2v[2])
+    (; ld, w, b, ew, eb, hw, hb) = _decomposed_gls(s, s2, t2)
+    f = 0.5 * (ld + ew + sum(eb) + (s.n - s.p) * log(2π))
     # d/d log SD of V in the rotated space is 2 s2 (all parts) and 2 t2 lam (between-level part)
     c = w .* (1 .- hb .- eb)
     g = [s.dfw - hw - ew + s2 * sum(c), t2 * dot(s.lam, c)]
@@ -473,27 +482,67 @@ end
 # search is over h alone. Returns the objective, its slope in h, and (log residual SD, log group SD);
 # the objective is Inf where it cannot be evaluated.
 function _decomposed_profile(s::_DecomposedRelmat, h::Real)
-    d = s.n - s.p
-    ss = d - sum(_decomposed_reml(s, [0.0, h])[2])       # y'Py at residual SD 1
-    ss > 0 || return Inf, 0.0, [NaN, NaN]
-    l = 0.5 * log(ss / d); v = [l, l + h]
-    f, g, _ = _decomposed_reml(s, v)
-    return isfinite(f) && all(isfinite, g) ? (f, g[2], v) : (Inf, 0.0, v)
+    d = s.n - s.p; ratio = exp(2h)
+    d > 0 && isfinite(ratio) || return Inf, 0.0, [NaN, NaN]
+    (; ld, w, ew, eb, hb) = _decomposed_gls(s, 1.0, ratio)
+    ss = ew + sum(eb)                         # y'Py at residual SD 1
+    isfinite(ss) && ss > 0 || return Inf, 0.0, [NaN, NaN]
+    l = 0.5 * (log(ss) - log(d))
+    # At the profiled scale the leverages are unchanged, the squared
+    # residuals sum to d, and the common scale score vanishes.
+    f = 0.5 * (ld + d * (1 + log(2π) + 2l))
+    g = dot(ratio .* s.lam .* w, 1 .- hb .- d .* (eb ./ ss))
+    return isfinite(f) && isfinite(g) ? (f, g, [l, l + h]) : (Inf, 0.0, [NaN, NaN])
 end
 
-# The best peak of the restricted likelihood over h. It can have two, one of them where a variance is
-# 0, and a search from one start can settle on the lower. So the slope is scanned over 21 values of h,
-# each sign change is narrowed to a root, and an end where the likelihood still rises is followed
-# outwards until the slope is below `tol`, as the present engine does near a zero variance. Two sign
-# changes between neighbouring values of h are not seen.
+# Same-sign slopes can hide both a maximum and a minimum. The cubic Hermite
+# interpolant has derivative with quadratic Bernstein coefficients sa, c, sb.
+# If c opposes the endpoints, check the *actual* slope at its predicted turn.
+# Interpolation only chooses a probe. It never supplies a likelihood or a root.
+function _decomposed_probe(a, b, qa, qb)
+    sa, sb = qa[2], qb[2]
+    c = 3 * (qb[1] - qa[1]) / (b - a) - sa - sb
+    (min(sa, sb) >= 0 > c || max(sa, sb) <= 0 < c) || return nothing
+    return a + (b - a) * (sa - c) / (sa + sb - 2c)
+end
+
+# Search the negative restricted log likelihood. Extend the grid before
+# refining brackets so that an outward step cannot skip over the optimum.
 function _decomposed_search(s::_DecomposedRelmat; tol = 1e-9)
-    hs = collect((-8.0:12.0) .- 0.5 * log(mean(s.lam)))
+    hs = collect((-8.0:0.5:12.0) .- 0.5 * log(mean(s.lam)))
     P = [_decomposed_profile(s, h) for h in hs]
+    for dir in (-1, 1)
+        i = dir < 0 ? 1 : length(hs)
+        h, q = hs[i], P[i]
+        for _ in 1:60
+            isfinite(q[1]) && -dir * q[2] > tol || break
+            h += dir; q = _decomposed_profile(s, h)
+            if dir < 0
+                pushfirst!(hs, h); pushfirst!(P, q)
+            else
+                push!(hs, h); push!(P, q)
+            end
+        end
+    end
     best = P[argmin(first.(P))]
+    # The caller falls back to L-BFGS on numerical failure. Do not pass
+    # undefined log SDs to the coefficient solve or the Hessian.
+    isfinite(best[1]) || error("no finite REML profile point for the structured Gaussian fit")
     keep(q) = (q[1] < best[1] && (best = q); nothing)
     for i in 1:length(hs)-1
         a, b, qa, qb = hs[i], hs[i+1], P[i], P[i+1]
-        isfinite(qa[1]) && isfinite(qb[1]) && qa[2] < 0 < qb[2] || continue
+        isfinite(qa[1]) && isfinite(qb[1]) || continue
+        probe = _decomposed_probe(a, b, qa, qb)
+        if probe !== nothing
+            q = _decomposed_profile(s, probe)
+            keep(q)
+            if qa[2] < 0 < q[2]
+                b, qb = probe, q
+            elseif q[2] < 0 < qb[2]
+                a, qa = probe, q
+            end
+        end
+        qa[2] < 0 < qb[2] || continue
         sa, sb = qa[2], qb[2]                            # Illinois rule: regula falsi that cannot stall
         for _ in 1:100
             h = (a * sb - b * sa) / (sb - sa); q = _decomposed_profile(s, h)
@@ -506,12 +555,6 @@ function _decomposed_search(s::_DecomposedRelmat; tol = 1e-9)
                 b, sb = h, q[2]; sa /= 2
             end
         end
-    end
-    for (h, q, dir) in ((hs[1], P[1], -1), (hs[end], P[end], 1))
-        while isfinite(q[1]) && -dir * q[2] > tol && abs(h - hs[1]) < 60
-            h += dir; q = _decomposed_profile(s, h)
-        end
-        keep(q)
     end
     return best[3]
 end

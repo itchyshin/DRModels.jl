@@ -180,13 +180,23 @@ One eigendecomposition `N^(1/2) K N^(1/2) = U diag(lambda) U'` makes the second 
 `(s2, t2)`. Each value, score or Hessian then costs `O(G p^2)`. `K` itself must be positive definite, as
 now.
 
-For a fixed ratio `h = log(t / s)` the residual variance has the closed form `y'Py / (n - p)`, so the
-search is over `h` alone. The restricted likelihood can have two peaks in `h`, one of them at a zero
-variance. The solver scans the slope over 21 values of `h`, narrows every sign change to a root,
-follows an end where the likelihood still rises, and keeps the best point. It cannot see two sign
-changes between neighbouring values (one of 5790 random designs). `y` is first divided by its residual
-SD. Convergence and standard errors use the same tests as the present fitter, on the same objective in
-`(beta, log s, log t)`.
+For a fixed ratio `h = log(t / s)`, compute the weighted residual sum of squares `y'Py` at `s = 1`.
+The fitted residual variance is `y'Py / (n - p)`. Changing the common scale leaves the coefficients
+and leverages unchanged. One QR factorization therefore gives both the profile value and its slope.
+Summing squared residuals directly preserves small values that can disappear when subtracting the
+sum of the scores from the residual degrees of freedom.
+
+The search starts with 41 values of `h` spaced half a unit apart. If the likelihood is still rising
+at either end, the solver extends the grid before looking for peaks. Two turns can fall in the
+same interval. For example, in the first case in `test/fixtures/w76_reml_profile/`, the negative
+log likelihood has positive slopes at 1 and 1.5 but a negative slope at 1.25. Its minimum at
+1.45 gives a group SD of 2.21. The other local minimum gives 1.67.
+
+For matching slope signs, a cubic through the two values and slopes can suggest an interior
+turn. The solver evaluates the actual profile there, refines brackets where the slope changes
+from negative to positive, and keeps the lowest negative log likelihood it finds. Very narrow
+turns can still escape the scan. The search uses a standardized response. Convergence and
+standard errors use the objective in `(beta, log s, log t)`.
 
 If that point does not pass the convergence test, the present L-BFGS fit runs from its own start and
 from this point, and the higher restricted likelihood is kept.
