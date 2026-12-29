@@ -289,8 +289,8 @@ This is a complete-response exact-Gaussian model with matching
 structured random intercepts on `mu1` and `mu2`. ML is the default; the public
 route also accepts opt-in `method = :REML`. It requires the same fixed-effect
 design on both mean formulas and intercept-only `sigma1`, `sigma2`, and `rho12`
-formulas. Current support covers point estimates and exported summaries only.
-It does not establish calibrated intervals, non-Gaussian q2 support, or a
+formulas. Current support covers point estimates, standard errors and exported
+summaries. It does not establish calibrated intervals, non-Gaussian q2 support, or a
 full R bridge workflow.
 
 | Capability | Status |
@@ -298,6 +298,7 @@ full R bridge workflow.
 | `phylo(1\|species)` on `mu1` and `mu2`, with residual `rho12` | **Tested** through `drm()` and direct export |
 | `relmat(1\|id)` and `animal(1\|id)` on `mu1` and `mu2`, using known `K` / `A` | **Tested** |
 | `spatial(1\|site)` on `mu1` and `mu2`, using `coords` | **Tested**; the range is fixed, never estimated: `spatial_range` if given, else drmTMB's native kernel (median positive pairwise distance, 1e-6 ridge). An explicit `spatial_range` uses a 1e-8 ridge. The range in force is `fit.ranef.spatial_range` |
+| Standard errors with `method = :REML` | **Tested** against drmTMB 0.9.0 on 12 datasets (mean, `sigma` and `rho12` coefficients, relative gap under 1e-4) and against the inverse Hessian of a dense restricted likelihood (`test/test_aireml.jl`). They come from the restricted likelihood; earlier versions used the ML curvature at the REML estimates. Interval coverage has not been simulated |
 
 ## Bivariate and paired responses (residual correlation)
 
