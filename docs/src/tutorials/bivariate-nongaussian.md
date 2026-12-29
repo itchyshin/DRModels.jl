@@ -139,6 +139,17 @@ Three conventions matter when reporting this fit, and each is easy to get wrong:
     confidence interval for `rho12` that covers zero therefore does **not**
     license a claim of independence.
 
+!!! note "Gaussian-limit curvature vs `:gaussian_limit` boundary status"
+    When the data show no heavy tails, the bivariate `Student()` likelihood
+    flattens as `ν` grows. Once fitted `ν > 1000` in every row (`1 / ν < 1e-3`,
+    with valid geometry), `convergence_info(fit)` records
+    `(name = "nu", kind = :gaussian_limit)` in `boundary_params` and reports
+    `convergence_status === :boundary`. Curvature and Hessian diagnostics
+    (`hessian(fit)`, `pd_hessian`, `max_gradient`) depend on the evaluated `ν`
+    and nuisance coordinates (including the guarded `rho12` link coordinate),
+    so read them separately from the `:gaussian_limit` boundary classification;
+    see [Improving convergence](../model-guides/convergence.md).
+
 Structured markers (`phylo`/`relmat`/`animal`/`spatial`) are **deliberately not
 available** for bivariate `Student()`. A Gaussian group-level effect under a
 heavy-tailed conditional density has no closed-form marginal, and there is no

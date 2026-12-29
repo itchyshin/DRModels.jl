@@ -127,11 +127,30 @@ independent term, as in `(0 + x | g)` alone. A profile interval,
 This advice applies to variance components estimated at zero. A Student-t
 shape parameter near its infinite-`nu` Gaussian limit is a different
 identification problem: the data may weakly distinguish large values of `nu`.
-A `Student()` fit with a fitted `nu` above 1000 is reported as `:boundary`.
-If its standard error is zero or non-finite, do not interpret the Wald
-interval; the optimizer flag alone does not make that uncertainty reliable.
-Compare with a Gaussian fit when it answers the same question, and use a
-profile or bootstrap interval only when the target and evidence support it.
+A univariate or bivariate `Student()` fit whose fitted `nu` exceeds 1000 in
+every row (`1 / nu < 1e-3`, with valid fit geometry) is reported as
+`:boundary`, with `(name = "nu", kind = :gaussian_limit)` in
+`convergence_info(fit).boundary_params`. If its standard error is zero or
+non-finite, do not interpret the Wald interval; the optimizer flag alone does
+not make that uncertainty reliable. Compare with a Gaussian fit when it answers
+the same question, and use a profile or bootstrap interval only when the target
+and evidence support it.
+
+Keep curvature and Hessian diagnostics separate from that `:gaussian_limit`
+boundary classification. Along the flat large-`nu` ridge — including for
+residual bivariate `Student()` fits (`biv_student`) — `hessian(fit)`,
+`convergence_info(fit).pd_hessian`, the Newton step in standard errors
+(`max_gradient`), and the guarded `vcov(fit)` are evaluated at the fit's own
+parameter vector and depend on the evaluated degrees of freedom `nu` and
+nuisance coordinates (such as the scale parameters and the guarded `rho12` link
+coordinate `rho = RHO_GUARD * tanh(eta_rho)`). Two fits or engines can match
+closely in log-likelihood yet stop at different large finite `nu` values where
+one point still yields a positive-definite Hessian and a finite Newton step
+while a larger `nu` loses positive definiteness or drops `nu` as flat. At the
+Gaussian limit, `(name = "nu", kind = :gaussian_limit)` in `boundary_params`
+is the comparable diagnostic; a `pd_hessian == true` flag at one evaluated `nu`
+does not establish usable `nu` information or contradict `pd_hessian == false`
+at another stop along the ridge.
 
 ### Confounded predictors
 
