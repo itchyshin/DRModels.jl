@@ -115,7 +115,17 @@ function _fixef_label_index(fit::DrmFit, label::AbstractString)
     return first(range) + i - 1
 end
 
+# A restricted objective that only `objective_at` may read. The fit keeps it in the `nllgrad`
+# slot with `nll === nothing`, so that profiles, derivatives and convergence checks, which would
+# be wrong in the integrated-out coefficients, still see a fit with no objective (#2008).
+struct _IntegratedREMLObjective{F}
+    objective::F
+end
+
 function _objective_at_nll(fit::DrmFit, θ::AbstractVector)
+    if fit.nllgrad isa _IntegratedREMLObjective && fit.family isa Gaussian
+        return Float64(fit.nllgrad.objective(θ))
+    end
     if fit.estim_method === :MAP
         meta = fit.penalty
         meta isa NamedTuple && haskey(meta, :data_nll) || throw(ArgumentError(

@@ -77,7 +77,7 @@ JointImputeModel(formula::FormulaTerm, family) = JointImputeModel(formula, famil
     impute_model(formula; family = Gaussian(), levels = nothing)
 
 Wrap a predictor model when its distribution is not the default Gaussian.
-The bounded frontend admits Gaussian, Bernoulli (`Binomial()`), ordinal
+The bounded frontend admits Gaussian, Bernoulli (`Binomial()`, logit link only), ordinal
 (`CumulativeLogit()`), and categorical (`CategoricalLogit()`) predictors.
 `levels` is required for textual ordinal data, recommended for categorical
 data, and rejected for Gaussian/Bernoulli predictors.
@@ -85,6 +85,9 @@ data, and rejected for Gaussian/Bernoulli predictors.
 function impute_model(formula::FormulaTerm; family = Gaussian(), levels = nothing)
     family isa Gaussian || family isa Binomial || family isa CumulativeLogit || family isa CategoricalLogit ||
         throw(ArgumentError("impute_model: `family` must be Gaussian(), Binomial(), CumulativeLogit(), or CategoricalLogit()"))
+    # The missing-predictor fitter is Bernoulli-logit only; another link would be ignored (#2017).
+    family isa Binomial && family.link !== :logit &&
+        throw(ArgumentError("impute_model: a Binomial() predictor model supports the logit link only (got :$(family.link))"))
     (family isa Gaussian || family isa Binomial) && levels !== nothing &&
         throw(ArgumentError("impute_model: `levels` applies only to CumulativeLogit() or CategoricalLogit() predictor models"))
     if levels !== nothing
