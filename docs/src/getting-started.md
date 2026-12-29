@@ -94,12 +94,35 @@ sub-model; the second sets the **σ** sub-model. (Drop the `sigma` formula and i
 defaults to `sigma ~ 1`, a constant residual SD — the ordinary regression that
 `lm` or `lmer` fits.)
 
+## Check before you read estimates
+
+As in drmTMB, run [`check_drm`](@ref) before trusting any coefficient or
+likelihood summary. It reports whether the optimiser's stopping rule fired
+(`converged`, the same flag as [`is_converged`](@ref)), the size of the gradient
+at the optimum (`max_abs_grad`), and whether the stored covariance is usable.
+Read `grad_source` before treating `ok` as a blanket pass; see
+[Improving convergence](model-guides/convergence.md).
+
+```@example getstarted
+check_drm(fit)
+```
+
+`true` from `is_converged(fit)` is necessary but not sufficient: the optimiser
+can stop on a flat stretch of the likelihood or with a parameter at a boundary
+and still report success. [`check_drm`](@ref) adds the gradient and covariance
+checks drmTMB's habit encodes in one call.
+
+```@example getstarted
+is_converged(fit)
+```
+
 ## Read the coefficients
 
 `coef(fit, :param)` returns the coefficient block for one distributional
 parameter. The mean block is on the **response scale** (intercept, grassland
 contrast, temperature slope). The true values are `(1.0, 0.6, 0.4)`; the
-estimates land within about one standard error of them:
+estimates land within about two standard errors of them (drmTMB's wording on the
+same simulated data):
 
 ```@example getstarted
 coef(fit, :mu)
@@ -136,29 +159,13 @@ coefnames(fit)
 
 ## Read the model fit
 
-`loglik(fit)` is the maximised log-likelihood; `aic` / `bic` build on it for
-model comparison, and `nobs` / `dof` report the sample size and number of
-estimated parameters:
+After [`check_drm`](@ref), `loglik(fit)` is the maximised log-likelihood; `aic`
+/ `bic` build on it for model comparison, and `nobs` / `dof` report the sample
+size and number of estimated parameters:
 
 ```@example getstarted
 (loglik = loglik(fit), aic = aic(fit), bic = bic(fit), nobs = nobs(fit), dof = dof(fit))
 ```
-
-Always check that the optimiser actually converged before trusting any of the
-above:
-
-```@example getstarted
-is_converged(fit)
-```
-
-`true` is necessary but not sufficient. It says the optimiser stopped by its
-own rules; it does not prove the estimates sit at a well-defined maximum. A fit
-can stop on a flat stretch of the likelihood, or with a parameter at its limit
-(a variance at zero, a Student-t `nu` running to infinity), and still report
-`true`. Its stricter checks for a collapsed residual SD apply to Gaussian fits
-only. [`check_drm`](@ref) adds the size of the gradient (`max_abs_grad`) and
-whether the covariance is usable; read its `grad_source` before trusting its
-`ok` summary, and see [Improving convergence](model-guides/convergence.md).
 
 `summary(fit)` prints estimates, standard errors, Wald intervals, and its
 coefficient-level `z` and `p` summaries for every block at once. Treat those
@@ -217,18 +224,24 @@ The same front end also provides these next steps; the
 ## Random effects and the default approximation
 
 A model with random effects, such as `y ~ x + (1 | g)`, has a likelihood that
-integrates over them, and that integral has to be approximated. For an ordinary
-random intercept on the mean of most non-Gaussian families, DRModels.jl's
-default (`marginal = :LA`) uses adaptive Gauss–Hermite quadrature with 5 nodes
-per group, whereas drmTMB uses the Laplace approximation. The two packages
-therefore report different log-likelihoods for the same model, by about 0.001
-to 0.24 units on the count, Beta, Gamma and Student datasets compared so far.
-To reproduce drmTMB's numbers for Poisson, Binomial or Student, or for
-NegBinomial2, Gamma or Beta with `sigma ~ 1`, pass `marginal = :Laplace`. That
-option provides a matched approximation for package comparisons. The listed
-log-likelihood differences do not establish which approximation is more
-accurate. Compare `loglik`,
-`lrtest`, `aic` and `bic` only between fits that use the same approximation.
+integrates over them, and that integral has to be approximated. The keyword
+`marginal = :LA` is **not** "Laplace approximation" in the TMB sense: it selects
+DRModels.jl's **default integrator for that route**. On an ordinary random
+intercept `(1 | g)` on the mean of most non-Gaussian families, that default is
+adaptive Gauss–Hermite quadrature with 5 nodes per group. drmTMB instead uses a
+one-point Laplace approximation (what TMB calls "Laplace"). To reproduce
+drmTMB's log-likelihood for Poisson, Binomial or Student, or for NegBinomial2,
+Gamma or Beta with `sigma ~ 1`, pass `marginal = :Laplace`.
+
+The two packages therefore report different log-likelihoods for the same model.
+On a **single random intercept** `(1 | g)`, gaps of about 0.001 to 0.24 units
+have been seen on count, Beta, Gamma and Student datasets compared so far.
+**Correlated or multi-dimensional random-effect blocks** (for example
+`(1 + x | g)` or other structured slopes) can differ by more — gaps near 1 unit
+are expected when comparing drmTMB's Laplace to DRModels.jl's default AGHQ on
+those routes, not a sign of a bug. The listed ranges do not establish which
+approximation is more accurate. Compare `loglik`, `lrtest`, `aic` and `bic`
+only between fits that use the same approximation.
 The [drmTMB parity page](drmtmb-parity.md#Default-marginal-approximation)
 lists the defaults for the main random-effect routes and the models that
 accept `:Laplace`.
