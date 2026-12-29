@@ -611,3 +611,234 @@ function _laplace_sd_route(f::DrmFormula, fam, kind::Val, marginal; data, g_tol:
         "(the default) for structured, correlated, or distributional-parameter SD formulas."))
     return _drm_indep_sd_laplace(f, fam, kind, shape; data, g_tol)
 end
+
+# ---------------------------------------------------------------------------
+# `(1 | g) + (0 + x | g)` on ONE grouping with `sd(g, coef(·)) ~ …`: LogNormal() and
+# TruncatedNegBinomial2() (drmTMB#2230).
+#
+# Same model and TMB-convention Laplace marginal as the dense route above, in the non-centred
+# form drmTMB uses. With both terms on one grouping the inner Hessian is block diagonal, so
+# every group is a 2×2 solve and the cost is linear in the number of rows:
+#
+#     η_i = X_i′β + s_1g w_1i u_1g + s_2g w_2i u_2g,   u ~ N(0, I),   log s_kg = clamp(Z_k[g,·]α_k),
+#     nll = Σ_g { Σ_{i∈g} −log f(y_i | η_i(û)) + ½‖û_g‖² + ½ log det H_g },   H_g = I + Σ_i d_i z_i z_i′,
+#
+# z_i = (s_1g w_1i, s_2g w_2i) and d_i the OBSERVED second derivative of −log f in η, as in TMB.
+# (Expected weights move the zero-truncated NB2 log-likelihood by 0.24 on the fixture of
+# test_drm2230_truncnb2_uncorr_sd.jl.) LogNormal is Gaussian on log y, so the Laplace value is the
+# exact marginal likelihood.
+# ---------------------------------------------------------------------------
+
+# drmTMB's default soft clamp of log(sigma) and of the `sd()` linear predictors.
+_pair_clamp(x) = _softclamp(x, -12.0, 12.0, 3.0)
+
+# (−log f, d/dη, observed d²/dη², expected d²/dη²) for one row; `y` is log y for LogNormal.
+function _pair_obs_terms(::Val{:lognormal}, y, η, lσ)
+    iv = exp(-2 * lσ); r = y - η
+    return iv * r^2 / 2 + lσ + log(2π) / 2 + y, -iv * r, iv, iv
+end
+
+function _pair_obs_terms(::Val{:tnb}, y, η, lσ)
+    θ = exp(-2 * lσ); μ = exp(η); k = round(Int, y)
+    lp0 = -θ * log1p(μ / θ); p0 = exp(lp0); p1 = -expm1(lp0)     # P(0), 1 − P(0)
+    val = -(_nb2_logpmf(θ, μ, k) - log(p1))
+    a = θ * μ / (θ + μ)                                          # −d log P(0) / dη
+    da = θ^2 * μ / (θ + μ)^2
+    curv(m) = θ * μ * (m + θ) / (θ + μ)^2 + da * p0 / p1 - a^2 * p0 / p1^2
+    return val, (y + θ) * μ / (θ + μ) - y + a * p0 / p1, curv(y), curv(μ / p1)
+end
+
+# Joint penalised −log density of one group at u, its gradient and Hessian (h11, h12, h22).
+function _pair_group_terms(kind::Val, idx, y, η0, lσ, W, s1, s2, u1, u2; expected::Bool = false)
+    T = promote_type(eltype(η0), eltype(lσ), typeof(s1), typeof(s2), typeof(u1), typeof(u2))
+    J::T = (u1^2 + u2^2) / 2; g1::T = u1; g2::T = u2
+    h11 = one(T); h12 = zero(T); h22 = one(T)
+    @inbounds for i in idx
+        z1 = s1 * W[i, 1]; z2 = s2 * W[i, 2]
+        v, d1, dobs, dexp = _pair_obs_terms(kind, y[i], η0[i] + z1 * u1 + z2 * u2, lσ[i])
+        d = expected ? dexp : dobs
+        J += v; g1 += d1 * z1; g2 += d1 * z2
+        h11 += d * z1^2; h12 += d * z1 * z2; h22 += d * z2^2
+    end
+    return J, g1, g2, h11, h12, h22
+end
+_pair_pd(h11, h12, h22) = h11 > 0 && h11 * h22 - h12^2 > 0      # false for NaN
+_pair_solve(g1, g2, h11, h12, h22) = (D = h11 * h22 - h12^2;
+    ((h22 * g1 - h12 * g2) / D, (h11 * g2 - h12 * g1) / D))
+
+# Terms at u with the observed Hessian, or with the expected one (`fisher = true`) where the
+# observed block is not positive definite.
+function _pair_terms_pd(kind::Val, idx, y, η0, lσ, W, s1, s2, u1, u2)
+    t = _pair_group_terms(kind, idx, y, η0, lσ, W, s1, s2, u1, u2)
+    (_pair_pd(t[4], t[5], t[6]) || !isfinite(t[1])) && return t, false
+    return _pair_group_terms(kind, idx, y, η0, lσ, W, s1, s2, u1, u2; expected = true), true
+end
+
+# Conditional mode of one group: safeguarded Newton from u = 0 in Float64. Always started cold, so
+# the objective is a pure function of θ.
+function _pair_mode(kind::Val, idx, y, η0, lσ, W, s1, s2; maxiter::Int = 100)
+    u1 = u2 = 0.0
+    for _ in 1:maxiter
+        t, _ = _pair_terms_pd(kind, idx, y, η0, lσ, W, s1, s2, u1, u2)
+        isfinite(t[1]) || return u1, u2, false
+        J = t[1]; δ1, δ2 = _pair_solve(t[2:6]...)
+        isfinite(δ1) && isfinite(δ2) || return u1, u2, false
+        # converged, or the predicted decrease is below what J resolves
+        if max(abs(δ1), abs(δ2)) <= 1e-12 * (1 + max(abs(u1), abs(u2))) ||
+           t[2] * δ1 + t[3] * δ2 <= 4 * eps(1 + abs(J))
+            return u1 - δ1, u2 - δ2, true
+        end
+        step = 1.0
+        while true
+            Jn = _pair_group_terms(kind, idx, y, η0, lσ, W, s1, s2, u1 - step * δ1, u2 - step * δ2)[1]
+            Jn <= J && break
+            step /= 2
+            step < 1e-10 && return u1, u2, false
+        end
+        u1 -= step * δ1; u2 -= step * δ2
+    end
+    return u1, u2, false
+end
+
+# Negative marginal log-likelihood of one group: `(value, û_1, û_2, fisher)`. `rule` with one node is
+# the Laplace approximation; more nodes give adaptive Gauss-Hermite quadrature at the same mode.
+function _pair_group_nll(kind::Val, idx, y, η0, lσ, W, s1::T, s2::T, rule::_AGHQRule) where {T}
+    p = _indep_primal
+    m1, m2, ok = _pair_mode(kind, idx, y, _PrimalView(η0), _PrimalView(lσ), W, p(s1), p(s2))
+    ok || return T(Inf), m1, m2, false
+    u1 = T(m1); u2 = T(m2)
+    if T !== Float64                        # carry dû/dθ and d²û/dθ² (implicit function theorem)
+        for _ in 1:2
+            t, _ = _pair_terms_pd(kind, idx, y, η0, lσ, W, s1, s2, u1, u2)
+            δ1, δ2 = _pair_solve(t[2:6]...)
+            u1 -= δ1; u2 -= δ2
+        end
+    end
+    t, fisher = _pair_terms_pd(kind, idx, y, η0, lσ, W, s1, s2, u1, u2)
+    J, _, _, h11, h12, h22 = t
+    halflogdet = log(h11 * h22 - h12^2) / 2
+    rule.K == 1 && return J + halflogdet, m1, m2, fisher
+    c11 = sqrt(h11); c21 = h12 / c11; c22 = sqrt(h22 - c21^2)     # H = C C′, nodes û + √2 C⁻ᵀ z
+    vals = map(axes(rule.Z, 2)) do j
+        e2 = rule.Z[2, j] / c22; e1 = (rule.Z[1, j] - c21 * e2) / c11
+        rule.lw[j] - _pair_group_terms(kind, idx, y, η0, lσ, W, s1, s2,
+                                       u1 + sqrt(2.0) * e1, u2 + sqrt(2.0) * e2)[1]
+    end
+    mx = maximum(vals)
+    return halflogdet + log(π) - mx - log(sum(v -> exp(v - mx), vals)), m1, m2, fisher
+end
+
+# Float64 values of a (possibly dual) vector, without a copy per group.
+struct _PrimalView{V<:AbstractVector} <: AbstractVector{Float64}
+    v::V
+end
+Base.size(p::_PrimalView) = size(p.v)
+Base.@propagate_inbounds Base.getindex(p::_PrimalView, i::Int) = _indep_primal(p.v[i])
+
+# Objective over θ = [β_μ; β_σ; α_1; α_2]. `(obj)(θ)` is the negative log-likelihood;
+# `_pair_eval(obj, θ)` also returns the 2×G modes and the per-group expected-Hessian flags.
+struct _PairSdNll{K<:Val,V,M}
+    kind::K; y::V; Xμ::M; Xσ::M; W::Matrix{Float64}; Z1::Matrix{Float64}; Z2::Matrix{Float64}
+    members::Vector{Vector{Int}}; rule::_AGHQRule
+end
+function _PairSdNll(kind::Val, y, Xμ, Xσ, comps; nq::Int = 1)
+    members = [Int[] for _ in 1:comps[1][3]]
+    for (i, g) in enumerate(comps[1][2])
+        push!(members[g], i)
+    end
+    return _PairSdNll(kind, Vector{Float64}(y), Matrix{Float64}(Xμ), Matrix{Float64}(Xσ),
+                      hcat(comps[1][1], comps[2][1]), comps[1][5], comps[2][5], members, _AGHQRule(2, nq))
+end
+function _pair_eval(o::_PairSdNll, θ)
+    pμ = size(o.Xμ, 2); k0 = pμ + size(o.Xσ, 2); k1 = k0 + size(o.Z1, 2)
+    η0 = o.Xμ * θ[1:pμ]
+    lσ = _pair_clamp.(o.Xσ * θ[pμ+1:k0])
+    s1 = exp.(_pair_clamp.(o.Z1 * θ[k0+1:k1])); s2 = exp.(_pair_clamp.(o.Z2 * θ[k1+1:end]))
+    G = length(o.members); U = zeros(2, G); fisher = falses(G)
+    total = zero(eltype(θ))
+    for g in 1:G
+        val, U[1, g], U[2, g], fisher[g] =
+            _pair_group_nll(o.kind, o.members[g], o.y, η0, lσ, o.W, s1[g], s2[g], o.rule)
+        total += val
+    end
+    isfinite(total) || (total = oftype(total, 1e18))              # failure value of these routes, never NaN
+    return total, U, fisher, s1, s2
+end
+(o::_PairSdNll)(θ) = _pair_eval(o, θ)[1]
+
+# The admitted shape: exactly `(1 | g)` and `(0 + x | g)` on one grouping, with ordinary mean
+# `sd()` targets. `nothing` otherwise.
+function _pair_sd_shape(f::DrmFormula)
+    shape = _indep_sd_shape(f)
+    shape === nothing && return nothing
+    (length(shape.re) == 2 && shape.re[1][2] === shape.re[2][2] &&
+     sort!([string(k[1]) for k in shape.kinds]) == ["intercept", "slope"]) || return nothing
+    return shape
+end
+
+_pair_response(::Val{:lognormal}, y) = log.(y)
+_pair_response(::Val{:tnb}, y) = Float64.(y)
+function _pair_check_response(::Val{:lognormal}, y)
+    all(yi -> isfinite(yi) && yi > 0, y) ||
+        throw(ArgumentError("LogNormal() requires finite, strictly positive responses"))
+end
+function _pair_check_response(::Val{:tnb}, y)
+    all(yi -> yi >= 1 && isinteger(yi), y) || throw(ArgumentError(
+        "TruncatedNegBinomial2() requires positive integer counts (≥ 1) as the response"))
+end
+
+function _drm_pair_sd_laplace(f::DrmFormula, fam, kind::Val, shape; data, g_tol::Real = 1e-8,
+                              se::Bool = true)
+    famname = string(nameof(typeof(fam)))
+    _indep_sd_guard(f, shape, data, famname)
+    y, Xμ, nmμ = _design(f.response, first(_extract_offset(shape.fixed_mu)), data)
+    _, Xσ, nmσ = _design(f.response, ConstantTerm(1), data)
+    _pair_check_response(kind, y)
+    comps = _indep_sd_comps(f, shape, data, famname)
+    yv = _pair_response(kind, y); n = length(yv)
+    nll = _PairSdNll(kind, yv, Xμ, Xσ, comps)
+    pμ = size(Xμ, 2); k0 = pμ + 1
+
+    # Interior start: least squares on the log response, spread split evenly over the three scales.
+    ly = kind isa Val{:tnb} ? log.(yv .+ 0.5) : yv
+    β0 = Xμ \ ly
+    base = log(std(ly - Xμ * β0) / sqrt(3) + eps())
+    sdstart(k, Z) = Z \ fill(base - log(max(sqrt(sum(abs2, comps[k][1]) / n), 1e-8)), size(Z, 1))
+    θ0 = vcat(β0, base, sdstart(1, nll.Z1), sdstart(2, nll.Z2))
+    opts = Optim.Options(g_tol = g_tol, iterations = 1000, f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
+    res = Optim.optimize(nll, θ0, Optim.BFGS(), opts; autodiff = :forward)
+    for k in 1:8                                       # bounded restarts, as `_fit_indep_re_laplace`
+        (Optim.converged(res) && Optim.minimum(res) < 1e17) && break
+        res2 = Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
+                              opts; autodiff = :forward)
+        Optim.minimum(res2) < Optim.minimum(res) || break
+        res = res2
+    end
+    θ̂ = Optim.minimizer(res)
+    nllhat, U, fisher, s1, s2 = _pair_eval(nll, θ̂)
+    grad = ForwardDiff.gradient(nll, θ̂)
+    converged = nllhat < 1e17 && !any(fisher) && all(isfinite, grad) &&
+                (Optim.converged(res) || _laplace_outer_converged(res, nllhat, grad, θ̂, n, g_tol))
+    any(fisher) && @warn "$famname: the observed inner Hessian is not positive definite in " *
+        "$(count(fisher)) group(s) at the estimates; the expected Hessian was used there, so the fit " *
+        "is reported as not converged (`fit.scales[:cond_inner_fisher]` marks the groups)."
+    V = se ? _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂); context = "Laplace $famname (independent " *
+            "intercept and slope with `sd()` formulas)") : fill(NaN, length(θ̂), length(θ̂))
+
+    # LogNormal keeps the names its two-formula fits already had from the Gaussian route ("g x").
+    label(c) = kind isa Val{:lognormal} ? replace(c[4], ":" => " ") : c[4]
+    sdnames = reduce(vcat, [string.(label(c), ": ", c[6]) for c in comps])
+    blocks = [:mu => 1:pμ, :sigma => k0:k0, :sd => (k0+1):length(θ̂)]
+    names = [:mu => nmμ, :sigma => nmσ, :sd => sdnames]
+    gidx = comps[1][2]
+    scales = Dict(:sigma => fill(exp(_pair_clamp(θ̂[k0])), n), :cond_inner_fisher => Float64.(fisher))
+    _record_cond_fit!(scales, [s1[g] * nll.W[i, 1] * U[1, g] + s2[g] * nll.W[i, 2] * U[2, g]
+                               for (i, g) in enumerate(gidx)])
+    # quantile residuals condition on the modes, as the sibling two-term SD routes do
+    haskey(scales, :cond_fit_eta_re) && (scales[:cond_eta_re] = copy(scales[:cond_fit_eta_re]))
+    fit = DrmFit(fam, blocks, names, θ̂, V, -nllhat, n, converged,
+                 Dict(:mu => exp.(Xμ * θ̂[1:pμ])), Dict(:mu => Float64.(y)), scales)
+    fit = _withiterations(_withnll(fit, nll), Optim.iterations(res))
+    # LogNormal: the Laplace value is the exact marginal, so the fit keeps the default tag.
+    return _withformula(kind isa Val{:tnb} ? _withmarginal(fit, :Laplace) : fit, f)
+end

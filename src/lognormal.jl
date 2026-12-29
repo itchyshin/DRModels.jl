@@ -26,6 +26,20 @@ WHOLESALE through `drm(f, Gaussian(); data = data-with-logged-response)`
 Laplace approximation), with the reported log-likelihood shifted by
 `-sum(log y)`.
 
+## Predictor-dependent random-effect SDs
+
+`sd(g, coef(x)) ~ z` gives a mean random effect a group-level log-SD regression. With
+`(1 | g) + (0 + x | g)` on one grouping, either coefficient or both may carry a formula
+(name it: `coef(intercept)` or `coef(x)`; a bare `sd(g)` is ambiguous and refused). The
+marginal likelihood is exact. `z` must be constant within `g`, responses must be observed
+and `sigma ~ 1` is required when only one coefficient has a formula.
+
+```julia
+fit_sd = drm(bf(@formula(y ~ x + (1 | id) + (0 + x | id)), @formula(sigma ~ 1),
+                @formula(sd(id, coef(x)) ~ w)), LogNormal(); data = dat)
+coef(fit_sd, :sd)              # log SDs: intercept term, then slope intercept and w
+```
+
 ## Structured markers (`phylo`/`relmat`)
 
 `phylo(1 | group)` (needs `tree = ...`) and `relmat(1 | group)` (needs
@@ -93,6 +107,13 @@ LogNormal
         corr_sd = _lognormal_corr_sd_block(f)
         corr_sd === nothing || return _withformula(
             _drm_lognormal_corr_sd(f, fam, data, g_tol, corr_sd), f)
+        # `(1 | g) + (0 + x | g)` on one grouping: exact 2×2-per-group marginal.
+        pair = _pair_sd_shape(f)
+        # (Both coefficients modelled with `sigma ~ x` stays on the general Gaussian route below.)
+        if pair !== nothing && (length(sd_targets) == 1 ||
+                                get(Dict(f.forms), :sigma, ConstantTerm(1)) == ConstantTerm(1))
+            return _drm_pair_sd_laplace(f, fam, Val(:lognormal), pair; data, g_tol)
+        end
         # More than one SD formula (crossed `(1 | g) + (1 | h)` with `sd(g)` and `sd(h)`, or the
         # labelled coefficient pair): log y is exactly Gaussian, so the whole fit is delegated
         # to the public Gaussian dispatcher on log(y), which refuses what it does not cover.
@@ -178,7 +199,8 @@ function _drm_lognormal_sd_regression(f::DrmFormula, fam::LogNormal, data, g_tol
     mv === nothing || throw(ArgumentError("LogNormal SD regression does not support meta_V()."))
     st === nothing || throw(ArgumentError("LogNormal SD regression currently supports ordinary independent mean intercepts or slopes only."))
     length(re) == 1 && only(re)[2] === grp || throw(ArgumentError(
-        "LogNormal `sd($grp)` requires one ordinary random-effect coefficient on the mean."))
+        "LogNormal `sd($grp)` requires one unlabelled mean term, `(1 | $grp)` or `(0 + x | $grp)`, " *
+        "or both on `$grp`."))
     kind, slope = _re_kind(only(re)[1])
     kind in (:intercept, :slope) || throw(ArgumentError(
         "LogNormal `sd($grp)` supports `(1 | $grp)` or one independent numeric `(0 + x | $grp)` term; correlated blocks are not implemented on this route."))
