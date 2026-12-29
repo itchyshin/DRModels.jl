@@ -1,0 +1,1 @@
+- A two-response fit no longer stops with `ArgumentError: Minimizer not bracketed`. This rare rounding error in the line search crashed the fit. The fit now stops at its last good point and is reported as not converged. Seen once, in a REML fit with `algorithm = :lbfgs` and responses in very different units.

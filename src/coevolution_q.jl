@@ -575,7 +575,7 @@ function fit_coevolution(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     end
 
     res = Optim.optimize(negℓ, g!, θ0,
-                         Optim.LBFGS(linesearch = Optim.LineSearches.MoreThuente()),
+                         Optim.LBFGS(linesearch = _GuardedMoreThuente()),
                          Optim.Options(g_tol = g_tol, iterations = iterations,
                                        f_reltol = 1e-10, successive_f_tol = 2))
     θ̂ = Optim.minimizer(res)
@@ -710,7 +710,7 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
                          f_reltol = 1e-10, successive_f_tol = 2,
                          extended_trace = true, callback = track)
     res = Optim.optimize(negℓ, g!, θ0,
-                         Optim.LBFGS(linesearch = Optim.LineSearches.MoreThuente()), opts)
+                         Optim.LBFGS(linesearch = _GuardedMoreThuente()), opts)
     restarted = !isfinite(Optim.minimum(res))
     first_pass_iterations = restarted ? Optim.iterations(res) : 0
     if restarted
@@ -720,7 +720,7 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
         safe(θ) = (v = negℓ(θ); isfinite(v) ? v : 1e18)
         res = Optim.optimize(safe, g!, copy(last_iterate[]),
                              Optim.LBFGS(alphaguess = Optim.LineSearches.InitialStatic(alpha = 0.1),
-                                         linesearch = Optim.LineSearches.MoreThuente()), opts)
+                                         linesearch = _GuardedMoreThuente()), opts)
     end
     # Near a rank-1 boundary (structured correlation approaching +-1), L-BFGS can
     # trigger `f_reltol = 1e-10` along a shallow curved valley while the gradient
@@ -734,7 +734,7 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
        isfinite(g1) && g1 > g_tol && rem_iters > 0
         θ_pol = Optim.minimizer(res)
         res2 = Optim.optimize(negℓ, g!, θ_pol,
-                              Optim.BFGS(linesearch = Optim.LineSearches.MoreThuente()),
+                              Optim.BFGS(linesearch = _GuardedMoreThuente()),
                               Optim.Options(g_tol = g_tol,
                                             iterations = rem_iters,
                                             f_reltol = 0.0))

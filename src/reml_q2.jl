@@ -404,7 +404,7 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
                           f_reltol = 1e-10, successive_f_tol = 2,
                           extended_trace = true, callback = track)
     res = Optim.optimize(negreml, g!, phi0,
-                         Optim.LBFGS(linesearch = Optim.LineSearches.MoreThuente()), opts1)
+                         Optim.LBFGS(linesearch = _GuardedMoreThuente()), opts1)
     restarted = !isfinite(Optim.minimum(res))
     first_pass_iterations = restarted ? Optim.iterations(res) : 0
     fell_back = false
@@ -424,7 +424,7 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
                               extended_trace = true, callback = track2)
         res = Optim.optimize(safe, g!, copy(last_finite[]),
                              Optim.LBFGS(alphaguess = Optim.LineSearches.InitialStatic(alpha = 0.1),
-                                         linesearch = Optim.LineSearches.MoreThuente()), opts2)
+                                         linesearch = _GuardedMoreThuente()), opts2)
         if !isfinite(negreml(Optim.minimizer(res)))
             fell_back = true
         end
@@ -436,7 +436,7 @@ function fit_coevolution_q2_reml(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
        isfinite(g1) && g1 > g_tol && rem_iters > 0
         phi_pol = Optim.minimizer(res)
         res2 = Optim.optimize(negreml, g!, phi_pol,
-                              Optim.BFGS(linesearch = Optim.LineSearches.MoreThuente()),
+                              Optim.BFGS(linesearch = _GuardedMoreThuente()),
                               Optim.Options(g_tol = g_tol,
                                             iterations = rem_iters,
                                             f_reltol = 0.0))
