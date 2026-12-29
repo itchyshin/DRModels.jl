@@ -1,0 +1,1 @@
+| 2026-12-29 | Gaussian phylogenetic REML with varying residual scale (#2121) | Pinned drmTMB, dense and sparse Julia, error contrasts | 36 focused and 63 neighboring assertions passed. The explicit constant phylogenetic SD formula matches at the optimum and at a shared displaced point. | Codex |

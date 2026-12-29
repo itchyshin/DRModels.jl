@@ -67,6 +67,26 @@ correlation scale. Do not compare this coefficient directly with the residual SD
 or turn the two into a variance proportion, unless the covariance scale makes that
 comparison valid.
 
+### REML with predictors on the residual SD
+
+If the residual SD varies with a predictor, specify the constant phylogenetic
+SD explicitly with `sd(species, phylogenetic) ~ 1`. The model still has one
+phylogenetic intercept variance, shared across all tips. The `sigma` formula
+models a separate quantity, the log residual SD for each observation.
+
+```@example phy
+fit_reml = drm(bf(@formula(y ~ x + phylo(1 | species)),
+                  @formula(sigma ~ x),
+                  @formula(sd(species, phylogenetic) ~ 1)),
+               Gaussian(); data = (; y, x, species), tree = phy, method = :REML)
+
+exp(only(coef(fit_reml, :sd_phylo)))  # phylogenetic SD on the tip correlation scale
+```
+
+On the ultrametric example in [DRModels.jl #2121](https://github.com/itchyshin/DRModels.jl/issues/2121),
+this formula gives the same restricted likelihood as drmTMB's two-formula fit.
+The explicit SD formula is required for this Julia route.
+
 ## Non-Gaussian responses (counts, proportions, …)
 
 Phylogenetic signal is not a Gaussian-only luxury — abundances, presence/absence,
