@@ -1,0 +1,229 @@
+# AI-REML for Gaussian models with one structured effect
+
+Developer note for `src/aireml.jl` (issue 2065). Written before the solver, so that each term in the
+code can be checked against a line here.
+
+## 1. Model
+
+Row `i` has `q` responses (`q` is 1 or 2) and belongs to level `t = s(i)` of the structured effect:
+
+```
+y_i = B' x_i + u_t + e_i,    e_i ~ N(0, D),    u ~ N(0, Q^-1 (x) Lambda)
+V   = Z (Q^-1 (x) Lambda) Z' + I (x) D
+```
+
+`Q` is a known precision (a tree, or the inverse of a relatedness matrix). `Lambda` and `D` are `q x q`
+and do not depend on `i`, so `sigma` must be a true intercept: `sigma ~ 0 + x` also has one column, but
+its `D` varies by row. The average-information (AI) matrix needs an exactly Gaussian marginal with a
+known smooth `V`. A random effect on log sigma breaks that, so the q = 4 route is excluded. `V` is also
+linear in the entries of `Lambda` and `D`, which section 6 uses.
+
+Write `Lambda = L L'` with `L` lower triangular, and `u = (I (x) L) v`, so `v ~ N(0, Q^-1 (x) I)`.
+No formula below contains `Lambda^-1`, so all of them stay finite as `Lambda` approaches a singular
+matrix. This does not hold for `D`: as a residual variance goes to 0, or `rho` to +-1, `R^-1 e` and
+`n D^-1 - D^-1 M D^-1` lose digits by cancellation. The quadratic is therefore computed as
+`y'Py = sum_i e_i' D^-1 e_i + vhat' (Q (x) I) vhat`, and `rho` stops at the
+edge given in section 7. If a residual variance goes to 0, the solver hands over to L-BFGS.
+
+## 2. Objective
+
+With `X` the stacked fixed-effect design (`r = kq` columns), `W = [Z(I (x) L), X]`, `R = I (x) D`:
+
+```
+C    = W' R^-1 W + blockdiag(Q (x) I, 0)
+H    = the v block of C,    F = H^-1 C_vb,    S = C_bb - C_bv F
+P    = V^-1 - V^-1 X (X'V^-1 X)^-1 X'V^-1
+f    = 1/2 [ (nq - r) log 2pi + n logdet D - q logdet Q + logdet H + logdet S + y'Py ]
+```
+
+`f` is the negative restricted log-likelihood. `logdet V = n logdet D - q logdet Q + logdet H`, and
+`S = X'V^-1 X`.
+
+## 3. Quantities at one parameter value
+
+Solve `C (vhat, bhat) = W' R^-1 y`. Then `e = y - W (vhat, bhat)` and
+
+```
+Py = R^-1 e =: a          (row i: a_i = D^-1 e_i)
+g  = Z' a                 (level t: g_t = sum of a_i over rows in t)
+(Q (x) I) vhat = (I (x) L') g
+```
+
+## 4. Score
+
+For any direction, `df = 1/2 [ tr(P dV) - a' dV a ]`.
+
+**Residual direction**, `dV = I (x) dD`:
+
+```
+a' dV a  = sum_i a_i' dD a_i
+tr(P dV) = tr( dD [ n D^-1 - D^-1 M D^-1 ] ),    M = sum_i W_i C^-1 W_i'
+```
+
+**Structured direction**, `dV = Z (Q^-1 (x) (dL L' + L dL')) Z'`:
+
+```
+a' dV a  = 2 sum_t g_t' dL vhat_t
+tr(P dV) = 2 sum_i tr( D^-1 dL [ A_t L' + B_t X_i' ] ),   A_t = (C^-1)_{v_t v_t},  B_t = (C^-1)_{v_t b}
+```
+
+The second line uses `(Q^-1 (x) L') Z' P = (C^-1 W' R^-1)_v`. With the factor of `H` reused:
+
+```
+(C^-1)_bb = S^-1,   B_t = -F_t S^-1,   A_t = (H^-1)_tt + F_t S^-1 F_t'
+```
+
+Only the diagonal blocks of `H^-1` for levels with data are needed. The Takahashi selected inverse
+supplies them for a sparse tree. A relatedness matrix has a dense `Q`, so dense code is used there.
+
+## 5. AI matrix
+
+```
+AI[k,l] = 1/2 h_k' P h_l,    h_k = dV_k a
+```
+
+- residual direction: row `i` of `h_k` is `dD_k a_i`;
+- structured direction: `h_k = Z z_k`, with
+  `z_k = (I (x) dL_k) vhat + (I (x) L)(Q^-1 (x) I)(I (x) dL_k') g`.
+
+`P h = R^-1 (h - W C^-1 W' R^-1 h)` costs one solve with the factors already in hand. A structured
+direction also needs one solve with `Q`, which is factored once per fit.
+
+## 6. Parameters
+
+The step is taken on `phi = (log-Cholesky of Lambda, log residual SDs, eta)`,
+`rho = RHO_GUARD tanh(eta)`, the scale of the present fitters. For q = 1 the present fitters store the
+residual parameter first, so the order is mapped explicitly. `dL_k` and `dD_k` are derivatives with
+respect to `phi_k`, so sections 4 and 5 give the score and the AI matrix on the `phi` scale.
+
+The AI matrix is not the Hessian of `f`. With `E[k,l] = 1/2 tr(P V_k P V_l)` and
+`T[k,l] = 1/2 [ tr(P V_kl) - a' V_kl a ]`, where `V_kl` is the second derivative of `V`:
+
+```
+Hessian = 2 AI - E + T,        average of Hessian and E = AI + T/2
+```
+
+`AI - E` is zero in expectation only. `V` is linear in `theta = (Lambda, D)`, so
+`T[k,l] = sum_m (df/dtheta_m) d2theta_m / dphi_k dphi_l`. `T` is thus 0 at an interior optimum, but
+not on the way there. As a variance goes to 0, the score on the log scale is O(sigma^2) and AI is
+O(sigma^4), so a plain AI step grows like 1/sigma^2 and `T` is the leading term of the Hessian. The
+solver therefore uses `AI + T/2`; in trials plain AI took up to 190 steps where this took 5 to 12. The AI matrix is never used for standard errors.
+
+## 7. The loop
+
+`_aireml_search(p, phi0; lo, hi)` works for any model `p` that supplies two functions:
+`_aireml_try(p, phi)`, the likelihood state or `nothing`, and `_aireml_derivatives(p, st)`, the score, the
+AI matrix and `T/2`. The first model type, `_AIREMLProblem`, covers one or two responses with one
+structured effect, dense or sparse. A model with several random effects would add its own type and reuse
+the loop.
+
+1. The step matrix is `AI + T/2`, scaled to unit diagonal. Where it is not positive definite, its
+   negative eigenvalues change sign, so the step still goes downhill.
+2. Each move is capped at 2 on the log scale. A step must lower `f` by at least a tenth of its predicted
+   gain, with an allowance for rounding. Otherwise it is halved.
+3. A group SD of 1e-6 of the residual SD, or a residual correlation within 1e-6 of +-1, is an edge. A
+   parameter is held there while its score points outward, and released otherwise. A residual SD has no
+   edge: if it heads to 0, the search is reported as not converged.
+4. The search ends when a further step would gain less than 1e-10. Near a residual correlation of +-1
+   rounding in the score hides this, so it also ends when no step lowers `f` measurably.
+
+Two responses use this loop from four starts and keep the highest end point. The responses are first
+divided by their residual SDs, so units do not matter. The scale-free gradient rule of
+`convergence_status` is then applied to the exact score. If it fails, the present L-BFGS fit runs from
+its own starts and from this end point, and the higher restricted likelihood is kept. Standard errors
+are computed as before.
+
+If the best end point has a group SD near 0 or a group correlation near +-1, a further check follows.
+The score in `phi` vanishes at such an edge whether or not it is a maximum. So the solver looks at the
+derivative of `f` in `Lambda` itself. If that matrix has a negative eigenvalue, some small change of
+`Lambda` lowers `f`, and the search starts again from there.
+
+The residual correlation stops at +-0.9999994. In data sets of 6 to 13 rows this can cost up to 3e-5 in
+log-likelihood against the present engine.
+
+The restricted likelihood can have several peaks, and four starts do not always find the highest. This
+is most common for a relatedness matrix with one row per level: six of 220 simulated data sets, against
+ten with the first two starts alone. In 1420 random designs of 4 to 14 levels the new engine was called
+converged below the best known value in 12, and the present engine in 114. It was
+below the present engine in 3 of them: twice by at most 3e-5, once by 0.006.
+
+A wider comparison used `bench/aireml_random_designs.jl`: 5 to 60 levels, 5 to 300 rows, all four kinds of
+effect. On 3006 two-response data sets (seeds 10001 to 16000) the reference was the best of both fits and
+12 further random starts. "Short" means called converged but more than 1e-4 below it:
+
+| Rows | Data sets | New engine short | L-BFGS short |
+|:--|--:|--:|--:|
+| under 20 | 583 | 6 | 56 |
+| 20 to 49 | 654 | 0 | 12 |
+| 50 to 99 | 804 | 0 | 21 |
+| 100 or more | 965 | 0 | 19 |
+
+The worst of the 6 was 0.23 short, on 9 rows. Of the 6, 4 had under 10 percent of the variance of some response due to
+the group effect. L-BFGS was more than 0.01 short in 74. The new engine called every fit converged; L-BFGS
+did not in 77. In 2994 one-response data sets from the same seeds the new engine was never lower by more
+than 1e-6, and L-BFGS was lower in 5. Seeds 1001 to 7000 gave the same picture, plus two data sets where
+both engines stop with an error.
+
+HSquared.jl (MIT) is the source of the working-variate form in section 5 (`src/likelihood.jl`,
+`_multi_reml_ai_information!`, commit 19ffdc37). Its one-effect fit already rejects steps that lower the
+likelihood; its several-effect loop at that commit does not.
+
+## 8. Relatedness models: decompose once
+
+For `relmat`, `animal` and `spatial` with one response and `sigma ~ 1`, a simpler method replaces
+sections 5 to 7. Let `N` hold the number of rows per observed level. The data split into two parts:
+
+- deviations from the level means, with variance `s2`;
+- level means times `N^(1/2)`, with variance `s2 I + t2 N^(1/2) K N^(1/2)`.
+
+One eigendecomposition `N^(1/2) K N^(1/2) = U diag(lambda) U'` makes the second part diagonal for every
+`(s2, t2)`. Each value, score or Hessian then costs `O(G p^2)`. `K` itself must be positive definite, as
+now.
+
+For a fixed ratio `h = log(t / s)` the residual variance has the closed form `y'Py / (n - p)`, so the
+search is over `h` alone. The restricted likelihood can have two peaks in `h`, one of them at a zero
+variance. The solver scans the slope over 21 values of `h`, narrows every sign change to a root,
+follows an end where the likelihood still rises, and keeps the best point. It cannot see two sign
+changes between neighbouring values (one of 5790 random designs). `y` is first divided by its residual
+SD. Convergence and standard errors use the same tests as the present fitter, on the same objective in
+`(beta, log s, log t)`.
+
+If that point does not pass the convergence test, the present L-BFGS fit runs from its own start and
+from this point, and the higher restricted likelihood is kept.
+
+This engine, and the loop above for two responses, are the default for `method = :REML`.
+`algorithm = :lbfgs` asks for the L-BFGS search instead. Neither covers predictors on `sigma`, slopes, or
+a second random effect.
+
+## 9. Comparison with drmTMB, and timings
+
+`test/fixtures/aireml_drmtmb/` stores REML fits from drmTMB 0.9.0 (R): `relmat`, `animal` and `spatial`
+with one response, the same three and `phylo` with two, three data sets each. The new engine gives the
+same restricted likelihood to 1.6e-5 or better. The largest gap is at a group correlation of 1, where the
+new engine is higher. Means, SDs and correlations agree to 6e-6. With one response, standard errors agree
+to 3e-9. Two-response standard errors were not compared.
+
+Whole-fit times in seconds, standard errors included, on one core of the same machine. Each entry is the
+median over 10 data sets of the fastest repeat, except 500 levels, which is a single fit. Julia engines
+ran in random order; drmTMB ran afterwards on the same data. There were four rows per level.
+
+| Model | Levels | Present engine | New engine | drmTMB |
+|:--|--:|--:|--:|--:|
+| `relmat`, one response | 50 | 0.057 | 0.0010 | 0.056 |
+| `relmat`, one response | 100 | 0.39 | 0.0019 | 0.088 |
+| `relmat`, one response | 200 | 2.5 | 0.0040 | 0.23 |
+| `relmat`, one response, 10 coefficients | 50 | 0.45 | 0.0020 | 0.075 |
+| `relmat`, one response | 500 | 56 | 0.022 | 1.2 |
+| `phylo`, two responses | 32 | 0.21 | 0.021 | 0.13 |
+| `phylo`, two responses | 128 | 0.50 | 0.060 | 0.34 |
+| `phylo`, two responses | 512 | 2.7 | 0.16 | 0.92 |
+| `relmat`, two responses | 50 | 0.91 | 0.11 | 0.22 |
+| `relmat`, two responses | 100 | 3.0 | 0.27 | 0.35 |
+| `relmat`, two responses | 200 | 14 | 1.4 | 1.4 |
+
+With two responses and a dense relatedness matrix the new engine loses its lead over drmTMB as the number
+of levels grows. Most of its time then goes to the standard errors, which use finite differences.
+
+A simpler method was also tried for two responses: L-BFGS with the exact score, from the same four
+starts. Its search took 5 to 7 times as long as the AI-REML loop and reached the same likelihood
+(`bench/aireml_q2_exact_lbfgs.jl`; gradient tolerance 1e-6).

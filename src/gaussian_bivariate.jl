@@ -211,6 +211,11 @@ q=2 exact-Gaussian point-fit cell, `method = :ML` (default) or `method =
 `tree`, `relmat(1 | group)` with `K`, `animal(1 | group)` with `A`, or
 `spatial(1 | group)` with `coords`; it requires complete responses, identical
 mean fixed-effect designs, and intercept-only `sigma1`, `sigma2`, and `rho12`.
+With `method = :REML` this route uses an average-information (AI-REML) search from
+four starts, and falls back to the L-BFGS search if that does not converge.
+`algorithm = :lbfgs` asks for the L-BFGS search. Both maximise the same restricted
+likelihood, which can have more than one peak, so on some data they can end on
+different ones. `g_tol` applies to the L-BFGS search only.
 `spatial(1 | group)` supplies a covariance exactly as `relmat`/`animal` do: the
 exponential kernel `exp(-d / rho)` at a FIXED range `rho` (keyword
 `spatial_range`, else drmTMB's native kernel: the median positive pairwise
@@ -249,7 +254,10 @@ fit = drm(
              g_tol::Real = 1e-8, q4_g_tol::Union{Nothing,Real} = nothing,
              q4_f_reltol::Real = _Q4_F_RELTOL, q4_iterations::Int = 300, q4_n_newton::Int = 40,
              q4_vcov::Bool = true, method::Symbol = :ML, V = nothing,
-             marginal::Union{Nothing,Symbol} = nothing, missing = nothing, priors = nothing)
+             marginal::Union{Nothing,Symbol} = nothing, missing = nothing, priors = nothing,
+             algorithm::Symbol = :auto)
+    algorithm in (:auto, :lbfgs) || throw(ArgumentError(
+        "drm: `algorithm` must be :auto (default) or :lbfgs for a bivariate Gaussian model (got :$algorithm)"))
     prior_table = priors !== nothing && Tables.istable(priors) ? priors : nothing
     rho_prior = nothing
     rho_prior_row = nothing
@@ -378,6 +386,7 @@ fit = drm(
             spatial_range = spatial_range,
             g_tol = Float64(g_tol),
             method = method,
+            algorithm = algorithm,
         )
     end
     # The residual-only bivariate route carries no random effects, but it DOES
@@ -1067,7 +1076,7 @@ end
 function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, data,
                                       fixed, marker, tree, K, A, coords;
                                       spatial_range = nothing,
-                                      g_tol::Float64, method::Symbol = :ML)
+                                      g_tol::Float64, method::Symbol = :ML, algorithm::Symbol = :auto)
     marker[1] === :structured_q2 || error("internal error: expected q2 structured marker")
     kind = marker[2]
     grp = marker[3]
@@ -1153,21 +1162,28 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             check_status = false,
         )
     end
-    fit_q2 = fit_from(Matrix(Symmetric([0.25 0.02; 0.02 0.25])))
-    # Second start on the rank-1 boundary (Cholesky L22 near zero, structured
-    # correlation near +-1, sign taken from the first fit). The q2 likelihood can
-    # be multimodal: on the phylo_t2b scorecard fixture the default start lands
-    # in an interior optimum 1.13 logLik below drmTMB's boundary optimum, which
-    # this start reaches. The second fit is kept only if its objective (ML or
-    # REML, whichever the route maximises) is strictly higher and it is not less
-    # converged, so the result is never worse than the default start alone.
-    s = fit_q2.Λ[1, 2] < 0 ? -1.0 : 1.0
-    Lr = [0.5 0.0; 0.5s 0.005]
-    fit_r1 = fit_from(Matrix(Symmetric(Lr * Lr')))
-    if isfinite(fit_r1.loglik) && fit_r1.loglik > fit_q2.loglik &&
-       (fit_r1.converged || !fit_q2.converged)
-        fit_q2 = fit_r1
+    fit_present = function ()
+        local fit_q2 = fit_from(Matrix(Symmetric([0.25 0.02; 0.02 0.25])))
+        # Second start on the rank-1 boundary (Cholesky L22 near zero, structured
+        # correlation near +-1, sign taken from the first fit). The q2 likelihood can
+        # be multimodal: on the phylo_t2b scorecard fixture the default start lands
+        # in an interior optimum 1.13 logLik below drmTMB's boundary optimum, which
+        # this start reaches. The second fit is kept only if its objective (ML or
+        # REML, whichever the route maximises) is strictly higher and it is not less
+        # converged, so the result is never worse than the default start alone.
+        s = fit_q2.Λ[1, 2] < 0 ? -1.0 : 1.0
+        Lr = [0.5 0.0; 0.5s 0.005]
+        fit_r1 = fit_from(Matrix(Symmetric(Lr * Lr')))
+        if isfinite(fit_r1.loglik) && fit_r1.loglik > fit_q2.loglik &&
+           (fit_r1.converged || !fit_q2.converged)
+            fit_q2 = fit_r1
+        end
+        return fit_q2
     end
+    # #2065: REML uses the AI-REML loop (src/aireml.jl), with the L-BFGS search as its fallback.
+    fit_q2 = method === :ML || algorithm === :lbfgs ? fit_present() :
+        _fit_q2_reml(_reml_engine_request(), fit_present, prob, Q_cond, β0, [std(r1) + eps(), std(r2) + eps()], ρ0;
+                     g_tol = g_tol, iterations = 300)
 
     k = size(X1, 2)
     blocks = [

@@ -95,6 +95,7 @@ include("aghq_1d.jl")            # #448: 1-D Liu–Pierce AGHQ around `_gauss_he
 include("adaptive_ghq.jl")       # #834: per-group q-dim AGHQ for the (1 + x | g) routes
 include("gaussian_meta.jl")
 include("gaussian_structured.jl")
+include("aireml.jl")            # #2065: faster REML engine, internal switch (score, AI matrix, relatedness models)
 include("temporal.jl")          # D-310/D-311: temporal(1 | id, time, ar1|ou|homtoep) (+ paired phylo) on the Gaussian mean (twin of drmTMB)
 include("structured_markers.jl") # #1375: one membership list for structured / temporal formula markers
 include("gaussian_sparse_lss.jl")
