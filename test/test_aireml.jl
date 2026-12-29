@@ -457,11 +457,21 @@ function _q2_small(seed)
     return (; kind = :relmat, K, g, tab = (; y1 = Y[:, 1], y2 = Y[:, 2], x, id = g))
 end
 
+# Three of these data sets, stored: `rand(rng, 4:14)` gives other numbers on other Julia versions. They are seeds
+# 782, 1053 and 1101 on Julia 1.13. Lines: "row", level, x, y1, y2; or "K", row, column, value.
+function _q2_false_edge(seed)
+    L = [split(l, ",") for l in eachline(joinpath(@__DIR__, "fixtures", "aireml_false_edge.csv")) if startswith(l, "$seed,")]
+    num(part, j) = [parse(Float64, l[j]) for l in L if l[2] == part]
+    g, i, j, v = Int.(num("row", 3)), Int.(num("K", 3)), Int.(num("K", 4)), num("K", 5); K = zeros(maximum(j), maximum(j))
+    for t in eachindex(v); K[i[t], j[t]] = K[j[t], i[t]] = v[t]; end
+    return (; kind = :relmat, K, g, tab = (; y1 = num("row", 5), y2 = num("row", 6), x = num("row", 4), id = g))
+end
+
 if _aireml_run("G4Q")
     @testset "two responses: a false edge is left" begin
         # each of these stopped with a group SD of 0, up to 9e-4 below the maximum, and was called converged
         for seed in (782, 1053, 1101)
-            d = _q2_small(seed); new, fin = _q2_fit(d; request = :fast); old, _ = _q2_fit(d)
+            d = _q2_false_edge(seed); new, fin = _q2_fit(d; request = :fast); old, _ = _q2_fit(d)
             @test fin === :aireml && new.converged
             @test new.reml_loglik > old.reml_loglik - 1e-6
         end
