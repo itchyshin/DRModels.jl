@@ -497,6 +497,24 @@ end
 coevo_pack(β::AbstractMatrix, Λ::AbstractMatrix, σ_res::AbstractVector) =
     vcat(vec(Float64.(β)), cov_to_lc(Λ), log.(Float64.(σ_res)))
 
+# The optimiser minimises a mean NLL, but the shared relative-gradient rule
+# uses the summed NLL and its gradient. A zero substituted for a failed probe
+# is useful to the line search, never evidence of stationarity (#946, #1430).
+function _coevo_fd_step_valid(θ, h)
+    isfinite(h) && h > 0 && isfinite(2h) || return false
+    return all(t -> isfinite(t) && isfinite(t + h) && isfinite(t - h) &&
+                    t + h != t && t - h != t, θ)
+end
+
+function _coevo_fd_stationary(mean_nll, θ, fd_h, n, nll)
+    isfinite(nll) && _coevo_fd_step_valid(θ, fd_h) || return false
+    g = similar(θ, Float64)
+    zero_filled = _fd_central_zero_filled!(g, mean_nll, θ, fd_h)
+    zero_filled && return false
+    g .*= n
+    return all(isfinite, g) && _scale_relative_stationary(g, θ, nll)
+end
+
 """
     fit_coevolution(prob, Q_cond; β0, Λ0, σ0, g_tol, iterations, check_status = true) -> NamedTuple
 
@@ -510,7 +528,8 @@ Returns `(; β, Λ, σ_res, loglik, converged, status, iterations, θ)`.
 
 The field `status` applies the rules of `convergence_status(fit)` for a
 [`drm`](@ref) fit: `:converged`, `:not_converged`, `:boundary` or `:degenerate`. The field
-`converged` is the raw optimiser flag, which says only that a stopping rule was met; use
+`converged` requires an uncapped fit with a finite likelihood and a stationary
+finite-difference score with no failed probes. For the additional geometry checks, use
 `fit.status === :converged` where you would use [`is_converged`](@ref) on a
 `drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
 returns `:not_assessed`.
@@ -537,27 +556,29 @@ function fit_coevolution(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     n = length(prob.leaf_node)
 
     function negℓ(θ)
-        local β, Λ, σ
+        local β, Λ, σ, ℓ
         try
             β, Λ, σ = coevo_unpack(prob, Vector{Float64}(θ))
-        catch e
-            e isa InterruptException && rethrow()
+            # Reject overflow and underflow before constructing the residual precision.
+            all(s -> isfinite(s^2) && s^2 > 0, σ) || return Inf
+            # Factored Λ straight from θ (never `L L'`): #857 site K.
+            chΛ = lc_to_chol(θ[(prob.k * q + 1):(prob.k * q + lc_len(q))], q)
+            all(d -> isfinite(d) && d > 0, diag(chΛ.L)) || return Inf
+            ℓ, = coevo_marginal(prob, Q_cond, β, chΛ, σ)
+        catch err
+            err isa InterruptException && rethrow()
+            (err isa DomainError || err isa OverflowError ||
+             err isa LinearAlgebra.PosDefException ||
+             err isa LinearAlgebra.SingularException ||
+             err isa LinearAlgebra.LAPACKException) || rethrow()
             return Inf
         end
-        # Factored Λ straight from θ (never `L L'`): #857 site K.
-        ℓ, = coevo_marginal(prob, Q_cond, β,
-                            lc_to_chol(θ[(prob.k * q + 1):(prob.k * q + lc_len(q))], q), σ)
         return isfinite(ℓ) ? -ℓ / n : Inf         # mean objective (scale-invariant in p)
     end
 
     # Central FD gradient of the cheap conjugate marginal (no CHOLMOD-through-AD).
     function g!(G, θ)
-        @inbounds for k in eachindex(θ)
-            tp = copy(θ); tp[k] += fd_h
-            tm = copy(θ); tm[k] -= fd_h
-            fp = negℓ(tp); fm = negℓ(tm)
-            G[k] = (isfinite(fp) && isfinite(fm)) ? (fp - fm) / (2fd_h) : 0.0
-        end
+        _fd_central_zero_filled!(G, negℓ, θ, fd_h)
         return G
     end
 
@@ -568,11 +589,13 @@ function fit_coevolution(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     θ̂ = Optim.minimizer(res)
     β̂, Λ̂, σ̂ = coevo_unpack(prob, θ̂)
     loglik = -_objective_at_minimizer(negℓ, res) * n
+    converged = !_optim_capped(res) && isfinite(loglik) &&
+                _coevo_fd_stationary(negℓ, θ̂, fd_h, n, -loglik)
     return (; β = β̂, Λ = Λ̂, σ_res = σ̂,
             loglik = loglik,
-            converged = Optim.converged(res),
+            converged = converged,
             status = check_status ?
-                _coevo_fit_status(prob, θ -> negℓ(θ) * n, θ̂, Λ̂, loglik, Optim.converged(res)) :
+                _coevo_fit_status(prob, θ -> negℓ(θ) * n, θ̂, Λ̂, loglik, converged) :
                 :not_assessed,
             iterations = Optim.iterations(res),
             θ = θ̂)
@@ -630,7 +653,8 @@ It is ML-only and complete-response only at the caller level.
 
 The field `status` applies the rules of `convergence_status(fit)` for a
 [`drm`](@ref) fit: `:converged`, `:not_converged`, `:boundary` or `:degenerate`. The field
-`converged` is the raw optimiser flag, which says only that a stopping rule was met; use
+`converged` requires an uncapped fit, an admissible covariance, a finite likelihood
+and a stationary finite-difference score with no failed probes. For the additional geometry checks, use
 `fit.status === :converged` where you would use [`is_converged`](@ref) on a
 `drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
 returns `:not_assessed`.
@@ -674,12 +698,7 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
     end
 
     function g!(G, θ)
-        @inbounds for k in eachindex(θ)
-            tp = copy(θ); tp[k] += fd_h
-            tm = copy(θ); tm[k] -= fd_h
-            fp = negℓ(tp); fm = negℓ(tm)
-            G[k] = (isfinite(fp) && isfinite(fm)) ? (fp - fm) / (2fd_h) : 0.0
-        end
+        _fd_central_zero_filled!(G, negℓ, θ, fd_h)
         return G
     end
 
@@ -713,21 +732,33 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
     total_iters = first_pass_iterations + Optim.iterations(res)
     rem_iters = iterations - total_iters
     g1 = Optim.g_residual(res)
-    if !restarted && Optim.f_converged(res) && isfinite(Optim.minimum(res)) &&
-       isfinite(g1) && g1 > g_tol && rem_iters > 0
-        θ_pol = Optim.minimizer(res)
-        res2 = Optim.optimize(negℓ, g!, θ_pol,
-                              Optim.BFGS(linesearch = Optim.LineSearches.MoreThuente()),
-                              Optim.Options(g_tol = g_tol,
-                                            iterations = rem_iters,
-                                            f_reltol = 0.0))
-        total_iters += Optim.iterations(res2)
-        g2 = Optim.g_residual(res2)
-        if isfinite(Optim.minimum(res2)) && isfinite(g2) &&
-           (Optim.converged(res2) || !Optim.converged(res)) &&
-           (Optim.minimum(res2) < Optim.minimum(res) ||
-            (Optim.minimum(res2) == Optim.minimum(res) && g2 < g1))
-            res = res2
+    if !restarted && !_optim_capped(res) && Optim.iterations(res) > 0 &&
+       isfinite(Optim.minimum(res)) && isfinite(g1) && rem_iters > 0
+        θ_pol = copy(Optim.minimizer(res))
+        f1 = negℓ(θ_pol)
+        stationary1 = _coevo_fd_stationary(negℓ, θ_pol, fd_h, n, n * f1)
+        # An absolute mean-gradient stop can also miss the relative score
+        # requirement. Do not override an intentional stop at the initial point.
+        if !stationary1 || (Optim.f_converged(res) && g1 > g_tol)
+            res2 = Optim.optimize(negℓ, g!, θ_pol,
+                                  Optim.BFGS(linesearch = Optim.LineSearches.BackTracking()),
+                                  Optim.Options(g_tol = min(g_tol, 1e-8),
+                                                iterations = rem_iters,
+                                                f_reltol = 0.0))
+            total_iters += Optim.iterations(res2)
+            g2 = Optim.g_residual(res2)
+            θ2 = Optim.minimizer(res2)
+            f2 = negℓ(θ2)
+            if isfinite(f2) && isfinite(g2)
+                stationary2 = !_optim_capped(res2) &&
+                    _coevo_fd_stationary(negℓ, θ2, fd_h, n, n * f2)
+                better = !isfinite(f1) || f2 < f1 || (f2 == f1 && g2 < g1)
+                tied = isfinite(f1) && abs(f2 - f1) <= 16eps(Float64) * max(1.0, abs(f1))
+                if (stationary2 && !stationary1 && (better || tied)) ||
+                   (stationary2 == stationary1 && better)
+                    res = res2
+                end
+            end
         end
     end
     θ̂ = Optim.minimizer(res)
@@ -755,9 +786,11 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
     end
     # A boundary optimum can leave Λ̂ outside `_q2_lambda_admissible` (cond > 1e12)
     # with a finite factored loglik; report the loglik but not convergence there,
-    # as the q4 route does (#509).
-    converged = cholesky_ok && Optim.converged(res) &&
-                _q2_lambda_admissible(Matrix{Float64}(Λ̂))
+    # as the q4 route does (#509). Probe the original objective, not the finite
+    # penalty used by the restart line search.
+    converged = cholesky_ok && !_optim_capped(res) &&
+                _q2_lambda_admissible(Matrix{Float64}(Λ̂)) &&
+                _coevo_fd_stationary(negℓ, θ̂, fd_h, n, -ℓ)
     return (; β = β̂, Λ = Λ̂, residual_cov = D̂, σ_res = σ̂, rho12 = ρ̂,
             loglik = ℓ,
             converged = converged,
