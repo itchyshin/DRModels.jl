@@ -20,9 +20,9 @@ end
 forms = Dict("phylo" => (@formula(y1 ~ x + phylo(1 | id)), @formula(y2 ~ x + phylo(1 | id))),
              "relmat" => (@formula(y1 ~ x + relmat(1 | id)), @formula(y2 ~ x + relmat(1 | id))))
 function fit((tab, extra), kind, new)
-    f1, f2 = forms[kind]; e = new ? D._REMLEngine(:fast) : nothing
+    f1, f2 = forms[kind]; e = D._REMLEngine(:fast)
     form = bf(mu1 = f1, mu2 = f2, sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
-    t = @elapsed f = D._with_reml_engine(() -> drm(form, Gaussian(); data = tab, method = :REML, extra...), e)
+    t = @elapsed f = D._with_reml_engine(() -> drm(form, Gaussian(); data = tab, method = :REML, algorithm = new ? :auto : :lbfgs, extra...), e)
     return t, f, new ? e.finished : :lbfgs
 end
 # With AIREML_DATA set, the data go to that folder for bench/aireml_drmtmb_speed.R.

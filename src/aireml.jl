@@ -348,8 +348,9 @@ end
 # (s2, t2). A likelihood, score or Hessian then costs O(G p^2) in place of a dense factorisation.
 # Only the ratio of the two SDs then needs a search, so neither L-BFGS nor AI steps are used here.
 #
-# Internal switch, off by default: `_with_reml_engine(f, _REMLEngine(:fast))` asks for it, and
-# `finished` records which engine supplied the fit (`:decomposed`, `:aireml`, `:lbfgs`, or `:none`).
+# These engines are the default for the REML routes that reach them; `algorithm = :lbfgs` does not reach
+# them. For tests, `_with_reml_engine(f, _REMLEngine(:fast))` records in `finished` which engine supplied
+# the fit (`:decomposed`, `:aireml`, `:lbfgs`, or `:none` if no such route was reached).
 
 mutable struct _REMLEngine
     const request::Symbol            # :fast, or :fast_fail to force the fallback in tests
@@ -357,11 +358,11 @@ mutable struct _REMLEngine
 end
 _REMLEngine(request::Symbol) = _REMLEngine(request, :none)
 const _REML_ENGINE_KEY = :drm_reml_engine
-function _with_reml_engine(f, e::Union{Nothing,_REMLEngine})
-    e === nothing || (e.finished = :none)
+function _with_reml_engine(f, e::_REMLEngine)
+    e.finished = :none
     return task_local_storage(f, _REML_ENGINE_KEY, e)
 end
-_reml_engine_request() = get(task_local_storage(), _REML_ENGINE_KEY, nothing)
+_reml_engine_request() = something(get(task_local_storage(), _REML_ENGINE_KEY, nothing), _REMLEngine(:fast))
 
 struct _DecomposedRelmat
     lam::Vector{Float64}             # eigenvalues of N^(1/2) K N^(1/2), observed levels

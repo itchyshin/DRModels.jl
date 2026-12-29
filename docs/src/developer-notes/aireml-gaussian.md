@@ -174,7 +174,8 @@ SD. Convergence and standard errors use the same tests as the present fitter, on
 If that point does not pass the convergence test, the present L-BFGS fit runs from its own start and
 from this point, and the higher restricted likelihood is kept.
 
-The method is an internal switch, off by default. It does not cover predictors on `sigma`, slopes, or
+This engine, and the loop above for two responses, are the default for `method = :REML`.
+`algorithm = :lbfgs` asks for the L-BFGS search instead. Neither covers predictors on `sigma`, slopes, or
 a second random effect.
 
 ## 9. Comparison with drmTMB, and timings

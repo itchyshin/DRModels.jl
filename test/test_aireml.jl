@@ -121,11 +121,12 @@ end
 # ---- Relatedness models (relmat, animal, spatial), one response: one decomposition of K ----
 
 # The present and the new engine on the same call; `finished` names the engine whose answer was kept.
-_relmat_now(d) = DRModels._fit_structured_gaussian(Gaussian(), d.y, d.X, ones(length(d.y), 1), d.g, size(d.K, 1), d.K,
-    ["b$j" for j in axes(d.X, 2)], ["(Intercept)"], :id, 1e-8; reml = true)
+_relmat_fit(d, algorithm) = DRModels._fit_structured_gaussian(Gaussian(), d.y, d.X, ones(length(d.y), 1), d.g, size(d.K, 1), d.K,
+    ["x$j" for j in 1:size(d.X, 2)], ["(Intercept)"], :id, 1e-8; reml = true, algorithm)
+_relmat_now(d) = _relmat_fit(d, :lbfgs)                      # the L-BFGS search
 function _relmat_new(d; request = :fast)
     e = DRModels._REMLEngine(request)
-    f = DRModels._with_reml_engine(() -> _relmat_now(d), e)
+    f = DRModels._with_reml_engine(() -> _relmat_fit(d, :auto), e)
     return f, e.finished
 end
 
@@ -162,11 +163,11 @@ if _aireml_run("G3R")
         rng = MersenneTwister(31)
         G = 12; id = repeat(1:G, inner = 4); base = _relmat_data(rng, G, 4)
         tab = (; y = base.y, x = base.X[:, 2], id); xy = randn(rng, G, 2)
-        calls = (relmat = () -> drm(bf(@formula(y ~ x + relmat(1 | id)), @formula(sigma ~ 1)), Gaussian(); data = tab, K = base.K, method = :REML),
-                 animal = () -> drm(bf(@formula(y ~ x + animal(1 | id)), @formula(sigma ~ 1)), Gaussian(); data = tab, A = base.K, method = :REML),
-                 spatial = () -> drm(bf(@formula(y ~ x + spatial(1 | id)), @formula(sigma ~ 1)), Gaussian(); data = tab, coords = xy, method = :REML))
+        calls = (relmat = alg -> drm(bf(@formula(y ~ x + relmat(1 | id)), @formula(sigma ~ 1)), Gaussian(); data = tab, K = base.K, method = :REML, algorithm = alg),
+                 animal = alg -> drm(bf(@formula(y ~ x + animal(1 | id)), @formula(sigma ~ 1)), Gaussian(); data = tab, A = base.K, method = :REML, algorithm = alg),
+                 spatial = alg -> drm(bf(@formula(y ~ x + spatial(1 | id)), @formula(sigma ~ 1)), Gaussian(); data = tab, coords = xy, method = :REML, algorithm = alg))
         for call in calls
-            old = call(); e = DRModels._REMLEngine(:fast); new = DRModels._with_reml_engine(call, e)
+            old = call(:lbfgs); e = DRModels._REMLEngine(:fast); new = DRModels._with_reml_engine(() -> call(:auto), e)
             @test e.finished === :decomposed                    # no silent fallback
             @test new.converged && old.converged
             @test new.reml_loglik ≈ old.reml_loglik atol = 1e-8
@@ -181,7 +182,7 @@ if _aireml_run("G3R")
             @test new.nll(t) ≈ old.nll(t) rtol = 1e-9
             @test ForwardDiff.gradient(new.nll, t) ≈ ForwardDiff.gradient(old.nll, t) rtol = 1e-7
         end
-        @test DRModels._reml_engine_request() === nothing      # the switch does not leak
+        @test !haskey(task_local_storage(), DRModels._REML_ENGINE_KEY)   # the test record does not leak
         # interior cases against 20 dense searches
         for seed in 1:20, (G, m, p) in ((8, 3, 2), (15, 4, 4))
             d = _relmat_data(MersenneTwister(seed), G, m; p)
@@ -268,7 +269,7 @@ if _aireml_run("G4R")
         f, fin = _relmat_new((; y = [0.3, -0.7], X = [1.0 0.3; 1.0 -1.2], g = [1, 2], K = Matrix(1.0I, 2, 2)))
         @test fin === :lbfgs
         # the record is cleared when the object is used again
-        e = DRModels._REMLEngine(:fast); DRModels._with_reml_engine(() -> _relmat_now(d), e); @test e.finished === :decomposed
+        e = DRModels._REMLEngine(:fast); DRModels._with_reml_engine(() -> _relmat_fit(d, :auto), e); @test e.finished === :decomposed
         DRModels._with_reml_engine(() -> nothing, e); @test e.finished === :none
         # sigma ~ 0 + x has one column but is not an intercept: never the new engine
         x = 1 .+ rand(MersenneTwister(2), length(d.y)); e = DRModels._REMLEngine(:fast)
@@ -370,9 +371,9 @@ function _q2_fit(d; request = nothing, method = :REML)
     f1, f2 = t(d.kind)
     form = bf(mu1 = f1, mu2 = f2, sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
     kw = d.kind === :phylo ? (; tree = d.phy) : d.kind === :relmat ? (; K = d.K) : d.kind === :animal ? (; A = d.K) : (; coords = d.coords)
-    e = request === nothing ? nothing : DRModels._REMLEngine(request)
-    f = DRModels._with_reml_engine(() -> drm(form, Gaussian(); data = d.tab, method, kw...), e)
-    return f, e === nothing ? :none : e.finished
+    e = DRModels._REMLEngine(something(request, :fast)); algorithm = request === nothing ? :lbfgs : :auto
+    f = DRModels._with_reml_engine(() -> drm(form, Gaussian(); data = d.tab, method, algorithm, kw...), e)
+    return f, e.finished
 end
 
 # Highest REML value known for the data: the loop from 12 further random starts, on the raw scale.
@@ -563,4 +564,53 @@ if _aireml_run("G5")
         end
     end
     println("AIREML G5 PASSED")
+end
+
+if _aireml_run("GD")
+    @testset "default engines, and the way back" begin
+        ran(f) = (e = DRModels._REMLEngine(:fast); r = DRModels._with_reml_engine(f, e); (r, e.finished))
+        d = _relmat_data(MersenneTwister(5), 12, 4); tab = (; y = d.y, x = d.X[:, 2], id = d.g)
+        q = _q2_data(3); qr2 = _q2_data(3; kind = :relmat, G = 12)
+        biv(k) = bf(mu1 = k === :phylo ? @formula(y1 ~ x + phylo(1 | id)) : @formula(y1 ~ x + relmat(1 | id)),
+                    mu2 = k === :phylo ? @formula(y2 ~ x + phylo(1 | id)) : @formula(y2 ~ x + relmat(1 | id)),
+                    sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
+        sig = @formula(sigma ~ 1)
+        cases = ((bf(@formula(y ~ x + relmat(1 | id)), sig), tab, (; K = d.K), :decomposed),
+                 (bf(@formula(y ~ x + animal(1 | id)), sig), tab, (; A = d.K), :decomposed),
+                 (bf(@formula(y ~ x + spatial(1 | id)), sig), tab, (; coords = hcat(1.0:12, abs2.(1.0:12) ./ 7)), :decomposed),
+                 (biv(:phylo), q.tab, (; tree = q.phy), :aireml), (biv(:relmat), qr2.tab, (; K = qr2.K), :aireml))
+        for (form, data, kw, engine) in cases
+            go(; more...) = drm(form, Gaussian(); data, kw..., more...)
+            old, fin = ran(() -> go(method = :REML, algorithm = :lbfgs)); @test fin === :none
+            new = go(method = :REML)                                       # no switch: the default
+            @test ran(() -> go(method = :REML))[2] === engine
+            @test new.theta != old.theta                                   # it was a different search
+            @test new.converged && old.converged && convergence_status(new) == convergence_status(old)
+            @test estimation_method(new) === :REML
+            @test new.reml_loglik ≈ old.reml_loglik atol = 1e-6
+            @test isapprox(sqrt.(abs.(diag(new.vcov))), sqrt.(abs.(diag(old.vcov))); rtol = 1e-2, nans = true)
+            @test ran(() -> go())[2] === :none                             # ML does not reach it
+            @test go().theta == go(algorithm = :lbfgs).theta
+            # a refit is the same fit
+            @test update(new; data, method = :REML, kw...).theta == new.theta
+            engine === :aireml && continue            # bootstrap_result does not support this model with any engine
+            # bootstrap refits: the same draws give the same intervals from either search
+            ci(f, alg) = bootstrap_result(f; data, B = 12, rng = MersenneTwister(1), algorithm = alg, kw...)
+            a = ci(new, :auto); b = ci(old, :lbfgs)
+            @test a.used == b.used >= 11
+            near(u, v) = isapprox(u, v; atol = 0.02 * (1 + abs(v)), nans = true) || max(u, v) < -8   # a log SD of zero
+            for (u, v) in zip(a.summary, b.summary)
+                @test near(u.lower, v.lower) && near(u.upper, v.upper)
+            end
+        end
+        # missing responses that also remove a whole level
+        y = convert(Vector{Union{Missing,Float64}}, d.y); y[[2, 9]] .= missing; y[d.g .== 5] .= missing
+        gappy(alg) = drm(cases[1][1], Gaussian(); data = merge(tab, (; y)), K = d.K, method = :REML, algorithm = alg)
+        new, fin = ran(() -> gappy(:auto)); old = gappy(:lbfgs)
+        @test fin === :decomposed && new.converged && old.converged
+        @test new.reml_loglik ≈ old.reml_loglik atol = 1e-6
+        @test new.theta ≈ old.theta rtol = 1e-3
+        @test_throws "algorithm" drm(biv(:phylo), Gaussian(); data = q.tab, tree = q.phy, method = :REML, algorithm = :gls)
+    end
+    println("AIREML GD PASSED")
 end

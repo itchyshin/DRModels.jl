@@ -19,8 +19,8 @@ function save_data(name, tab, K)
     write_rows(name * ".csv", zip(tab...), keys(tab)); write_rows(name * "_K.csv", eachrow(K))
 end
 function fit(tab, K, p, new)
-    e = new ? DRModels._REMLEngine(:fast) : nothing
-    t = @elapsed f = DRModels._with_reml_engine(() -> drm(form(p), Gaussian(); data = tab, K = K, method = :REML), e)
+    e = DRModels._REMLEngine(:fast)
+    t = @elapsed f = DRModels._with_reml_engine(() -> drm(form(p), Gaussian(); data = tab, K = K, method = :REML, algorithm = new ? :auto : :lbfgs), e)
     new && e.finished !== :decomposed && error("the new engine fell back")
     return t, f
 end

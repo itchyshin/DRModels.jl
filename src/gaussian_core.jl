@@ -1328,6 +1328,11 @@ Likewise `ids = …` labels the rows of `coords` of a `spatial(1 | site)` term (
   keep their cell-specific default fitters.
 - `:gls`, `:lbfgs` — legacy dense leaf-covariance fitters for the Gaussian
   phylogenetic-mean cell and aliases for the usual default fitters elsewhere.
+  One exception: with `method = :REML`, `sigma ~ 1` and a single `relmat(1 | g)`,
+  `animal(1 | g)` or `spatial(1 | g)`, `:auto` decomposes the relatedness matrix once and
+  then searches over one ratio of SDs, while `:lbfgs` keeps the L-BFGS search. Both
+  maximise the same restricted likelihood. `:auto` falls back to L-BFGS if its own search
+  fails or does not converge. `g_tol` applies to the L-BFGS search only.
 - `:em` — force the all-node sparse conjugate-EM route for the Gaussian
   phylogenetic-mean cell. It reaches the same MLE as the dense GLS fit (same β,
   residual σ, and marginal logLik) via closed-form E/M steps with exact O(p)
@@ -2500,7 +2505,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                       "distance that fixes the spatial range is not defined. Check for dropped coordinate variation.")
             Ksp = _gaussian_spatial_sd_kernel(cmat, G, grp)
             return _withformula(_fit_structured_gaussian(fam, y, Xμ, Xσ, gidx, G, Ksp, nmμ, nmσ, grp, g_tol;
-                                                         reml = method === :REML), f)
+                                                         reml = method === :REML, algorithm = algorithm), f)
         end
         Kmat = if kind === :relmat
             K === nothing && error("relmat(1 | $grp) needs `K = …`")
@@ -2561,7 +2566,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         size(Kmat) == (G, G) || error("structured matrix must be $(G)×$(G) (the number of `$grp` levels)")
         return _withphyloscale(_withformula(
             _fit_structured_gaussian(fam, y, Xμ, Xσ, gidx, G, Kmat, nmμ, nmσ, grp, g_tol;
-                                     reml = method === :REML), f), :correlation)
+                                     reml = method === :REML, algorithm = algorithm), f), :correlation)
     end
     if metav !== nothing
         _require_finite_data_column(data, metav; label="meta_V($(metav))")
