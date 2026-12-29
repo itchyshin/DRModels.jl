@@ -351,3 +351,24 @@ end
         @test info.converged && info.max_gradient <= 1e-3 && info.pd_hessian === true
     end
 end
+
+# refs #1453: drmTMB reads a missing or non-finite gradient as `not_converged` before the
+# boundary rule. At a boundary it used to read `:degenerate`.
+@testset "a missing or non-finite gradient is :not_converged, also at a boundary (#1453)" begin
+    # The objective can be read at the estimate and nowhere else, so no gradient can be had:
+    # the callback gives NaN, and ForwardDiff and the central difference both fail.
+    function nan_gradient(fit)
+        at_estimate(θ) = θ == fit.theta ? -fit.loglik : error("no objective here")
+        return DRModels._withnll(fit, at_estimate, (g, θ) -> fill!(g, NaN))
+    end
+    ok = _cs_fit(resd = 5e-5)
+    @test convergence_status(ok) === :boundary
+    for fit in (_cs_fit(resd = 5e-5), _cs_fit(resd = 0.5))
+        bad = nan_gradient(fit)
+        @test DRModels._fit_objective_gradient(bad) === nothing
+        @test convergence_status(bad) === :not_converged
+        @test !is_converged(bad)
+        @test convergence_info(bad).max_gradient == Inf
+    end
+    @test !isempty(convergence_info(nan_gradient(ok)).boundary_params)
+end

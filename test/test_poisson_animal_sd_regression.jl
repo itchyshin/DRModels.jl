@@ -1,8 +1,9 @@
 using DRModels, Test, Random, LinearAlgebra, Serialization
+using StableRNGs
 import Distributions
 
 function _poisson_animal_sd_fixture(; G = 36, m = 18, seed = 20261022)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     order = randperm(rng, G)
     labels = ["animal_$(i)" for i in order]
     R = 0.45 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
@@ -74,14 +75,14 @@ end
     precision_simulator = DRModels._marginal_simulator_build(
         precision_fit, data; Ainv)
     covariance_simulator = DRModels._marginal_simulator_build(fit, data; A)
-    @test precision_simulator(MersenneTwister(202610251)) ==
-          covariance_simulator(MersenneTwister(202610251))
+    @test precision_simulator(StableRNG(202610251)) ==
+          covariance_simulator(StableRNG(202610251))
     precision_boot = bootstrap_result(precision_fit; data, Ainv, B = 1,
-        rng = MersenneTwister(202610252), failures = :skip)
+        rng = StableRNG(202610252), failures = :skip)
     @test precision_boot.attempted == precision_boot.used == 1
     @test precision_boot.failed == 0
 
-    row_order = randperm(MersenneTwister(20261025), length(data.y))
+    row_order = randperm(StableRNG(20261025), length(data.y))
     reordered_data = (; y = data.y[row_order], x = data.x[row_order],
                       z = data.z[row_order], g = data.g[row_order])
     original_labels = unique(data.g)
@@ -121,8 +122,8 @@ end
 
     seed = 20261023
     simulator = DRModels._marginal_simulator_build(fit, data; A)
-    actual = simulator(MersenneTwister(seed))
-    oracle_rng = MersenneTwister(seed)
+    actual = simulator(StableRNG(seed))
+    oracle_rng = StableRNG(seed)
     sd_group = exp.(hcat(ones(length(fixture.zgroup)), fixture.zgroup) * coef(fit, :sd))
     latent_draw = sd_group .* (cholesky(Symmetric(fixture.A)).L *
                                randn(oracle_rng, length(sd_group)))
@@ -138,7 +139,7 @@ end
     reloaded = open(deserialize, path)
     @test predict_parameters(reloaded, data)[:sd] ≈ fit.scales[:sd]
     boot = bootstrap_result(fit; data, A, B = 1,
-        rng = MersenneTwister(20261024), failures = :skip)
+        rng = StableRNG(20261024), failures = :skip)
     @test boot.attempted == boot.used == 1
     @test boot.failed == 0
     @test Set(row.param for row in boot.summary) == Set([:mu, :sd])
@@ -156,7 +157,7 @@ end
 
 @testset "Poisson animal SD regression preserves supplied covariance scale" begin
     fixture = _poisson_animal_sd_fixture(; seed = 20261026)
-    rng = MersenneTwister(2026102601)
+    rng = StableRNG(2026102601)
     data, A = fixture.data, fixture.A
     alpha = fixture.alpha
     latent = cholesky(Symmetric(A)).L * randn(rng, length(fixture.zgroup))
@@ -179,8 +180,8 @@ end
 
     seed = 2026102602
     simulator = DRModels._marginal_simulator_build(fit, raw_data; A)
-    actual = simulator(MersenneTwister(seed))
-    oracle_rng = MersenneTwister(seed)
+    actual = simulator(StableRNG(seed))
+    oracle_rng = StableRNG(seed)
     sd_group = exp.(hcat(ones(length(fixture.zgroup)), fixture.zgroup) *
                      coef(fit, :sd))
     latent_draw = sd_group .* (cholesky(Symmetric(A)).L *

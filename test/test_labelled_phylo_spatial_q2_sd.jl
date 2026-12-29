@@ -10,6 +10,7 @@
 # first run: -loglik vs oracle atol 1e-4 (Laplace) / 1e-6 (Gaussian); rho
 # recovery |rho_hat - 0.5| < 0.45; labelled loglik >= unlabelled - 1e-6.
 using DRModels, Test, Random, LinearAlgebra, Statistics
+using StableRNGs
 import Distributions
 
 const _LPS_BITS = 5                         # 32 tips, balanced binary tree
@@ -174,7 +175,7 @@ end
                 s1 = exp.(hcat(ones(length(y)), data.z1) * theta[6:7])
                 v = exp(2 * theta[3]) .+ diag(C)[fx.gi] .* (s0 .^ 2 .+ data.x .^ 2 .* s1 .^ 2 .+
                                                          2 * rho .* data.x .* s0 .* s1)
-                Y = simulate(fit; nsim = 3000, rng = MersenneTwister(11), data, kw...)
+                Y = simulate(fit; nsim = 3000, rng = StableRNG(11), data, kw...)
                 vs = vec(var(Y; dims = 2))
                 for rows in (findall(>(0.9), data.x), findall(<(-0.9), data.x))
                     @test abs(mean(vs[rows]) / mean(v[rows]) - 1) < 0.05
