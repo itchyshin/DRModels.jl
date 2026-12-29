@@ -220,7 +220,7 @@ export @formula, poly, I, bf, drm_formula, drm, Gaussian, Student, SkewNormal, N
        profile_sigma_a,
        is_converged, converged, convergence_status, convergence_info, niterations, deviance, dof_residual,
        lrtest, anova, aicc, weights, update,
-       chibar_pvalue, lrt_boundary,
+       chibar_pvalue, lrt_boundary, LrtBoundaryResult, format_lrt_boundary,
        bias_correct,
        heritability, repeatability, icc,
        coevolution_cor, coevolution_vc, coevolution_summary,
