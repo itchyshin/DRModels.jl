@@ -364,53 +364,7 @@ function _covariance_correlations(Σ::AbstractMatrix)
                    for i in 1:(length(sd) - 1) for j in (i + 1):length(sd)]
 end
 
-"""
-    convergence_status(fit) -> Symbol
-
-Classify a fit as `:converged`, `:not_converged`, `:boundary`, or `:degenerate`.
-The optimizer and Newton-step checks use the objective actually fitted:
-the penalized objective for MAP fits and the data objective otherwise.
-
-1. `:not_converged` unless the optimizer finished and the objective is finite.
-2. `:not_converged` when the gradient is unavailable, or one more Newton step would move
-   some parameter by more than `0.001` of its standard error (a parameter at an identified
-   active bound is held there). A parameter without a standard error is judged by its
-   scale-relative gradient instead, at most `1e-4`.
-3. `:degenerate` when a geometry screen fires: a Poisson or NegBinomial2
-   fixed-effect MLE that does not exist (#1109), a fixed-effect-only Binomial
-   fit with (quasi-)complete separation (#1186; drmTMB `binomial_separation`),
-   a fixed-effect-only CumulativeLogit fit with (quasi-)complete separation (#1221),
-   a fixed-effect-only BetaBinomial fit with (quasi-)complete separation (#1220),
-   a Gaussian residual-scale collapse, or an aliased fixed-effect column.
-4. `:boundary` only when a random-effect SD is below `1e-4` (as a ratio to
-   `sd(y)` for the location of `Gaussian`, `Student` and `SkewNormal` fits), a residual or
-   random-effect correlation has absolute value above `0.98`, a `temporal()`
-   parameter is at an interpretability limit (drmTMB `temporal_boundary`), a random-
-   effect log SD reaches the sparse-Laplace floor near `-8`, or the zero-mass linear
-   predictor of a zero-inflated or hurdle count fit with `(1 | g)` reaches 15 in absolute
-   value in some row while the fit is otherwise valid (#1470; DRModels.jl only), and the
-   fitted objective is stationary. At a true active optimizer bound, stationarity uses
-   the projected score and lower/upper KKT sign condition. A wrong bound sign
-   is `:not_converged`; an unresolvable active coordinate is `:degenerate`.
-5. `:degenerate` unless the covariance/Hessian is positive definite, standard
-   errors are finite, and no standard error exceeds 50 and 1000 times the
-   median of standard errors below 50 (or the smallest standard error when
-   none is below 50). Location standard errors of those three families are divided
-   by `sd(y)` first.
-6. `:converged` otherwise.
-
-A q=2 structured REML fit whose final finite-difference gradient replaced a
-non-finite probe with 0 is `:boundary` before these rules run (refs #946).
-That 0 is not a real score, so it is not treated as stationarity.
-
-A skipped or unavailable Hessian is not evidence of positive definiteness.
-For a prior fit the penalized Hessian determines convergence. The
-unpenalized Hessian is reported separately by [`check_drm`](@ref) to identify
-parameters held by prior curvature.
-
-[`is_converged`](@ref) and [`converged`](@ref) are `true` only for
-`:converged`. The raw optimiser flag is `fit.converged`.
-"""
+# AGHQ objectives may expose a diagnostic wrapper for gradient probes.
 function _diagnostic_objective(nll::_AGHQDiagnosticObjective)
     snapshot = copy(nll.bcache)
     return θ -> nll.diagnostic(θ, copy(snapshot))
@@ -624,18 +578,56 @@ end
 """
     convergence_status(fit::DrmFit) -> Symbol
 
-Classify a fitted model as `:converged`, `:not_converged`, `:boundary`, or
-`:degenerate` using optimizer completion, the Newton step in standard errors (at most
-`0.001`), parameter boundaries, fit geometry, and Hessian-based uncertainty checks.
-[`convergence_info`](@ref) returns the status with the values behind it. When a prior is
-active, the status checks the penalized fit objective. Use [`is_converged`](@ref)
-for the corresponding Boolean predicate. The raw optimizer flag is available
-as `fit.converged`. A [`Student`](@ref) fit (univariate or bivariate) whose fitted
-degrees of freedom exceed `1000` in every row (`1/nu < 1e-3`, the Gaussian limit) is
-`:boundary` instead of `:converged`; a fit already `:not_converged` or `:degenerate`
-keeps that status. If standard errors were skipped, this check evaluates the
-objective Hessian when available; it does not add standard errors to the fit.
-This curvature check can be expensive for models with many parameters.
+Classify a fit as `:converged`, `:not_converged`, `:boundary`, or `:degenerate`.
+The optimizer and Newton-step checks use the objective actually fitted:
+the penalized objective for MAP fits and the data objective otherwise.
+
+1. `:not_converged` unless the optimizer finished and the objective is finite.
+2. `:not_converged` when the gradient is unavailable, or one more Newton step would move
+   some parameter by more than `0.001` of its standard error (a parameter at an identified
+   active bound is held there). A parameter without a standard error is judged by its
+   scale-relative gradient instead, at most `1e-4`.
+3. `:degenerate` when a geometry screen fires: a Poisson or NegBinomial2
+   fixed-effect MLE that does not exist (#1109), a fixed-effect-only Binomial
+   fit with (quasi-)complete separation (#1186; drmTMB `binomial_separation`),
+   a fixed-effect-only CumulativeLogit fit with (quasi-)complete separation (#1221),
+   a fixed-effect-only BetaBinomial fit with (quasi-)complete separation (#1220),
+   a Gaussian residual-scale collapse, or an aliased fixed-effect column.
+4. `:boundary` only when a random-effect SD is below `1e-4` (as a ratio to
+   `sd(y)` for the location of `Gaussian`, `Student` and `SkewNormal` fits), a residual or
+   random-effect correlation has absolute value above `0.98`, a `temporal()`
+   parameter is at an interpretability limit (drmTMB `temporal_boundary`), a random-
+   effect log SD reaches the sparse-Laplace floor near `-8`, or the zero-mass linear
+   predictor of a zero-inflated or hurdle count fit with `(1 | g)` reaches 15 in absolute
+   value in some row while the fit is otherwise valid (#1470; DRModels.jl only), and the
+   fitted objective is stationary. At a true active optimizer bound, stationarity uses
+   the projected score and lower/upper KKT sign condition. A wrong bound sign
+   is `:not_converged`; an unresolvable active coordinate is `:degenerate`.
+5. `:degenerate` unless the covariance/Hessian is positive definite, standard
+   errors are finite, and no standard error exceeds 50 and 1000 times the
+   median of standard errors below 50 (or the smallest standard error when
+   none is below 50). Location standard errors of those three families are divided
+   by `sd(y)` first.
+6. `:converged` otherwise.
+
+A q=2 structured REML fit whose final finite-difference gradient replaced a
+non-finite probe with 0 is `:boundary` before these rules run (refs #946).
+That 0 is not a real score, so it is not treated as stationarity.
+
+A skipped or unavailable Hessian is not evidence of positive definiteness.
+For a prior fit the penalized Hessian determines convergence. The
+unpenalized Hessian is reported separately by [`check_drm`](@ref) to identify
+parameters held by prior curvature.
+
+[`convergence_info`](@ref) returns the status with the values behind it.
+[`is_converged`](@ref) and [`converged`](@ref) are `true` only for
+`:converged`. The raw optimiser flag is `fit.converged`. A [`Student`](@ref) fit
+(univariate or bivariate) whose fitted degrees of freedom exceed `1000` in every
+row (`1/nu < 1e-3`, the Gaussian limit) is `:boundary` instead of `:converged`;
+a fit already `:not_converged` or `:degenerate` keeps that status. If standard
+errors were skipped, this check evaluates the objective Hessian when available;
+it does not add standard errors to the fit. This curvature check can be expensive
+for models with many parameters.
 
 The low-level fitters `fit_coevolution`, `fit_coevolution_q2_residual`,
 `fit_q4_sparse_tmb` and `fit_q4_sparse_fisherz` return a `NamedTuple`,

@@ -3783,82 +3783,6 @@ function corpairs(fit::DrmFit)
     return Dict{Symbol,Vector{Float64}}()
 end
 
-"""
-    predict(fit, newdata; type = :response, se = false) -> Vector / Dict / NamedTuple
-
-Population-level prediction on `newdata` (a NamedTuple / column table) with every
-random and structured effect **set to zero**: the prediction for an average group
-(`b = 0`), not an average over groups. `type = :link` returns `Xβ̂`;
-`type = :response` (default) returns `invlink(Xβ̂)` of the location parameter with
-those random effects set to 0 (equivalently `g⁻¹(Xβ̂)`: `exp` for Poisson/Gamma,
-`logistic` for Beta/Binomial/ZeroOneBeta, identity for Gaussian), as drmTMB's
-`predict(type = "response")` does: "the response scale of the requested
-distributional parameter", not always `E[Y]`. So for zero-inflated and hurdle
-count families and zero-truncated counts it is the component count mean `μ`, for
-ZeroOneBeta the Beta-component mean `logistic(Xβ̂)`, for CumulativeLogit the
-location linear predictor `Xβ̂`, and for `LogNormal` the **log-scale** `μ`
-(equal to `type = :link`, as in drmTMB; it was `exp(μ)` before the drmTMB
-convention was adopted).
-
-`type = :mean` returns the response mean `E[Y]` at `newdata` (drmTMB's
-`predict(type = "mean")`, and what [`fitted`](@ref) returns in-sample):
-`exp(μ + σ²/2)` for `LogNormal`, `(1 - π) μ` for zero-inflated counts,
-`μ / (1 - P(0))` for zero-truncated counts, `(1 - π) μ / (1 - P(0))` for hurdle
-counts, the zero/one-inflated mixture mean for ZeroOneBeta, the expected category
-score for `CumulativeLogit` (the same quantity as [`fitted`](@ref) in-sample),
-and `μ` for every other family whose mean is `μ`. It takes no `se` and is
-univariate only. `type = :median` is `exp(Xβ̂)` for `LogNormal`
-(the response-scale median that `type = :response` returned before), one vector
-per response for a bivariate fit. A bivariate `LogNormal` fit follows the same
-rule: `type = :response` is the log-scale `μ`, as in drmTMB.
-A `newdata` of single values, `(; x = 0.5)`, is one row. When other columns are vectors,
-a predictor given as a single value is an `ArgumentError`, and any other single value is
-ignored. An empty `newdata`, or formula columns of different lengths, is an `ArgumentError`.
-Grouping columns in `newdata` (the `(1 | g)` labels) are **ignored** for
-population-level prediction: every row gets the fixed-effect linear predictor
-with random effects at zero, so an unseen site ID or integer group code is
-allowed and is **not** an error. Univariate returns a vector; bivariate
-returns `Dict(:mu1 => …, :mu2 => …)`. In-sample, `predict(fit, data) ≈ fitted(fit; re = :zero)`
-on the fixed-effect and ordinary `(1 | g)` routes of the GLM-type families
-(Gaussian, Poisson, NegBinomial2, Gamma, Beta, Binomial); for the other families
-`predict(fit, data; type = :mean) ≈ fitted(fit; re = :zero)` ([`fitted`](@ref) lists the
-fits whose stored values differ).
-
-With an identity link (Gaussian) the `b = 0` prediction is also the marginal mean,
-averaged over the random-effect distribution. With a nonlinear link it is not,
-because the inverse link of the average linear predictor differs from the average
-of the inverse link. For a log link (Poisson, NegBinomial2, Gamma) and one normal
-random intercept of SD `σ_b`, the marginal mean is `exp(Xβ̂ + σ_b²/2)`, that is
-`predict(fit, newdata) .* exp(re_sd(fit)[:g]^2 / 2)` for grouping `g`. For a logit
-link it has no closed form and lies between `predict` and 1/2 (strictly closer to
-1/2 whenever `Xβ̂ ≠ 0`). DRModels.jl has no marginal-mean predictor: in other cases,
-average `g⁻¹(Xβ̂ + b)` over `b ~ N(0, σ_b²)` numerically.
-
-drmTMB's `predict()` with `newdata` also sets the random effects to zero, so for the
-GLM-type families above the two packages' predictions compare like with like
-(drmTMB's LogNormal prediction is the log-scale `μ`, which `type = :response` and
-`type = :link` both return). Without `newdata`, drmTMB's `predict()`, and so its `fitted()`, add
-the fitted random-effect modes for the fitted rows, and so does `predict(fit)` here.
-
-Fixed-effect factor columns in `newdata` are coded with the levels and contrasts
-of the fitted data (`drm` records them), so `newdata` may hold any subset of the
-fitted levels, in any order, even one row. A fixed-effect level that was not
-fitted is an `ArgumentError` naming the column, the level and the fitted levels,
-as in drmTMB (grouping columns for random intercepts are not checked; see above).
-
-`se = false` (default) is the point prediction above. `se = true` adds
-**delta-method standard errors** for the mean (the glmmTMB `se.fit` convention;
-drmTMB's `predict()` has no `se.fit` argument):
-
-- univariate → a `NamedTuple` `(; prediction, se)`;
-- bivariate  → a `NamedTuple` `(; prediction::Dict, se::Dict)` keyed `:mu1, :mu2`.
-
-The SE uses the μ-block of `vcov(fit)`: link scale `se_i = sqrt(xᵢ' Vμ xᵢ)`
-(with `Vμ = vcov(fit)[r, r]`, `r` the `:mu` coef range from `fit.blocks`);
-response scale multiplies by the inverse-link derivative `|dμ/dη|` at `η̂`
-(identity → 1, exp → `exp(η)`, logistic → `μ(1−μ)`). It carries the uncertainty
-in `β̂` only; the random-effect variance is not added.
-"""
 # Row count of a table prepared by `_predict_prepare_newdata`: its columns have one length.
 _predict_table_nrows(nd::NamedTuple) = isempty(nd) ? 0 : length(first(nd))
 
@@ -4003,6 +3927,82 @@ function _predict_fitted_rows(fit::DrmFit, mu, type::Symbol)
     return eta
 end
 
+"""
+    predict(fit, newdata; type = :response, se = false) -> Vector / Dict / NamedTuple
+
+Population-level prediction on `newdata` (a NamedTuple / column table) with every
+random and structured effect **set to zero**: the prediction for an average group
+(`b = 0`), not an average over groups. `type = :link` returns `Xβ̂`;
+`type = :response` (default) returns `invlink(Xβ̂)` of the location parameter with
+those random effects set to 0 (equivalently `g⁻¹(Xβ̂)`: `exp` for Poisson/Gamma,
+`logistic` for Beta/Binomial/ZeroOneBeta, identity for Gaussian), as drmTMB's
+`predict(type = "response")` does: "the response scale of the requested
+distributional parameter", not always `E[Y]`. So for zero-inflated and hurdle
+count families and zero-truncated counts it is the component count mean `μ`, for
+ZeroOneBeta the Beta-component mean `logistic(Xβ̂)`, for CumulativeLogit the
+location linear predictor `Xβ̂`, and for `LogNormal` the **log-scale** `μ`
+(equal to `type = :link`, as in drmTMB; it was `exp(μ)` before the drmTMB
+convention was adopted).
+
+`type = :mean` returns the response mean `E[Y]` at `newdata` (drmTMB's
+`predict(type = "mean")`, and what [`fitted`](@ref) returns in-sample):
+`exp(μ + σ²/2)` for `LogNormal`, `(1 - π) μ` for zero-inflated counts,
+`μ / (1 - P(0))` for zero-truncated counts, `(1 - π) μ / (1 - P(0))` for hurdle
+counts, the zero/one-inflated mixture mean for ZeroOneBeta, the expected category
+score for `CumulativeLogit` (the same quantity as [`fitted`](@ref) in-sample),
+and `μ` for every other family whose mean is `μ`. It takes no `se` and is
+univariate only. `type = :median` is `exp(Xβ̂)` for `LogNormal`
+(the response-scale median that `type = :response` returned before), one vector
+per response for a bivariate fit. A bivariate `LogNormal` fit follows the same
+rule: `type = :response` is the log-scale `μ`, as in drmTMB.
+A `newdata` of single values, `(; x = 0.5)`, is one row. When other columns are vectors,
+a predictor given as a single value is an `ArgumentError`, and any other single value is
+ignored. An empty `newdata`, or formula columns of different lengths, is an `ArgumentError`.
+Grouping columns in `newdata` (the `(1 | g)` labels) are **ignored** for
+population-level prediction: every row gets the fixed-effect linear predictor
+with random effects at zero, so an unseen site ID or integer group code is
+allowed and is **not** an error. Univariate returns a vector; bivariate
+returns `Dict(:mu1 => …, :mu2 => …)`. In-sample, `predict(fit, data) ≈ fitted(fit; re = :zero)`
+on the fixed-effect and ordinary `(1 | g)` routes of the GLM-type families
+(Gaussian, Poisson, NegBinomial2, Gamma, Beta, Binomial); for the other families
+`predict(fit, data; type = :mean) ≈ fitted(fit; re = :zero)` ([`fitted`](@ref) lists the
+fits whose stored values differ).
+
+With an identity link (Gaussian) the `b = 0` prediction is also the marginal mean,
+averaged over the random-effect distribution. With a nonlinear link it is not,
+because the inverse link of the average linear predictor differs from the average
+of the inverse link. For a log link (Poisson, NegBinomial2, Gamma) and one normal
+random intercept of SD `σ_b`, the marginal mean is `exp(Xβ̂ + σ_b²/2)`, that is
+`predict(fit, newdata) .* exp(re_sd(fit)[:g]^2 / 2)` for grouping `g`. For a logit
+link it has no closed form and lies between `predict` and 1/2 (strictly closer to
+1/2 whenever `Xβ̂ ≠ 0`). DRModels.jl has no marginal-mean predictor: in other cases,
+average `g⁻¹(Xβ̂ + b)` over `b ~ N(0, σ_b²)` numerically.
+
+drmTMB's `predict()` with `newdata` also sets the random effects to zero, so for the
+GLM-type families above the two packages' predictions compare like with like
+(drmTMB's LogNormal prediction is the log-scale `μ`, which `type = :response` and
+`type = :link` both return). Without `newdata`, drmTMB's `predict()`, and so its `fitted()`, add
+the fitted random-effect modes for the fitted rows, and so does `predict(fit)` here.
+
+Fixed-effect factor columns in `newdata` are coded with the levels and contrasts
+of the fitted data (`drm` records them), so `newdata` may hold any subset of the
+fitted levels, in any order, even one row. A fixed-effect level that was not
+fitted is an `ArgumentError` naming the column, the level and the fitted levels,
+as in drmTMB (grouping columns for random intercepts are not checked; see above).
+
+`se = false` (default) is the point prediction above. `se = true` adds
+**delta-method standard errors** for the mean (the glmmTMB `se.fit` convention;
+drmTMB's `predict()` has no `se.fit` argument):
+
+- univariate → a `NamedTuple` `(; prediction, se)`;
+- bivariate  → a `NamedTuple` `(; prediction::Dict, se::Dict)` keyed `:mu1, :mu2`.
+
+The SE uses the μ-block of `vcov(fit)`: link scale `se_i = sqrt(xᵢ' Vμ xᵢ)`
+(with `Vμ = vcov(fit)[r, r]`, `r` the `:mu` coef range from `fit.blocks`);
+response scale multiplies by the inverse-link derivative `|dμ/dη|` at `η̂`
+(identity → 1, exp → `exp(η)`, logistic → `μ(1−μ)`). It carries the uncertainty
+in `β̂` only; the random-effect variance is not added.
+"""
 function predict(fit::DrmFit, newdata; type::Symbol = :response, se::Bool = false)
     se && _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("predict: standard errors are not qualified for $(_prior_kind_label(fit)) fits"))
     f = fit.formula
