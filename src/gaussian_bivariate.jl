@@ -1217,6 +1217,7 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         D = Matrix(Symmetric([σ1^2 ρ * σ1 * σ2; ρ * σ1 * σ2 σ2^2]))
         ℓ, = coevo_marginal_cov(prob, Q_cond, β, chΛ, D)
         method === :ML && return -ℓ
+        isfinite(ℓ) || return Inf
         # REML (D-342): the objective that was minimised, -(ML log-likelihood at beta) + log|X'V^-1 X| / 2.
         # It is smallest over beta at the GLS coefficients, where it equals minus the REML log-likelihood.
         fix = _q2_profile_and_schur(prob, Q_cond, chΛ, D, β)
