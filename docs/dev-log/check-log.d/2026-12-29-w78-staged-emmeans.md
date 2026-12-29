@@ -1,0 +1,1 @@
+| 2026-12-29 | Staged pairs and emmeans (#2120) | `test/test_w78_staged_emmeans.jl`, five related files, Aqua and import checks, `tools/tests/test_parity_ledger.py`, R replay | 133 focused, 314 related, 28 package and 6 Python checks passed. Both R methods refused all seven fits. | Codex |

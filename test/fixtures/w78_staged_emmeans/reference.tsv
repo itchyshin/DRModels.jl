@@ -1,0 +1,8 @@
+pair	case	status	link	eta	loglik	recover_data	emm_basis
+gaussian_bernoulli	constant	interior	0.54047051637631	0.49334355413299	-299.447037597499	emmeans is unavailable for Arc 6 frozen-margin association estimates.	emmeans is unavailable for Arc 6 frozen-margin association estimates.
+gaussian_nbinom2	constant	interior	0.482716318860825	0.448415931947215	-568.577710972483	emmeans is unavailable for Arc 6 frozen-margin association estimates.	emmeans is unavailable for Arc 6 frozen-margin association estimates.
+bernoulli_bernoulli	constant	interior	0.484644462348224	0.449955035470427	-186.538378266191	emmeans is unavailable for Arc 6 frozen-margin association estimates.	emmeans is unavailable for Arc 6 frozen-margin association estimates.
+bernoulli_nbinom2	constant	interior	0.53430681722304	0.488665867418446	-455.147348513878	emmeans is unavailable for Arc 6 frozen-margin association estimates.	emmeans is unavailable for Arc 6 frozen-margin association estimates.
+nbinom2_nbinom2	constant	interior	0.467321583449062	0.436032230379895	-660.769281266436	emmeans is unavailable for Arc 6 frozen-margin association estimates.	emmeans is unavailable for Arc 6 frozen-margin association estimates.
+bernoulli_nbinom2	varying	interior	NA	NA	NA	emmeans is unavailable for Arc 6 frozen-margin association estimates.	emmeans is unavailable for Arc 6 frozen-margin association estimates.
+bernoulli_bernoulli	boundary	boundary_unresolved	NA	NA	NA	emmeans is unavailable for Arc 6 frozen-margin association estimates.	emmeans is unavailable for Arc 6 frozen-margin association estimates.

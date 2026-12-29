@@ -10,6 +10,9 @@ no drmTMB twin (the reverse "genuinely ahead" pass, #481) -- so DRModels.jl grow
 capability drmTMB lacks (e.g. #471's structured markers on bivariate LogNormal)
 is a written decision instead of unnoticed drift in either direction.
 
+The two emmeans registrations for staged associations (#2120) are reported
+separately. They are S3 methods on another package's generics, not exports.
+
 Always reads drmTMB through `git show <ref>:<path>` rather than the working
 tree. A working checkout can sit hundreds of commits behind `origin/main`
 (2026-08-14: it was 987 behind, and reading it produced a gap list that was
@@ -240,6 +243,24 @@ def has_julia_twin(name: str, julia_exports: list[str]) -> bool:
     return bool(alias and norm(alias) in julia_names)
 
 
+STAGED_PIN = "99bb72f653ab9517475752b94b8da2b4022c4bb3"
+
+
+def staged_emmeans_rows(namespace: str, sha: str) -> dict[str, str]:
+    """Only the exact R build tested by the #2120 fixture has measured behaviour."""
+    names = re.findall(
+        r"^\s*S3method\(\s*emmeans::(recover_data|emm_basis)\s*,\s*drm_pair_association\s*\)",
+        namespace, re.M,
+    )
+    if sha != STAGED_PIN:
+        return {name: "registered, behaviour unverified at this revision" for name in names}
+    missing = {"recover_data", "emm_basis"} - set(names)
+    if missing:
+        raise ValueError(f"Missing pinned emmeans registration: {', '.join(sorted(missing))}")
+    return {name: "R refuses emmeans for frozen margins. Julia has no hook. Decision pending (#2120)"
+            for name in names}
+
+
 def drmtmb_exports(repo: Path, ref: str) -> list[str]:
     ns = git_show(repo, ref, "NAMESPACE")
     return sorted(re.findall(r"^export\((.+?)\)", ns, re.M))
@@ -285,11 +306,11 @@ def main() -> int:
     r_sha = resolve_sha(args.drmtmb, args.ref)
     j_sha = resolve_sha(args.root, args.julia_ref)
     version = re.search(
-        r"^Version:\s*(\S+)", git_show(args.drmtmb, args.ref, "DESCRIPTION"), re.M
+        r"^Version:\s*(\S+)", git_show(args.drmtmb, r_sha, "DESCRIPTION"), re.M
     ).group(1)
 
-    r_exports = drmtmb_exports(args.drmtmb, args.ref)
-    j_exports = drmjl_exports(args.root, args.julia_ref)
+    r_exports = drmtmb_exports(args.drmtmb, r_sha)
+    j_exports = drmjl_exports(args.root, j_sha)
     unmatched = [
         x for x in r_exports
         if not has_julia_twin(x, j_exports) and x not in NOT_CAPABILITY
@@ -313,13 +334,20 @@ def main() -> int:
     ahead_missing = [x for x in ahead_unmatched if x not in AHEAD_ACCOUNTED]
     ahead_accounted = [x for x in ahead_unmatched if x in AHEAD_ACCOUNTED]
 
-    caps = tsv_rows(args.drmtmb, args.ref, "inst/extdata/julia-capabilities.tsv")
-    gates = tsv_rows(args.drmtmb, args.ref, "inst/extdata/julia-gates.tsv")
+    caps = tsv_rows(args.drmtmb, r_sha, "inst/extdata/julia-capabilities.tsv")
+    gates = tsv_rows(args.drmtmb, r_sha, "inst/extdata/julia-gates.tsv")
 
     print(f"drmTMB {version} @ {args.ref} ({r_sha[:9]})")
     print(f"DRModels.jl @ {args.julia_ref} ({j_sha[:9]})")
     print(f"  exports: {len(r_exports)}   DRModels.jl exports: {len(j_exports)}")
     print()
+
+    staged = staged_emmeans_rows(git_show(args.drmtmb, r_sha, "NAMESPACE"), r_sha)
+    if staged:
+        print("STAGED ASSOCIATION (S3 registrations outside the export counts)")
+        for name, status in staged.items():
+            print(f"  emmeans::{name} (drm_pair_association)  {status}")
+        print()
 
     print(f"BRIDGE CAPABILITY ROWS ({len(caps)}) -- the campaign's countdown")
     by_claim: dict[str, list[str]] = {}
