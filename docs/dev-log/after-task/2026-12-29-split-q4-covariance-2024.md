@@ -47,10 +47,15 @@ REML fit still does not read `:converged`.
 ## 9. What Did Not Go Smoothly
 The fixture file named in the issue, `test/test_structured_biv_ranef.jl`, is not in this repository.
 The test simulates a 216-row data set of the same design, so the eigenvalues differ from the issue's.
+`main` moved during the work and changed the same lines of the status code. It was merged in, and the
+checks were run again on the merged code. Two lines (`check_drm`, `bridge_diagnostics`) merged without a
+conflict but read the held entries again; both were corrected.
 
 ## 10. Known Residuals
 - Profile intervals re-optimise all other coordinates, the held ones included. On the test's split fit
   `confint(fit; method = :profile, parm = :rho12)` stops with an error, before and after this change.
+- The status of a split fit is read from the raw covariance: the centred-predictor rule of #936 skips
+  any fit with a `NaN` variance. An uncentred `year^2` in a split fit can therefore still be flagged.
 - The covariance of a REML split fit is still the ML curvature at the REML estimate.
 
 ## 11. Team Learning
