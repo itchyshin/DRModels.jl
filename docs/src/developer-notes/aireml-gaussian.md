@@ -144,7 +144,8 @@ log-likelihood against the present engine.
 The restricted likelihood can have several peaks, and four starts do not always find the highest. This
 is most common for a relatedness matrix with one row per level: six of 220 simulated data sets, against
 ten with the first two starts alone. In 1420 random designs of 4 to 14 levels the new engine was called
-converged below the best known value in 12, and the present engine in 114.
+converged below the best known value in 12, and the present engine in 114. It was
+below the present engine in 3 of them: twice by at most 3e-5, once by 0.006.
 
 HSquared.jl (MIT) is the source of the working-variate form in section 5 (`src/likelihood.jl`,
 `_multi_reml_ai_information!`, commit 19ffdc37). Its one-effect fit already rejects steps that lower the
@@ -164,10 +165,11 @@ now.
 
 For a fixed ratio `h = log(t / s)` the residual variance has the closed form `y'Py / (n - p)`, so the
 search is over `h` alone. The restricted likelihood can have two peaks in `h`, one of them at a zero
-variance. The solver scans the slope over 21 values of `h`, narrows every sign change to a root, follows
-an end where the likelihood still rises, and keeps the best point. It cannot see two sign changes between
-neighbouring values (one of 5790 random designs). `y` is first divided by its residual SD. Convergence and standard errors use
-the same tests as the present fitter, on the same objective in `(beta, log s, log t)`.
+variance. The solver scans the slope over 21 values of `h`, narrows every sign change to a root,
+follows an end where the likelihood still rises, and keeps the best point. It cannot see two sign
+changes between neighbouring values (one of 5790 random designs). `y` is first divided by its residual
+SD. Convergence and standard errors use the same tests as the present fitter, on the same objective in
+`(beta, log s, log t)`.
 
 If that point does not pass the convergence test, the present L-BFGS fit runs from its own start and
 from this point, and the higher restricted likelihood is kept.
