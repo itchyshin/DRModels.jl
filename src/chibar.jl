@@ -176,9 +176,9 @@ They warn (not refuse) when a compared fit did not pass the shared convergence c
 `fit_reduced` are nested in those of `fit_full` (#1002).
 
 It warns when `q` differs from the number of standard deviations that `fit_full` adds
-(plus one for the `sigma` of `Poisson` in `NegBinomial2`), or when the two fits differ
-only in coefficients of `mu`, `sigma` or `rho12`. The values returned still use the `q`
-given. Other families and pairs that differ in another block are not checked (#1002).
+(plus one for the `sigma` of `Poisson` in `NegBinomial2`). The values returned still use
+the `q` given. A pair that adds no standard deviation, two different families otherwise,
+and pairs that differ in a zero-inflation or hurdle block are not checked (#1002).
 
 # Finite-sample behaviour: Poisson vs NegBinomial2
 The 50:50 mixture is the asymptotic null law, and it is accepted as is for the

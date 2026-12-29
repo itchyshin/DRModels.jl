@@ -14,16 +14,15 @@ using Test, Random, Logging
     none = fit(bf(@formula(y ~ x), @formula(sigma ~ 1)))
     mean_only = fit(bf(@formula(y ~ 1), @formula(sigma ~ 1)))
 
-    # two SDs dropped, q = 1; one SD and one slope dropped, q = 2; no SD dropped
+    # two SDs dropped, q = 1; one SD and one slope dropped, q = 2
     @test_logs (:warn, r"differ by 2 variance") match_mode = :any lrt_boundary(both, none)
-    @test_logs (:warn, r"differ by 0 variance") match_mode = :any lrt_boundary(none, mean_only)
-    slope_and_re = fit(bf(@formula(y ~ 1), @formula(sigma ~ 1)))
-    @test_logs (:warn, r"differ by 1 variance") match_mode = :any lrt_boundary(one, slope_and_re; q = 2)
+    @test_logs (:warn, r"differ by 1 variance") match_mode = :any lrt_boundary(one, mean_only; q = 2)
 
     # matching q stays silent, and the returned values do not depend on the check
     @test_logs min_level = Logging.Warn lrt_boundary(both, none; q = 2)
     @test_logs min_level = Logging.Warn lrt_boundary(both, one)
     @test_logs min_level = Logging.Warn lrt_boundary(one, none)
+    @test_logs min_level = Logging.Warn lrt_boundary(none, mean_only)   # no variance added
     t = with_logger(() -> lrt_boundary(both, none), NullLogger())
     @test t.q == 1
     @test t.statistic == 2 * (loglik(both) - loglik(none))

@@ -11,7 +11,7 @@ using Test
         exp.(0.6 .* cos.(group) .+ 0.4 .* sin.(group)) .* e
     data = (; y, x, g = string.(group))
     f = bf(@formula(y ~ x + (1 | pair | g)), @formula(sigma ~ 1 + (1 | pair | g)))
-    fit = drm(f; data, method = :REML)
+    fit = drm(f, Gaussian(); data, method = :REML)
 
     # the fitted value (the empty move is refused, so set one coefficient to its estimate)
     @test objective_at(fit; at = Dict("fixef:resd:g" => coef(fit, :resd)[1])) ≈ -loglik(fit) atol = 1e-8

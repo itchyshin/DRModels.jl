@@ -266,24 +266,20 @@ function _single_variance_boundary_guard(reduced::DrmFit, full::DrmFit, Δdof::I
 end
 
 # `lrt_boundary` (#1002): `q` should count the variances at 0 that separate the two fits.
-# Only warn where that count is known: the same family (or Poisson ⊂ NegBinomial2), and
-# either some SDs are added or the fits differ in fixed-effect blocks alone. A zero-inflation
-# or hurdle block is left alone (its null is a boundary that is not a variance).
+# Warn only where that count is known and positive: the same family (or Poisson ⊂
+# NegBinomial2). A pair that adds no variance stays quiet, and so does one that differs in a
+# zero-inflation or hurdle block (a boundary null that is not a variance).
 function _boundary_q_warn(reduced::DrmFit, full::DrmFit, q::Integer)
     nest = _family_boundary_nest(reduced, full)
     nest === nothing && nameof(typeof(reduced.family)) !== nameof(typeof(full.family)) &&
         return nothing
-    width(f) = Dict(p => length(r) for (p, r) in f.blocks if length(r) > 0)
-    wr, wf = width(reduced), width(full)
-    changed = [p for p in union(keys(wr), keys(wf)) if get(wr, p, 0) != get(wf, p, 0)]
-    any(p -> p in (:zi, :hu, :zoi, :coi), changed) && return nothing
+    width(f, p) = sum(Int[length(r) for (k, r) in f.blocks if k === p])
+    any(p -> width(reduced, p) != width(full, p), (:zi, :hu, :zoi, :coi)) && return nothing
     nsd = _sd_and_correlation_counts(full)[1] - _sd_and_correlation_counts(reduced)[1]
     expected = nsd + (nest === nothing ? 0 : nest.q)
-    expected > 0 || all(p -> p in (:mu, :mu1, :mu2, :sigma, :sigma1, :sigma2, :rho12), changed) ||
-        return nothing
-    q == expected && return nothing
-    @warn "lrt_boundary: `q` = $q, but the two fits differ by $(max(expected, 0)) variance " *
-          "component(s) tested at 0. Check `q`; when no variance component differs, use `lrtest`."
+    (expected <= 0 || q == expected) && return nothing
+    @warn "lrt_boundary: `q` = $q, but the two fits differ by $expected variance " *
+          "component(s) tested at 0. Check `q`."
     return nothing
 end
 
