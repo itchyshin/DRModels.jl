@@ -125,6 +125,7 @@ function _objective_at_nll(fit::DrmFit, θ::AbstractVector)
     nll = fit.nll
     nll === nothing && throw(ArgumentError(
         "objective_at: this fit did not retain an objective"))
+    nll isa _Q2REMLObjective && return Float64(nll.f(θ, true))   # the means follow the variances
     # A REML fit stores the restricted objective on the wrapper and the ML
     # profile on the call. `-loglik` for that fit is the restricted value.
     if nll isa _FitObjectiveGradient && fit.estim_method === :REML

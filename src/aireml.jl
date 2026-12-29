@@ -157,23 +157,31 @@ function _aireml_halfT(st::_AIREMLState, (GL, GD))
 end
 _aireml_halfT(p::_AIREMLProblem, st::_AIREMLState) = _aireml_halfT(st, _aireml_natural_score(p, st))
 
-function _aireml_information(p::_AIREMLProblem, st::_AIREMLState)
-    q = p.q; m = length(st.phi); Di = st.Di; L = st.L
-    h = map(1:m) do j
+# h_j = (dV/dphi_j) P y, the working variates of the AI matrix.
+function _aireml_working(p::_AIREMLProblem, st::_AIREMLState)
+    return map(eachindex(st.phi)) do j
         hj = st.a * st.dD[j]
         if !iszero(st.dL[j])
-            hj += (st.v * st.dL[j]' + p.Qfac \ (st.g * st.dL[j] * L'))[p.group, :]
+            hj += (st.v * st.dL[j]' + p.Qfac \ (st.g * st.dL[j] * st.L'))[p.group, :]
         end
         hj
     end
+end
+
+# GLS coefficients (q x k) of a variate, and its group modes (q x G).
+function _aireml_gls(p::_AIREMLProblem, st::_AIREMLState, hj)
+    w = hj * st.Di
+    rv = vec(st.L' * permutedims(_aireml_Zt(p, w))); rb = vec(permutedims(p.X' * w))
+    b = st.Sfac \ (rb - st.F' * rv)
+    return reshape(b, p.q, p.k), reshape(st.Hfac \ rv - st.F * b, p.q, p.G)
+end
+
+function _aireml_information(p::_AIREMLProblem, st::_AIREMLState)
+    m = length(st.phi); h = _aireml_working(p, st)
     # P h = R^-1 (h - W C^-1 W'R^-1 h)
     Ph = map(h) do hj
-        w = hj * Di
-        rv = vec(L' * permutedims(_aireml_Zt(p, w))); rb = vec(permutedims(p.X' * w))
-        b = st.Sfac \ (rb - st.F' * rv)
-        v = st.Hfac \ rv - st.F * b
-        fit = (permutedims(reshape(v, q, p.G)) * L')[p.group, :] + p.X * permutedims(reshape(b, q, p.k))
-        (hj - fit) * Di
+        b, v = _aireml_gls(p, st, hj)
+        (hj - (permutedims(v) * st.L')[p.group, :] - p.X * permutedims(b)) * st.Di
     end
     return Symmetric([0.5 * dot(h[i], Ph[j]) for i in 1:m, j in 1:m])
 end
@@ -320,6 +328,49 @@ function _fit_q2_aireml(prob::CoevoProblem, Q::SparseMatrixCSC, β0, σ0, rho0)
     return (; β, Λ, residual_cov = D, σ_res = σ, rho12 = D[1, 2] / (σ[1] * σ[2]), reml_loglik = reml,
             ml_loglik = ml, loglik = reml, converged, status = converged ? :converged : :not_converged,
             restarted = false, iterations = steps, u_hat = u)
+end
+
+# `fit.nll` of a two-response REML fit: `f(theta, false)`, the restricted objective at the means in theta.
+# `f(theta, true)` puts the means at their GLS values for the variances in theta, which gives minus the REML
+# log-likelihood of those variances (used by `objective_at`).
+struct _Q2REMLObjective{F}
+    f::F
+end
+(o::_Q2REMLObjective)(theta) = o.f(theta, false)
+
+# Hessian of the REML objective (`fit.nll` of a two-response REML fit) at the estimate, for standard errors.
+# With b(phi) the GLS coefficients and S = X'V^-1 X, that objective is
+# R(b(phi), phi) + (beta - b(phi))' S (beta - b(phi)) / 2, so its blocks at beta = b(phi) are S, -S J and
+# H + J'S J, with J = db/dphi and H the Hessian of the REML likelihood in phi. S and J are exact; H is a
+# five-point difference of the exact score, with an error of order h^4. The wide step keeps rounding in the
+# score small when a residual SD is far below the group SD. All are formed for responses divided by their
+# residual SD and orthonormal columns of X, then moved to theta.
+function _q2_reml_hessian(prob::CoevoProblem, Q::SparseMatrixCSC, theta::AbstractVector; h = 1e-2)
+    k = prob.k; m = 2k; s0 = exp.(theta[m+1:m+2]); f = qr(prob.X); bad = fill(NaN, m + 6, m + 6)
+    all(isfinite, theta) && all(>(0), s0) || return bad
+    p = _aireml_problem(Q, prob.leaf_node, prob.Y ./ s0', Matrix(f.Q))
+    phi = [theta[m+4] - log(s0[1]), theta[m+5] / s0[2], theta[m+6] - log(s0[2]), 0.0, 0.0, theta[m+3]]
+    st = _aireml_try(p, phi); st === nothing && return bad
+    H = zeros(6, 6)
+    for j in 1:6
+        for (t, w) in ((-2, 1), (-1, -8), (1, 8), (2, -1))
+            x = copy(phi); x[j] += t * h; near = _aireml_try(p, x); near === nothing && return bad
+            H[:, j] .+= (w / 12h) .* _aireml_score(p, near)
+        end
+    end
+    # db/dphi_j = -(GLS coefficients of h_j), in the order response 1, then response 2
+    J = reduce(hcat, [-vec(permutedims(_aireml_gls(p, st, hj)[1])) for hj in _aireml_working(p, st)])
+    ord = [2 * (c - 1) + r for r in 1:2 for c in 1:k]
+    U = Matrix(st.Sfac.U)[:, ord]; S = U' * U; SJ = S * J
+    A = [S -SJ; -SJ' (H + H') ./ 2 + J' * SJ]
+    # theta to (scaled coefficients, phi): R beta_r / s0_r; the group factor and residual parameters swap places
+    T = zeros(m + 6, m + 6)
+    for r in 1:2; T[(r-1)*k+1:r*k, (r-1)*k+1:r*k] = f.R ./ s0[r]; end
+    for (i, j, c) in ((1, 4, 1.0), (2, 5, 1 / s0[2]), (3, 6, 1.0), (4, 1, 1.0), (5, 2, 1.0), (6, 3, 1.0))
+        T[m+i, m+j] = c
+    end
+    out = T' * A * T
+    return (out + out') ./ 2
 end
 
 # The new engine, then the present one if it did not converge: from its own starts and from the new
