@@ -301,6 +301,9 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
     fam = _family_name(fit.family)
     println(io, "Distributional regression fit (", fam, ")")
     fixed_map && println(io, "  MAP fit; standard errors are local penalized curvature, and z/p values are withheld.")
+    # #1989: a failed fit's point estimates are not an optimum, so say so before printing them.
+    fit.failed && println(io, "  FAILED FIT: the log-likelihood is non-finite, a failure sentinel or a ",
+        "runaway value.\n  The estimates below are not valid; do not use this fit.")
     status = convergence_status(fit)
     println(io, "  nobs = ", nobs(fit),
                 "   logLik = ", @sprintf("%.4f", _display_loglik(fit)),
@@ -343,11 +346,12 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
             lo, hi = extrema(sg)
             # A single residual SD only when the fitted SDs are identical; a relative
             # tolerance collapsed small but genuinely varying SDs to the first row (W16D-07-F1).
+            scale = fit.failed ? "response scale, failed fit: not a valid estimate" : "response scale"
             if hi == lo
-                println(io, "  Residual SD (response scale) = ", @sprintf("%.4f", first(sg)),
+                println(io, "  Residual SD (", scale, ") = ", @sprintf("%.4f", first(sg)),
                             "   dof_residual = ", dof_residual(fit))
             else
-                println(io, "  Residual SD (response scale) varies with the σ model: ",
+                println(io, "  Residual SD (", scale, ") varies with the σ model: ",
                             @sprintf("%.4f", lo), " to ", @sprintf("%.4f", hi),
                             "   dof_residual = ", dof_residual(fit))
             end
@@ -361,7 +365,7 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
 
     for ((p, r), (_, nms)) in zip(fit.blocks, fit.coefnames)
         println(io)
-        println(io, _block_title(p), ":")
+        println(io, _block_title(p), fit.failed ? " [failed fit: not valid estimates]" : "", ":")
         # One line per note, so nothing wraps in a 78-column code block (the book's
         # width; requested by the stats-hours lane 2026-09-06).
         for note in (fixed_map ? String[] : _block_null_note(p))

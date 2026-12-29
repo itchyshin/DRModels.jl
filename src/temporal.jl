@@ -1095,7 +1095,7 @@ end
 
 The fitted temporal process of a `temporal(...)` Gaussian fit, on natural
 scales: `label` (drmTMB's term label), `structure` (`:ar1` / `:ou`), `sd`
-(process SD σ_t; drmTMB `sdpars\$mu["temporal_sd: <label>"]`), `phi` (AR1
+(process SD `σ_t`; drmTMB `sdpars\$mu["temporal_sd: <label>"]`), `phi` (AR1
 persistence, one occasion apart; drmTMB `corpars\$temporal`) or `decay` (OU
 rate λ in the units of `time`; drmTMB `decaypars\$temporal`) — the other is
 `nothing` — `sd_iid` (the ordinary `(1 | id)` SD, or `nothing`), `sd_phylo`

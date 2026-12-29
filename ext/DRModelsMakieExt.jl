@@ -50,17 +50,19 @@ function _profile(
     dev = Float64.(d.deviance)
     est = Float64(d.estimate)
     cutoff = Float64(d.cutoff)
-    lo, hi = _profile_interval(x, dev, cutoff, est)
+    lo, hi, lo_found, hi_found = _profile_interval(x, dev, cutoff, est)
     param = hasproperty(d, :param) ? string(d.param) : "θ"
     coef = hasproperty(d, :coef) ? string(d.coef) : ""
     level = hasproperty(d, :level) ? d.level : 0.95
     xlab = isempty(coef) ? param : "$param · $coef"
-    caveat = @sprintf(
-        "Confidence Eye: pale region = %.0f%% profile interval [%.3g, %.3g]; hollow = MLE",
-        100 * level,
-        lo,
-        hi,
-    )
+    # An endpoint is named only where the sampled deviance crosses the cutoff (#1990).
+    ends = join((lo_found ? @sprintf("%.3g", lo) : "not reached",
+                 hi_found ? @sprintf("%.3g", hi) : "not reached"), ", ")
+    caveat = lo_found && hi_found ?
+        @sprintf("Confidence Eye: pale region = %.0f%% profile interval [%s]; hollow = MLE",
+                 100 * level, ends) :
+        @sprintf("%.0f%% profile interval [%s]; hollow = MLE\nPale region stops at the grid edge; widen `span`",
+                 100 * level, ends)
 
     fig = Figure(; size=(720, 420))
     ax = Axis(
@@ -78,8 +80,8 @@ function _profile(
         band!(ax, xs, zero(xs), ys; color=(hue, 0.18))
         lines!(ax, xs, ys; color=hue, linewidth=1.5)          # darker upper outline
         lines!(ax, [lo, hi], [0.0, 0.0]; color=hue, linewidth=1.5)
-        lines!(ax, [lo, lo], [0.0, min(cutoff, _interp_dev(x, dev, lo))]; color=hue, linewidth=1.2)
-        lines!(ax, [hi, hi], [0.0, min(cutoff, _interp_dev(x, dev, hi))]; color=hue, linewidth=1.2)
+        lo_found && lines!(ax, [lo, lo], [0.0, min(cutoff, _interp_dev(x, dev, lo))]; color=hue, linewidth=1.2)
+        hi_found && lines!(ax, [hi, hi], [0.0, min(cutoff, _interp_dev(x, dev, hi))]; color=hue, linewidth=1.2)
     end
     lines!(ax, x, dev; color=:black, linewidth=2.0)
     hlines!(ax, [cutoff]; color=(:gray, 0.7), linestyle=:dash)
@@ -97,25 +99,25 @@ function _profile(
     return fig
 end
 
+# `(lo, hi, lo_found, hi_found)`: the sampled region with deviance ≤ cutoff, and for each end
+# whether a crossing was bracketed. An end that was not is only the grid edge (or the estimate).
 function _profile_interval(x::AbstractVector, dev::AbstractVector, cutoff::Real, est::Real)
     n = length(x)
-    n == 0 && return (est, est)
-    if all(d -> d <= cutoff + 1e-12, dev)
-        return (Float64(x[1]), Float64(x[end]))
-    end
     # Leftmost / rightmost grid points with deviance ≤ cutoff, then linear refine.
     inside = findall(d -> d <= cutoff + 1e-12, dev)
-    isempty(inside) && return (est, est)
+    isempty(inside) && return (est, est, false, false)
     iL, iR = first(inside), last(inside)
     lo = Float64(x[iL])
     hi = Float64(x[iR])
-    if iL > 1
+    lo_found = iL > 1 && isfinite(dev[iL - 1])
+    hi_found = iR < n && isfinite(dev[iR + 1])
+    if lo_found
         lo = _cross(x[iL - 1], dev[iL - 1], x[iL], dev[iL], cutoff)
     end
-    if iR < n
+    if hi_found
         hi = _cross(x[iR], dev[iR], x[iR + 1], dev[iR + 1], cutoff)
     end
-    return (lo, hi)
+    return (lo, hi, lo_found, hi_found)
 end
 
 function _cross(x0, y0, x1, y1, c)
@@ -290,12 +292,12 @@ function _centile(d::NamedTuple; kwargs...)
     ref = d.reference
     caption = isempty(keys(ref)) ? "No other covariates in the model." :
         "Other covariates held at reference values: " *
-        join(["$k = $(v isa Real ? @sprintf("%.3g", v) : string(v))" for (k, v) in pairs(ref)], ", ") * "."
+        join(["$k = $(v isa Real && !(v isa Bool) ? @sprintf("%.3g", v) : string(v))" for (k, v) in pairs(ref)], ", ") * "."
     fig = Figure(; size=(720, 480))
     ax = Axis(
         fig[1, 1];
         title="Model-conditional centile chart",
-        subtitle="Plug-in centiles at θ̂, not a population reference standard. " * caption,
+        subtitle="Plug-in centiles at θ̂, not a population reference standard.",
         xlabel=string(d.covariate),
         ylabel="Fitted response quantile",
     )
@@ -303,6 +305,8 @@ function _centile(d::NamedTuple; kwargs...)
         lines!(ax, curve.x, curve.value; linewidth=1.5, label=@sprintf("%g%%", 100 * curve.prob))
     end
     axislegend(ax, "Centile"; position=:lt)
+    # A wrapped caption, not the subtitle: one line of reference values is clipped (#1965).
+    Label(fig[2, 1], caption; word_wrap=true, tellwidth=false, halign=:left, justification=:left)
     return fig
 end
 
