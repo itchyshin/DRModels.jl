@@ -617,7 +617,7 @@ if _aireml_run("GS")
         end
         @test inside >= 8
         # a group correlation of 1: only the direction the data do not identify has no standard error
-        f, _ = _q2_fit(_q2_data(1); request = :fast)
+        f, _ = _drmtmb_fit("phylo", 2, _drmtmb_csv("phylo_q2_s3.csv"))
         @test convergence_status(f) === :boundary && all(isfinite, f.vcov[1:9, 1:9]) && isnan(f.vcov[10, 10])
         # a profile interval is built from the same objective, so it surrounds the estimate about evenly
         f, _ = _q2_fit(_q2_data(2; kind = :relmat); request = :fast)

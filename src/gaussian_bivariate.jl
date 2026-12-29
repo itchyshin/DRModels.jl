@@ -1251,7 +1251,7 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             _finite_hessian(nll, θ̂; h = _fd_hessian_step(2 * length(y1)))
         _vcov_from_fd_hessian(H;
                            context = "bivariate Gaussian q=2 structured ($kind) " *
-                                     "finite-difference Hessian")
+                                     (method === :REML ? "REML Hessian" : "finite-difference Hessian"))
     else
         # No curvature exists at a rejected final state. Preserve the failed
         # fit and its convergence flag without attempting an Inf/NaN Hessian.
