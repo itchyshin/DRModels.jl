@@ -11,6 +11,11 @@
 #   5  covariance/Hessian non-positive-definite, invalid SE, inflated SE     :degenerate
 #   6  otherwise                                                            :converged
 # A skipped Hessian is not evidence of positive definiteness.
+#
+# The gradient of step 2 and the covariance of step 5 are read in the coordinates of the model
+# with centred predictors when a standard error is above the inflated-SE floor or the covariance
+# is not positive definite (`_note_status_centring`, #936), but not when a variance is withheld
+# (NaN) or the covariance is not usable (`_centred_vcov_usable`). drmTMB does not do this yet.
 
 const _TWIN_INFLATED_SE_FLOOR = 50.0
 const _TWIN_INFLATED_SE_RATIO = 1000.0
@@ -102,6 +107,11 @@ function _fit_relative_gradient(fit, g::AbstractVector, θ::AbstractVector, obje
         u = fit.ranef.internal
         length(g) == length(θ) == length(u.scale) || return NaN
         return _scale_relative_gradient(g .* u.scale, (θ .- u.shift) ./ u.scale, objective - u.constant)
+    end
+    # #936: in the coordinates of the model with centred predictors when the fit keeps the map.
+    A = _status_centring(fit)
+    if A !== nothing && length(g) == length(θ) == size(A, 1)
+        return _scale_relative_gradient(A' * g, A \ θ, objective)
     end
     return _scale_relative_gradient(g, θ, objective)
 end
@@ -372,8 +382,8 @@ The optimizer and Newton-step checks use the objective actually fitted:
 the penalized objective for MAP fits and the data objective otherwise.
 
 1. `:not_converged` unless the optimizer finished and the objective is finite.
-2. `:not_converged` when the gradient is unavailable, or one more Newton step would move
-   some parameter by more than `0.001` of its standard error (a parameter at an identified
+2. `:not_converged` when the gradient is unavailable or not finite (also at a boundary),
+   or one more Newton step would move some parameter by more than `0.001` of its standard error (a parameter at an identified
    active bound is held there). A parameter without a standard error is judged by its
    scale-relative gradient instead, at most `1e-4`.
 3. `:degenerate` when a geometry screen fires: a Poisson or NegBinomial2
@@ -396,7 +406,12 @@ the penalized objective for MAP fits and the data objective otherwise.
    errors are finite, and no standard error exceeds 50 and 1000 times the
    median of standard errors below 50 (or the smallest standard error when
    none is below 50). Location standard errors of those three families are divided
-   by `sd(y)` first.
+   by `sd(y)` first. When a standard error exceeds 50, or the covariance is not
+   positive definite, this step and the gradient of step 2 are read for the same
+   model with every numeric predictor centred, so an uncentred `year + year^2` has the
+   status of the centred fit at the same optimum (#936; DRModels.jl only, drmTMB reads them
+   as they are). They are read as they are when a standard error is withheld (`NaN`) or
+   rounding leaves no usable covariance (`year^2` over three years near 2000).
 6. `:converged` otherwise.
 
 A q=2 structured REML fit whose final finite-difference gradient replaced a
@@ -532,8 +547,10 @@ function _fit_convergence_status(;
     hessian_pd::Bool,
     standard_errors_ok::Bool,
     inflated_se::Bool,
+    gradient_ok::Bool=true,
 )
-    (!optimizer_ok || !objective_ok) && return :not_converged
+    # #1453: a missing or non-finite gradient is `:not_converged`, ahead of the boundary rule.
+    (!optimizer_ok || !objective_ok || !gradient_ok) && return :not_converged
     if at_boundary
         boundary_kkt_valid === false && return :not_converged
         boundary_kkt_valid === nothing && return :degenerate
@@ -685,7 +702,9 @@ function _convergence_report(fit::DrmFit)
     boundary_params = _status_boundary_params(fit, active_bounds, geometry_ok)
     at_boundary = !isempty(boundary_params)
 
-    V = fit.vcov
+    # #936: the covariance of the model with centred predictors when the fit keeps the map.
+    V = _status_vcov(fit)
+    A = _status_centring(fit)   # the coordinates of `V`; the Newton step needs the gradient there
     se = V isa AbstractMatrix ? _twin_standard_errors(V) : Float64[]
     hessian_pd = V isa AbstractMatrix && _twin_vcov_positive_definite(_twin_vcov_for_pd_test(fit, V))
     standard_errors_ok = !isempty(se) && all(isfinite, se)
@@ -703,6 +722,7 @@ function _convergence_report(fit::DrmFit)
             standard_errors_ok = curvature.finite_se
             inflated_se = false
             V = get(curvature, :covariance, nothing)
+            A = nothing   # this covariance is of the raw coefficients
         end
     end
 
@@ -715,10 +735,13 @@ function _convergence_report(fit::DrmFit)
         _projected_kkt_gradient(gradient, constraints.lower, constraints.upper)
     kkt = projected === nothing ? nothing : projected !== false
     objective = _fitting_objective_value(fit)
+    gradient_ok = gradient !== nothing && all(isfinite, gradient)
     step = kkt === true ?
-        _twin_stationary(projected, V, vcat(constraints.lower, constraints.upper),
-                         g -> _fit_relative_gradient(fit, g, fit.theta, objective)) :
-        (stationary = false, step = gradient === nothing ? Inf : NaN)
+        _twin_stationary(A === nothing ? projected : A' * projected, V,
+                         vcat(constraints.lower, constraints.upper),
+                         g -> _fit_relative_gradient(fit, A === nothing ? g : A' \ g,
+                                                     fit.theta, objective)) :
+        (stationary = false, step = gradient_ok ? NaN : Inf)
 
     status = _fit_convergence_status(
         optimizer_ok=fit.converged,
@@ -730,6 +753,7 @@ function _convergence_report(fit::DrmFit)
         hessian_pd=hessian_pd,
         standard_errors_ok=standard_errors_ok,
         inflated_se=inflated_se,
+        gradient_ok=gradient_ok,
     )
     # q=2 structured REML: a non-finite finite-difference probe was filled with
     # 0, which is not a score. Report that fit as `:boundary` (refs #946).
@@ -779,13 +803,14 @@ end
 #
 # `gradient` and `hessian` belong to the summed negative log-likelihood at `θ` and return
 # `nothing` when they cannot be computed. The Hessian is the expensive part, so it is asked
-# for only when the earlier checks pass; the Newton step needs it at a boundary too. `Λ` is the random-effect covariance; one too close
-# to singular (`_q2_lambda_admissible`) counts as an optimiser failure, as on the `drm`
+# for only when the earlier checks pass; the Newton step needs it at a boundary too. `Λ` is
+# the random-effect covariance; one too close to singular (`Λ_admissible = false`, by default
+# `_q2_lambda_admissible(Λ)`) counts as an optimiser failure, as on the `drm`
 # routes (#509).
 function _engine_fit_status(gradient, hessian, θ::AbstractVector; optimizer_ok::Bool,
-                            loglik::Real, Λ::AbstractMatrix, rho12 = Float64[])
-    finished = optimizer_ok && isfinite(loglik) && all(isfinite, θ) &&
-        _q2_lambda_admissible(Λ)
+                            loglik::Real, Λ::AbstractMatrix, rho12 = Float64[],
+                            Λ_admissible::Bool = _q2_lambda_admissible(Λ))
+    finished = optimizer_ok && isfinite(loglik) && all(isfinite, θ) && Λ_admissible
     finished || return :not_converged
     g = gradient(θ)
     (g === nothing || !all(isfinite, g)) && return :not_converged
