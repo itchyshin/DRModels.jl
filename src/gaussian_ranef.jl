@@ -424,9 +424,35 @@ function _split_ranef(rhs; allow_phylo_slope::Bool = false,
             push!(fixed, t)
         end
     end
+    _refuse_repeated_re(re)
     fixed_rhs = isempty(fixed) ? ConstantTerm(1) :
                 length(fixed) == 1 ? fixed[1] : Tuple(fixed)
     return fixed_rhs, re, metav, structured, structured_slope, temporal_term, animal_slope
+end
+
+# The coefficients of a random-effect lhs as a sorted list, whatever the spelling: `0 + x` and `x + 0`
+# are the same term. `nothing` for a form that the routes refuse themselves.
+function _re_coefficients(lhs)
+    args = lhs isa FunctionTerm && lhs.f === (+) ? lhs.args : [lhs]
+    all(a -> a isa Term || (a isa ConstantTerm && a.n in (0, 1)), args) || return nothing
+    vars = String[string(a.sym) for a in args if a isa Term]
+    const_ = [a.n for a in args if a isa ConstantTerm]
+    return sort!(1 in const_ && !(0 in const_) ? push!(vars, "(Intercept)") : vars)
+end
+
+# The same coefficients twice on one grouping put one variance in the model twice: only the sum of the
+# two is determined, and the fit can still report convergence. drmTMB refuses it too. An exact repeat
+# does not reach this check, because StatsModels' `@formula` keeps one copy.
+function _refuse_repeated_re(re)
+    seen = Set{Tuple{Vector{String},Symbol}}()
+    for (lhs, grp) in re
+        coefs = _re_coefficients(lhs)
+        coefs === nothing && continue
+        (coefs, grp) in seen && throw(ArgumentError(
+            "drm: repeated random-effect term on `$grp`: the coefficient(s) `$(join(coefs, "`, `"))` " *
+            "appear in two terms, so their variance would enter the model twice. Keep one of them."))
+        push!(seen, (coefs, grp))
+    end
 end
 
 # Collect EVERY structured marker on a right-hand side, in source order, as a
