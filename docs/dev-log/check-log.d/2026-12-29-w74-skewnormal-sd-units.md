@@ -1,0 +1,1 @@
+| 2026-12-29 | SkewNormal fits with explicit group SDs in different response units (#2049) | Julia 1.13.5 with bounds checking and drmTMB 0.9.0 | 667 focused and 519 neighboring checks passed. Nine R fits agreed within 1e-7 in log likelihood. At 1e-8 the shared covariance diagnostic can still flag a fit as degenerate. | Codex |

@@ -83,10 +83,12 @@ fit_slope_sd = drm(bf(@formula(y ~ x + (0 + x | site)), @formula(sigma ~ 1),
     restart.
     Predictor-dependent SD supports one ordinary mean
     intercept or independent numeric slope and uses one-dimensional adaptive
-    Gauss–Hermite quadrature. It requires fixed `sigma ~ 1`, `nu ~ 1`, complete
-    responses, and a full-rank group-level SD design. Correlated and structured
-    random effects are not supported on this route; interval coverage calibration
-    is deferred.
+    Gauss–Hermite quadrature. The residual log SD can have fixed predictors
+    (e.g. `sigma ~ 1 + x`). The slant is constant. Both default to intercepts.
+    Use `nAGQ = 1` for the Laplace approximation used by drmTMB. This route
+    requires complete responses and a full-rank group-level SD design.
+    Correlated and structured random effects are not supported on this route.
+    Interval coverage calibration is deferred.
 """ SkewNormal
 
 @drm_entry function drm(f::DrmFormula, fam::SkewNormal; data, g_tol::Real = 1e-8,
@@ -165,15 +167,20 @@ function _drm_skewnormal_sd_regression(f::DrmFormula, fam::SkewNormal;
         "SkewNormal SD target `coef($(target.target.member))` does not match the fitted random-effect coefficient `$(member)`."))
     re[1][2] === grp || throw(ArgumentError(
         "SkewNormal `sd($grp)` must name the random-effect grouping variable `$(re[1][2])`."))
-    for p in (:sigma, :nu)
-        r = get(rhs, p, ConstantTerm(1))
-        r isa ConstantTerm && r == ConstantTerm(1) || throw(ArgumentError(
-            "SkewNormal `sd($grp)` currently requires fixed `$(p) ~ 1` submodels."))
-    end
+    sigma_rhs = get(rhs, :sigma, ConstantTerm(1))
+    _, sigma_re, sigma_mv, sigma_st = _split_ranef(sigma_rhs)
+    isempty(sigma_re) && sigma_mv === nothing && sigma_st === nothing ||
+        throw(ArgumentError("SkewNormal `sd($grp)` requires fixed effects on `sigma`."))
+    _, sigma_offset = _extract_offset(sigma_rhs)
+    sigma_offset === nothing || throw(ArgumentError(
+        "SkewNormal `sd($grp)` does not support an offset on `sigma`."))
+    nu_rhs = get(rhs, :nu, ConstantTerm(1))
+    nu_rhs isa ConstantTerm && nu_rhs == ConstantTerm(1) || throw(ArgumentError(
+        "SkewNormal `sd($grp)` currently requires `nu ~ 1`."))
     for (pname, _) in f.forms
         (pname in (:mu, :sigma, :nu, Symbol("sd_", grp)) ||
          haskey(f.sd_targets, pname)) && continue
-        throw(ArgumentError("SkewNormal `sd($grp)` supports only `mu`, fixed `sigma ~ 1`, " *
+        throw(ArgumentError("SkewNormal `sd($grp)` supports only `mu`, fixed `sigma`, " *
                             "fixed `nu ~ 1`, and one `sd($grp)` formula."))
     end
     fixed_mu, offset_term = _extract_offset(fixed_mu)
@@ -182,8 +189,8 @@ function _drm_skewnormal_sd_regression(f::DrmFormula, fam::SkewNormal;
     all(_formula_response_observed_mask(f, data)) || throw(ArgumentError(
         "SkewNormal random-effect SD regression currently requires complete responses."))
     y, Xmu, nmmu = _design(f.response, fixed_mu, data)
-    _, Xsigma, nmsigma = _design(f.response, rhs[:sigma], data)
-    _, Xnu, nmnu = _design(f.response, rhs[:nu], data)
+    _, Xsigma, nmsigma = _design(f.response, sigma_rhs, data)
+    _, Xnu, nmnu = _design(f.response, nu_rhs, data)
     gidx, G = _group_index(getproperty(data, grp))
     re_design = if kind === :intercept
         ones(Float64, length(gidx))
@@ -216,6 +223,16 @@ function _skewnormal_logpdf_moment(y, mu, log_sigma, alpha)
            Distributions.logcdf(Distributions.Normal(), alpha * z) - log(omega)
 end
 
+# Work near zero on the log scale even when y has very small or large
+# units. Without a constant column the constraint must stay on the original
+# scale, so apply the unit conversion as a fixed offset in the integral.
+function _skewnormal_sd_offset!(shift, X, logunit)
+    intercept = findfirst(col -> all(isone, col), eachcol(X))
+    intercept === nothing && return logunit
+    shift[intercept] = logunit
+    return 0.0
+end
+
 function _fit_skewnormal_sd_regression(fam::SkewNormal, y, Xmu, Xsigma, Xnu,
         re_design, Zg, gidx, G, nmmu, nmsigma, nmnu, nmsd, grp, g_tol; nAGQ::Int)
     n = length(y)
@@ -224,23 +241,37 @@ function _fit_skewnormal_sd_regression(fam::SkewNormal, y, Xmu, Xsigma, Xnu,
     for i in eachindex(gidx)
         push!(members[gidx[i]], i)
     end
+    # Keep the mode search in residual-SD units and equilibrate the mean
+    # design so a change in predictor units cannot blow up the line search.
+    xscale = [max(norm(col) / sqrt(n), eps()) for col in eachcol(Xmu)]
+    X = Xmu ./ xscale'
+    beta_mu0 = X \ y
+    resid = y - X * beta_mu0
+    resid_sd = std(resid)
+    unit = isfinite(resid_sd) && resid_sd > 0 ? resid_sd : 1.0
+    logunit = log(unit)
+    y_scaled = y ./ unit
+    i_sigma = pmu + psigma
+    i_nu = i_sigma + pnu
+    i_sd = i_nu + psd
+    shift = zeros(i_sd)
+    sigma_offset = _skewnormal_sd_offset!(@view(shift[(pmu+1):i_sigma]), Xsigma, logunit)
+    group_offset = _skewnormal_sd_offset!(@view(shift[(i_nu+1):i_sd]), Zg, logunit)
     rule = _AGHQRule(1, nAGQ)
     # Intercepts use one; an independent slope uses its numeric x_i.
     Zre = reshape(Float64.(re_design), n, 1)
     bcache = [zeros(1, G) for _ in 1:Threads.maxthreadid()]
-    function nll(theta)
-        i_sigma = pmu + psigma
-        i_nu = i_sigma + pnu
+    function scaled_nll(theta)
         beta_mu = @view theta[1:pmu]
         beta_sigma = @view theta[(pmu+1):i_sigma]
         beta_nu = @view theta[(i_sigma+1):i_nu]
-        alpha_sd = @view theta[(i_nu+1):(i_nu+psd)]
-        eta_mu = Xmu * beta_mu
-        eta_sigma = Xsigma * beta_sigma
+        alpha_sd = @view theta[(i_nu+1):i_sd]
+        eta_mu = X * beta_mu
+        eta_sigma = Xsigma * beta_sigma .- sigma_offset
         eta_nu = Xnu * beta_nu
-        sd_group = exp.(Zg * alpha_sd)
+        sd_group = exp.(Zg * alpha_sd .- group_offset)
         cache = bcache[Threads.threadid()]
-        ll = (i, eta) -> _skewnormal_logpdf_moment(y[i], eta, eta_sigma[i], eta_nu[i])
+        ll = (i, eta) -> _skewnormal_logpdf_moment(y_scaled[i], eta, eta_sigma[i], eta_nu[i])
         total = zero(eltype(theta))
         for gi in 1:G
             Lg = reshape([sd_group[gi]], 1, 1)
@@ -251,27 +282,38 @@ function _fit_skewnormal_sd_regression(fam::SkewNormal, y, Xmu, Xsigma, Xnu,
         end
         return -total
     end
-    beta_mu0 = Xmu \ y
-    resid = y - Xmu * beta_mu0
-    sd0 = max(std(resid) * 0.8, 1e-3)
-    gamma1 = sum(((resid ./ (std(resid) + eps())) .^ 3)) / n
-    alpha0 = clamp(2.0 * sign(gamma1 == 0 ? 1.0 : gamma1), -4.0, 4.0)
-    theta0 = zeros(pmu + psigma + pnu + psd)
-    theta0[1:pmu] .= beta_mu0
-    theta0[pmu+1] = log(sd0)
-    theta0[pmu+psigma+1] = alpha0
-    theta0[(pmu+psigma+pnu+1):end] .= Zg \ fill(log(0.4), G)
-    res = Optim.optimize(nll, theta0, Optim.LBFGS(),
+    # The pooled residuals can have the opposite skew to the conditional
+    # errors. Project out each group's intercept or slope for the slant start.
+    within = resid ./ unit
+    for rows in members
+        loading = @view re_design[rows]
+        r = @view within[rows]
+        ss = sum(abs2, loading)
+        ss > 0 && (r .-= loading .* (dot(loading, r) / ss))
+    end
+    alpha0 = sum(t -> t^3, within) < 0 ? -2.0 : 2.0
+    theta0 = zeros(i_sd)
+    theta0[1:pmu] .= beta_mu0 ./ unit
+    theta0[(pmu+1):i_sigma] .= Xsigma \ fill(sigma_offset + log(0.8), n)
+    theta0[i_sigma+1] = alpha0
+    theta0[(i_nu+1):end] .= Zg \ fill(group_offset + log(0.4), G)
+    res = Optim.optimize(scaled_nll, theta0, Optim.LBFGS(),
         Optim.Options(g_tol = g_tol); autodiff = :forward)
-    theta_hat = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll, theta_hat)
-    V = _vcov_from_hessian(H)
+    optimum = Optim.minimizer(res)
+    H = ForwardDiff.hessian(scaled_nll, optimum)
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
     opt_converged = !_optim_capped(res) &&
-        _unitfree_converged(H, ForwardDiff.gradient(nll, theta_hat))
-    i_sigma = pmu + psigma
-    i_nu = i_sigma + pnu
-    i_sd = i_nu + psd
+        _unitfree_converged(H, ForwardDiff.gradient(scaled_nll, optimum))
+    # The log-SD shifts leave their standard errors unchanged. Restore
+    # both axes of the covariance and the density Jacobian in public units.
+    jac = ones(i_sd)
+    jac[1:pmu] .= unit ./ xscale
+    theta_hat = optimum .* jac .+ shift
+    V = _vcov_from_hessian(H)
+    V .*= jac .* jac'
+    nll(theta) = scaled_nll((theta .- shift) ./ jac) + n * logunit
+    loglik = -nll(theta_hat)
+    modes = unit .* bcache[Threads.threadid()][1, :]
     sd_group = exp.(Zg * theta_hat[(i_nu+1):i_sd])
     blocks = [:mu => 1:pmu, :sigma => (pmu+1):i_sigma,
               :nu => (i_sigma+1):i_nu, :sd => (i_nu+1):i_sd]
@@ -282,9 +324,9 @@ function _fit_skewnormal_sd_regression(fam::SkewNormal, y, Xmu, Xsigma, Xnu,
                   :nu => Xnu * theta_hat[(i_sigma+1):i_nu],
                   :sd_group => sd_group, :sd_group_index => Float64.(gidx),
                   :aghq_nodes => Float64[nAGQ])
-    fit = DrmFit(fam, blocks, names, theta_hat, V, -nll(theta_hat), n,
+    fit = DrmFit(fam, blocks, names, theta_hat, V, loglik, n,
         opt_converged, means, obs, scales)
-    return _withiterations(_withranef(_withnll(fit, nll), Dict(grp => bcache[1][1, :])),
+    return _withiterations(_withranef(_withnll(fit, nll), Dict(grp => modes)),
                            Optim.iterations(res))
 end
 
