@@ -1,7 +1,1 @@
-# 2026-09-05 — paired website reader journey
-
-Documentation-only PASS. The home page now leads with **Fit a Gaussian location-scale model**, and the tutorial links to the `drmTMB` companion beside the SD/variance-ratio interpretation while explicitly separating the packages' APIs, fitting implementations, and evidence.
-
-Verification: full strict DocumenterVitePress build PASS with unchanged `warnonly = false`; rendered home/guide PASS at 1440, 1280, 1024, and 390 pixels with no body overflow, clipped search control, or hidden primary action; keyboard entry and primary-action tab order PASS; independent review APPROVE with no P0-P2 findings.
-
-No model code, tests, formula grammar, capability maps, routes, workflows, generated site, push, PR, merge, or deployment changed.
+| 2026-09-05 | **Paired website reader journey** (#643) | strict DocumenterVitePress build (`warnonly = false`) + rendered viewport/keyboard audit (1440/1280/1024/390 px) + independent review | ✅ docs-only PASS; review APPROVE with no P0–P2 findings; see [detailed check-log](../check-log/2026-09-05-paired-website-reader-journey.md) | Codex |
