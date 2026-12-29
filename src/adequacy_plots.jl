@@ -196,3 +196,14 @@ function _centile_curves(d::NamedTuple)
         (; prob = p, x = Float64.(d.x[idx]), value = Float64.(d.value[idx]))
     end
 end
+
+_centile_reference_text(v::Bool) = string(v)
+_centile_reference_text(v::Real) = Printf.@sprintf("%.3g", v)
+_centile_reference_text(v) = string(v)
+
+# Caption naming the held-predictor reference values shown below `centile_chart`.
+function _centile_caption(ref::NamedTuple)
+    isempty(keys(ref)) && return "No other covariates in the model."
+    items = ["$k = $(_centile_reference_text(v))" for (k, v) in pairs(ref)]
+    return "Other covariates held at reference values: " * join(items, ", ") * "."
+end
