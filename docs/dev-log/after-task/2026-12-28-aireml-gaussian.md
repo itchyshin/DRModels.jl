@@ -79,7 +79,8 @@ as listed in section 2. `test/test_aireml.jl` also compares the default with
 `bootstrap_result`.
 
 It does NOT cover: ML; predictors or random effects on `sigma`; slopes; a second random effect; `meta_V`;
-one-response `phylo`; ordinary `(1 | g)`; q = 4; non-Gaussian families; the R bridge. `bootstrap_result`
+one-response `phylo`; ordinary `(1 | g)`; q = 4; non-Gaussian families. From R, `engine = "julia"`
+reaches only the two-response engine (`phylo`, `relmat`, `spatial`); the bridge refuses REML for the rest. `bootstrap_result`
 stops with a `BoundsError` for the two-response model with any engine and with ML; that fault is older than
 this change and is not fixed here.
 
