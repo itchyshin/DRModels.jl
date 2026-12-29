@@ -17,7 +17,7 @@
 # `eta_cor_*` is the same atanh scale), the correlated same-group shapes
 #
 #   labelled structured q2   animal/relmat(1 + x | p | g)   (Gamma, NB2)
-#   ordinary correlated q2   (1 + x | g)                    (NB2; native drmTMB refuses Gamma)
+#   ordinary correlated q2   (1 + x | g)                    (NB2; Gamma: correlated_slope_laplace.jl)
 #
 # whose prior precision is kron(R(rho)^{-1}, Q): logdet P = 2 logdet Q - G log(1 - rho^2).
 #
@@ -418,8 +418,8 @@ function _twofield_build(f::DrmFormula, fam::Union{Gamma,NegBinomial2,Beta};
                  for m in (:intercept, sslope)]
     elseif isempty(structured) && levels == Set([:iid]) && length(re) == 1 &&
            first(_re_kind(re[1][1])) === :corr && fam isa NegBinomial2
-        # Ordinary correlated (1 + x | g) with coef-selected SDs (NB2 only; native
-        # drmTMB refuses this shape for Gamma).
+        # Ordinary correlated (1 + x | g) with coef-selected SDs (NB2 only; Gamma
+        # takes correlated_slope_laplace.jl before this router).
         g = re[1][2]; slope = _re_kind(re[1][1])[2]
         all(t -> t.target.group === g, targets) || return nothing
         Set(t.target.member for t in targets) == Set([:intercept, slope]) || throw(ArgumentError(

@@ -130,7 +130,9 @@ integrator", which is not always the Laplace approximation. On the main routes:
   group's posterior mode. Tweedie uses 21 nodes and CumulativeLogit 41;
   LogNormal's single node is exact.
 - **A correlated `(1 + x | g)` on a non-Gaussian mean**: the same adaptive
-  quadrature, 5 nodes per axis.
+  quadrature, 5 nodes per axis. Two cases use the Laplace approximation by
+  default, as drmTMB does: ZeroOneBeta, and Gamma with an `sd(g, coef(.))`
+  formula.
 - **Gaussian `sigma ~ 1 + (1 | g)` and ZeroOneBeta `(1 | g)`**: a fixed
   32-node Gauss–Hermite grid.
 - **Crossed intercepts `(1 | g) + (1 | h)`, and `phylo` / `relmat` / `animal` /

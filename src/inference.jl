@@ -4308,6 +4308,7 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     end
     fit.nll isa LocScaleObjective &&
         return _ls_marginal_simulator(fit, data; K, A, tree, coords)
+    fit.nll isa _CorrelatedSlopeNll && return _correlated_slope_simulator(fit, data)
     # NB2/Gamma structured sigma fields (src/sigma_structured_laplace.jl)
     if fit isa DrmFit && fit.formula isa DrmFormula && fit.family isa Union{NegBinomial2,Gamma} &&
        (haskey(fit.scales, :sigma_random_effect_slope) || _ss_has_sigma_structured_sd(fit.formula))

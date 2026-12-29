@@ -29,6 +29,15 @@ admits it: `b_g ~ N(0, σ_b²)` on the logit mean is integrated out per group by
 32-node Gauss–Hermite quadrature (mirrors drmTMB's ordinary RI on `zero_one_beta()`'s
 `mu`, #723); `sigma`, `zoi`, `coi` stay fixed-effects-only.
 
+A correlated random intercept and slope on the mean, `(1 + x | g)`, is fitted by
+the Laplace approximation with observed curvature, as in drmTMB. Each coefficient
+may have its own group-level SD formula, `sd(g, coef(intercept)) ~ w` and
+`sd(g, coef(x)) ~ w`; a coefficient without one keeps a constant SD. The
+correlation is `only(fit.scales[:rho_mu_re])`, and `fit.scales[:inner_status]`
+is 0 for each group whose curvature was positive definite, 1 where expected
+(Fisher) weights replaced it, and 2 where the group search failed. The block must
+be the only random effect; ML only, complete responses only.
+
 A phylogenetic/relatedness random intercept on the mean, `phylo(1 | species)` /
 `relmat(1 | id)` (with `K = C`) / `animal(1 | id)` (`A = C`) / `spatial(1 | id)`
 (`K = C`), uses the sparse-Laplace mean-phylo engine (#739): `sigma`, `zoi ~ 1`,
@@ -41,6 +50,8 @@ and the Beta interior likelihood on the mean uses the same verified
 ```julia
 fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(zoi ~ 1), @formula(coi ~ 1)), ZeroOneBeta(); data = dat)
 fit = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1), @formula(zoi ~ 1), @formula(coi ~ 1)), ZeroOneBeta(); data = dat)
+fit_slope = drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1), @formula(sd(g, coef(x)) ~ w)),
+                ZeroOneBeta(); data = dat)
 fit_phy = drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ 1),
                  @formula(zoi ~ 1), @formula(coi ~ 1)),
               ZeroOneBeta(); data = dat, tree = tr, se = false)
@@ -49,7 +60,8 @@ fit_phy = drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ 1),
 struct ZeroOneBeta end
 
 # `marginal` on `ZeroOneBeta`: `:LA` (the default, any case) keeps every route as it was; `:Laplace` is admitted
-# for exactly one ordinary random intercept `(1 | g)` on the mean (fixed-effect `sigma`, `zoi` and `coi` formulas
+# for a correlated `(1 + x | g)` block (correlated_slope_laplace.jl; handled before this function's result is used)
+# and for exactly one ordinary random intercept `(1 | g)` on the mean (fixed-effect `sigma`, `zoi` and `coi` formulas
 # may be present) and is fitted as the adaptive quadrature at one node, which is the Laplace approximation drmTMB
 # uses. Returns `true` for `:Laplace`; anything else is refused by name.
 function _zeroonebeta_marginal(marginal::Symbol)
@@ -76,6 +88,12 @@ function _drm_zeroonebeta_fit(f::DrmFormula, fam::ZeroOneBeta; data, tree = noth
              nAGQ::Union{Nothing,Int} = nothing, marginal::Symbol = :LA)
     laplace = _zeroonebeta_marginal(marginal)
     _drm_entry_guard(f, fam, data; tree = tree, K = K, A = A, coords = coords)   # #1027 #1022 #1010
+    if _correlated_slope_route(f, fam, marginal)     # (1 + x | g), with or without SD formulas
+        nAGQ === nothing || nAGQ == 1 || throw(ArgumentError(
+            "ZeroOneBeta() fits a correlated `(1 + x | group)` block by the Laplace approximation " *
+            "(one node); `nAGQ = $nAGQ` is not available for it."))
+        return _drm_correlated_slope(f, fam; data, tree, K, A, coords, g_tol, se, marginal)
+    end
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
         laplace ? drm(f, fam; data = data_observed, tree = tree, K = K, A = A,
                       coords = coords, g_tol = g_tol, se = se, nAGQ = nAGQ, ids = ids, marginal = :Laplace) :

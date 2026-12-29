@@ -11,8 +11,8 @@
 # so the existing Laplace fit helpers are reused unchanged; the free correlation
 # is the block `:recov`, coefficient name "g:atanh_rho". The label `p` is a pure
 # label, never a column. NB2 unlabelled `(1 + x | g)` stays on the two-field
-# route (twofield_sd_laplace.jl); Gamma ordinary correlated slopes stay refused
-# (native drmTMB refuses them too). Native drmTMB 0.8.1 refuses the LABELLED
+# route (twofield_sd_laplace.jl); Gamma unlabelled `(1 + x | g)` is fitted
+# in correlated_slope_laplace.jl. Native drmTMB 0.8.1 refuses the LABELLED
 # ordinary form for Poisson and NB2 outright and fits only the unlabelled
 # `(1 + x | g)`, which is the same model.
 

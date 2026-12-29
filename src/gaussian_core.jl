@@ -3668,6 +3668,7 @@ function _scales_bookkeeping_key(k::Symbol)
           :sigma_fixed, :sigma_random_effect,
           :sigma_random_effect_slope, :sigma_group_index,
           :sigma_population, :mu_population,
+          :eta_cor_mu, :rho_mu_re, :inner_status,
           :eta_rho12,
           :reml_fd_zero_fill) && return true
     k in _COND_FIT_KEYS && return true
@@ -5563,7 +5564,9 @@ function _split_logsd_decode(fit)
         (length(nm) == 1 && startswith(nm[1], grp * ":log_sd_")) || return nothing
         push!(sds, exp(fit.theta[first(r)]))
     end
-    rho = _Q2_RHO_BOUND * tanh(fit.theta[first(last(fit.blocks[findfirst(pb -> pb[1] === :recov, fit.blocks)]))])
+    # A route with another bound on rho records the value its likelihood used.
+    rho = haskey(fit.scales, :rho_mu_re) ? only(fit.scales[:rho_mu_re]) :
+        _Q2_RHO_BOUND * tanh(fit.theta[first(last(fit.blocks[findfirst(pb -> pb[1] === :recov, fit.blocks)]))])
     Σ = [sds[1]^2 rho*sds[1]*sds[2]; rho*sds[1]*sds[2] sds[2]^2]
     return grp, ["intercept", "slope"], sds, Σ
 end
@@ -5593,7 +5596,10 @@ function _corr_theta_decode(fit)
             (q * (q - 1) ÷ 2 == length(r) && length(pending) >= q) || return nothing
             blk = splice!(pending, (length(pending) - q + 1):length(pending))
             (all(b -> b.group == blk[1].group, blk) && blk[1].member == "intercept") || return nothing
-            Lc = _q34_corr_chol(fit.theta[r], q)
+            # `rho_mu_re` marks the Gamma block, whose parameter is atanh(rho), not `theta(...)`.
+            Lc = haskey(fit.scales, :rho_mu_re) ?
+                (ρ = only(fit.scales[:rho_mu_re]); [1.0 0.0; ρ sqrt((1 - ρ) * (1 + ρ))]) :
+                _q34_corr_chol(fit.theta[r], q)
             sds = [b.sd for b in blk]
             Σ = Diagonal(sds) * (Lc * transpose(Lc)) * Diagonal(sds)
             push!(blocks, (; group = blk[1].group,
