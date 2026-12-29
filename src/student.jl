@@ -85,14 +85,14 @@ scale `σ`, and the degrees of freedom as `ν = 2 + exp(η)` (so `ν > 2` and th
 variance is always finite; `ν` coefficients act on `log(ν − 2)`). In `Float64`,
 `2 + exp(η)` rounds to `2.0` once `exp(η) <= 2^-52` (`η <= -52 * log(2) ≈ -36.04`);
 public fitted scales (`fit.scales[:nu]`, `sigma(fit)[:nu]`) and response-scale
-predictions (`predict_parameters`) floor finite working coordinates at
-`nextfloat(2.0)` so published `ν` stays strictly above `2`, while the working
+predictions (`predict_parameters`) floor the published `ν` at
+`nextfloat(2.0)` for finite working coordinates, so it stays strictly above `2`, while the working
 coordinate `η` (`coef(fit, :nu)`, `type = :link`) and likelihood evaluations remain
 unmodified. Note that `σ` is
 the scale, not the standard deviation: for `ν > 2`, `SD[y] = σ·sqrt(ν/(ν − 2))`
 (mirroring `drmTMB`). When a fit reaches the `ν → 2⁺` finite-variance boundary
 (`ν − 2 < 1e-6`), the response variance diverges and variance-dependent reports or
-Wald SEs for `nu` are not valid (`convergence_status` is `:boundary`). Robust sibling of [`Gaussian`](@ref) — heavy tails downweight
+Wald SEs for `nu` are not valid (`convergence_status` is `:boundary` only when every row is near this boundary). Robust sibling of [`Gaussian`](@ref) — heavy tails downweight
 outliers, and `ν → ∞` tends to Gaussian. Mirrors `drmTMB`'s `student` family.
 
 ```julia
