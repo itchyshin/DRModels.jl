@@ -12,6 +12,7 @@
 # DRModels.jl's default.
 
 using Distributions: Chisq, ccdf
+using Random: MersenneTwister, default_rng
 import StatsAPI: weights
 # `lrtest` is StatsModels' function: DRModels adds methods to it (on `DrmFit` only) and
 # re-exports the same name, so `using DRModels, StatsModels; lrtest(...)` is not an
@@ -19,7 +20,8 @@ import StatsAPI: weights
 import StatsModels: lrtest
 
 """
-    lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false) -> NamedTuple
+    lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false, test = :chisq,
+           nsim = 199, seed = nothing, data = nothing) -> NamedTuple
 
 Likelihood-ratio test for two **nested**, **ML**-fitted models, mirroring
 drmTMB's `anova(reduced, full)`. `reduced` must be a special case of `full`
@@ -153,6 +155,21 @@ likelihood estimators and likelihood ratio tests under nonstandard conditions,
 J. W. (1994), Variance components testing in the longitudinal mixed effects model,
 *Biometrics* 50, 1171-1177.
 
+# Parametric bootstrap
+
+`test = :bootstrap` simulates `nsim` responses from `reduced`, refits both models on
+each, and returns `(; statistic, dof, pvalue, nsim, seed, failed)`, with
+`pvalue = (1 + #{T* ≥ T}) / (1 + nsim - failed)`. A refit pair fails when a refit errors, does not
+converge, or has a non-finite log-likelihood; boundary refits are kept. `data` (the fitting table) is
+required, and `seed` makes the draws repeatable. The random stream is Julia's, so the
+draws differ from drmTMB's for the same seed. Only fixed-effect Gaussian ML fits without
+prior weights are supported, including `meta_V(v)` fits, whose draws use the total SD
+`sqrt(v + σ²)`.
+
+```julia
+anova(reduced, full; test = :bootstrap, nsim = 199, seed = 1, data)
+```
+
 # Example
 ```julia
 x = randn(400)
@@ -168,7 +185,11 @@ t.dof          # 2 extra parameters (x in μ and in log σ)
 t.pvalue       # < 0.05 when x is truly predictive
 ```
 """
-function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
+function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false,
+                test = :chisq, nsim::Integer = 199, seed = nothing, data = nothing)
+    bootstrap = _lrt_is_bootstrap(test)
+    bootstrap && mixture && throw(ArgumentError(
+        "lrtest: choose `mixture = true` or `test = :bootstrap`, not both"))
     _reml_compare_guard(reduced, full, "lrtest")
     _prior_weights_compare_guard(reduced, full, "lrtest")
     _sentinel_compare_guard(reduced, full, "lrtest")
@@ -202,9 +223,77 @@ function lrtest(reduced::DrmFit, full::DrmFit; mixture::Bool = false)
         return (; statistic, dof = Δdof, pvalue = chibar_pvalue(statistic, 1),
                   pvalue_naive, reference = :chibar_0_1)
     end
+    if bootstrap
+        boot = _lrt_bootstrap(reduced, full, statistic; nsim, seed, data)
+        return (; statistic, dof = Δdof, boot...)
+    end
     _boundary_vc_warn(reduced, full, "lrtest")
     pvalue = ccdf(Chisq(Δdof), max(statistic, 0))
     return (; statistic, dof = Δdof, pvalue)
+end
+
+function _lrt_is_bootstrap(test)
+    key = Symbol(lowercase(string(test)))
+    key in (:chisq, :lrt) && return false
+    key === :bootstrap && return true
+    throw(ArgumentError("lrtest: `test` must be :chisq, :lrt or :bootstrap, got $(repr(test))"))
+end
+
+# The bootstrap refits with `drm(formula, family; data)` alone, so it is limited to
+# fits that call reproduces: unweighted ML Gaussian fits of `mu` and `sigma` with no
+# random or structured effect. `meta_V(v)` is a known variance, not a random effect
+# (#1967): `scales[:sigma]` holds sqrt(v + sigma^2), so `simulate` already draws with it.
+function _lrt_bootstrap_admits(fit::DrmFit)
+    f = fit.formula
+    fit.family isa Gaussian && f isa DrmFormula || return false
+    fit.estim_method === :ML && weights(fit) === nothing || return false
+    fit.ranef === nothing && isempty(_variance_component_blocks(fit)) || return false
+    return all(f.forms) do (name, rhs)
+        name in (:mu, :sigma) && !any(_rhs_terms(rhs)) do t
+            t isa FunctionTerm && (t.f === (|) || _is_structured_or_temporal_marker(t))
+        end
+    end
+end
+
+# Parametric bootstrap under `reduced`: draw a response, refit both models, and
+# report the Davison–Hinkley p-value (1 + #{T* ≥ T}) / (1 + usable draws), as
+# drmTMB's `anova(..., test = "bootstrap")` does.
+function _lrt_bootstrap(reduced::DrmFit, full::DrmFit, statistic;
+                        nsim::Integer, seed, data)
+    all(_lrt_bootstrap_admits, (reduced, full)) || throw(ArgumentError(
+        "lrtest: `test = :bootstrap` supports only fixed-effect Gaussian ML fits " *
+        "(with or without `meta_V`) without prior weights"))
+    nsim >= 1 || throw(ArgumentError("lrtest: `nsim` must be at least 1, got $nsim"))
+    data === nothing && throw(ArgumentError(
+        "lrtest: `test = :bootstrap` needs `data =`, the table used to fit both models " *
+        "(a fit does not keep it)"))
+    table = Tables.columntable(data)
+    response = reduced.formula.response
+    haskey(table, response) && isequal(table[response], reduced.obs[:mu]) &&
+        full.formula.response === response || throw(ArgumentError(
+        "lrtest: `data` does not match the response the fits used; pass the same table, " *
+        "with no rows dropped for missing values"))
+    rng = seed === nothing ? default_rng() : MersenneTwister(seed)
+    used = exceed = 0
+    for _ in 1:nsim
+        draw = merge(table, NamedTuple{(response,)}((simulate(reduced; rng),)))
+        refits = try
+            map(f -> drm(f.formula, f.family; data = draw), (reduced, full))
+        catch e
+            e isa InterruptException && rethrow()
+            continue
+        end
+        # As in drmTMB, drop only unconverged refits. A draw with sigma on its zero
+        # boundary (`:degenerate` / `:boundary`) has a usable log-likelihood, and
+        # dropping it would bias the null distribution of the statistic.
+        any(f -> convergence_status(f) === :not_converged, refits) && continue
+        t = 2 * (refits[2].loglik - refits[1].loglik)
+        isfinite(t) || continue
+        used += 1
+        exceed += t >= statistic
+    end
+    used > 0 || throw(ArgumentError("lrtest: every one of the $nsim bootstrap refit pairs failed"))
+    return (; pvalue = (1 + exceed) / (1 + used), nsim = Int(nsim), seed, failed = Int(nsim) - used)
 end
 
 # `lrtest(...; mixture = true)` applies the 0.5 χ²(0) + 0.5 χ²(1) reference, which is
@@ -1020,7 +1109,7 @@ function _marginal_compare_guard(a::DrmFit, b::DrmFit, verb::AbstractString)
 end
 
 """
-    anova(reduced::DrmFit, full::DrmFit) -> NamedTuple
+    anova(reduced::DrmFit, full::DrmFit; kwargs...) -> NamedTuple
 
 Alias for [`lrtest`](@ref), matching drmTMB's `anova(reduced, full)` spelling for
 a nested likelihood-ratio test. Returns the same
@@ -1031,7 +1120,7 @@ a nested likelihood-ratio test. Returns the same
 anova(reduced, full) == lrtest(reduced, full)   # true
 ```
 """
-anova(reduced::DrmFit, full::DrmFit) = lrtest(reduced, full)
+anova(reduced::DrmFit, full::DrmFit; kwargs...) = lrtest(reduced, full; kwargs...)
 
 """
     aicc(fit::DrmFit) -> Float64
