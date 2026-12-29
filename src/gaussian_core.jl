@@ -74,7 +74,7 @@ DrmFormula(response::Symbol, forms::Vector{Pair{Symbol,Any}}) = DrmFormula(respo
 # here; the two-response parameters live in the keyword form. Whether a given
 # family actually uses a parameter (e.g. Gaussian has no `nu`) is a separate,
 # family-level question handled in `drm`.
-const _UNIVARIATE_DPARS = (:sigma, :nu, :zi, :hu, :zoi, :coi)
+const _UNIVARIATE_DPARS = (:sigma, :nu, :zi, :hu, :zoi, :coi, :disc)
 
 # Parameters valid only through the bivariate keyword form
 # `bf(mu1 = …, mu2 = …, sigma1 = …, sigma2 = …, rho12 = …)`.
@@ -2861,24 +2861,16 @@ function _cumulative_full_components(fit::DrmFit, data)
         cuts[k] = cuts[k - 1] + exp(δ[k])
     end
     η = length(β) == 0 ? zeros(nrows) : Xμ * β
-    score = Vector{Float64}(undef, nrows)
-    for i in 1:nrows
-        sc = 0.0
-        for k in 1:K
-            pk = k == 1 ? _logistic(cuts[1] - η[i]) :
-                 k == K ? 1 - _logistic(cuts[nc] - η[i]) :
-                 _logistic(cuts[k] - η[i]) - _logistic(cuts[k - 1] - η[i])
-            sc += k * pk
-        end
-        score[i] = sc
-    end
-    return score, η, Float64.(cuts)
+    disc = haskey(fit.scales, :disc) ? predict_parameters(fit, data)[:disc] : nothing   # #2089
+    return _cumulative_score(η, cuts, K, disc), η, Float64.(cuts), disc
 end
 
 function _full_means_and_scales(fit::DrmFit, data)
     if fit.family isa CumulativeLogit
-        score, η, cuts = _cumulative_full_components(fit, data)
-        return Dict(:mu => score), Dict(:ordinal_eta => η, :ordinal_cuts => cuts)
+        score, η, cuts, disc = _cumulative_full_components(fit, data)
+        scales = Dict(:ordinal_eta => η, :ordinal_cuts => cuts)
+        disc === nothing || (scales[:disc] = disc)
+        return Dict(:mu => score), scales
     end
 
     if fit.family isa ZeroOneBeta
@@ -3691,8 +3683,9 @@ at the MLE — drmTMB's `sigma()`.
 - Univariate location–scale with a single scale (`:sigma`): the `σ_i` vector
   (`exp.(Xσ·β̂_σ)` on the response scale; for meta-analysis `√(vᵢ + τ²)`).
 - Bivariate co-scale: `Dict(:sigma1 => …, :sigma2 => …)`.
+- CumulativeLogit with `disc ~ z`: the latent scale vector `1/disc_i`.
 - Families with no separately fitted scale stored (e.g. Poisson, whose variance
-  is fixed by the mean, and Binomial and CumulativeLogit): returns an empty
+  is fixed by the mean, and Binomial and CumulativeLogit without `disc ~ z`): returns an empty
   `Dict` — there is no free dispersion. Per-row context stored with the fit (the
   Binomial trials, the cumulative-logit linear predictor and cut points) is never
   returned. Beta-binomial returns its `σ_i` vector.
@@ -3756,6 +3749,8 @@ function _used_rows_view(fit::DrmFit)
 end
 
 function _sigma_all_rows(fit::DrmFit)
+    # `disc ~ z` (#2089): the latent scale is 1 / disc, as drmTMB's `sigma()` returns.
+    fit.family isa CumulativeLogit && haskey(fit.scales, :disc) && return 1 ./ fit.scales[:disc]
     # A predictor-dependent random-effect SD fit (`sd(g) ~ ...`) also keeps
     # internal/context entries in `fit.scales` (direct random-effect SDs,
     # quadrature settings, Binomial trials). For those fits the public `sigma()`
@@ -4117,7 +4112,8 @@ function _predict_mean(fit::DrmFit, newdata)
         η = predict(fit, newdata; type = :link)
         δ = coef(fit, :cutpoints)
         cuts = cumsum(vcat(δ[1], exp.(δ[2:end])))
-        return _cumulative_score(η, cuts, length(δ) + 1)
+        disc = haskey(fit.scales, :disc) ? predict_parameters(fit, newdata)[:disc] : nothing
+        return _cumulative_score(η, cuts, length(δ) + 1, disc)
     end
     pp = predict_parameters(fit, newdata)
     if fit.family isa ZeroOneBeta
@@ -4228,7 +4224,7 @@ end
 function _param_response(fam, p::Symbol, η)
     if p === :mu || p === :mu1 || p === :mu2
         return _mean_response(fam, η)
-    elseif p === :sigma || p === :sigma1 || p === :sigma2
+    elseif p === :sigma || p === :sigma1 || p === :sigma2 || p === :disc
         return exp.(η)
     elseif p === :rho12
         return RHO_GUARD .* tanh.(η)   # guarded link, matches the fit's stored ρ12
@@ -4267,7 +4263,7 @@ function _link_deriv(fam, p::Symbol, η)
         else
             return ones(length(η))                            # identity link
         end
-    elseif p === :sigma || p === :sigma1 || p === :sigma2
+    elseif p === :sigma || p === :sigma1 || p === :sigma2 || p === :disc
         return exp.(η)                                        # log link
     elseif p === :rho12
         ρ = tanh.(η)                                          # atanh link
@@ -4390,7 +4386,7 @@ function _fitted_row_parameter_link(fit::DrmFit, p::Symbol, val::Vector{Float64}
     is_sd = p === :sd || p === :sd_phylo || startswith(String(p), "sdtarget_")
     p === :nu && fam isa SkewNormal && return val
     logit(v) = log(v) - log1p(-v)
-    link = is_sd || p in (:sigma, :sigma1, :sigma2) ? log :
+    link = is_sd || p in (:sigma, :sigma1, :sigma2, :disc) ? log :
            p === :rho12 ? v -> atanh(v / RHO_GUARD) :
            p === :nu ? (fam isa Tweedie ? v -> logit(v - 1) : v -> log(v - 2)) : logit
     refuse() = throw(ArgumentError(
@@ -4420,7 +4416,7 @@ Population-level prediction of **every** distributional parameter at `newdata`
 The returned `Dict` has one entry per
 distributional parameter the model carries — always `:mu` and (when the family
 uses it) `:sigma`, plus any family extras present (`:nu`, `:zi`, `:hu`, `:zoi`,
-`:coi`; a ZeroOneBeta fit always returns `:zoi` and `:coi`, intercept-only when no
+`:coi`, `:disc`; a ZeroOneBeta fit always returns `:zoi` and `:coi`, intercept-only when no
 formula was written for them). For supported Binomial, BetaBinomial, Poisson, NB2, zero-truncated NB2, Gamma, Beta,
 Student, or Tweedie random-effect SD fits with `sd(group) ~ …`, it also contains
 `:sd`: the random-effect SD evaluated for
@@ -4621,7 +4617,7 @@ function predict_parameters(fit::DrmFit, newdata; type::Symbol = :response,
         off = nothing
         bivar || ((fixed_p, off) = _predict_offset(fit, fixed_p, nd, p))   # #1006
         Xp, ηp = _predict_design(fit, resp, fixed_p, ndr, p, f.schema_cache, off;
-                                 drop_intercept = fit.family isa CumulativeLogit && p === :mu)   # #1000
+                                 drop_intercept = fit.family isa CumulativeLogit && p in (:mu, :disc))   # #1000
         val = type === :link ? ηp : _param_response(fit.family, p, ηp)
         # A fit with an LKJ prior on rho12 has its own guard, not RHO_GUARD.
         gscale = p === :rho12 && type !== :link ? _rho12_guard(fit) / RHO_GUARD : 1.0

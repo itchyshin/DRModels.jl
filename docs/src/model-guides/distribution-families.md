@@ -100,6 +100,17 @@ fito = drm(bf(@formula(y ~ x)), CumulativeLogit(); data = (; y = Float64.(yo), x
 coef(fito, :mu)[1]      # slope ≈ 0.8
 ```
 
+With three or more categories, a `disc ~ …` formula lets the discrimination vary between
+rows: `Pr(y ≤ k) = logistic(disc·(θ_k − η))`, `log(disc) = Zγ`. The intercept of `disc` is
+fixed at `log(disc) = 0`, so each coefficient is a log-ratio relative to the reference row
+(`z = 0`, or the first level of a factor). Fixed-effect fits only:
+
+```@example fam
+grp = repeat(["a", "b"], length(x) ÷ 2)
+fitd = drm(bf(@formula(y ~ x), @formula(disc ~ grp)), CumulativeLogit(); data = (; y = Float64.(yo), x, grp))
+coef(fitd, :disc)       # simulated without a group difference, so near 0
+```
+
 ## See also
 
 - [When variance carries signal](../tutorials/location-scale.md) — Gaussian.

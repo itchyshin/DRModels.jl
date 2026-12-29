@@ -796,8 +796,10 @@ function _quantile_residuals_cumulative(fit::DrmFit, rng, lo, hi)
     y = round.(Int, fit.obs[:mu]); n = length(y)
     η = fit.scales[:ordinal_eta]; cuts = fit.scales[:ordinal_cuts]
     K = length(cuts) + 1
+    disc = get(fit.scales, :disc, nothing)
+    a_disc(i) = disc === nothing ? 1.0 : disc[i]
     std_normal = Distributions.Normal()
-    Fcum(k, i) = k <= 0 ? 0.0 : k >= K ? 1.0 : _logistic(cuts[k] - η[i])
+    Fcum(k, i) = k <= 0 ? 0.0 : k >= K ? 1.0 : _logistic(a_disc(i) * (cuts[k] - η[i]))
     u = Vector{Float64}(undef, n)
     @inbounds for i in 1:n
         k = y[i]

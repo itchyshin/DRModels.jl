@@ -39,7 +39,7 @@ _family_dpars(::Tweedie) = (:sigma, :nu)
 _family_dpars(::NegBinomial2) = (:sigma, :zi, :hu)
 _family_dpars(::Poisson) = (:zi,)
 _family_dpars(::ZeroOneBeta) = (:sigma, :zoi, :coi)
-_family_dpars(::CumulativeLogit) = ()
+_family_dpars(::CumulativeLogit) = (:disc,)
 
 _family_label(fam) = string(nameof(typeof(fam)), "()")
 

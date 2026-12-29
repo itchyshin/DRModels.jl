@@ -2,7 +2,8 @@
 # response y ∈ {1,…,K}; Pr(y ≤ k) = logistic(θ_k − η) with ordered cutpoints
 # θ_1 < … < θ_{K-1} and a single linear predictor η. The location intercept is
 # dropped (a free intercept and free cutpoints are not jointly identifiable), so
-# the `mu` formula contributes slopes only. No `sigma`. The cutpoints are kept
+# the `mu` formula contributes slopes only. No `sigma`. A fixed-effect fit may add
+# `disc ~ z` (#2089): Pr(y ≤ k) = logistic(disc·(θ_k − η)), log(disc) = Zγ. The cutpoints are kept
 # ordered by the increment parameterisation θ_1 = δ_1, θ_k = θ_{k-1} + exp(δ_k).
 # Mirrors drmTMB's `cumulative_logit`. Fixed effects, ML, plus an ordinary
 # random intercept `(1 | g)` or independent random slope `(0 + x | g)` on `mu`
@@ -31,7 +32,7 @@ a skipped level is an `ArgumentError` naming the missing level(s) and the
 observed levels (drmTMB refuses that empty category too). `Pr(y ≤ k) =
 logistic(θ_k − η)` with ordered
 cutpoints `θ_1 < … < θ_{K-1}`; the single linear predictor `η` comes from the
-`mu` formula **with its intercept dropped** (cutpoints absorb it). No scale
+`mu` formula **with its intercept dropped** (cutpoints absorb it). No `sigma`
 parameter. `coef(fit, :mu)` are the slopes; `coef(fit, :cutpoints)` are the raw
 increment parameters (`θ_1 = δ_1`, `θ_k = θ_{k-1} + exp(δ_k)`). `fitted` returns
 the expected ordered-category score `Σ_k k·Pr(y=k)`. Mirrors `drmTMB`'s
@@ -57,6 +58,15 @@ are found by an outer profile search since that engine has no cutpoint slot.
 Correlated slopes `(1 + x | g)` and `relmat`/`animal`/`spatial` structured
 markers are not implemented.
 
+A discrimination formula `disc ~ z` is available for fixed-effect fits with `K ≥ 3`:
+`Pr(y ≤ k) = logistic(disc·(θ_k − η))` with `log(disc) = Zγ`, as in drmTMB. The intercept
+of `disc` is fixed at `log(disc) = 0` and dropped, because rescaling the cutpoints, the
+slopes and `1/disc` together leaves the likelihood unchanged. `coef(fit, :disc)` are
+therefore log-ratios of discrimination relative to the reference row (`z = 0`, or the
+first factor level), and `sigma(fit)` is the latent scale `1/disc`. `disc ~ 1` is the
+proportional-odds model. `disc ~ 0 + z`, a `disc` predictor with two categories, and
+`disc ~ z` together with a random or structured effect are refused.
+
 ```julia
 fit = drm(bf(@formula(y ~ x)), CumulativeLogit(); data = dat)          # y coded 1..K
 fit_re = drm(bf(@formula(y ~ x + (1 | g))), CumulativeLogit(); data = dat)
@@ -65,6 +75,8 @@ fit_slope = drm(bf(@formula(y ~ x + (0 + x | g))), CumulativeLogit(); data = dat
 fit_phylo = drm(bf(@formula(y ~ x + phylo(1 | species))), CumulativeLogit(); data = dat, tree = tr)
 fit_crossed = drm(bf(@formula(y ~ x + (1 | g) + (1 | h))), CumulativeLogit(); data = dat)
 re_sd(fit_crossed)                                            # Dict(:g => ..., :h => ...)
+fit_disc = drm(bf(@formula(y ~ x), @formula(disc ~ z)), CumulativeLogit(); data = dat)
+predict_parameters(fit_disc, dat)[:disc]                      # exp(z * coef(fit_disc, :disc))
 ```
 """
 struct CumulativeLogit end
@@ -108,7 +120,22 @@ end
     end
 end
 
-# Expected ordered-category score Σ_k k·P(y=k|η,cuts), the `fitted()` value.
+# With discrimination `a` (#2089): F(a·(θ_k − η)) is the kernel above at a·η and a·θ.
+@inline _cumulative_loglik(k::Int, η, cuts, K::Int, nc::Int, a) =
+    _cumulative_loglik(k, a * η, _ScaledCuts(cuts, a), K, nc)
+
+# Lazy `a .* cuts`, so the per-row likelihood allocates nothing.
+struct _ScaledCuts{C,A}
+    cuts::C
+    a::A
+end
+Base.@propagate_inbounds Base.getindex(s::_ScaledCuts, k::Int) = s.a * s.cuts[k]
+
+# Expected ordered-category score Σ_k k·P(y=k|η,cuts), the `fitted()` value. `disc` is the
+# per-row discrimination, or `nothing` for a fit without a `disc` formula.
+_cumulative_score(η̂, cuts_hat, K, ::Nothing) = _cumulative_score(η̂, cuts_hat, K)
+_cumulative_score(η̂, cuts_hat, K, disc) =
+    [only(_cumulative_score([disc[i] * η̂[i]], disc[i] .* cuts_hat, K)) for i in eachindex(η̂)]
 function _cumulative_score(η̂, cuts_hat, K)
     n = length(η̂); nc = K - 1
     score = Vector{Float64}(undef, n)
@@ -222,10 +249,36 @@ function _cumulative_laplace_reject(what)
         "maximum likelihood. Omit `marginal` (the default `:LA`) for other models."))
 end
 
+# The `disc` right-hand side of `f` when it has predictors, else `nothing` (#2089). The
+# refusals are drmTMB's `ordinal_disc_formula()`: a one-sided fixed-effect formula whose
+# intercept, fixed at log(disc) = 0, cannot be removed.
+function _cumulative_disc_rhs(f::DrmFormula)
+    i = findfirst(p -> first(p) === :disc, f.forms)
+    i === nothing && return nothing
+    rhs = last(f.forms[i])
+    terms = _rhs_terms(rhs)
+    any(t -> t isa ConstantTerm && t.n <= 0, terms) && throw(ArgumentError(
+        "CumulativeLogit(): the `disc` formula cannot remove the intercept. It is already " *
+        "fixed at log(disc) = 0, because the latent scale is not identifiable alongside " *
+        "free cutpoints. Write `disc ~ z`; its coefficients are log-discrimination " *
+        "contrasts relative to `z = 0` or the first factor level."))
+    any(t -> t isa FunctionTerm && (t.f === (|) || _is_structured_or_temporal_marker(t)), terms) &&
+        throw(ArgumentError("CumulativeLogit(): the `disc` formula takes fixed effects only; " *
+            "random, structured and `meta_V` terms are not supported in it."))
+    return all(t -> t isa ConstantTerm, terms) ? nothing : rhs
+end
+
 function _drm_cumulative_fit(f::DrmFormula, fam::CumulativeLogit; data, tree = nothing, g_tol::Real = 1e-8,
              se::Bool = true, marginal::Union{Nothing,Symbol} = nothing)
     mkind = marginal === nothing ? :LA : _cumulative_marginal(marginal)
     laplace = mkind === :Laplace
+    _require_no_r_minus_one(f)
+    disc_rhs = _cumulative_disc_rhs(f)            # #2089
+    # `disc ~ 1` is disc = 1, the model without the formula: drop it, so every route,
+    # stored quantity and coefficient block is that of the location-only fit.
+    disc_rhs === nothing && any(p -> first(p) === :disc, f.forms) &&
+        (f = DrmFormula(f.response, filter(p -> first(p) !== :disc, f.forms), f.response2,
+                        f.schema_cache, f.sd_targets))
     _drm_entry_guard(f, fam, data; tree = tree)   # #1027 #1022 #1010
     data = _cumulative_label_response(f, data)    # string/symbol labels -> codes 1..K
     # The response-mask wrapper rebuilds full-design outputs and does not yet
@@ -248,6 +301,10 @@ function _drm_cumulative_fit(f::DrmFormula, fam::CumulativeLogit; data, tree = n
     fixed_mu, re, mv, st = _split_ranef(rhs[:mu])
     indep_route = laplace && length(re) > 1 && _has_indep_slopes(re) && st === nothing && mv === nothing
     fixed_mu, offset_term = _extract_offset(fixed_mu)   # #938: offset(z), coefficient fixed at 1
+    disc_rhs === nothing || (isempty(re) && st === nothing && mv === nothing && isempty(sd_parts)) ||
+        throw(ArgumentError("CumulativeLogit(): a `disc` formula with predictors is available for " *
+            "fixed-effect fits only; it cannot yet be combined with a random, structured, " *
+            "`meta_V` or `sd(group)` term. Remove that term or the `disc` formula."))
     if laplace && !indep_route
         isempty(sd_parts) || _cumulative_laplace_reject("an `sd(group) ~ ...` formula")
         mv === nothing || _cumulative_laplace_reject("a `meta_V` marker")
@@ -393,7 +450,18 @@ function _drm_cumulative_fit(f::DrmFormula, fam::CumulativeLogit; data, tree = n
                   "are implemented in this slice\")")
         end
     end
-    return _withformula(_fit_cumulative(fam, yi, Xμ, K, nmμ, g_tol; offset = _offset_for_fit(fam, offset_term, data, size(Xμ, 1))), f)
+    Xd, nmd = nothing, String[]
+    if disc_rhs !== nothing
+        K == 2 && throw(ArgumentError("CumulativeLogit(): a model with two ordered categories " *
+            "cannot have predictors in `disc`. With one cutpoint the single logit is " *
+            "disc * (theta - mu), so the `disc` and `mu` coefficients are not separately " *
+            "identified. Drop the `disc` formula, or use `Binomial()` for a binary response."))
+        _, Xd, nmd = _design(f.response, disc_rhs, data)
+        keep = findall(!=("(Intercept)"), nmd)           # fixed at log(disc) = 0
+        Xd = Xd[:, keep]; nmd = nmd[keep]
+    end
+    return _withformula(_fit_cumulative(fam, yi, Xμ, K, nmμ, g_tol; Xd = Xd, nmd = nmd,
+                                        offset = _offset_for_fit(fam, offset_term, data, size(Xμ, 1))), f)
 end
 
 # #1221: separation message for the fixed-effect CumulativeLogit fit, as the Binomial
@@ -541,23 +609,35 @@ function _simulate_once(fit::DrmFit{CumulativeLogit}, rng; mu = nothing, sigma =
     cuts = _scale_vector(fit, :ordinal_cuts)
     length(eta) == length(fit.means[:mu]) || throw(ArgumentError(
         "CumulativeLogit simulation predictor length does not match the fitted design"))
+    disc = get(fit.scales, :disc, nothing)
+    disc === nothing || return Float64[_rand_cumulative_logit(rng, disc[i] * eta[i], disc[i] .* cuts)
+                                       for i in eachindex(eta)]
     return Float64[_rand_cumulative_logit(rng, eta[i], cuts) for i in eachindex(eta)]
 end
 
-function _fit_cumulative(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, nmμ, g_tol; offset = nothing)
+function _fit_cumulative(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, nmμ, g_tol; offset = nothing,
+                         Xd = nothing, nmd = String[])
     n = length(y); pμ = size(Xμ, 2); nc = K - 1
+    pd = Xd === nothing ? 0 : size(Xd, 2)   # discrimination slopes γ, log(disc) = Xd·γ (#2089)
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
     function nll(θ)
         β = θ[1:pμ]; δ = θ[pμ+1:pμ+nc]
         cuts = _cumulative_cuts(δ)
         η = _add_offset(pμ == 0 ? zeros(eltype(θ), n) : Xμ * β, offset)   # #938
         s = zero(eltype(θ))
+        if pd > 0
+            a = exp.(Xd * θ[pμ+nc+1:pμ+nc+pd])
+            @inbounds for i in 1:n
+                s -= w[i] * _cumulative_loglik(y[i], η[i], cuts, K, nc, a[i])
+            end
+            return s
+        end
         @inbounds for i in 1:n
             s -= w[i] * (_cumulative_loglik(y[i], η[i], cuts, K, nc))
         end
         return s
     end
-    θ0 = zeros(pμ + nc)
+    θ0 = zeros(pμ + nc + pd)             # disc starts at 1, as in drmTMB
     θ0[(pμ+1):(pμ+nc)] = _cumulative_cut_init(y, K, n)
     # #1221: a line search that throws on separated data is rerun with BackTracking.
     res = _ctl_optimize((x0, opts, method) -> _optimize_or_backtrack(nll, x0, opts, method),
@@ -573,6 +653,9 @@ function _fit_cumulative(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, nmμ, g_t
     separated = !isempty(_cumulative_separation_warn(Xμ, y, K, nmμ; w))   # #1221
     blocks = [:mu => 1:pμ, :cutpoints => (pμ+1):(pμ+nc)]
     names = [:mu => nmμ, :cutpoints => ["theta$k" for k in 1:nc]]
+    if pd > 0
+        push!(blocks, :disc => (pμ+nc+1):(pμ+nc+pd)); push!(names, :disc => nmd)
+    end
     # fitted = expected category score Σ_k k·P(y=k)
     β̂ = θ̂[1:pμ]; δ̂ = θ̂[pμ+1:pμ+nc]
     # `cuts_hat`, NOT `cuts` (#549 class): the nll closure above also assigns
@@ -580,9 +663,11 @@ function _fit_cumulative(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, nmμ, g_t
     # with a closure that threaded profile CIs call concurrently.
     cuts_hat = _cumulative_cuts(δ̂)
     η̂ = _add_offset(pμ == 0 ? zeros(n) : Xμ * β̂, offset)   # #938
-    score = _cumulative_score(η̂, cuts_hat, K)
+    disc_hat = pd > 0 ? exp.(Xd * θ̂[pμ+nc+1:end]) : nothing
+    score = _cumulative_score(η̂, cuts_hat, K, disc_hat)
     means = Dict(:mu => score); obs = Dict(:mu => Float64.(y))
     scales = Dict(:ordinal_eta => η̂, :ordinal_cuts => Float64.(cuts_hat))
+    disc_hat === nothing || (scales[:disc] = disc_hat)
     fit = _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))

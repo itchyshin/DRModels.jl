@@ -1922,14 +1922,14 @@ function _bridge_formula(formula, family::AbstractString, data; labels::Bool = f
         haskey(keyed, :mu) ||
             throw(ArgumentError("drm_bridge: keyed univariate formulas need a `mu` entry"))
         ordered = Any[keyed[:mu]]
-        for p in (:sigma, :nu, :zi, :hu, :zoi, :coi)
+        for p in (:sigma, :nu, :zi, :hu, :zoi, :coi, :disc)
             haskey(keyed, p) && push!(ordered, keyed[p])
         end
         append!(ordered, lss)
         for k in keys(keyed)
-            k in (:mu, :sigma, :nu, :zi, :hu, :zoi, :coi) ||
+            k in (:mu, :sigma, :nu, :zi, :hu, :zoi, :coi, :disc) ||
                 throw(ArgumentError("drm_bridge: unknown univariate formula part `$k`. " *
-                    "Supported: mu, sigma, nu, zi, hu, zoi, coi, sd(group), sd_phylo(group)."))
+                    "Supported: mu, sigma, nu, zi, hu, zoi, coi, disc, sd(group), sd_phylo(group)."))
         end
         bf(ordered...)
     else
@@ -3374,7 +3374,7 @@ function _bridge_rendered_regression_blocks(fit, labels::_BridgeFormulaLabels)
         rendered === nothing && continue
         raw, public = rendered
         vouched = !(public === raw)
-        if fit isa DrmFit{<:CumulativeLogit} && param === :mu
+        if fit isa DrmFit{<:CumulativeLogit} && param in (:mu, :disc)
             # Proportional-odds cutpoints absorb the location intercept.  The
             # ordinal fitter drops it after `_design` but deliberately retains
             # the user formula for prediction, so bridge label rendering must
