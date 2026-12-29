@@ -24,6 +24,26 @@ function _repro_bivariate_data()
     return (; y1 = d.y, y2, x = d.x)
 end
 
+# The optimiser can stop before 2 + exp(eta) rounds to 2, depending on the Julia version.
+# Build a consistent underflow state and publish it through the prediction path.
+function _student_underflow_fit(original, data; eta = -42.0)
+    base = deepcopy(original)
+    rebuild = function (changes)
+        values = Any[haskey(changes, name) ? changes[name] : getfield(base, name)
+                     for name in fieldnames(typeof(base))]
+        return DRModels.DrmFit(values...)
+    end
+    theta = copy(base.theta)
+    idx = only([r for (p, r) in base.blocks if p === :nu])
+    theta[only(idx)] = eta
+    ll = -Float64(base.nll(theta))
+    changed = rebuild(Dict{Symbol,Any}(:theta => theta, :loglik => ll))
+    scales = deepcopy(base.scales)
+    scales[:eta_nu] = Float64.(predict_parameters(changed, data; type = :link)[:nu])
+    scales[:nu] = Float64.(predict_parameters(changed, data)[:nu])
+    return rebuild(Dict{Symbol,Any}(:theta => theta, :loglik => ll, :scales => scales))
+end
+
 @testset "Student nu response-scale boundary helper (Refs #2070)" begin
     # Interior values match `2.0 + exp(eta)` bit-for-bit.
     for η in (-36.04, -35.0, -10.0, -2.0, 0.0, log(3.0), 5.0)
@@ -56,8 +76,26 @@ end
         drm(form, Student(); data = data)
     end
 
-    for (label, fit) in (("se=false", fit_nose), ("se=true", fit_se))
+    for (label, fitted) in (("se=false", fit_nose), ("se=true", fit_se))
         @testset "$label" begin
+            # drm() itself must publish a boundary fit with nu strictly above 2.
+            η_opt = only(coef(fitted, :nu))
+            @test isfinite(η_opt)
+            for nu in (
+                fitted.scales[:nu],
+                sigma(fitted)[:nu],
+                marginal_parameters(fitted)[:nu],
+                predict_parameters(fitted)[:nu],
+                predict_parameters(fitted, data)[:nu],
+                DRModels._bridge_dpars(fitted)["nu"],
+                DRModels._bridge_dpars_newdata(fitted, data)["nu"],
+            )
+                @test all(>(2.0), nu)
+                @test nu == fill(DRModels._student_nu_response(η_opt), length(data.y))
+            end
+            @test convergence_status(fitted) === :boundary
+
+            fit = _student_underflow_fit(fitted, data)
             η̂ = only(coef(fit, :nu))
             @test isfinite(η̂)
             @test 2.0 + exp(η̂) == 2.0
@@ -143,6 +181,22 @@ end
     bfit = @test_logs (:warn, r"finite-variance lower boundary") match_mode = :any begin
         drm(bform, Student(); data = bdata)
     end
+    η_opt = only(coef(bfit, :nu))
+    @test isfinite(η_opt)
+    for nu in (
+        bfit.scales[:nu],
+        sigma(bfit)[:nu],
+        marginal_parameters(bfit)[:nu],
+        predict_parameters(bfit, bdata)[:nu],
+        DRModels._bridge_dpars(bfit)["nu"],
+        DRModels._bridge_dpars_newdata(bfit, bdata)["nu"],
+    )
+        @test all(>(2.0), nu)
+        @test nu == fill(DRModels._student_nu_response(η_opt), length(bdata.y1))
+    end
+    @test convergence_status(bfit) === :boundary
+
+    bfit = _student_underflow_fit(bfit, bdata)
     η̂ = only(coef(bfit, :nu))
     @test isfinite(η̂)
     @test 2.0 + exp(η̂) == 2.0
@@ -177,6 +231,7 @@ end
     fit_bnd = with_logger(NullLogger()) do
         drm(bf(@formula(y ~ x)), Student(); data = data, control = DRMControl(se = false))
     end
+    fit_bnd = _student_underflow_fit(fit_bnd, data)
 
     # Invalid response-scale values (<= 2 or NaN) must be :degenerate, never :boundary.
     for bad in (2.0, 1.5, 0.0, -3.0, NaN)
