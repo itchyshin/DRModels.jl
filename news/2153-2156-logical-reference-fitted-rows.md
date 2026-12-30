@@ -1,0 +1,2 @@
+- **`prediction_grid` holds a logical predictor at its first observed value (refs #2153).** It used the mean (for example `flag = 0.6667`); drmTMB uses the first observed value. Grids, and predictions made from them, change for a held logical column.
+- **`centile_data` takes its reference values and covariate grid from the rows the fit used (refs #2156).** A row dropped for a missing response or predictor could set the held logical value, enter a numeric mean, add a factor level or widen the covariate range. Centile values change for data with such rows.

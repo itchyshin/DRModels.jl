@@ -4765,7 +4765,9 @@ directly with `predict_parameters(fit, prediction_grid(...))`.
 # Arguments
 - `reference::NamedTuple`: the predictor columns to hold constant. Each held
   value is reduced to a scalar by this rule:
-  * if `reference[col]` is an `AbstractArray` of numbers → its `mean`;
+  * if `reference[col]` is a logical (`Bool` or `Union{Missing,Bool}`) array → its
+    first non-missing value, as in drmTMB (`missing` if there is none);
+  * if `reference[col]` is any other `AbstractArray` of numbers → its `mean`;
   * if `reference[col]` is any other `AbstractArray` → its `first` element;
   * otherwise → the value itself (already a scalar).
   Held columns are broadcast to the product length.
@@ -4828,8 +4830,13 @@ function prediction_grid(reference::NamedTuple; n::Int = 50, kwargs...)
     return (; cols...)
 end
 
-# Reduce a held reference column to the scalar used across the grid: the mean of
-# a numeric array, the first element of any other array, or the value itself.
+# Reduce a held reference column to the scalar used across the grid: the first
+# observed value of a logical array (`Bool <: Number`, so it needs its own methods),
+# the mean of another numeric array, the first element of any other array, or the value
+# itself. `centile_data` holds its logical columns through the same methods.
+_reference_scalar(v::AbstractArray{Bool}) = first(v)
+_reference_scalar(v::AbstractArray{Union{Missing,Bool}}) =
+    v[something(findfirst(!ismissing, v), firstindex(v))]
 _reference_scalar(v::AbstractArray{<:Number}) = mean(v)
 _reference_scalar(v::AbstractArray) = first(v)
 _reference_scalar(v) = v
