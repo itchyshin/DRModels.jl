@@ -137,7 +137,8 @@ drmTMB. Every univariate family applies it on the fixed-effects mean (for
 `Gaussian()` that is exactly the fit of `y - offset`). Some families also apply it
 with random effects: `Poisson()` with one ordinary `(1 | g)` (`marginal = :LA`,
 `:AGHQ` or `:Laplace`); `NegBinomial2()` with `zi`/`hu` and with one ordinary
-`(1 | g)` (`:LA` or `:Laplace`); `Gamma()` and `Beta()` with one `(1 | g)` under
+`(1 | g)` (`:LA` or `:Laplace`); `Poisson()` and `NegBinomial2()` with `zi` and
+one ordinary `(1 | g)` together (the Laplace fit; not with `hu`); `Gamma()` and `Beta()` with one `(1 | g)` under
 `marginal = :Laplace`; `Student()`, `LogNormal()`, `Tweedie()` and `ZeroOneBeta()` with one
 ordinary `(1 | g)` (`:LA` or `:Laplace`). Every other route raises an `ArgumentError` that names
 it. An offset in any formula other than the mean (`sigma`, `nu`, `zi`, ...) is
@@ -335,11 +336,11 @@ function _drm_poisson_fit(f::DrmFormula, fam::Poisson; data, tree = nothing, K =
     if offset_term !== nothing
         offset_re_ok = st === nothing && length(re) == 1 &&
                        _re_kind(re[1][1])[1] === :intercept && !isva
-        if st !== nothing || (haskey(rhs, :zi) && !isempty(re)) || haskey(rhs, :hu) || (!isempty(re) && !offset_re_ok)
+        if st !== nothing || haskey(rhs, :hu) || (!isempty(re) && !offset_re_ok)
             error("Poisson(): `offset(...)` is currently supported on the fixed-effects-only " *
-                  "mean (with `zi`) and with a single ordinary random intercept `(1 | g)` " *
-                  "(`marginal = :LA`, `:AGHQ` or `:Laplace`); not with a structured marker, " *
-                  "a random slope, crossed/multiple random effects, `zi` with a random effect, `hu`, or `marginal = :VA`")
+                  "mean (with or without `zi`) and with a single ordinary random intercept `(1 | g)` " *
+                  "(`marginal = :LA`, `:AGHQ` or `:Laplace`; with `zi`, `:LA` or `:Laplace`); not with a " *
+                  "structured marker, a random slope, crossed/multiple random effects, `hu`, or `marginal = :VA`")
         end
     end
     if st !== nothing

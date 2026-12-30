@@ -3,7 +3,7 @@
 # the no-exact-1s sample (#986) pinned to its CURRENT behaviour, and row-order
 # invariance. Recovery lives in test_zeroonebeta.jl. Refs #975, #986.
 using DRModels
-using Test, Random
+using Test, StableRNGs
 using LinearAlgebra: issymmetric
 import Distributions
 
@@ -11,7 +11,7 @@ _zob_logistic(x) = 1 / (1 + exp(-x))
 
 # n rows; boundary with prob `zoi` (P(1 | boundary) = `coi`), else Beta(μ, φ).
 function _zob_data(n; zoi = 0.2, coi = 0.5, φ = 10.0, no_ones = false, seed = 20261019)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     x = randn(rng, n)
     y = Vector{Float64}(undef, n)
     for i in 1:n
@@ -95,7 +95,7 @@ const _ZOB_F = bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(zoi ~ 1), @form
         # fitted = unconditional mean: zoi*coi + (1 - zoi)*mu (docstring)
         @test fitted(fit) ≈ pp[:zoi] .* pp[:coi] .+ (1 .- pp[:zoi]) .* pp[:mu] atol = 1e-10
 
-        s = simulate(fit; rng = MersenneTwister(7))
+        s = simulate(fit; rng = StableRNG(7))
         @test length(s) == length(d.y)
         @test all(v -> 0 <= v <= 1, s)
         p0(v) = count(==(0.0), v) / length(v)
