@@ -1371,7 +1371,7 @@ function _binomial_animal_q2_sd_marginal_simulator(fit::DrmFit{Binomial}, data,
             "bootstrap: animal slope predictor `$slope` must be finite and have one value per response"))
     loading = Float64.(raw_loading)
     rho = haskey(fit.scales, :correlation) ? only(fit.scales[:correlation]) : 0.0   # unlabelled: independent fields
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs || throw(ArgumentError(
         "bootstrap: Binomial fixed predictions do not match fitted response rows"))
     return function (rng)
@@ -1470,17 +1470,17 @@ function _binomial_animal_q2_prediction_fit(fit::DrmFit{Binomial})
     return _withformula(fit, prediction_formula)
 end
 
-function predict(fit::DrmFit{Binomial}, newdata;
-                 type::Symbol = :response, se::Bool = false)
+function _predict_zero_re(fit::DrmFit{Binomial}, newdata;
+                          type::Symbol = :response, se::Bool = false)
     prediction_fit = _binomial_animal_q2_prediction_fit(fit)
-    return invoke(predict, Tuple{DrmFit,Any}, prediction_fit, newdata;
+    return invoke(_predict_zero_re, Tuple{DrmFit,Any}, prediction_fit, newdata;
                   type, se)
 end
 
-function predict_parameters(fit::DrmFit{Binomial}, newdata;
-                            type::Symbol = :response, se::Bool = false)
+function _predict_parameters_zero_re(fit::DrmFit{Binomial}, newdata;
+                                     type::Symbol = :response, se::Bool = false)
     prediction_fit = _binomial_animal_q2_prediction_fit(fit)
-    return invoke(predict_parameters, Tuple{DrmFit,Any}, prediction_fit,
+    return invoke(_predict_parameters_zero_re, Tuple{DrmFit,Any}, prediction_fit,
                   newdata; type, se)
 end
 

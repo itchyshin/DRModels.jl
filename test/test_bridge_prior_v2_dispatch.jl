@@ -129,7 +129,7 @@ end
         e
     end
     @test err isa ArgumentError
-    @test err isa ArgumentError && occursin("duplicated random intercept", sprint(showerror, err))
+    @test err isa ArgumentError && occursin("repeated random-effect term", sprint(showerror, err))
 
     # The R embedded conditional route uses this same preparation sequence,
     # before it calls its fitter. A counter proves failure happens beforehand.
@@ -152,14 +152,16 @@ end
     # Different grouping variables are not mistaken for duplicate spellings;
     # the native target resolver separately rejects multiple blocks.
     @test isnothing(DRModels._bridge_reject_duplicate_intercept_source(["y ~ x + (1 | site) + (1 | site2)"]))
-    # Existing non-v2 calls retain their prior parser behavior.
-    plain = DRModels.drm_bridge(;formula=duplicated, family="gaussian", data=data)
+    # Calls without a v2 prior refuse the repeat too (they used to fit it once).
+    @test_throws ArgumentError DRModels.drm_bridge(;formula=duplicated, family="gaussian", data=data)
+    single=Dict("mu"=>"y ~ x + (1 | site)", "sigma"=>"sigma ~ 1")
+    plain = DRModels.drm_bridge(;formula=single, family="gaussian", data=data)
     @test plain["estim_method"] == "ML"
     @test all(!haskey(plain, key) for key in ("penalised", "objective", "logLik", "log_prior",
                                              "pd_hessian_unpenalised", "prior_held_params", "se_type"))
     v1 = Dict("priors"=>[Dict("kind"=>"normal", "dpar"=>"mu", "coef"=>"x", "mean"=>0., "sd"=>2.)],
               "prior_expected"=>[Dict("dpar"=>"mu", "coef"=>"x")])
-    fixed = DRModels.drm_bridge(;formula=duplicated, family="gaussian", data=data, options=v1)
+    fixed = DRModels.drm_bridge(;formula=single, family="gaussian", data=data, options=v1)
     @test fixed["fixed_prior_contract"] == "fixed_effect_priors_v1"
 end
 

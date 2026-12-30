@@ -1,9 +1,10 @@
 using DRModels, Test, Random, LinearAlgebra, Serialization
+using StableRNGs
 import Distributions
 
 function _gamma_animal_intercept_slope_fixture(; G = 48, m = 24,
                                                 seed = 202610231)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     order = randperm(rng, G)
     ids = ["animal_$(i)" for i in order]
     R = 0.35 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
@@ -157,8 +158,8 @@ _gamma_animal_intercept_slope_oracle_means(oracle, b0, b1, gidx) =
     @test new_parameters[target_blocks[2]] ≈ exp.(Z1 * coef(fit, target_blocks[2]))
 
     simulator = DRModels._marginal_simulator_build(fit, data; A = fixture.A)
-    actual = simulator(MersenneTwister(202610232))
-    oracle_rng = MersenneTwister(202610232)
+    actual = simulator(StableRNG(202610232))
+    oracle_rng = StableRNG(202610232)
     sd0 = exp.(Z0 * coef(fit, target_blocks[1]))
     sd1 = exp.(Z1 * coef(fit, target_blocks[2]))
     L = cholesky(Symmetric(fixture.A)).L
@@ -222,7 +223,7 @@ _gamma_animal_intercept_slope_oracle_means(oracle, b0, b1, gidx) =
     @test constant_fit.nll(constant_theta) ≈ constant_dense_nll atol = 5e-3
 
     boot = bootstrap_result(fit; data, A = fixture.A, B = 1,
-        rng = MersenneTwister(202610233), failures = :error)
+        rng = StableRNG(202610233), failures = :error)
     @test boot.attempted == boot.used == 1
     @test boot.failed == 0
 

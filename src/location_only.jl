@@ -828,6 +828,11 @@ end
 # on `f_reltol`, so Optim calls a stalled run converged.
 _loconly_start_ok(g_norm::Real, g_tol::Real) = isfinite(g_norm) && g_norm <= max(1e-3, 10 * g_tol)
 
+# Rank of a start for `_restart_prefer`: a converged one whose finite-difference Hessian in the
+# two log SDs is positive definite comes before a converged one at a flat or singular point.
+_loconly_start_rank(ok::Bool, obj, v) =
+    _restart_rank(ok, ok && _restart_hessian_pd(_loconly_fd_hessian2(obj, v)))
+
 function _loconly_reml_optimizer_diagnostic(prob::LocOnlyProblem; starts = nothing,
                                             g_tol::Real = 1e-6,
                                             iterations::Integer = 80)
@@ -852,6 +857,7 @@ function _loconly_reml_optimizer_diagnostic(prob::LocOnlyProblem; starts = nothi
     records = Any[]
     best = nothing
     best_nll = Inf
+    best_rank = 0
     for (i, start) in enumerate(start_list)
         start_nll = obj(start)
         try
@@ -871,11 +877,11 @@ function _loconly_reml_optimizer_diagnostic(prob::LocOnlyProblem; starts = nothi
                 status = isfinite(nll) ? :finite : :nonfinite,
             )
             push!(records, record)
-            if isfinite(nll) && (best === nothing ||
-               _restart_prefer(_loconly_start_ok(record.g_norm, g_tol), nll,
-                               _loconly_start_ok(best.g_norm, g_tol), best_nll))
+            rank = _loconly_start_rank(_loconly_start_ok(record.g_norm, g_tol), obj, v)
+            if isfinite(nll) && (best === nothing || _restart_prefer(rank, nll, best_rank, best_nll))
                 best = record
                 best_nll = nll
+                best_rank = rank
             end
         catch err
             err isa InterruptException && rethrow(err)
@@ -986,6 +992,7 @@ function _loconly_reml_dense_score_optimizer_diagnostic(prob::LocOnlyProblem; st
     records = Any[]
     best = nothing
     best_nll = Inf
+    best_rank = 0
     for (i, start) in enumerate(start_list)
         start_nll = obj(start)
         try
@@ -1005,11 +1012,12 @@ function _loconly_reml_dense_score_optimizer_diagnostic(prob::LocOnlyProblem; st
                 status = isfinite(nll) && all(isfinite, score) ? :finite : :nonfinite,
             )
             push!(records, record)
+            rank = _loconly_start_rank(_loconly_start_ok(record.score_norm, g_tol), obj, v)
             if record.status === :finite && (best === nothing ||
-               _restart_prefer(_loconly_start_ok(record.score_norm, g_tol), nll,
-                               _loconly_start_ok(best.score_norm, g_tol), best_nll))
+                                             _restart_prefer(rank, nll, best_rank, best_nll))
                 best = record
                 best_nll = nll
+                best_rank = rank
             end
         catch err
             err isa InterruptException && rethrow(err)
@@ -1084,6 +1092,7 @@ function _loconly_reml_sparse_score_optimizer_diagnostic(prob::LocOnlyProblem; s
     records = Any[]
     best = nothing
     best_nll = Inf
+    best_rank = 0
     for (i, start) in enumerate(start_list)
         start_nll = obj(start)
         try
@@ -1104,11 +1113,12 @@ function _loconly_reml_sparse_score_optimizer_diagnostic(prob::LocOnlyProblem; s
                 status = isfinite(nll) && sparse_score.finite ? :finite : :nonfinite,
             )
             push!(records, record)
+            rank = _loconly_start_rank(_loconly_start_ok(record.score_norm, g_tol), obj, v)
             if record.status === :finite && (best === nothing ||
-               _restart_prefer(_loconly_start_ok(record.score_norm, g_tol), nll,
-                               _loconly_start_ok(best.score_norm, g_tol), best_nll))
+                                             _restart_prefer(rank, nll, best_rank, best_nll))
                 best = record
                 best_nll = nll
+                best_rank = rank
             end
         catch err
             err isa InterruptException && rethrow(err)
@@ -1180,6 +1190,7 @@ function _loconly_reml_ai_update_optimizer_diagnostic(prob::LocOnlyProblem; star
     records = Any[]
     best = nothing
     best_nll = Inf
+    best_rank = 0
     for (i, start) in enumerate(start_list)
         θ = copy(start)
         start_nll = obj(θ)
@@ -1324,10 +1335,12 @@ function _loconly_reml_ai_update_optimizer_diagnostic(prob::LocOnlyProblem; star
             trace = iter_records,
         )
         push!(records, record)
+        rank = _loconly_start_rank(record.converged, obj, record.minimizer)
         if final_score.finite && isfinite(final_nll) && (best === nothing ||
-           _restart_prefer(record.converged, final_nll, best.converged, best_nll))
+                                                         _restart_prefer(rank, final_nll, best_rank, best_nll))
             best = record
             best_nll = final_nll
+            best_rank = rank
         end
     end
 
@@ -3532,13 +3545,17 @@ function _loconly_em_vcov(prob::LocOnlyProblem, θ̂::AbstractVector, pμ::Int, 
     end
 end
 
+# `sigma ~ 1`. One column is not enough: `sigma ~ 0 + x` also has one, and the sparse phylo
+# fitters below read no `sigma` design, so they would ignore `x`.
+_is_intercept_design(X::AbstractMatrix) = size(X, 2) == 1 && all(isone, X)
+
 function _fit_structured_gaussian_em(
     fam::Gaussian, y, Xμ, Xσ, gidx, G, phy::AugmentedPhy, nmμ, nmσ, grp, g_tol
 )
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
-    pσ == 1 || error(
+    _is_intercept_design(Xσ) || error(
         "algorithm = :em supports a CONSTANT residual scale only " *
-        "(`sigma ~ 1`); got a $(pσ)-column `sigma` design",
+        "(`sigma ~ 1`); got a `sigma` design with $(pσ) column(s) that is not an intercept",
     )
     G == phy.n_leaves || error(
         "algorithm = :em: the number of `$grp` levels ($G) must equal the tree's " *
@@ -3626,9 +3643,9 @@ function _fit_structured_gaussian_sparse_lbfgs(
     # byte-for-byte the path it was.
     (!reml || penalty === nothing) || throw(ArgumentError(
         "drm: `penalty` and `method = :REML` cannot be combined on the sparse phylo-mean route"))
-    pσ == 1 || error(
+    _is_intercept_design(Xσ) || error(
         "algorithm = :sparse_lbfgs supports a CONSTANT residual scale only " *
-        "(`sigma ~ 1`); got a $(pσ)-column `sigma` design",
+        "(`sigma ~ 1`); got a `sigma` design with $(pσ) column(s) that is not an intercept",
     )
     G == phy.n_leaves || error(
         "algorithm = :sparse_lbfgs: the number of `$grp` levels ($G) must equal " *
