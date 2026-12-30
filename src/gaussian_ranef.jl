@@ -368,6 +368,13 @@ function _split_ranef(rhs; allow_phylo_slope::Bool = false,
                 end
                 lhs_t = lhs_t.args[1]
             end
+            # `(… | phylo(g))` passes the plain-group guard (a few routes read it before
+            # this parser); every other route refuses it here by name.
+            t.args[2] isa Term || throw(ArgumentError(
+                "drm: the random-effect term `($(_bar_text(t.args[1])) | $(_bar_text(t.args[2])))` " *
+                "groups by a structured marker, and this model does not support that spelling. " *
+                "Where a structured random intercept is supported, write the marker first, " *
+                "such as `phylo(1 | group)`."))
             push!(re, (_implicit_re_intercept(lhs_t), t.args[2].sym))     # (re-lhs, grouping symbol)
         elseif t isa FunctionTerm && t.f === meta_V
             metav = t.args[1].sym
