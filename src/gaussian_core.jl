@@ -2924,6 +2924,9 @@ function _full_means_and_scales(fit::DrmFit, data)
     if fit.family isa Binomial || fit.family isa BetaBinomial
         scales[:trials] = _full_trials(fit.formula, data)
     end
+    if fit.family isa Student && haskey(params, :nu)
+        scales[:eta_nu] = Float64.(predict_parameters(fit, data; type = :link)[:nu])
+    end
     return means, scales
 end
 
@@ -3711,7 +3714,7 @@ function _scales_bookkeeping_key(k::Symbol)
           :sigma_fixed, :sigma_random_effect,
           :sigma_random_effect_slope, :sigma_group_index,
           :sigma_population, :mu_population,
-          :eta_rho12,
+          :eta_rho12, :eta_nu,
           :reml_fd_zero_fill, :va_inner_ratio) && return true
     k in _COND_FIT_KEYS && return true
     k in _CLAMP_KEYS && return true
@@ -4289,8 +4292,8 @@ function _param_response(fam, p::Symbol, η)
         return RHO_GUARD .* tanh.(η)   # guarded link, matches the fit's stored ρ12
     elseif p === :nu
         fam isa Tweedie && return _logit12.(η)
-        fam isa Student && return 2 .+ exp.(η)          # ν = 2 + exp(η) > 2
-        fam isa SkewNormal && return η                   # slant α, identity
+        fam isa Student && return _student_nu_response.(η)   # ν = 2 + exp(η) > 2 (Refs #2070)
+        fam isa SkewNormal && return η                       # slant α, identity
         throw(ArgumentError("predict_parameters: no inverse link known for :nu on $(typeof(fam))"))
     elseif p === :zi || p === :hu || p === :zoi || p === :coi
         return _logistic.(η)
@@ -4486,6 +4489,13 @@ function _fitted_row_parameter_link(fit::DrmFit, p::Symbol, val::Vector{Float64}
     fam = fit.family
     is_sd = p === :sd || p === :sd_phylo || startswith(String(p), "sdtarget_")
     p === :nu && fam isa SkewNormal && return val
+    if p === :nu && fam isa Student && haskey(fit.scales, :eta_nu)
+        eta = _fitted_used_rows(fit, fit.scales[:eta_nu])
+        if length(eta) == length(val) &&
+           all(i -> isfinite(eta[i]) && _student_nu_response(eta[i]) === val[i], eachindex(val))
+            return collect(Float64, eta)
+        end
+    end
     logit(v) = log(v) - log1p(-v)
     link = is_sd || p in (:sigma, :sigma1, :sigma2) ? log :
            p === :rho12 ? v -> atanh(v / RHO_GUARD) :
@@ -4527,7 +4537,8 @@ column out, each row is its own group.
 
 `type = :response` (default) applies each parameter's inverse link. For `LogNormal`, `:mu` is
 `exp(mu)` (the median), not the log-scale `mu` that [`predict`](@ref) returns. Student
-`nu` returns the full degrees of freedom `2 + exp(η)`; SkewNormal `nu` returns
+`nu` returns the full degrees of freedom `2 + exp(η)`, floored at `nextfloat(2.0)`
+for finite `η` when `2 + exp(η)` would round to `2.0` in `Float64`; SkewNormal `nu` returns
 the slant on its identity link; Tweedie `nu` returns `1 + logistic(η)`.
 ZeroOneBeta `mu` uses the logistic link and returns the interior beta-component
 mean, rather than the zero/one-inflated mixture mean. Do not assume in-sample
