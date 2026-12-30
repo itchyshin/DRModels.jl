@@ -164,7 +164,8 @@ function rho12(fit::DrmFit, newdata; type::Symbol = :response)
     newdata === nothing && return rho12(fit; type = type)
     type in (:response, :link) || throw(ArgumentError(
         "rho12: `type` must be :response or :link (got $(repr(type)))"))
-    return predict_parameters(fit, newdata; type = type)[:rho12]
+    _check_newdata_groups(fit, newdata, (:rho12,); context = "rho12")
+    return _predict_parameters_zero_re(fit, newdata; type = type)[:rho12]
 end
 
 # `is_converged`, `converged` and `convergence_status` live in convergence_status.jl

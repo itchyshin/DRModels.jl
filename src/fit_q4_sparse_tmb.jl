@@ -537,7 +537,7 @@ function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;
                            # MoreThuente (Wolfe) converges in ~94 iters / 1.36 s at
                            # p=100 vs BackTracking's 120 / 2.55 s — 1.82× over drmTMB.
                            # The Inf barrier in fg! keeps it robust to bad trial steps.
-                           linesearch = Optim.LineSearches.MoreThuente(),
+                           linesearch = _GuardedMoreThuente(),
                            check_status::Bool = true)
     if θ0 === nothing
         β0 === nothing && error("supply θ0 or (β0, Λ0)")

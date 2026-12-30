@@ -17,6 +17,19 @@ using Test, LinearAlgebra
     end
 end
 
+@testset "centile_data names an all-missing logical column (#1964)" begin
+    for col in (Union{Missing,Bool}[missing, missing], Bool[])
+        err = try
+            DRModels._centile_reference(col)
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin("logical reference column", err.msg)
+    end
+    @test DRModels._centile_reference(Union{Missing,Bool}[missing, true, false]) === true
+end
+
 @testset "plain-text display marks a failed fit (#1989)" begin
     y = [1.0, 2.0, 3.0, 2.0, 4.0, 3.0, 5.0, 4.0]
     make(loglik, converged) = DrmFit(Gaussian(), [:mu => 1:2], [:mu => ["(Intercept)", "x"]],
