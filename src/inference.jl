@@ -1586,11 +1586,13 @@ function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u
     # large SE on the log scale). Shorten it towards the last accepted point, at most five
     # times, and never step past a rejected point again.
     tbad = Inf
+    rejected = nothing
     function heval_shortened(t, lo)
         ev = heval(t)
         for _ in 1:5
             (ev.ok || !(ev.nuisance.reason in _PROFILE_OVERSHOOT_REASONS)) && break
             tbad = t
+            rejected = ev.nuisance
             t = lo + (t - lo) / 4
             ev = heval(t)
         end
@@ -1625,10 +1627,9 @@ function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u
         if at_sd_floor(thi)
             return boundary_arm(evalhi.nuisance, 0, iters, nonmonotone)
         end
-        # Stopped by a rejected point, not by the search range: the arm is unknown.
-        isfinite(tbad) && return failed_arm(
-            merge(evalhi.nuisance, (reason=:evaluation_limit,)), 0, iters, nonmonotone,
-        )
+        # Stopped by a rejected point, not by the search range: the arm is unknown, and
+        # the status names why that point was rejected.
+        rejected === nothing || return failed_arm(rejected, 0, iters, nonmonotone)
         # A searched-range limit is meaningful only when the profiled value is
         # separated from the LR target by more than its represented-NLL
         # cancellation.  Otherwise the sign itself is unresolved.
