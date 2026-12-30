@@ -68,8 +68,8 @@ using LinearAlgebra: cholesky, Symmetric, logdet, issuccess
     @test fit_reml.converged
 
     # Self-consistency: recompute the REML objective (mirrors `nll_reml` in
-    # src/gaussian_lss.jl) at the fitted `theta`, reusing `fit_reml.nll` (the
-    # ML nll closure, which already contains the #746/#747 cancellation-free
+    # src/gaussian_lss.jl) at the fitted `theta` from the reported ML
+    # log-likelihood there (its closure contains the #746/#747 cancellation-free
     # quadratic form and the #835 0*Inf guard) plus the Woodbury profiling
     # correction for the mean block. If the reported `ll` disagreed with this
     # from-scratch recomputation -- as it would under the historical bug,
@@ -109,8 +109,8 @@ using LinearAlgebra: cholesky, Symmetric, logdet, issuccess
             end
         end
         chol = cholesky(Symmetric(XtVinvX); check = false)
-        issuccess(chol) || return fit_reml.nll(theta) + 1e8
-        return fit_reml.nll(theta) + 0.5 * logdet(chol) - 0.5 * pmu * log(2π)
+        issuccess(chol) || return -ml_loglik(fit_reml) + 1e8
+        return -ml_loglik(fit_reml) + 0.5 * logdet(chol) - 0.5 * pmu * log(2π)
     end
     @test isapprox(-reml_obj_at(fit_reml.theta), ll; atol = 1e-6, rtol = 0)
 

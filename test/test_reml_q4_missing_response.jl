@@ -65,6 +65,8 @@ using Test, Random, LinearAlgebra, Statistics
     # those rows — exactly the pattern the Schur-consistency change in
     # _reml_border_blocks has to get right (a leaf-row where only ONE of the
     # two responses is observed).
+    # Kept on `Random.seed!` (#1378): these 450 `randn` draws are the same numbers on Julia
+    # 1.10.12, 1.12.7 and 1.13.1, and the missing rows below were chosen for this data.
     Random.seed!(20260902)
     p = 45; m = 2
     phy = random_balanced_tree(p; branch_length = 0.4)
