@@ -1,0 +1,89 @@
+# #2154: Beta fits with an independent random slope returned the failed-fit value (-1e18), or
+# stopped 100+ log-likelihood units below the fixed-effect model they contain, when the rows of one
+# `sigma` level were tightly clustered. Two causes: rounding in the Beta log-density at a very large
+# precision, and a start at slope SD 0.3 from which the outer optimiser never reached SD -> 0.
+using DRModels, Test, Random, SpecialFunctions
+
+module Beta2154
+using DRModels, Random
+# The issue's design: groups 1-10 have one tight row each (level "a").
+function tight(seed, noise)
+    Random.seed!(seed)
+    N = 200; g = repeat(string.("g", 1:20), 10); x = randn(N)
+    lev = [i <= 10 ? "a" : "b" for i in 1:N]
+    y = [clamp(0.55 + 0.08randn() + 0.02x[i], 0.01, 0.99) for i in 1:N]
+    z = randn(N)
+    for i in 1:10
+        y[i] = 0.5 + noise * z[i]
+    end
+    return (; y, x, g, lev)
+end
+const FIXED = bf(@formula(y ~ lev + x), @formula(sigma ~ lev))
+const SLOPE = bf(@formula(y ~ lev + x + (0 + x | g)), @formula(sigma ~ lev))
+const BOTH = bf(@formula(y ~ lev + x + (1 | g) + (0 + x | g)), @formula(sigma ~ lev))
+fit(f, d) = drm(f, DRModels.Beta(); data = d)
+end
+
+@testset "#2154 Beta random slope with a tight sigma level" begin
+    @testset "kernel at large precision" begin
+        # Reference: the same density in 256-bit arithmetic (asymptotic digamma; arguments > 1e5).
+        dig(x) = log(x) - 1 / (2x) - 1 / (12x^2) + 1 / (120x^4) - 1 / (252x^6)
+        function ref(y, η, lσ)
+            setprecision(BigFloat, 256) do
+                yb = big(y); μ = 1 / (1 + exp(-big(η))); φ = exp(-2 * big(lσ)); a = μ * φ; b = (1 - μ) * φ
+                v = -(loggamma(φ) - loggamma(a) - loggamma(b) + (a - 1) * log(yb) + (b - 1) * log(1 - yb))
+                Float64(v), Float64(φ * (dig(a) - dig(b) - (log(yb) - log(1 - yb))) * μ * (1 - μ))
+            end
+        end
+        for lσ in (-8.0, -11.0, -14.0), y in (0.5003, 0.12, 0.93), j in (-3.0, -0.4, 0.0, 1.7)
+            η = log(y / (1 - y)) + j * exp(lσ)
+            v, g1 = DRModels._indep_obs_terms(Val(:beta), y, η, lσ, 0.0)
+            rv, rg = ref(y, η, lσ)
+            @test v ≈ rv atol = 1e-6
+            @test g1 ≈ rg atol = 1e-6 * exp(-lσ)
+        end
+    end
+
+    # (seed, noise): cases B and C of the issue, one more -1e18 dataset, a local optimum 0.8 below the
+    # fixed fit, and a milder one that stopped 0.57 below it; the last two were reported as converged.
+    @testset "slope fit is no worse than the fixed fit (seed $seed, noise $noise)" for (seed, noise) in
+            ((1, 1e-7), (4, 1e-6), (2, 1e-7), (3, 1e-6), (3, 1e-3))
+        d = Beta2154.tight(seed, noise)
+        fixed = Beta2154.fit(Beta2154.FIXED, d)
+        for f in (Beta2154.SLOPE, Beta2154.BOTH)
+            r = Beta2154.fit(f, d)
+            @test r.loglik > -1e17
+            @test r.loglik >= fixed.loglik - 1e-3
+            # The returned point is a maximum of the objective, not a point where it gave up.
+            @test r.nll(r.theta) ≈ -r.loglik atol = 1e-6
+            @test r.nll.cold(r.theta) ≈ -r.loglik atol = 1e-6
+            # At noise 1e-7 log sigma is past its limit of -15 and both SDs can sit at zero, where the sign
+            # of a 1e-14 Hessian entry decides the flag; it is only asserted inside the limit.
+            noise >= 1e-6 && @test r.converged
+        end
+    end
+
+    @testset "exact ties: unbounded likelihood" begin
+        d = Beta2154.tight(2, 0.0)
+        fixed = Beta2154.fit(Beta2154.FIXED, d)
+        # No finite maximum exists: the fit names the clamp and is not reported as converged.
+        r = @test_logs (:warn, r"log sigma at its lower clamp") match_mode = :any Beta2154.fit(Beta2154.SLOPE, d)
+        @test r.loglik > -1e17
+        @test r.loglik >= fixed.loglik - 1e-3
+        @test !r.converged
+        @test minimum(r.scales[:sigma]) >= exp(-18.0)      # the scored sigma, not exp of the raw predictor
+    end
+
+    @testset "ordinary fits are unchanged" begin
+        # Values from main at a8ff05575, before the fix.
+        Random.seed!(1)
+        x = randn(160); g = repeat(1:16, 10); b = 0.5 .* randn(16)
+        y = [1 / (1 + exp(-(0.2 + 0.3x[i] + b[g[i]] * x[i] + 0.2randn()))) for i in 1:160]
+        d = (; y, x, g = string.(g))
+        r1 = Beta2154.fit(bf(@formula(y ~ x + (0 + x | g)), @formula(sigma ~ 1)), d)
+        r2 = Beta2154.fit(bf(@formula(y ~ x + (1 | g) + (0 + x | g)), @formula(sigma ~ x)), d)
+        @test r1.converged && r2.converged
+        @test r1.loglik ≈ 226.98481175612196 rtol = 1e-9
+        @test r2.loglik ≈ 228.13026255226137 rtol = 1e-9
+    end
+end

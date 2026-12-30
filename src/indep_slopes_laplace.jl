@@ -81,12 +81,37 @@ end
 
 function _indep_obs_terms(::Val{:beta}, y, η, lσ, ην)
     ηc = _indep_clampη(η); μ = _indep_logistic(ηc)
-    φ = exp(clamp(-2 * lσ, -30, 30)); a = μ * φ; b = (1 - μ) * φ
+    # The guard of `_fit_beta`, so that this model contains the fixed-effect one at any sigma (#2154).
+    φ = exp(-2 * _softclamp(lσ, -15.0, 15.0, 3.0)); a = μ * φ; b = (1 - μ) * φ
+    min(a, b) > _INDEP_BETA_LARGE_SHAPE && return _indep_beta_large_terms(y, ηc, μ, φ)
     val = -(loggamma(φ) - loggamma(a) - loggamma(b) + (a - 1) * log(y) + (b - 1) * log1p(-y))
     ylogit = log(y) - log1p(-y)
     A = φ * (digamma(a) - digamma(b) - ylogit)
     B = φ^2 * (trigamma(a) + trigamma(b))
     v = μ * (1 - μ); vp = v * (1 - 2μ)
+    return val, A * v, B * v^2 + A * vp, B * v^2
+end
+
+# Beta terms when both shapes are large (#2154). The log-gamma differences above cancel numbers of
+# size φ log φ, so at φ = 1e13 the value carries rounding noise near 0.1 per observation and the
+# inner line search cannot see a decrease. With Stirling's series the large parts cancel exactly:
+#   log f = -φ KL(μ, y) + ½ log(φ μ ν / 2π) - log(y (1 - y)) + S(φ) - S(a) - S(b),   ν = 1 - μ,
+# where S(x) = 1/(12x) + O(x⁻³) and KL = y h((μ - y)/y) + (1 - y) h((y - μ)/(1 - y)) for
+# h(u) = (1 + u) log(1 + u) - u. Above the threshold the dropped terms are below 1e-18; below it
+# the original expressions are used, bit for bit.
+const _INDEP_BETA_LARGE_SHAPE = 1e6
+function _log1p_excess(u)                              # h(u), by its series near 0
+    abs(u) > 0.01 && return (1 + u) * log1p(u) - u
+    return u^2 * evalpoly(u, (1 / 2, -1 / 6, 1 / 12, -1 / 20, 1 / 30, -1 / 42, 1 / 56, -1 / 72))
+end
+function _indep_beta_large_terms(y, η, μ, φ)
+    ν = _indep_logistic(-η); a = μ * φ; b = ν * φ
+    u = (μ - y) / y; w = (y - μ) / (1 - y)
+    val = φ * (y * _log1p_excess(u) + (1 - y) * _log1p_excess(w)) - log(φ * μ * ν / (2π)) / 2 +
+          log(y) + log1p(-y) - (1 / φ - 1 / a - 1 / b) / 12
+    A = φ * (log1p(u) - log1p(w)) - (1 / μ - 1 / ν) / 2 - (1 / (μ * a) - 1 / (ν * b)) / 12
+    B = φ^2 * (trigamma(a) + trigamma(b))
+    v = μ * ν; vp = v * (ν - μ)
     return val, A * v, B * v^2 + A * vp, B * v^2
 end
 
@@ -113,12 +138,14 @@ _indep_mean(::Val{:tweedie}, η) = exp(η)
 _indep_nu_scale(::Val{:student}, ην) = 2 .+ exp.(ην)
 _indep_nu_scale(::Val{:tweedie}, ην) = _reported_tweedie_power(ην)
 _indep_sigma_scale(::Val, ησ) = exp.(ησ)
+_indep_sigma_scale(::Val{:beta}, ησ) = _reported_sigma(ησ, -15.0, 15.0, 3.0)
 _indep_sigma_scale(::Val{:tweedie}, ησ) = _reported_sigma(ησ, -15.0, 15.0)   # the scored value (#1795)
 # Clamps in `_indep_obs_terms`, recorded with `_record_clamps!` (#1796); Gamma, Student and SkewNormal
 # use the raw log sigma.
 _indep_clamps(::Val) = (;)
 _indep_clamps(::Val{:nb2}) = (; sigma = (-10.0, 10.0))
-_indep_clamps(::Union{Val{:beta},Val{:tweedie}}) = (; sigma = (-15.0, 15.0))
+_indep_clamps(::Val{:beta}) = (; sigma = (-15.0, 15.0, 3.0))
+_indep_clamps(::Val{:tweedie}) = (; sigma = (-15.0, 15.0))
 _indep_clamps(::Union{Val{:zinb},Val{:tnb},Val{:hnb}}) = (; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
 _indep_obsval(::Val, yv) = yv
 _indep_nu_block(::Val) = :nu
@@ -179,6 +206,9 @@ _indep_primal(x::Real) = Float64(x)
 # `convergence_status`), not as an interior optimum.
 const _INDEP_LOGSD_GUARD = 30.0
 const _INDEP_WALL_TOL = 1.0
+# Log SD at which a component is numerically absent (sd² φ < 1e-6 at the largest Beta precision), short
+# of the guard: the start from which a Beta fit is compared with the fixed-effect model it contains.
+const _INDEP_NESTED_LOGSD = -25.0
 
 """
     _fit_indep_re_laplace(fam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol) -> DrmFit
@@ -350,13 +380,26 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
         res = res2
     end
+    if kind isa Val{:beta} && start === nothing        # never below the fixed-effect model it contains (#2154)
+        θnest = copy(θ0)
+        θnest[sdoffs[1:K].+1] .= _INDEP_NESTED_LOGSD
+        vnest = nll_cold(θnest)                        # cold: leaves the warm start, so an unaffected fit is unchanged
+        if vnest < 1e17 && !(vnest >= Optim.minimum(res) - 1e-6)
+            res = Optim.optimize(nll, θnest, Optim.BFGS(), opts; autodiff = :forward)
+        end
+    end
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)
     gfinal = ForwardDiff.gradient(nll, θ̂)
+    Hfinal = ForwardDiff.hessian(nll, θ̂)
+    # Beta (#2154): `Optim.converged` also accepts a line search that could not move, so ask for a
+    # stationary point; at a tiny sigma only the unit-free test can be met (the mean's curvature is ~ 1/σ²).
+    stationary = kind isa Val{:beta} ? Optim.g_converged(res) || _unitfree_converged(Hfinal, gfinal) :
+                 Optim.converged(res)
     converged = nllhat < 1e17 && all(isfinite, gfinal) &&
-                (Optim.converged(res) || _laplace_outer_converged(res, nllhat, gfinal, θ̂, n, g_tol))
+                (stationary || _laplace_outer_converged(res, nllhat, gfinal, θ̂, n, g_tol))
     famname = _indep_famname(kind)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂);
+    V = _vcov_from_hessian(Hfinal;
                            context = "Laplace $famname (independent random intercepts/slopes)")
     labels = [c[4] for c in comps]
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ]
@@ -381,6 +424,8 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     has_nu && (scales[nublock] = _indep_nu_scale(kind, Xν * θ̂[(pμ+pσ+1):k0]))
     means, scales = _indep_post(kind, yv, means, scales, ημ̂, θ̂, pμ, pσ)
     _record_clamps!(scales; _indep_clamps(kind)...)
+    kind isa Val{:beta} && _warn_at_clamp("Beta independent random intercepts/slopes",   # as `_fit_beta` (#1225)
+                                          ["log sigma" => (Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0)])
     kind isa Val{:binomial} && (scales[:trials] = Float64[t for (_, t) in yv])   # per-row trials, as every other Binomial route
     if _indep_records_modes(kind)
         # Conditional modes at θ̂ (a fresh inner solve from zero, the same solver as the objective),
