@@ -50,3 +50,25 @@ end
     fm0 = bf(@formula(y ~ site + gen), @formula(sigma ~ 1))
     @test_logs min_level = Logging.Warn drm(fm0, Beta(); data = d)
 end
+
+# The random-slope route starts from the fixed-effect fit. That start runs to the clamp
+# here (level "a" is all exactly 0.5), but its warning does not describe the slope fit.
+@testset "#1225 Beta random slopes: the starting fit does not warn" begin
+    n = 200
+    x = [sin(i) for i in 1:n]
+    g = [string("g", mod1(i, 20)) for i in 1:n]
+    lev = [i <= 10 ? "a" : "b" for i in 1:n]
+    y = [i <= 10 ? 0.5 :
+         1 / (1 + exp(-(0.2 + 0.5 * sin(3 * mod1(i, 20)) + 0.3 * x[i]))) + 0.06 * sin(7 * i)
+         for i in 1:n]
+    d = (; y, x, g, lev)
+    # The fixed-effect fit of these data does warn, so the start below hits the clamp.
+    @test_logs (:warn, r"log sigma at its lower clamp") match_mode = :any begin
+        drm(bf(@formula(y ~ lev), @formula(sigma ~ lev)), Beta(); data = d)
+    end
+    fm = bf(@formula(y ~ lev + (1 | g) + (0 + x | g)), @formula(sigma ~ lev))
+    logs, _ = Test.collect_test_logs(; min_level = Logging.Warn) do
+        drm(fm, Beta(); data = d)
+    end
+    @test !any(l -> occursin("Beta fixed effects", string(l.message)), logs)
+end
