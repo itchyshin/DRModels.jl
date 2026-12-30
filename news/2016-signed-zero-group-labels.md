@@ -1,0 +1,1 @@
+- **`-0.0` and `0.0` now name the same random-effect group (#2016).** A numeric grouping column holding both signs of zero was split into two levels; R's `factor()`, and so drmTMB, treats them as one. String labels `"-0"` and `"0"` stay distinct.
