@@ -1,7 +1,7 @@
 # #1225 / #1050: the fixed-effect Beta location-scale route must not report
 # `converged = true` when the fit stopped far from stationary. Data: agridat
 # wedderburn.barley, frozen in test/fixtures/beta_locscale_1225. The optimum
-# quality itself is pinned separately in test_1225_beta_locscale_barley_broken.jl.
+# likelihood has no maximum (test_1225_beta_locscale_clamp_warning.jl).
 using DRModels
 using Test
 using DelimitedFiles
