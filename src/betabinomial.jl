@@ -337,6 +337,15 @@ function _fit_betabinomial_sigma_sd_regression(fam::BetaBinomial, successes, tri
         total = zero(eltype(theta))
         for gi in 1:G
             Lg = reshape([sd_group[gi]], 1, 1)
+            # Beyond +-15 the guard is flat, so a mode search from b = 0 cannot move when the
+            # fixed part is outside it: offer the b that brings the total to 0 instead. The
+            # search keeps b = 0 if that is better (#1794).
+            rows = members[gi]
+            if any(i -> abs(_aghq_primal(eta_sigma[i])) > 15, rows)
+                zz = sum(i -> abs2(re_design[i]), rows)
+                zz > 0 && (bcache[1, gi] =
+                    -sum(i -> re_design[i] * _aghq_primal(eta_sigma[i]), rows) / zz)
+            end
             value, bhat = _aghq_group_logint(ll, members[gi], eta_sigma,
                 Zre, Lg, rule, @view(bcache[:, gi]))
             bcache[1, gi] = isfinite(_aghq_primal(bhat[1])) ? bhat[1] : 0.0
