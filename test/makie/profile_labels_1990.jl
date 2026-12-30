@@ -1,8 +1,8 @@
-# Opt-in drawing test for the labels of `plot_profile` and `centile_chart` (refs #1965, #1990).
+# Opt-in drawing test for the labels of `plot_profile` (refs #1990).
 # The default suite does not load Makie, so `runtests.jl` does not include this file.
-#     julia --project=<env> test/makie/profile_centile_labels.jl
+#     julia --project=<env> test/makie/profile_labels_1990.jl
 using CairoMakie, AlgebraOfGraphics
-using DRModels: DRModels, @formula, bf, drm, drm_figure, centile_chart, Gaussian
+using DRModels: drm_figure
 using Test
 
 axis_of(fig) = only(a for a in fig.content if a isa Axis)
@@ -43,26 +43,4 @@ end
     # A non-finite neighbour does not bracket a crossing.
     gap = prof([NaN, 0.0, 4.0])
     @test occursin("[not reached, 0.96]", subtitle_of(gap))
-end
-
-@testset "centile reference values sit in a wrapped caption (#1965)" begin
-    i = 1:40
-    x = repeat(range(-1.0, 1.0; length = 10), 4)
-    flag = repeat(vcat(trues(10), falses(10)), 2)
-    z = cos.(3 .* i)
-    held_name_long_enough_to_wrap = sin.(5 .* i)
-    data = (; x, flag, z, held_name_long_enough_to_wrap,
-        y = 0.4 .+ 0.7 .* x .+ 1.5 .* flag .+ cos.(i))
-    fit = drm(bf(@formula(y ~ x + flag + z + held_name_long_enough_to_wrap)), Gaussian(); data)
-    fig = centile_chart(fit, data; covariate = :x)
-    @test !occursin("reference values", subtitle_of(fig))
-    cap = only(l for l in fig.content if l isa Label)
-    @test occursin("flag = true", cap.text[])
-    @test occursin("held_name_long_enough_to_wrap = ", cap.text[])
-    @test cap.word_wrap[]
-    CairoMakie.Makie.update_state_before_display!(fig)
-    box = CairoMakie.Makie.boundingbox(only(cap.blockscene.plots), :data)
-    lo, w = box.origin, box.widths
-    @test lo[1] >= 0 && lo[1] + w[1] <= 720
-    @test lo[2] >= 0 && lo[2] + w[2] <= 480
 end

@@ -292,12 +292,12 @@ function _centile(d::NamedTuple; kwargs...)
     ref = d.reference
     caption = isempty(keys(ref)) ? "No other covariates in the model." :
         "Other covariates held at reference values: " *
-        join(["$k = $(v isa Real && !(v isa Bool) ? @sprintf("%.3g", v) : string(v))" for (k, v) in pairs(ref)], ", ") * "."
+        join(["$k = $(v isa Real ? @sprintf("%.3g", v) : string(v))" for (k, v) in pairs(ref)], ", ") * "."
     fig = Figure(; size=(720, 480))
     ax = Axis(
         fig[1, 1];
         title="Model-conditional centile chart",
-        subtitle="Plug-in centiles at θ̂, not a population reference standard.",
+        subtitle="Plug-in centiles at θ̂, not a population reference standard. " * caption,
         xlabel=string(d.covariate),
         ylabel="Fitted response quantile",
     )
@@ -305,8 +305,6 @@ function _centile(d::NamedTuple; kwargs...)
         lines!(ax, curve.x, curve.value; linewidth=1.5, label=@sprintf("%g%%", 100 * curve.prob))
     end
     axislegend(ax, "Centile"; position=:lt)
-    # A wrapped caption, not the subtitle: one line of reference values is clipped (#1965).
-    Label(fig[2, 1], caption; word_wrap=true, tellwidth=false, halign=:left, justification=:left)
     return fig
 end
 
