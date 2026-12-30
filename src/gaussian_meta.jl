@@ -219,12 +219,12 @@ function _fit_meta_gaussian_re(fam::Gaussian, y, Xμ, Xσ, vv, comps, nmμ, nmσ
     θ0[1:pμ] .= βμ0
     θ0[pμ+1] = log(s0 + eps())
     θ0[(pμ+pσ+1):end] .= log(s0 + eps())
-    res = Optim.optimize(nll_opt, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll_opt, θ̂)
-    V = _vcov_from_hessian(H)
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
-    opt_converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll_opt, θ̂))
+    present(start) = _present_search(nll_opt, something(start, θ0), g_tol)
+    terms() = [_AITerm(c[1], c[2], ones(n), c[3] === nothing ? nothing : c[3] * c[3]') for c in comps]
+    found = reml ? _reml_fit(() -> _fit_aireml_general(y, Xμ, Xσ, terms(); v = vv), present, nll_reml) : present(nothing)
+    θ̂, H, opt_converged = found.theta, found.H, found.converged
+    V = _vcov_from_hessian(H)
 
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+K)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(c[4]) for c in comps]]

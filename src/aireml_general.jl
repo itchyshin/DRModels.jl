@@ -337,7 +337,7 @@ function _fit_aireml_general(y, X, Xs, terms::Vector{_AITerm}; v = nothing)
         s = rms(t.W * B); all(>(0), s) ? B ./ s' : nothing
     end
     RZ = map(t -> Matrix(qr(t.Zg).R) ./ sqrt(t.G), terms)
-    any(isnothing, Bs) || !all(ok, RZ) && return nothing
+    (any(isnothing, Bs) || !all(ok, RZ)) && return nothing
     setup(bs) = _aireml_general(y ./ c, QX, QS, map(terms, bs, RZ) do t, B, R
         _aig_scalar(t) ? _AITerm(t.group, t.G, t.W .* B, t.C; Zg = t.Zg / UpperTriangular(R), o = t.o - log(B[1]) - log(c)) :
                          _AITerm(t.group, t.G, t.W * B, t.C)
@@ -432,6 +432,14 @@ function _reml_fit(fast, present, obj)
     best = f(again) < f(old) && (again.converged || !old.converged) ? again : old
     f(new) < f(best) - 1e-6 && (new.converged || !best.converged) && (e.finished = :aireml; return new)
     return best
+end
+
+# L-BFGS from `start` with automatic derivatives, in the form that `_reml_fit` takes.
+function _present_search(obj, start, g_tol)
+    r = Optim.optimize(obj, start, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    theta = Optim.minimizer(r); H = ForwardDiff.hessian(obj, theta)
+    return (; theta, H, converged = !_optim_capped(r) && _unitfree_converged(H, ForwardDiff.gradient(obj, theta)),
+            steps = Optim.iterations(r))
 end
 
 # The same result in the parameters `theta` of a fitter, where `engine(theta)` gives those used above. The

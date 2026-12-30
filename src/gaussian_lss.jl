@@ -330,17 +330,16 @@ function _fit_ranef_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, nmμ, 
     # column coding; with Zg = ones(G,1) this is exactly the scalar init).
     θ0[pμ+pσ+1:end] .= Zg \ fill(log(std(res0) / 2 + eps()), G)
 
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll, θ̂)
-    V = _vcov_from_hessian(H)
     # Absolute `g_tol` is not unit-free: a scaled predictor stalls just above 1e-8.
     # Neither `g_converged` (absolute 1e-8) nor the x/f/g OR `Optim.converged`
     # is part of this flag (#983). Stopping on the iteration cap is not a minimum.
     # A non-finite Hessian is not converged: `_unitfree_converged` returns false
     # there (#1114, #983).
-    converged = !Optim.iteration_limit_reached(res) &&
-        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    present(start) = _present_search(nll, something(start, θ0), g_tol)
+    found = reml ? _reml_fit(() -> _fit_aireml_general(y, Xμ, Xσ, [_AITerm(gidx, G, w === nothing ? ones(n) : w; Zg)]),
+                             present, nll_reml) : present(nothing)
+    θ̂, H, converged = found.theta, found.H, found.converged
+    V = _vcov_from_hessian(H)
 
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :sd => (pμ+pσ+1):(pμ+pσ+psd)]
     names = [:mu => nmμ, :sigma => nmσ, :sd => nmsd]
@@ -703,28 +702,33 @@ function _fit_structured_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, K
     # A predictor in large units can send the default line search to a non-finite
     # probe, where it throws an AssertionError. Only then: BackTracking from the
     # start, polished by the default search (as `_optimize_corr_ranef`).
-    res = try
-        Optim.optimize(nll, θ0, Optim.LBFGS(), opts; autodiff = :forward)
-    catch e
-        e isa AssertionError || rethrow()
-        r1 = Optim.optimize(_safe_objective(nll), θ0,
-                            Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()),
-                            Optim.Options(g_tol = g_tol); autodiff = :forward)
-        r2 = try
-            Optim.optimize(nll, Optim.minimizer(r1), Optim.LBFGS(), opts; autodiff = :forward)
-        catch e2
-            e2 isa AssertionError ? nothing : rethrow()
+    function present(start)
+        s = something(start, θ0)
+        res = try
+            Optim.optimize(nll, s, Optim.LBFGS(), opts; autodiff = :forward)
+        catch e
+            e isa AssertionError || rethrow()
+            r1 = Optim.optimize(_safe_objective(nll), s,
+                                Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()),
+                                Optim.Options(g_tol = g_tol); autodiff = :forward)
+            r2 = try
+                Optim.optimize(nll, Optim.minimizer(r1), Optim.LBFGS(), opts; autodiff = :forward)
+            catch e2
+                e2 isa AssertionError ? nothing : rethrow()
+            end
+            r2 === nothing ? r1 : _better_restart(nll, r1, r2)
         end
-        r2 === nothing ? r1 : _better_restart(nll, r1, r2)
+        θ = Optim.minimizer(res); Hθ = ForwardDiff.hessian(nll, θ)
+        # Same flag as the scalar route: not the iteration cap, and the Newton step
+        # in SE units. `g_converged` and the x/f/g OR stay out (#983). A non-finite
+        # Hessian is not converged (#1114).
+        return (; theta = θ, H = Hθ, converged = !Optim.iteration_limit_reached(res) &&
+                _unitfree_converged(Hθ, ForwardDiff.gradient(nll, θ)), steps = Optim.iterations(res))
     end
-    θ̂ = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll, θ̂)
+    found = reml ? _reml_fit(() -> _fit_aireml_general(y, Xμ, Xσ, [_AITerm(gidx, G, w, Matrix(Ksym); Zg)]), present, nll_reml) :
+            present(nothing)
+    θ̂, H, converged = found.theta, found.H, found.converged
     V = _vcov_from_hessian(H)
-    # Same flag as the scalar route: not the iteration cap, and the Newton step
-    # in SE units. `g_converged` and the x/f/g OR stay out (#983). A non-finite
-    # Hessian is not converged (#1114).
-    converged = !Optim.iteration_limit_reached(res) &&
-        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
 
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), block => (pμ+pσ+1):(pμ+pσ+psd)]
     names = [:mu => nmμ, :sigma => nmσ, block => nmsd]
@@ -839,22 +843,13 @@ function _drm_gaussian_structured_sd_slope(f::DrmFormula, fam::Gaussian, structu
         "drm: Gaussian structured $what SD regression requires observed responses; remove incomplete rows first."))
     reml = method === :REML
     if reml
-        # REML is admitted for the structured INTERCEPT with its own `sd(g, <level>) ~ …` formula
-        # and a constant residual scale: exact (the marginal is Gaussian-linear in beta_mu) and
-        # the cells drmTMB 0.8.1 fits with REML = TRUE. The slope-only form and a `sigma`
-        # predictor have no R reference here, so they stay refused.
-        slope === nothing || throw(ArgumentError(
-            "drm: Gaussian structured $what SD regression supports maximum likelihood only for " *
-            "`$term`: method = :REML is validated for the structured intercept " *
-            "`$kind(1 | $grp)` with `sd($grp, $kind) ~ …` only."))
-        size(Xσ, 2) == 1 || throw(ArgumentError(
-            "drm: Gaussian `$term` SD regression: method = :REML requires a constant residual " *
-            "scale (`sigma ~ 1`); a `sigma` predictor is not validated against drmTMB there. " *
-            "Use `sigma ~ 1` or method = :ML."))
+        # Exact (the marginal is Gaussian-linear in beta_mu). drmTMB 0.8.1 fits only the structured
+        # intercept with `sigma ~ 1` by REML; the slope-only form and a `sigma` predictor are checked
+        # against a dense calculation (test/test_aireml_general.jl).
         rank(Xμ) == size(Xμ, 2) || throw(ArgumentError(
             "drm: method = :REML requires a full-rank `mu` fixed-effect design."))
     end
-    algorithm === :auto || throw(ArgumentError(
+    algorithm === :auto || (method === :REML && algorithm === :lbfgs) || throw(ArgumentError(
         "drm: `algorithm = :$algorithm` is not implemented for Gaussian structured $what SD regression."))
     for (pname, _) in f.forms
         (pname === :mu || pname === :sigma || pname === target.key) && continue
@@ -933,26 +928,13 @@ function _drm_gaussian_structured_q2_sd(f::DrmFormula, fam::Gaussian, kind::Symb
         "drm: Gaussian `$term` SD regression requires observed responses; remove incomplete rows first."))
     reml = method === :REML
     if reml
-        # Native drmTMB admits REML for the structured q2 SD cells it has validated:
-        # `phylo` (labelled or not, any fixed-effect `sigma`), and `animal` / `relmat` /
-        # `spatial` only UNLABELLED with a constant residual scale (`sigma ~ 1`).
-        # The gate mirrors that exactly (drmTMB `drm_validate_reml_spec`,
-        # `drm_reml_admits_mean_structured_provider`); everything else stays refused
-        # rather than being relabelled ML.
-        if kind !== :phylo
-            correlated && throw(ArgumentError(
-                "drm: Gaussian `$term` SD regression: method = :REML is not implemented for the " *
-                "labelled (correlated) `$kind` block; native drmTMB refuses it too. Use the " *
-                "unlabelled `$kind(1 + $slope | $grp)` or method = :ML."))
-            size(Xσ, 2) == 1 || throw(ArgumentError(
-                "drm: Gaussian `$term` SD regression: method = :REML requires a constant residual " *
-                "scale (`sigma ~ 1`) for `$kind`; native drmTMB refuses heteroscedastic sigma here " *
-                "too. Use `sigma ~ 1` or method = :ML."))
-        end
+        # Exact for every kind, labelled or not, with any fixed-effect `sigma`. drmTMB fits `phylo` like
+        # that, and `animal` / `relmat` / `spatial` only unlabelled with `sigma ~ 1`; the others are
+        # checked against a dense calculation (test/test_gaussian_structured_q2_reml.jl).
         rank(Xμ) == size(Xμ, 2) || throw(ArgumentError(
             "drm: method = :REML requires a full-rank `mu` fixed-effect design."))
     end
-    algorithm === :auto || throw(ArgumentError(
+    algorithm === :auto || (method === :REML && algorithm === :lbfgs) || throw(ArgumentError(
         "drm: `algorithm = :$algorithm` is not implemented for Gaussian `$term` SD regression."))
     allowed = Set(vcat([:mu, :sigma], [item.key for item in targets]))
     all(first(pair) in allowed for pair in f.forms) || throw(ArgumentError(
@@ -1077,32 +1059,53 @@ function _fit_structured_gaussian_q2_sd(fam::Gaussian, y, Xμ, Xσ, Zgs, gidx, G
     θ0[r1] .= Zgs[2] \ fill(log(s_slp + eps()), G)
     opts = Optim.Options(g_tol = g_tol, x_abstol = NaN, x_reltol = NaN,
                          f_abstol = NaN, f_reltol = NaN)
-    res = if reml
-        # Optimise the restricted likelihood over the variance parameters only, with β_μ
-        # profiled out by GLS (as TMB does after integrating it). Carrying β_μ as a free
-        # coordinate made the fit stop in a poorer basin than native drmTMB's on a relmat
-        # fixture (5 log-lik units short); the profile has no such coordinate.
-        nll_prof(φ) = nll_full(vcat(zeros(eltype(φ), pμ), φ), true; profile = true)
-        rφ = Optim.optimize(nll_prof, θ0[(pμ+1):end], Optim.LBFGS(), opts; autodiff = :forward)
-        φ̂ = Optim.minimizer(rφ)
-        Vfaĉ = _pd_chol_or_throw(build_V(vcat(zeros(pμ), φ̂)), "the REML-optimum covariance V (GLS step)")
-        β̂ = Symmetric(Xμ' * (Vfaĉ \ Xμ)) \ (Xμ' * (Vfaĉ \ y))
-        # Same return shape as the unrestricted route: the full vector, finished by a
-        # zero-step LBFGS (the gradient in β_μ vanishes at the GLS value).
-        Optim.optimize(nll, vcat(β̂, φ̂), Optim.LBFGS(), opts; autodiff = :forward)
-    else
-        # Same unguarded-probe hazard as the ordinary q2/q3/q4 route (see
-        # `_fit_gaussian_ordinary_q34_sd`): the first L-BFGS step is the raw gradient, so a
-        # probe can overflow `exp(2 eta_sigma)` or the SD scales, the objective or its AD
-        # gradient is NaN, and HagerZhang asserts. Sentinel + BackTracking retry, optimiser
-        # only; the reported value, Hessian and gradient check use the raw `nll`.
-        _optimize_with_fallback(nll, θ0, g_tol; opts = opts)
+    function present(start)
+        s = something(start, θ0)
+        res = if reml
+            # Optimise the restricted likelihood over the variance parameters only, with β_μ
+            # profiled out by GLS (as TMB does after integrating it). Carrying β_μ as a free
+            # coordinate made the fit stop in a poorer basin than native drmTMB's on a relmat
+            # fixture (5 log-lik units short); the profile has no such coordinate.
+            nll_prof(φ) = nll_full(vcat(zeros(eltype(φ), pμ), φ), true; profile = true)
+            rφ = Optim.optimize(nll_prof, s[(pμ+1):end], Optim.LBFGS(), opts; autodiff = :forward)
+            φ̂ = Optim.minimizer(rφ)
+            Vfaĉ = _pd_chol_or_throw(build_V(vcat(zeros(pμ), φ̂)), "the REML-optimum covariance V (GLS step)")
+            β̂ = Symmetric(Xμ' * (Vfaĉ \ Xμ)) \ (Xμ' * (Vfaĉ \ y))
+            # Same return shape as the unrestricted route: the full vector, finished by a
+            # zero-step LBFGS (the gradient in β_μ vanishes at the GLS value).
+            Optim.optimize(nll, vcat(β̂, φ̂), Optim.LBFGS(), opts; autodiff = :forward)
+        else
+            # Same unguarded-probe hazard as the ordinary q2/q3/q4 route (see
+            # `_fit_gaussian_ordinary_q34_sd`): the first L-BFGS step is the raw gradient, so a
+            # probe can overflow `exp(2 eta_sigma)` or the SD scales, the objective or its AD
+            # gradient is NaN, and HagerZhang asserts. Sentinel + BackTracking retry, optimiser
+            # only; the reported value, Hessian and gradient check use the raw `nll`.
+            _optimize_with_fallback(nll, s, g_tol; opts = opts)
+        end
+        θ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ)
+        return (; theta = θ, H, converged = !Optim.iteration_limit_reached(res) &&
+                _unitfree_converged(H, ForwardDiff.gradient(nll, θ)), steps = Optim.iterations(res))
     end
-    θ̂ = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll, θ̂)
+    # The AI-REML engine has the two fields as two terms or, with a correlation, as one term with the
+    # Cholesky factor [s0 0; ρ s1  s1 √(1 - ρ²)]; the SDs are then single numbers.
+    function engine(θ)
+        ρ = _Q2_RHO_BOUND * tanh(θ[end])
+        return [θ[1:(pμ+pσ)]; θ[r0]; ρ * exp(only(θ[r1])); only(θ[r1]) + log1p(-ρ^2) / 2]
+    end
+    function fast()
+        K = Matrix(Csym)
+        correlated || return _fit_aireml_general(y, Xμ, Xσ, [_AITerm(gidx, G, ones(n), K; Zg = Zgs[1]),
+                                                             _AITerm(gidx, G, x, K; Zg = Zgs[2])])
+        all(Z -> size(Z, 2) == 1 && all(==(1), Z), Zgs) || return nothing
+        new = _fit_aireml_general(y, Xμ, Xσ, [_AITerm(gidx, G, [ones(n) x], K)])
+        new === nothing && return nothing
+        l11, l21, l22 = new.theta[end-2], new.theta[end-1], exp(new.theta[end])
+        θ = [new.theta[1:(pμ+pσ)]; l11; log(hypot(l21, l22)); atanh(clamp(l21 / hypot(l21, l22) / _Q2_RHO_BOUND, -1.0, 1.0))]
+        return all(isfinite, θ) ? _aireml_reparam(new, θ, engine) : nothing
+    end
+    found = reml ? _reml_fit(fast, present, nll_reml) : present(nothing)
+    θ̂, H, converged = found.theta, found.H, found.converged
     V = _vcov_from_hessian(H)
-    converged = !Optim.iteration_limit_reached(res) &&
-        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     block_list = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ),
                                              blocks[1] => r0, blocks[2] => r1]
     name_list = Pair{Symbol,Vector{String}}[:mu => nmμ, :sigma => nmσ,
@@ -1139,7 +1142,7 @@ function _fit_structured_gaussian_q2_sd(fam::Gaussian, y, Xμ, Xσ, Zgs, gidx, G
     end
     fit = DrmFit(fam, block_list, name_list, θ̂, V, -nll(θ̂), n, converged,
                  Dict(:mu => Xμ * θ̂[1:pμ]), Dict(:mu => Vector{Float64}(y)), scales)
-    fit = _withiterations(_withnll(fit, nll), Optim.iterations(res))
+    fit = _withiterations(_withnll(fit, nll), found.steps)
     reml && return _withreml(fit, -nll_reml(θ̂), -nll_ml(θ̂))
     return fit
 end
@@ -1266,15 +1269,14 @@ function _fit_gaussian_lss_multi(fam::Gaussian, y, Xμ, Xσ, comps::Vector{_LssC
     for (ci, c) in enumerate(comps)
         θ0[offs[ci]+1:offs[ci+1]] .= c.Zg \ fill(log(std(res0) / sqrt(m + 1) + eps()), c.G)
     end
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll, θ̂)
-    Vcov = _vcov_from_hessian(H)
     # Same flag as the scalar route: not the iteration cap, and the Newton step
     # in SE units. `g_converged` and the x/f/g OR stay out (#983). A non-finite
     # Hessian is not converged (#1114).
-    converged = !Optim.iteration_limit_reached(res) &&
-        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    present(start) = _present_search(nll, something(start, θ0), g_tol)
+    terms() = [_AITerm(c.gidx, c.G, c.w === nothing ? ones(n) : c.w, c.K; Zg = c.Zg) for c in comps]
+    found = reml ? _reml_fit(() -> _fit_aireml_general(y, Xμ, Xσ, terms()), present, nll_reml) : present(nothing)
+    θ̂, H, converged = found.theta, found.H, found.converged
+    Vcov = _vcov_from_hessian(H)
 
     iid = [ci for (ci, c) in enumerate(comps) if c.K === nothing]
     phy = [ci for (ci, c) in enumerate(comps) if c.K !== nothing]

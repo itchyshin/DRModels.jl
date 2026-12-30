@@ -506,10 +506,27 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
 
     # Both branches work in internal units and end with the internal estimate `ẑ` and its covariance `Vz`.
     if method === :REML
-        res = _biv_re_best_start(nll_reml, φ0) do x
-            Optim.optimize(nll_reml, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+        function present(start)
+            r = _biv_re_best_start(nll_reml, something(start, φ0)) do x
+                Optim.optimize(nll_reml, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+            end
+            return (; theta = Optim.minimizer(r), converged = Optim.converged(r), steps = Optim.iterations(r))
         end
-        φz = Optim.minimizer(res)
+        # The two-response AI-REML engine (src/aireml.jl) with independent levels. It needs the same mean
+        # design for both responses, one number for each of sigma1, sigma2 and rho12, no missing cell and
+        # no weights; any other fit stays with the search above.
+        function fast()
+            X1 == X2 && all(A -> size(A, 2) == 1 && all(==(1), A), (Xs1, Xs2, Xr)) && all(obs1) && all(obs2) &&
+                unit_w || return nothing
+            # as `make_coevo_problem`, with the levels as nodes
+            f2 = _fit_q2_aireml(CoevoProblem(2, G, G, p1, gidx, Y, X1), sparse(1.0I, G, G), zeros(p1, 2),
+                                [std(Y[:, 1]), std(Y[:, 2])], clamp(cor(Y[:, 1], Y[:, 2]), -0.95, 0.95))
+            f2 === nothing && return nothing
+            z = [log.(f2.σ_res); atanh(f2.rho12 / RHO_GUARD); cov_to_lc(Matrix(f2.Λ))]
+            return all(isfinite, z) ? (; theta = z, converged = f2.converged, steps = f2.iterations) : nothing
+        end
+        found = _reml_fit(fast, present, nll_reml)
+        φz = found.theta
         pc = pieces(φz)
         ẑ = vcat(pc[4] \ pc[3], φz)                           # GLS mean coefficients, internal units
         Vφ = _vcov_from_hessian(ForwardDiff.hessian(nll_reml, φz);
@@ -524,6 +541,7 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
         res = _biv_re_best_start(nll_centred, vcat(zeros(pβ), φ0)) do x
             Optim.optimize(nll_centred, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
         end
+        found = (; converged = Optim.converged(res), steps = Optim.iterations(res))
         ẑ = Optim.minimizer(res)
         Vz = _vcov_from_hessian(ForwardDiff.hessian(nll_centred, ẑ);
                                 context = "bivariate Gaussian ordinary random-effect")
@@ -571,7 +589,7 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
     scales = Dict(:sigma1 => exp.(ls1), :sigma2 => exp.(ls2), :rho12 => ρv)
     # Reorder to the public layout [b_mu1, b_mu2, sigma1, sigma2, rho12, lc] (already so).
-    fit = DrmFit(fam, blocks, names, θ̂, V, ll, d.n_like, Optim.converged(res), means, obs, scales)
+    fit = DrmFit(fam, blocks, names, θ̂, V, ll, d.n_like, found.converged, means, obs, scales)
     fit = method === :REML ? _withreml(fit, ll, ml_ll) : fit
     # `internal` is the change of units of this fit, `theta = shift .+ scale .* z`, and the constant
     # that the objective the optimiser minimised differs by. `convergence_status` judges the gradient
@@ -599,7 +617,7 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
         end
         stored = _FitObjectiveGradient(reml_full_nll, reml_full_grad!, reml_joint)
     end
-    return _withiterations(_withranef(_withformula(_withnll(fit, stored), f), re), Optim.iterations(res))
+    return _withiterations(_withranef(_withformula(_withnll(fit, stored), f), re), found.steps)
 end
 
 # Conditional fitted values for `fitted(fit)` (the default `re = :conditional`): the fixed-effect mean of

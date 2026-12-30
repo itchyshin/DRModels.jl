@@ -3687,23 +3687,40 @@ function _fit_structured_gaussian_sparse_lbfgs(
         return F === nothing ? nothing : val
     end
 
+    # REML by AI steps on the same sparse tree precision (src/aireml.jl); `present` is its fallback.
+    function fast()
+        p = _aireml_problem(prob.Q_cond, prob.leaf_pos[prob.species], y ./ s0, Matrix(qr(Xμ).Q))
+        best = nothing
+        for v in starts
+            r = _aireml_search(p, [v[2], v[1]] .- log(s0); lo = [-14.0, -Inf])
+            r.state === nothing || (best !== nothing && r.state.nll >= best.state.nll - 1e-9) || (best = r)
+        end
+        best === nothing && return nothing
+        phi = best.state.phi
+        return (; theta = [phi[2], phi[1]] .+ log(s0), steps = best.steps,
+                converged = best.ok && _scale_relative_stationary(best.score, phi, best.state.nll))
+    end
     ls = Optim.LBFGS(; linesearch=Optim.LineSearches.BackTracking(; order=3))
     opts = Optim.Options(; g_tol=g_tol, iterations=500, f_reltol=1e-9)
     od = Optim.NLSolversBase.only_fg!(fg!)
-    best_res = nothing
-    best_val = Inf
-    for start in starts
-        res = Optim.optimize(od, start, ls, opts)
-        val = _objective_at_minimizer_fg(fg!, res)   # NOT Optim.minimum(res): see optim_minimum_guard.jl
-        if isfinite(val) && val < best_val
-            best_res = res
-            best_val = val
+    function present(from)
+        best_res = nothing
+        best_val = Inf
+        for start in (from === nothing ? starts : [from])
+            res = Optim.optimize(od, start, ls, opts)
+            val = _objective_at_minimizer_fg(fg!, res)   # NOT Optim.minimum(res): see optim_minimum_guard.jl
+            if isfinite(val) && val < best_val
+                best_res = res
+                best_val = val
+            end
         end
+        best_res === nothing &&
+            error("algorithm = :sparse_lbfgs failed to find a finite sparse phylo optimum")
+        return (; theta = Optim.minimizer(best_res), converged = Optim.converged(best_res),
+                steps = Optim.iterations(best_res))
     end
-    best_res === nothing &&
-        error("algorithm = :sparse_lbfgs failed to find a finite sparse phylo optimum")
-
-    v̂ = Optim.minimizer(best_res)
+    found = reml ? _reml_fit(fast, present, reml_obj) : present(nothing)
+    v̂ = found.theta
     β̂, nllhat, chM = _loconly_profile_beta(prob, v̂[1], v̂[2])
     β̂ === nothing && error("algorithm = :sparse_lbfgs optimum could not be evaluated")
     θ̂ = vcat(β̂, v̂[1], v̂[2])
@@ -3818,7 +3835,7 @@ function _fit_structured_gaussian_sparse_lbfgs(
     # in `fit$logLik`. The penalty at the optimum is recorded separately, giving
     # the drmTMB identity  -objective == loglik - phylo_penalty.
     fit = DrmFit(
-        fam, blocks, names, θ̂, V, -nllhat, n, Optim.converged(best_res), means, obs, scales
+        fam, blocks, names, θ̂, V, -nllhat, n, found.converged, means, obs, scales
     )
     # OBJECTIVE HONESTY. `loc_obj` / `nllgrad!` are the ML marginal and its analytic
     # score. Attaching them to a REML fit would hand every downstream consumer

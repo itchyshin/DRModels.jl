@@ -53,19 +53,12 @@ function _drm_gaussian_corr_crossed(f::DrmFormula, fam::Gaussian, split, re, sdp
     has_missing_response && throw(ArgumentError(
         "drm: a Gaussian correlated block beside other random terms requires observed " *
         "responses; remove incomplete rows first."))
-    algorithm === :auto || throw(ArgumentError(
+    algorithm === :auto || (method === :REML && algorithm === :lbfgs) || throw(ArgumentError(
         "drm: `algorithm = :$algorithm` is not implemented for a Gaussian correlated block " *
         "beside other random terms (dense exact marginal only)."))
     reml = method === :REML
-    # REML was checked against drmTMB for one block beside random INTERCEPTS only; every wider
-    # shape (two blocks, a block beside a slope term) keeps the maximum-likelihood-only refusal.
-    reml && (length(split[1]) == 1 && all(i -> _cc_term_kind(re[i][1])[1] === :intercept, split[2]) ||
-        throw(ArgumentError(
-            "drm: a Gaussian correlated block beside other random terms supports maximum " *
-            "likelihood only: method = :REML is not implemented for this shape (REML is available " *
-            "for one correlated block beside random INTERCEPTS on other groupings).")))
-    reml && _gaussian_block_reml_gate(_sd_target_parts(f), Xμ, Xσ,
-        "a Gaussian correlated block beside other random intercepts")
+    # REML with one number for each SD of a block; drmTMB fits one block beside random intercepts by REML.
+    reml && _gaussian_block_reml_gate(_sd_target_parts(f), Xμ, "a Gaussian correlated block beside other random terms")
     bis, others = split
     block_grps = Symbol[re[b][2] for b in bis]
     dup = [g for g in unique(block_grps) if count(==(g), block_grps) > 1]
@@ -300,14 +293,34 @@ function _fit_gaussian_corr_crossed(fam::Gaussian, y, Xμ, Xσ, blocks_, extras,
         scale_e = e.w === nothing ? s0 : s0 / max(sqrt(sum(abs2, e.w) / n), eps())
         θ0[re_[ei]] .= e.Zg \ fill(log(scale_e + eps()), e.G)
     end
-    opt = _optimize_with_fallback(nll, θ0, g_tol;
-        opts = Optim.Options(g_tol = g_tol, x_abstol = NaN, x_reltol = NaN,
-                             f_abstol = NaN, f_reltol = NaN))
-    θ̂ = Optim.minimizer(opt)
-    H = ForwardDiff.hessian(nll, θ̂)
+    function present(start)
+        r = _optimize_with_fallback(nll, something(start, θ0), g_tol;
+            opts = Optim.Options(g_tol = g_tol, x_abstol = NaN, x_reltol = NaN,
+                                 f_abstol = NaN, f_reltol = NaN))
+        θ = Optim.minimizer(r); H = ForwardDiff.hessian(nll, θ)
+        return (; theta = θ, H, converged = !Optim.iteration_limit_reached(r) &&
+                _unitfree_converged(H, ForwardDiff.gradient(nll, θ)), steps = Optim.iterations(r))
+    end
+    # The AI-REML engine takes the Cholesky factor of each block, so with single-number SDs only.
+    own(bi) = first(rg[bi][1]):last(rθ[bi])
+    function engine(x)
+        v = collect(x)
+        for (bi, bk) in enumerate(blocks_); v[own(bi)] = _q34_to_chol(x[own(bi)], bk.q); end
+        return v
+    end
+    function fast()
+        all(bk -> all(Z -> size(Z, 2) == 1 && all(==(1), Z), bk.Zgs), blocks_) || return nothing
+        terms = [[_AITerm(bk.gidx, bk.G, bk.U) for bk in blocks_];
+                 [_AITerm(e.gidx, e.G, e.w === nothing ? ones(n) : e.w; Zg = e.Zg) for e in extras]]
+        new = _fit_aireml_general(y, Xμ, Xσ, terms)
+        new === nothing && return nothing
+        θ = copy(new.theta)
+        for (bi, bk) in enumerate(blocks_); θ[own(bi)] = _q34_from_chol(new.theta[own(bi)], bk.q); end
+        return all(isfinite, θ) ? _aireml_reparam(new, θ, engine) : nothing
+    end
+    found = reml ? _reml_fit(fast, present, nll) : present(nothing)
+    θ̂, H, converged = found.theta, found.H, found.converged
     V = _vcov_from_hessian(H)
-    converged = !Optim.iteration_limit_reached(opt) &&
-        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     block_list = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     name_list = Pair{Symbol,Vector{String}}[:mu => nmμ, :sigma => nmσ]
     scales = Dict{Symbol,Vector{Float64}}(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))
@@ -329,7 +342,7 @@ function _fit_gaussian_corr_crossed(fam::Gaussian, y, Xμ, Xσ, blocks_, extras,
     end
     fit = DrmFit(fam, block_list, name_list, θ̂, V, -nll(θ̂), n, converged,
                  Dict(:mu => Xμ * θ̂[1:pμ]), Dict(:mu => Vector{Float64}(y)), scales)
-    fit = _withiterations(_withnll(fit, nll), Optim.iterations(opt))
+    fit = _withiterations(_withnll(fit, nll), found.steps)
     reml && return _withreml(fit, -nll(θ̂), -nll_ml(θ̂))
     return fit
 end
@@ -348,10 +361,7 @@ function _drm_gaussian_indep_sd(f::DrmFormula, fam::Gaussian, re, re_kinds, sdpp
     has_missing_response && throw(ArgumentError(
         "drm: independent intercept and slope terms with `sd()` formulas require observed " *
         "responses; remove incomplete rows first."))
-    method === :REML && throw(ArgumentError(
-        "drm: independent intercept and slope terms with `sd()` formulas support maximum " *
-        "likelihood only (`method = :REML` is not implemented for this shape)."))
-    algorithm === :auto || throw(ArgumentError(
+    algorithm === :auto || (method === :REML && algorithm === :lbfgs) || throw(ArgumentError(
         "drm: `algorithm = :$algorithm` is not implemented for independent intercept and " *
         "slope terms with `sd()` formulas (dense exact marginal only)."))
     targets = _sd_target_parts(f)
@@ -397,5 +407,5 @@ function _drm_gaussian_indep_sd(f::DrmFormula, fam::Gaussian, re, re_kinds, sdpp
     length(used) == length(targets) || throw(ArgumentError(
         "drm: an `sd()` target names a coefficient that is not a random-effect term in the " *
         "mean formula (terms: " * join(string.(ids), ", ") * ")."))
-    return _fit_gaussian_lss_multi(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; reml = false)
+    return _fit_gaussian_lss_multi(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; reml = method === :REML)
 end

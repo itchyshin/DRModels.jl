@@ -35,6 +35,19 @@ function _q34_corr_chol(θ::AbstractVector{T}, q::Int) where {T}
     # Rows of L scaled by 1/√Σ0_ii give a factor of R (R = S^-1/2 L L' S^-1/2).
     return d .* L
 end
+# Between the parameters of such a block here, (log SDs; θ), and those of the AI-REML engine: the log
+# diagonal and the other entries of its Cholesky factor, by columns.
+function _q34_to_chol(x::AbstractVector, q::Int)
+    L = exp.(x[1:q]) .* _q34_corr_chol(x[(q+1):end], q)
+    return [a == c ? log(L[a, a]) : L[a, c] for c in 1:q for a in c:q]
+end
+function _q34_from_chol(v::AbstractVector, q::Int)
+    L = zeros(q, q); k = 0
+    for c in 1:q, a in c:q
+        k += 1; L[a, c] = a == c ? exp(v[k]) : v[k]
+    end
+    return [[log(norm(L[a, :])) for a in 1:q]; [L[a, c] / L[a, a] for a in 1:q for c in 1:(a-1)]]
+end
 function _q34_corr_from_theta(θ::AbstractVector, q::Int = Int((1 + sqrt(1 + 8 * length(θ))) / 2))
     Lc = _q34_corr_chol(Vector{Float64}(θ), q)
     return Lc * Lc'
@@ -59,11 +72,11 @@ function _drm_gaussian_ordinary_q34_sd(f::DrmFormula, fam::Gaussian, sdpp, re, m
     members = Symbol[:intercept; vars]
     has_missing_response && throw(ArgumentError(
         "drm: Gaussian correlated-block SD regression requires observed responses; remove incomplete rows first."))
-    algorithm === :auto || throw(ArgumentError(
+    algorithm === :auto || (method === :REML && algorithm === :lbfgs) || throw(ArgumentError(
         "drm: `algorithm = :$algorithm` is not implemented for Gaussian correlated-block SD regression."))
     targets = _sd_target_parts(f)
     reml = method === :REML
-    reml && _gaussian_block_reml_gate(targets, Xμ, Xσ, "a Gaussian correlated block `(1 + … | $grp)`")
+    reml && _gaussian_block_reml_gate(targets, Xμ, "a Gaussian correlated block `(1 + … | $grp)`")
     all(item -> item.target.level === :iid && item.target.group === grp &&
         item.target.dpar === :mu && item.target.block === nothing, targets) ||
         throw(ArgumentError("drm: Gaussian correlated-block SD regression requires ordinary " *
@@ -106,19 +119,15 @@ function _drm_gaussian_ordinary_q34_sd(f::DrmFormula, fam::Gaussian, sdpp, re, m
 end
 
 # Shared REML admission rule for the Gaussian correlated-block routes (single block q = 2..4,
-# and a block beside crossed intercepts). The restriction term is exact for every shape here
-# (the marginal is Gaussian-linear in `beta_mu`), but drmTMB 0.8.1 admits REML on these blocks
-# only without `sd()` formulas and with a constant residual scale (measured on the 3008-cell
-# gap map, 2026-11-09: every `sd-one` / `sd-z` / `sd-first` REML cell of these shapes is
-# refused by R), so the same two cases stay refused here rather than ship an untested route.
-function _gaussian_block_reml_gate(targets, Xμ, Xσ, what::AbstractString)
+# and blocks beside other terms). drmTMB 0.8.1 refuses REML on these blocks with `sd()` formulas
+# (measured on the 3008-cell gap map, 2026-11-09), and the AI-REML engine does not cover them, so they
+# stay refused here. A `sigma` predictor is also refused by drmTMB; here it is checked against a dense
+# calculation of the restricted likelihood (test/test_aireml_general.jl).
+function _gaussian_block_reml_gate(targets, Xμ, what::AbstractString)
     isempty(targets) || throw(ArgumentError(
         "drm: method = :REML is not implemented for $what together with `sd()` formulas: " *
         "drmTMB refuses this combination too, and no restricted objective is validated for it. " *
         "Use method = :ML, or drop the `sd()` formulas for REML."))
-    size(Xσ, 2) == 1 || throw(ArgumentError(
-        "drm: method = :REML for $what requires a constant residual scale (`sigma ~ 1`); " *
-        "a `sigma` predictor is not validated against drmTMB there. Use `sigma ~ 1` or method = :ML."))
     rank(Xμ) == size(Xμ, 2) || throw(ArgumentError(
         "drm: method = :REML requires a full-rank `mu` fixed-effect design."))
     return nothing
@@ -244,14 +253,25 @@ function _fit_gaussian_ordinary_q34_sd(fam::Gaussian, y, Xμ, Xσ, U, Zgs, gidx,
     # untouched, so fits that already succeeded follow the identical path), and retry with
     # BackTracking if the default line search still asserts. The reported value, Hessian
     # and gradient check below use the raw `nll`.
-    res = _optimize_with_fallback(nll_opt, θ0, g_tol;
-        opts = Optim.Options(g_tol = g_tol, x_abstol = NaN, x_reltol = NaN,
-                             f_abstol = NaN, f_reltol = NaN))
-    θ̂ = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll_opt, θ̂)
+    function present(start)
+        r = _optimize_with_fallback(nll_opt, something(start, θ0), g_tol;
+            opts = Optim.Options(g_tol = g_tol, x_abstol = NaN, x_reltol = NaN,
+                                 f_abstol = NaN, f_reltol = NaN))
+        θ = Optim.minimizer(r); H = ForwardDiff.hessian(nll_opt, θ)
+        return (; theta = θ, H, converged = !Optim.iteration_limit_reached(r) &&
+                _unitfree_converged(H, ForwardDiff.gradient(nll_opt, θ)), steps = Optim.iterations(r))
+    end
+    # The AI-REML engine takes the Cholesky factor of the block, so with single-number SDs only.
+    function fast()
+        all(Z -> size(Z, 2) == 1 && all(==(1), Z), Zgs) || return nothing
+        new = _fit_aireml_general(y, Xμ, Xσ, [_AITerm(gidx, G, U)])
+        new === nothing && return nothing
+        θ = [new.theta[1:(pμ+pσ)]; _q34_from_chol(new.theta[(pμ+pσ+1):end], q)]
+        return all(isfinite, θ) ? _aireml_reparam(new, θ, x -> [x[1:(pμ+pσ)]; _q34_to_chol(x[(pμ+pσ+1):end], q)]) : nothing
+    end
+    found = reml ? _reml_fit(fast, present, nll_reml) : present(nothing)
+    θ̂, H, converged = found.theta, found.H, found.converged
     V = _vcov_from_hessian(H)
-    converged = !Optim.iteration_limit_reached(res) &&
-        _unitfree_converged(H, ForwardDiff.gradient(nll_opt, θ̂))
     block_list = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     name_list = Pair{Symbol,Vector{String}}[:mu => nmμ, :sigma => nmσ]
     scales = Dict{Symbol,Vector{Float64}}(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))
@@ -298,7 +318,7 @@ function _fit_gaussian_ordinary_q34_sd(fam::Gaussian, y, Xμ, Xσ, U, Zgs, gidx,
     push!(block_list, :recov => rθ); push!(name_list, :recov => names_θ)
     fit = DrmFit(fam, block_list, name_list, θ̂, V, -nll_opt(θ̂), n, converged,
                  Dict(:mu => Xμ * θ̂[1:pμ]), Dict(:mu => Vector{Float64}(y)), scales)
-    fit = _withiterations(_withnll(fit, nll_opt), Optim.iterations(res))
+    fit = _withiterations(_withnll(fit, nll_opt), found.steps)
     reml && return _withreml(fit, -nll_reml(θ̂), -nll(θ̂))
     return fit
 end
