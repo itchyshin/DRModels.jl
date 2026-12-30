@@ -358,12 +358,19 @@ end
         @test fit2.converged
         @test isapprox(loglikelihood(fit2), loglikelihood(fit0) - log(1e9); atol = 1e-6)
         @test isapprox(coef(fit2, :mu1)[2] * 1e9, b0[2]; rtol = 1e-6)
-        # near-collinear at 1e-6 relative is full rank: it fits, it is not refused
-        # (the perturbation is x2, not noise: the `converged` flag of a nearly collinear fit depends on the noise
-        # draw and the Julia version, for ML as well, so a noise draw would make this assertion flaky)
-        zc = d0.x1 .+ 1e-6 .* d0.x2
-        fitc = drm(mk(@formula(y1m ~ x1 + zc + (1 | p | g))), Gaussian(); data = merge(d0, (; zc)), missing = inc, method = :REML)
-        @test fitc.converged && isfinite(loglikelihood(fitc))
+        # Nearly collinear columns are full rank: the model fits, it is not refused. `x1 + zc` with zc = x1 + s * x2
+        # is the model `x1 + x2`, so its restricted log-likelihood is that of `x1 + x2` minus log(s). At s = 1e-6
+        # rounding decides the `converged` flag, which differs between machines, so only the fit itself is checked.
+        ref = drm(mk(@formula(y1m ~ x1 + x2 + (1 | p | g))), Gaussian(); data = d0, missing = inc, method = :REML)
+        @test ref.converged
+        for (s, tol) in ((1e-4, 1e-5), (1e-6, 1e-2))
+            zc = d0.x1 .+ s .* d0.x2
+            fitc = drm(mk(@formula(y1m ~ x1 + zc + (1 | p | g))), Gaussian(); data = merge(d0, (; zc)), missing = inc, method = :REML)
+            @test s < 1e-4 || fitc.converged
+            @test isapprox(fitc.loglik, ref.loglik - log(s); atol = tol)
+            @test isapprox(coef(fitc, :mu1)[3] * s, coef(ref, :mu1)[3]; atol = tol)
+            @test maximum(abs.(Matrix(fitc.ranef.Sigma_g) .- Matrix(ref.ranef.Sigma_g))) < tol
+        end
     end
 
     @testset "full-rank X_o fits, and with no missing value include equals the default under REML" begin
