@@ -84,10 +84,31 @@ end
 
 _i_termvars(::ConstantTerm, out::Vector{Symbol}=Symbol[]) = out
 
-function _i_termvars(t::FunctionTerm, out::Vector{Symbol}=Symbol[])
-    t.f in _I_OPS || throw(ArgumentError(
+_i_bad_operand(t) = throw(ArgumentError(
+    "I(...): expected a data column, numeric literal, or arithmetic expression; got $(typeof(t))."))
+
+_i_termvars(t::AbstractTerm, out::Vector{Symbol}=Symbol[]) = _i_bad_operand(t)
+
+function _i_check_op(t::FunctionTerm)
+    op = t.f
+    any(f -> f === op, _I_OPS) || throw(ArgumentError(
         "I(...): only arithmetic (+, -, *, /, ^) over data columns and numeric literals " *
         "is supported; got `$(t.exorig)`."))
+    n = length(t.args)
+    valid = if op === (+) || op === (*)
+        n >= 1
+    elseif op === (-)
+        1 <= n <= 2
+    else
+        n == 2  # division and exponentiation
+    end
+    valid || throw(ArgumentError(
+        "I(...): invalid number of arguments ($n) for `$(nameof(op))` in `$(t.exorig)`."))
+    return op
+end
+
+function _i_termvars(t::FunctionTerm, out::Vector{Symbol}=Symbol[])
+    _i_check_op(t)
     for a in t.args
         _i_termvars(a, out)
     end
@@ -98,6 +119,7 @@ termvars(t::ITerm) = unique!(_i_termvars(t.inner))
 
 function apply_schema(t::FunctionTerm{typeof(_i_asis)}, ::Schema, ::Type)
     inner = _i_check_args(t)
+    _i_termvars(inner)  # Validate the arithmetic grammar before formatting the label.
     return ITerm(inner, _i_label(t.exorig))
 end
 
@@ -108,25 +130,51 @@ function _i_collect(t::Term, d::NamedTuple)
     col isa AbstractVector || throw(ArgumentError("I(...): `$sym` must be a column in the data."))
     any(ismissing, col) && throw(ArgumentError("I(...): `$sym` contains `missing`; drop those rows first."))
     nonmissingtype(eltype(col)) <: Real || throw(ArgumentError("I(...): `$sym` must be numeric."))
-    v = Float64.(collect(col))
+    v = collect(Float64, col)
     all(isfinite, v) || throw(ArgumentError("I(...): `$sym` must be finite."))
     return v
 end
 
-_i_collect(c::ConstantTerm, ::NamedTuple) =
-    c.n isa Number ? Float64(c.n) : throw(ArgumentError("I(...): numeric literals only (got `$(c.n)`)."))
+_i_collect(t::AbstractTerm, ::NamedTuple) = _i_bad_operand(t)
 
-function _i_collect(t::FunctionTerm, d::NamedTuple)
-    t.f in _I_OPS || throw(ArgumentError(
-        "I(...): only arithmetic (+, -, *, /, ^) is supported inside `I(...)`; got `$(t.exorig)`."))
-    vals = Any[_i_collect(a, d) for a in t.args]
-    op = t.f
-    op === (+) && return broadcast(+, vals...)
-    op === (-) && return length(vals) == 1 ? (-).(vals[1]) : broadcast(-, vals...)
-    op === (*) && return broadcast(*, vals...)
-    op === (/) && return broadcast(/, vals...)
-    op === (^) && return broadcast(^, vals...)
-    error("unreachable")
+function _i_collect(c::ConstantTerm, ::NamedTuple)
+    c.n isa Real || throw(ArgumentError("I(...): real numeric literals only (got `$(c.n)`)."))
+    v = Float64(c.n)
+    isfinite(v) || throw(ArgumentError("I(...): numeric literals must be finite."))
+    return v
 end
 
-modelcols(t::ITerm, d::NamedTuple) = reshape(Float64.(_i_collect(t.inner, d)), :, 1)
+function _i_collect(t::FunctionTerm, d::NamedTuple)
+    op = _i_check_op(t)
+    vals = Any[_i_collect(a, d) for a in t.args]
+    # Only literals may broadcast across rows, not a singleton data column.
+    n = nothing
+    for v in vals
+        v isa AbstractVector || continue
+        n === nothing || n == length(v) || throw(ArgumentError(
+            "I(...): data columns in `$(t.exorig)` must have the same length."))
+        n = length(v)
+    end
+    result = try
+        broadcast(op, vals...)
+    catch err
+        err isa DomainError || rethrow()
+        throw(ArgumentError("I(...): `$(t.exorig)` is outside the real arithmetic domain."))
+    end
+    # Check each subexpression too: a later operation can otherwise mask an infinity.
+    all(isfinite, result) || throw(ArgumentError(
+        "I(...): `$(t.exorig)` produced a non-finite result."))
+    return result
+end
+
+function modelcols(t::ITerm, d::NamedTuple)
+    v = _i_collect(t.inner, d)
+    if v isa Real
+        # A literal-only expression has no column from which to infer its length.
+        isempty(d) && return fill(Float64(v), 0, 1)
+        first(d) isa AbstractVector || throw(ArgumentError(
+            "I(...): expected a data column to determine the number of rows."))
+        return fill(Float64(v), length(first(d)), 1)
+    end
+    return reshape(v, :, 1)
+end
