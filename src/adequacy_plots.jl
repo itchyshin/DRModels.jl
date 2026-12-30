@@ -109,8 +109,9 @@ function _centile_focal_values(x::AbstractVector, n::Integer)
     return collect(range(minimum(finite), maximum(finite); length = n))
 end
 
-# drmTMB prediction_grid_reference_value(): numeric mean, otherwise the first level
-# (sorted unique values, the StatsModels default level order).
+# drmTMB prediction_grid_reference_value(): numeric mean, the first observed value of a
+# logical column, otherwise the first level (sorted unique values, the StatsModels default
+# level order).
 function _centile_reference(x::AbstractVector{<:Union{Missing,Real}})
     values = skipmissing(x)
     isempty(values) && throw(ArgumentError(
@@ -119,6 +120,13 @@ function _centile_reference(x::AbstractVector{<:Union{Missing,Real}})
     isfinite(ref) || throw(ArgumentError(
         "centile_data: a numeric reference column must have a finite mean"))
     return ref
+end
+
+function _centile_reference(x::AbstractVector{<:Union{Missing,Bool}})
+    values = skipmissing(x)
+    isempty(values) && throw(ArgumentError(
+        "centile_data: a logical reference column must contain a non-missing value"))
+    return first(values)
 end
 
 function _centile_reference(x::AbstractVector)
@@ -134,8 +142,8 @@ end
 
 The numbers behind [`centile_chart`](@ref), mirroring drmTMB's `centile_chart()`:
 fitted response quantiles over one numeric `covariate`, with every other predictor
-held at a reference value (numeric predictors at their mean in `data`, others at
-their first level), at the fixed-effect estimates ([`predict_parameters`](@ref)).
+held at a reference value (numeric predictors at their mean in `data`, logical
+predictors at their first observed value, others at their first level), at the fixed-effect estimates ([`predict_parameters`](@ref)).
 
 `data` is the data the model was fitted to; a DRModels fit does not store it (in
 drmTMB it is `object\$data`). The covariate grid follows drmTMB's
