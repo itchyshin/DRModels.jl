@@ -5240,9 +5240,11 @@ function _simulate_newdata_trials(fit::DrmFit, newdata, n::Int)
         t = Float64.(vcat(nd.trials))   # a scalar is one row, as in `predict`
         length(t) == n || throw(ArgumentError(
             "simulate: newdata.trials length $(length(t)) != $n"))
+        all(x -> isfinite(x) && x >= 0 && isinteger(x), t) || throw(ArgumentError(
+            "simulate: newdata.trials must contain finite non-negative integers"))
         return t
     end
-    src = fit.scales[:trials]
+    src = _simulate_on_used_rows(fit, fit.scales[:trials])
     if length(src) == 1 || (length(src) > 0 && length(unique(src)) == 1)
         return fill(src[1], n)
     end
@@ -5323,11 +5325,25 @@ function _simulate_once(fit::DrmFit, rng; mu = nothing, sigma = nothing)
     elseif fam isa BetaBinomial
         σ = sigma === nothing ? _scale_vector(fit, :sigma) : sigma
         φ = @. 1 / (σ * σ)
-        ntr = round.(Int, _scale_vector(fit, :trials))
-        return Float64[rand(rng, Distributions.BetaBinomial(ntr[i], clamp(μ[i], eps(), 1 - eps()) * φ[i], (1 - clamp(μ[i], eps(), 1 - eps())) * φ[i])) for i in 1:n]
+        tr = _scale_vector(fit, :trials)
+        # Missing training responses retain `NaN` trials so `_simulate_all_rows` keeps
+        # data-row alignment; skip drawing them before `_simulate_on_used_rows` masks (Refs #2086).
+        return Float64[
+            isnan(tr[i]) ? NaN :
+            rand(rng, Distributions.BetaBinomial(round(Int, tr[i]),
+                clamp(μ[i], eps(), 1 - eps()) * φ[i],
+                (1 - clamp(μ[i], eps(), 1 - eps())) * φ[i]))
+            for i in 1:n
+        ]
     elseif fam isa Binomial
-        ntr = round.(Int, _scale_vector(fit, :trials))
-        return Float64[rand(rng, Distributions.Binomial(ntr[i], clamp(μ[i], eps(), 1 - eps()))) for i in 1:n]
+        tr = _scale_vector(fit, :trials)
+        # Missing training responses retain `NaN` trials; observed zero-trial rows have
+        # `tr[i] == 0.0` and draw 0. Skip `NaN` positions before masking (Refs #2086).
+        return Float64[
+            isnan(tr[i]) ? NaN :
+            rand(rng, Distributions.Binomial(round(Int, tr[i]), clamp(μ[i], eps(), 1 - eps())))
+            for i in 1:n
+        ]
     elseif fam isa Gamma
         σ = sigma === nothing ? _scale_vector(fit, :sigma) : sigma
         a = _gamma_sigma_is_shape(fit) ? σ : inv.(abs2.(σ))
