@@ -1,0 +1,1 @@
+- **Asymmetric `K`/`A` matrices are refused when `relmat()` or `animal()` is combined with an ordinary random intercept (#2012).** Only one triangle was read, so the likelihood could depend on row order. An `ArgumentError` now names the group.
