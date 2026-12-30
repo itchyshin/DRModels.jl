@@ -327,7 +327,9 @@ function _fit_betabinomial_sigma_sd_regression(fam::BetaBinomial, successes, tri
         beta_sigma = @view theta[(pmu+1):(pmu+psigma)]
         alpha = @view theta[(pmu+psigma+1):(pmu+psigma+psd)]
         eta_mu = Xmu * beta_mu
-        eta_sigma = clamp.(Xsigma * beta_sigma, -15.0, 15.0)
+        # #1794: only the total log sigma (fixed part plus random effect) is guarded, as drmTMB
+        # guards the total; capping the fixed part first changed the likelihood when b offsets it.
+        eta_sigma = Xsigma * beta_sigma
         sd_group = exp.(Wsd * alpha)
         bcache = zeros(1, G) # local to each evaluation; profile workers cannot race
         ll = (i, eta) -> _betabinomial_logit_ll(
@@ -363,7 +365,7 @@ function _fit_betabinomial_sigma_sd_regression(fam::BetaBinomial, successes, tri
     sd_group = exp.(Wsd * theta_hat[(pmu+psigma+1):end])
     means = Dict(:mu => _logistic.(eta_mu))
     observed = Dict(:mu => successes ./ trials)
-    scales = Dict(:sigma => exp.(eta_sigma),
+    scales = Dict(:sigma => exp.(clamp.(eta_sigma, -15.0, 15.0)),   # the scored sigma
                   :sigma_fixed => exp.(eta_sigma_fixed),
                   :sigma_random_effect => mode_group,
                   :sigma_group_index => Float64.(gidx), :sd_group => sd_group,

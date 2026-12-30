@@ -119,7 +119,8 @@ _indep_sigma_scale(::Val{:tweedie}, ησ) = _reported_sigma(ησ, -15.0, 15.0)  
 _indep_clamps(::Val) = (;)
 _indep_clamps(::Val{:nb2}) = (; sigma = (-10.0, 10.0))
 _indep_clamps(::Union{Val{:beta},Val{:tweedie}}) = (; sigma = (-15.0, 15.0))
-_indep_clamps(::Union{Val{:zinb},Val{:tnb},Val{:hnb}}) = (; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
+_indep_clamps(::Val{:zinb}) = (; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
+_indep_clamps(::Union{Val{:tnb},Val{:hnb}}) = (; sigma = (-20.0, 20.0))
 _indep_obsval(::Val, yv) = yv
 _indep_nu_block(::Val) = :nu
 _indep_sigma_block(::Val) = :sigma
