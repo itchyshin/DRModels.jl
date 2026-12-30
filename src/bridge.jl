@@ -3000,7 +3000,7 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
     # `cnames` is in exact 1:1 covariance order with `coef(fit)` (every raw
     # coordinate covered, no gaps), so `gradient_names` can reuse `cnames`
     # unchanged and stay index-aligned with `gradient`.
-    if fit.nllgrad !== nothing
+    if fit.nllgrad !== nothing && !(fit.nllgrad isa _IntegratedREMLObjective)
         θ̂ = coef(fit)
         g = zeros(length(θ̂))
         fit.nllgrad(g, θ̂)
