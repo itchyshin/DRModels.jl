@@ -54,3 +54,51 @@ end
     sdf = bf(@formula(y ~ 1 + (1 | g)), @formula(sigma ~ 1), @formula(sd(g) ~ 1))
     @test_throws ArgumentError DRModels._require_sd_group_levels(sdf, (; g = [-0.0, 0.0, -0.0]))
 end
+
+# `_temporal_layout` indexes series with `_group_index`, so its level list must merge the
+# signed zeros too, or every later series is named after its neighbour (#2016).
+@testset "Signed zero: temporal series levels follow the grouping index" begin
+    layout(ids, occ, structure; paired = false) = DRModels._temporal_layout(
+        (group = :id, time = :occ, structure = structure), (; id = ids, occ = occ);
+        has_ordinary = false, paired = paired)
+    message(f) = try
+        f(); ""
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+
+    # One series written with both signs of zero, at disjoint times.
+    ids = [-0.0, -0.0, -0.0, 0.0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4]
+    occ = [1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 1, 2, 3, 4, 1, 2, 3, 4]
+    lay = layout(ids, occ, :ar1)
+    @test lay.nseries == 5
+    @test isequal(lay.levels, [0.0, 1.0, 2.0, 3.0, 4.0])
+
+    # The homtoep refusal names the only incomplete series, 2.0.
+    @test occursin("incomplete series: 2.0. ", message(() -> layout(ids, occ, :homtoep)))
+
+    # So does the paired phylo() + OU refusal.
+    short = message(() -> layout([-0.0, 0.0, 1, 1, 2, 3, 3], [1, 2, 1, 2, 1, 1, 2], :ou;
+                                 paired = true))
+    @test occursin("insufficient time variation for 2.0.", short)
+
+    # The sign of a zero id must not change the fit.
+    f = bf(@formula(y ~ 1 + temporal(1 | id, occ, ar1)), @formula(sigma ~ 1))
+    y = [sin(1.7i) + 0.3 * cos(0.4i) for i in eachindex(ids)]
+    plain = [iszero(v) ? 0.0 : v for v in ids]
+    fit_mixed = drm(f, Gaussian(); data = (; y, id = ids, occ))
+    fit_plain = drm(f, Gaussian(); data = (; y, id = plain, occ))
+    @test loglik(fit_mixed) ≈ loglik(fit_plain) atol = 1e-8
+end
+
+@testset "Signed zero: refusal for unfitted groups lists each fitted level once" begin
+    data = (; y = [0.1, 0.4, -0.2, 0.3, 0.9, 0.5], g = [-0.0, -0.0, 0.0, 1.0, 1.0, 1.0])
+    fit = drm(bf(@formula(y ~ 1 + (1 | g)), @formula(sigma ~ 1)), Gaussian(); data)
+    msg = try
+        predict(fit, (; g = [7.0])); ""
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+    @test occursin("(fitted levels: 0.0, 1.0).", msg)
+    @test predict(fit, (; g = [-0.0])) == predict(fit, (; g = [0.0]))
+end

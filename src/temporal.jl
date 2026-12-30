@@ -261,6 +261,7 @@ function _temporal_layout(tt, data; has_ordinary::Bool, paired::Bool = false,
             "`$(tt.time)` cannot be fractional for `homtoep`. Use an integer occasion; " *
             "homogeneous Toeplitz is defined by discrete lag."))
     gidx, S = _group_index(ids)
+    levels = unique(_group_key.(ids))                  # `_group_index` order
     rows = [Int[] for _ in 1:S]
     for i in 1:n
         push!(rows[gidx[i]], i)
@@ -306,7 +307,7 @@ function _temporal_layout(tt, data; has_ordinary::Bool, paired::Bool = false,
         isempty(incomplete) ||
             throw(ArgumentError("drm: Temporal HOMTOEP requires every ID to retain the complete " *
                 "retained schedule; incomplete series: " *
-                "$(join(string.(unique(ids)[incomplete[1:min(end, 10)]]), ", "))" *
+                "$(join(string.(levels[incomplete[1:min(end, 10)]]), ", "))" *
                 (length(incomplete) > 10 ? ", … ($(length(incomplete)) in all)" : "") *
                 ". Use OU or AR1 for incomplete repeated records, or retain a common complete panel."))
         # drmTMB #1449: the K − 1 free lag correlations need at least K series
@@ -328,7 +329,7 @@ function _temporal_layout(tt, data; has_ordinary::Bool, paired::Bool = false,
         isempty(short) ||
             throw(ArgumentError("drm: Each species in the paired phylogenetic-temporal OU model " *
                 "needs at least two distinct times; insufficient time variation for " *
-                "$(join(string.(unique(ids)[short]), ", "))."))
+                "$(join(string.(levels[short]), ", "))."))
     end
     # drmTMB's identifiability check on the distinct positive within-series
     # lags (all pairs, not only consecutive gaps): at least 2 (3 with an
@@ -368,7 +369,7 @@ function _temporal_layout(tt, data; has_ordinary::Bool, paired::Bool = false,
         throw(ArgumentError("drm: a temporal $sname model with an ordinary random intercept " *
             "requires multiple series; fit the temporal process without `(1 | $(tt.group))` " *
             "for one series, or provide observations from at least two ids."))
-    return (rows = rows, gap = gap, nseries = S, gidx = gidx, levels = unique(ids),
+    return (rows = rows, gap = gap, nseries = S, gidx = gidx, levels = levels,
             occasions = occasions)
 end
 
