@@ -9,10 +9,11 @@
 # calibration claim); labelled loglik >= independent - 1e-6; eta_rho = 0 reproduces
 # the independent identity-kernel objective to 1e-6.
 using DRModels, Test, Random, LinearAlgebra, Statistics
+using StableRNGs
 import Distributions
 
 function _lord_fixture(; G = 48, m = 20, seed = 20261108, rho = 0.5, sigma_nb = 0.45)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     ids = ["site_$(i)" for i in randperm(rng, G)]
     gi = repeat(1:G, inner = m)
     x = repeat(collect(range(-1.2, 1.2; length = m)), G)
@@ -119,7 +120,7 @@ end
             eta_f = hcat(ones(length(y)), data.x) * theta[1:2]
             Ey = exp.(eta_f .+ 0.5 .* (s0 .^ 2 .+ data.x .^ 2 .* s1 .^ 2 .+
                                        2 * rho .* data.x .* s0 .* s1))
-            Y = simulate(fit; nsim = 4000, rng = MersenneTwister(11), data)
+            Y = simulate(fit; nsim = 4000, rng = StableRNG(11), data)
             ym = vec(mean(Y; dims = 2))
             for rows in (findall(>(0.9), data.x), findall(<(-0.9), data.x))
                 @test abs(mean(ym[rows]) / mean(Ey[rows]) - 1) < 0.07
@@ -188,7 +189,7 @@ end
     fx = _lord_fixture()
     fit = drm(_lord_formula(resp, fam), fam; data = fx.data)
     nd = (; x = [-0.5, 0.0], z0 = [1.0, -1.0], z1 = [0.3, 0.2], g = ["site_1", "site_2"])
-    S = simulate(fit; newdata = nd, nsim = 4000, rng = MersenneTwister(1))
+    S = simulate(fit; newdata = nd, nsim = 4000, rng = StableRNG(1))
     @test size(S) == (2, 4000)
     b = coef(fit, :mu)
     @test vec(mean(S; dims = 2)) ≈ exp.(b[1] .+ b[2] .* nd.x) rtol = 0.1
