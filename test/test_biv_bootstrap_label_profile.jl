@@ -107,3 +107,40 @@ end
         end
     end
 end
+
+@testset "phylo profile searches finish when the group SD is near zero" begin
+    # Each of these searches failed before (`endpoint_failed`), so `confint` refused the fit:
+    # 26, 81, 110 on a mean (the nuisance solve crept along the flat SD direction), 60 on the
+    # upper SD end (the first step overshot), 19 on the lower SD end (a zero SD called a failure).
+    tree = random_balanced_tree(32; branch_length = 0.2)
+    L = cholesky(Symmetric(Matrix(sigma_phy_dense(tree; σ²_phy = 1.0)))).L
+    g = repeat(1:32; inner = 3)
+    f = bf(@formula(y ~ x + phylo(1 | g)), @formula(sigma ~ 1))
+    for (seed, method) in ((26, :ML), (81, :ML), (110, :REML), (60, :ML), (19, :ML))
+        rng = StableRNG(seed)
+        x = randn(rng, 96)
+        y = 1 .+ 0.5 .* x .+ 0.4 .* (L * randn(rng, 32))[g] .+ 0.8 .* randn(rng, 96)
+        fit = drm(f, Gaussian(); data = (; y, x, g), tree, method)
+        r = profile_result(fit)
+        @test !any(s -> s.lower_endpoint_failed || s.upper_endpoint_failed, r.stats)
+        @test all(q -> isfinite(q.lower) && isfinite(q.upper) && q.lower <= q.estimate < q.upper, r.ci)
+        @test last(r.ci).scale === :sd && last(r.ci).lower == 0.0
+        # An independent many-start minimum at each finite end reaches the 95% cut-off.
+        θ̂ = fit.theta
+        for (k, q) in enumerate(r.ci), stop in (q.lower, q.upper)
+            stop == 0.0 && q.scale === :sd && continue
+            v = q.scale === :sd ? log(stop) : stop
+            free = setdiff(1:4, k)
+            full(u) = (θ = zeros(4); θ[k] = v; θ[free] = u; θ)
+            grad!(G, u) = (g4 = zeros(4); fit.nllgrad(g4, full(u)); G .= g4[free]; G)
+            best = minimum(k == 4 ? (0.0,) : (-20.0, -3.0, -1.0, 0.0)) do logsd
+                u = θ̂[free]
+                k == 4 || (u[3] = logsd)
+                obj = DRModels.Optim.OnceDifferentiable(u -> fit.nll(full(u)), grad!, u)
+                DRModels.Optim.minimum(DRModels.Optim.optimize(obj, u, DRModels.Optim.LBFGS(),
+                    DRModels.Optim.Options(g_tol = 1e-7, iterations = 500)))
+            end
+            @test 2 * (best - fit.nll(θ̂)) ≈ 3.841458820694124 atol = 1e-4
+        end
+    end
+end

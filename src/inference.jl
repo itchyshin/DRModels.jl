@@ -1135,6 +1135,10 @@ const _PROFILE_SD_LOG_FLOOR = log(sqrt(eps(Float64)))
 # stays at 6e-11). Treat that as "no usable step".
 const _PROFILE_MIN_STEP = 1e-6
 
+# Rejections that a shorter step can cure.
+const _PROFILE_OVERSHOOT_REASONS =
+    (:sentinel_objective, :nonfinite_objective, :not_converged, :fallback_not_converged)
+
 _is_log_sd_profile_param(param::Symbol) =
     param === :resd || param === :resd_mu || param === :resd_sigma
 
@@ -1245,21 +1249,45 @@ end
 # an interior value gives a lower objective (a solve at a shifted coefficient can prefer
 # one, also when the fit itself is interior). The profiled deviance is then overstated and
 # the limit falls short. When a solve ends with one of them at or below
-# `_PROFILE_SD_ZERO_LOG`, solve again from that point with those moved to each value of
+# `_PROFILE_SD_RESTART_AT` (an SD of 1e-3: a solve can stop above 1e-4 and be as stuck), solve again from that point with those moved to each value of
 # `_PROFILE_SD_RESTART_LOGS` in turn, and keep the first lower objective: from -2 alone the
-# solve can slide back to the floor. A solve that does not end at the floor is returned
-# untouched.
+# solve can slide back to the floor. An accepted solve that does not end at the floor is
+# returned untouched.
+#
+# The same flat direction can also use up the iteration budget: the solve creeps down the
+# valley towards the floor and is rejected as not converged. Then solve again with those
+# coordinates started well below the floor, where they no longer move the objective, and at
+# each value of `_PROFILE_SD_RESTART_LOGS`. The lowest accepted solve is kept, and only when
+# no other solve, accepted or not, reached a lower objective.
+const _PROFILE_SD_RESTART_AT = log(1e-3)
 const _PROFILE_SD_RESTART_LOGS = (-2.0, 0.0)
+const _PROFILE_SD_BELOW_FLOOR_LOG = -15.0
 
 function _profile_sd_restart(
     result, obj, sd_u, autodiff, grad_u!, primary_iterations, fallback_iterations
 )
-    (result.accepted && !isempty(sd_u) &&
-     any(t -> result.minimizer[t] <= _PROFILE_SD_ZERO_LOG, sd_u)) || return result
+    isempty(sd_u) && return result
+    if !result.accepted
+        result.reason in (:not_converged, :fallback_not_converged) || return result
+        best, lowest = result, result.value
+        for s in (_PROFILE_SD_BELOW_FLOOR_LOG, _PROFILE_SD_RESTART_LOGS...)
+            start = copy(result.minimizer)
+            start[sd_u] .= s
+            alt = _profile_optimize_result(
+                obj, start, autodiff; (grad!)=grad_u!, primary_iterations, fallback_iterations,
+            )
+            isfinite(alt.value) || continue
+            lowest = min(lowest, alt.value)
+            alt.accepted && (!best.accepted || alt.value < best.value) && (best = alt)
+        end
+        margin = max(1e-10, 8 * eps(abs(lowest)))
+        return best.accepted && best.value <= lowest + margin ? best : result
+    end
+    any(t -> result.minimizer[t] <= _PROFILE_SD_RESTART_AT, sd_u) || return result
     for s in _PROFILE_SD_RESTART_LOGS
         start = copy(result.minimizer)
         for t in sd_u
-            start[t] <= _PROFILE_SD_ZERO_LOG && (start[t] = s)
+            start[t] <= _PROFILE_SD_RESTART_AT && (start[t] = s)
         end
         alt = _profile_optimize_result(
             obj, start, autodiff; (grad!)=grad_u!, primary_iterations, fallback_iterations,
@@ -1484,6 +1512,13 @@ function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u
             end
         end
         reference = _profile_reference_difference(nuisance.value, nllhat)
+        # A fit stopped just above a zero SD: on the way down to the floor the objective
+        # still falls by less than the endpoint tolerance. That is the flat part of the
+        # profile, not a better optimum, so the search goes on to the floor.
+        if reference.status === :below_reference && allow_lower_boundary && dir < 0 &&
+           -reference.difference <= 1e-4 * half
+            reference = (status=:accepted, difference=0.0, cancellation=reference.cancellation)
+        end
         if reference.status !== :accepted
             nuisance = merge(nuisance, (accepted=false, reason=reference.status))
             return (ok=false, h=NaN, hp=NaN, cancellation=reference.cancellation, nuisance=nuisance)
@@ -1547,7 +1582,21 @@ function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u
         t_floor <= 0 && return boundary_arm(dummy_boundary)
         thi = t_floor
     end
-    evalhi = heval(thi)
+    # A step can overshoot to where the objective cannot be evaluated (a small SD has a
+    # large SE on the log scale). Shorten it towards the last accepted point, at most five
+    # times, and never step past a rejected point again.
+    tbad = Inf
+    function heval_shortened(t, lo)
+        ev = heval(t)
+        for _ in 1:5
+            (ev.ok || !(ev.nuisance.reason in _PROFILE_OVERSHOOT_REASONS)) && break
+            tbad = t
+            t = lo + (t - lo) / 4
+            ev = heval(t)
+        end
+        return t, ev
+    end
+    thi, evalhi = heval_shortened(thi, tlo)
     # A failed evaluation is a failed arm wherever it happens. At the floor too:
     # the boundary is reported only when an accepted evaluation there is still
     # below the LR threshold (the checks further down).
@@ -1563,8 +1612,8 @@ function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u
             t_floor <= thi && return boundary_arm(evalhi.nuisance, 0, iters, nonmonotone)
             tnext = t_floor
         end
-        thi = tnext
-        evalhi = heval(thi)
+        tnext >= tbad && (tnext = (thi + tbad) / 2)
+        thi, evalhi = heval_shortened(tnext, tlo)
         evalhi.ok || return failed_arm(evalhi.nuisance, 0, iters, nonmonotone)
         hhi = evalhi.h
         hhi < hprev - 1e-12 && (nonmonotone = true)
@@ -1576,6 +1625,10 @@ function _profile_endpoint_result(nll, nllgrad, θ̂, k, nllhat, half, s, dir, u
         if at_sd_floor(thi)
             return boundary_arm(evalhi.nuisance, 0, iters, nonmonotone)
         end
+        # Stopped by a rejected point, not by the search range: the arm is unknown.
+        isfinite(tbad) && return failed_arm(
+            merge(evalhi.nuisance, (reason=:evaluation_limit,)), 0, iters, nonmonotone,
+        )
         # A searched-range limit is meaningful only when the profiled value is
         # separated from the LR target by more than its represented-NLL
         # cancellation.  Otherwise the sign itself is unresolved.
