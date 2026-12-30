@@ -569,11 +569,96 @@ if _aireml_run("G5")
                 @test tanh(t[7]) ≈ r["rho12"] atol = 1e-4
                 @test sd ≈ [r["sd1"], r["sd2"]] atol = 1e-4
                 @test S[1, 2] / prod(sd) ≈ r["cor"] atol = 1e-4
+                # means, log residual SDs and atanh(rho12); the group covariance has another parameterisation there
+                @test sqrt.(diag(f.vcov)[1:7]) ≈ [r["se$i"] for i in 1:7] rtol = 1e-4
             end
             @test finished === (q == 1 ? :decomposed : :aireml)          # the new engine, not the fallback
         end
     end
     println("AIREML G5 PASSED")
+end
+
+# The full restricted objective of a two-response fit from a dense V, in the order of `fit.theta`: the ML
+# negative log-likelihood at the given means plus log|X'V^-1 X| / 2, normalised as the REML likelihood.
+_q2_theta_phi(th) = (m = length(th) - 6; [th[m+4:m+6]; th[m+1:m+3]])
+function _q2_dense_theta_nll(th, d)
+    V = _aireml_dense_V(_q2_theta_phi(th), d); y = vec(permutedims(d.Y)); X = kron(d.X, Matrix(1.0I, 2, 2))
+    ch = cholesky(Symmetric(V)); r = y - X * vec(permutedims(reshape(th[1:end-6], :, 2)))
+    return 0.5 * ((length(y) - size(X, 2)) * log(2pi) + logdet(ch) + logdet(cholesky(Symmetric(X' * (ch \ X)))) + dot(r, ch \ r))
+end
+
+function _q2_dense_data(d)
+    n = length(d.g); Z = zeros(n, size(d.K, 1)); for i in 1:n; Z[i, d.g[i]] = 1; end
+    return (; q = 2, n, Z, d.K, X = [ones(n) d.tab.x], Y = [d.tab.y1 d.tab.y2])
+end
+
+if _aireml_run("GS")
+    @testset "two responses: REML standard errors and stored objective" begin
+        cases = [(; kind, seed, more...) for kind in (:phylo, :relmat, :animal, :spatial) for (seed, more) in
+                 ((2, (;)), (3, (; sizes = [1, 2, 7])), (4, (; scale = (1e-3, 1e3), xscale = 50.0)))]
+        inside = 0
+        for c in cases
+            d = _q2_data(c.seed; c.kind, Base.structdiff(c, (; kind = 0, seed = 0))...); f, _ = _q2_fit(d; request = :fast); th = f.theta
+            j = _q2_dense_data(d)
+            # one objective everywhere: `nll`, `loglik`, `gradient` and the dense restricted likelihood
+            @test -f.nll(th) ≈ f.reml_loglik atol = 1e-7
+            @test _q2_dense_theta_nll(th, j) ≈ f.nll(th) atol = 1e-6
+            H = ForwardDiff.hessian(t -> _q2_dense_theta_nll(t, j), th); s = sqrt.(diag(H))
+            @test maximum(abs, DRModels.gradient(f) ./ s) < 1e-3
+            h = DRModels._q2_reml_hessian(f.ranef.prob, f.ranef.Q_cond, th)
+            # a coordinate the data do not identify has no scale; the other fits check all of them
+            on = convergence_status(f) === :boundary ? findall(>(1e-6), diag(H)) : (1:10)
+            @test h == h' && maximum(abs, ((h - H) ./ (s * s'))[on, on]) < 1e-6
+            convergence_status(f) === :converged || continue
+            inside += 1; se = 1 ./ s; C = se .* inv(Symmetric(H ./ (s * s'))) .* se'
+            @test maximum(abs, (f.vcov - C) ./ sqrt.(diag(C) * diag(C)')) < 1e-5
+            # the old search gives the same standard errors at its own end point
+            # (with the responses in very different units it can stop at a worse point, for example at a
+            # correlation of 1, and which point depends on the Julia version)
+            old, _ = _q2_fit(d); same = old.converged && f.nll(old.theta) < f.nll(th) + 1e-5
+            @test same || c.seed == 4
+            same && @test sqrt.(diag(old.vcov)) ≈ sqrt.(diag(C)) rtol = 1e-2
+            # not the ML curvature at the same point, which these fits reported before
+            ml = t -> _q2_dense_theta_nll(t, j) - 0.5 * logdet(Symmetric(let V = _aireml_dense_V(_q2_theta_phi(t), j), X = kron(j.X, Matrix(1.0I, 2, 2)); X' * (Symmetric(V) \ X) end))
+            old_se = sqrt.(diag(inv(Symmetric(ForwardDiff.hessian(ml, th)))))
+            @test maximum(abs, old_se ./ sqrt.(diag(C)) .- 1) > 1e-3
+        end
+        @test inside >= 6      # at least half; the data, and so the count, differ between Julia versions
+        # a group correlation of 1: only the direction the data do not identify has no standard error
+        f, _ = _drmtmb_fit("phylo", 2, _drmtmb_csv("phylo_q2_s3.csv"))
+        @test convergence_status(f) === :boundary && all(isfinite, f.vcov[1:9, 1:9]) && isnan(f.vcov[10, 10])
+        # a profile interval is built from the same objective, so it surrounds the estimate about evenly
+        f, _ = _q2_fit(_q2_data(2; kind = :relmat); request = :fast)
+        r = only(confint(f; method = :profile, parm = [:sigma1])); half = 1.959964 * sqrt(f.vcov[5, 5])
+        @test 0.9 < (r.upper - r.estimate) / half < 1.2 && 0.8 < (r.estimate - r.lower) / half < 1.1
+        # `objective_at` moves the means too, to their GLS values: the restricted likelihood of the variances alone
+        for (seed, kw) in ((2, (;)), (3, (; sizes = [1, 2, 9])))
+            d = _q2_data(seed; kind = :relmat, kw...); f, _ = _q2_fit(d; request = :fast); j = _q2_dense_data(d)
+            for step in (0.0, 0.3, 1.0)
+                th = copy(f.theta); th[5] += step
+                at = Dict("fixef:sigma1:(Intercept)" => th[5])
+                @test DRModels.objective_at(f; at) ≈ _aireml_dense_nll(_q2_theta_phi(th), j) atol = 1e-6
+            end
+        end
+        # one and three coefficients per response
+        d = _q2_data(2; kind = :relmat); z = abs2.(d.tab.x); rhs = @formula(rho12 ~ 1)
+        for (f1, f2, X) in ((@formula(y1 ~ 1 + relmat(1 | id)), @formula(y2 ~ 1 + relmat(1 | id)), ones(length(z), 1)),
+                            (@formula(y1 ~ x + z + relmat(1 | id)), @formula(y2 ~ x + z + relmat(1 | id)), [ones(length(z)) d.tab.x z]))
+            f = drm(bf(mu1 = f1, mu2 = f2, sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = rhs), Gaussian();
+                    data = merge(d.tab, (; z)), K = d.K, method = :REML)
+            j = merge(_q2_dense_data(d), (; X)); H = ForwardDiff.hessian(t -> _q2_dense_theta_nll(t, j), f.theta)
+            @test -f.nll(f.theta) ≈ f.reml_loglik atol = 1e-7
+            @test _q2_dense_theta_nll(f.theta, j) ≈ f.nll(f.theta) atol = 1e-6
+            @test sqrt.(diag(f.vcov)) ≈ sqrt.(diag(inv(Symmetric(H)))) rtol = 1e-6
+        end
+        # a residual SD far below the group SD, where rounding in the score is large
+        for (s2, tol) in ((1e-2, 1e-5), (1e-3, 1e-4), (1e-4, 1e-2))
+            d = _q2_data(2; kind = :relmat, D = [0.7 0.0; 0.0 s2]); f, _ = _q2_fit(d; request = :fast); j = _q2_dense_data(d)
+            H = ForwardDiff.hessian(t -> _q2_dense_theta_nll(t, j), f.theta); s = sqrt.(diag(H))
+            @test sqrt.(diag(f.vcov)) ≈ sqrt.(diag(inv(Symmetric(H ./ (s * s'))))) ./ s rtol = tol
+        end
+    end
+    println("AIREML GS PASSED")
 end
 
 if _aireml_run("GD")

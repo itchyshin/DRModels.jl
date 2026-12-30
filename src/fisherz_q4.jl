@@ -264,7 +264,7 @@ function fit_q4_sparse_fisherz(prob::AugProblem, Q_cond::SparseMatrixCSC;
                                g_tol::Float64 = 1e-3, iterations::Int = 200,
                                n_newton::Int = 40, show_trace::Bool = false,
                                time_limit::Float64 = 25.0,
-                               linesearch = Optim.LineSearches.MoreThuente(),
+                               linesearch = _GuardedMoreThuente(),
                                check_status::Bool = true)
     if ψ0 === nothing
         β0 === nothing && error("supply ψ0 or (β0, Λ0/Σa0)")
