@@ -241,7 +241,9 @@ intervals have regular package-test coverage.
     mean- and scale-phylogeny effects. A scale-only phylogeny is also supported.
     `phylo_coupled = true` opts into a free mean–scale phylogenetic correlation;
     the plain two-`phylo` syntax does not do this. Retrieve the two standard
-    deviations with `gaussian_locscale_phylo_sds(fit)`; a coupled fit records the
+    deviations with `gaussian_locscale_phylo_sds(fit)`; on the scale-only and
+    separate blocks `re_sd(fit)` and `vc(fit)` list them too, under `:sp` (mean)
+    and `:sp_logsigma` (scale). A coupled fit records the
     correlation in `fit.scales[:lambda_cor]`. On the scale-only and separate
     blocks, `profile_ci = true` adds profile intervals for the standard
     deviations; the coupled block computes none.
