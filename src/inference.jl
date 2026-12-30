@@ -1143,12 +1143,13 @@ _is_log_sd_profile_param(param::Symbol) =
 const _PROFILE_SD_ZERO_LOG = log(1e-4)
 
 # A coefficient whose log scale has a flat floor: a random-effect log-SD, the log-Cholesky
-# diagonal (`L11`, `L22`) of a `(1 + x | g)` block, or the NegBinomial2 dispersion intercept
+# diagonal (`L11`, `L22`) of a `(1 + x | g)` block or of the group covariance of a bivariate
+# Gaussian fit (ordinary, `phylo`, `relmat`, `animal`, `spatial`), or the NegBinomial2 dispersion intercept
 # (the Poisson limit). The objective depends on each only through exp(2 log sd), or exp(log phi),
 # so it is flat in them once they are small.
 function _profile_floor_coef(fit, param::Symbol, name::AbstractString)
     _is_log_sd_profile_param(param) && return true
-    param === :recov && return occursin(r":L(\d+)\1$", name)
+    param in (:recov, _BIV_RE_GROUP_BLOCK, :phylocov) && return occursin(r":L(\d+)\1$", name)
     return param === :sigma && fit.family isa NegBinomial2 && name == "(Intercept)"
 end
 
@@ -2223,7 +2224,10 @@ the `B` simulated refits. `g_tol` controls the optimizer tolerance for the seed
 fit and refits when a formula is supplied, and for refits when an existing fit
 is supplied. The q4 Gaussian phylogenetic shortcut delegates to
 `bootstrap_sigma_a` and does not use this `g_tol` argument; call that function
-directly with `q4_g_tol` to change its optimizer tolerance. Other Gaussian
+directly with `q4_g_tol` to change its optimizer tolerance. A bivariate Gaussian fit with one
+structured intercept on `mu1` and `mu2` (`phylo`, `relmat`, `animal` or `spatial`) goes there
+too: `summary` holds the two group SDs, `cor_summary` their correlation and `coef_summary` the
+means, log residual SDs and atanh `rho12`. The tree or matrix is read from the fit. Other Gaussian
 bootstrap refits also pass `algorithm`
 through to `drm(...)`; this is useful for large structured models where `:auto`
 selects a sparse route. For a homogeneous Toeplitz `temporal()` fit, `summary`
