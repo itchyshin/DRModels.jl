@@ -166,7 +166,8 @@ function _indep_fixed_start(::Val{:tweedie}, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ,
     return _fit_tweedie(fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol).theta
 end
 function _indep_fixed_start(::Val{:beta}, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol)
-    return _fit_beta(fam, yv, Xμ, Xσ, nmμ, nmσ, g_tol).theta
+    # Throwaway start: its clamp warning would not describe the random-slope fit (#1225).
+    return _without_boundary_warnings(() -> _fit_beta(fam, yv, Xμ, Xσ, nmμ, nmσ, g_tol)).theta
 end
 
 _indep_primal(x::ForwardDiff.Dual) = _indep_primal(ForwardDiff.value(x))
