@@ -502,6 +502,11 @@ function _re_kind(re_lhs)
     error("unsupported random-effect term: `($re_lhs | …)`")
 end
 
+# The value a group label is compared by. R's factor() groups both signs of numeric
+# zero together; `Dict` and `unique` distinguish them. Every level list built beside
+# `_group_index` must go through this, or a matrix is paired with the wrong groups.
+_group_key(l) = l isa AbstractFloat && iszero(l) ? zero(l) : l
+
 # Map group labels to 1:G (stable first-seen order), O(n).
 #
 # A `missing` (or non-finite numeric, e.g. NaN) label is refused rather than
@@ -521,9 +526,7 @@ function _group_index(labels; col = nothing)
     lvl = Dict{eltype(labels),Int}()
     gidx = Vector{Int}(undef, length(labels))
     for (i, l) in enumerate(labels)
-        # R's factor() groups both signs of numeric zero together. Dict distinguishes them.
-        key = l isa AbstractFloat && iszero(l) ? zero(l) : l
-        gidx[i] = get!(lvl, key, length(lvl) + 1)
+        gidx[i] = get!(lvl, _group_key(l), length(lvl) + 1)
     end
     return gidx, length(lvl)
 end

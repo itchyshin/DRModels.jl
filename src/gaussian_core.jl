@@ -2304,8 +2304,8 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 _drop_scope_weight_rows!(keep)
                 if structured[1] !== :phylo
                     _group_index(labels_all; col = grp_ms)   # the missing-label refusal, as before
-                    levels_all = unique(labels_all)
-                    levels_kept = unique(labels_kept)
+                    levels_all = unique(_group_key.(labels_all))
+                    levels_kept = unique(_group_key.(labels_kept))
                     if levels_kept != levels_all
                         pos_all = Dict(l => i for (i, l) in enumerate(levels_all))
                         ix = [pos_all[l] for l in levels_kept]
@@ -2814,8 +2814,8 @@ function _relatedness_for_observed_rows(f::DrmFormula, data, data_observed, K, A
     K0, A0, coords0 = K, A, coords   # index the originals: a term may appear on two parameters
     for (_, rhs) in f.forms, (kind, grp) in _collect_structured(rhs)
         kind === :phylo && continue
-        levels_all = unique(skipmissing(_table_column(data, grp)))   # a missing label is not a level
-        levels_kept = unique(skipmissing(_table_column(data_observed, grp)))
+        levels_all = unique(_group_key.(skipmissing(_table_column(data, grp))))   # a missing label is not a level
+        levels_kept = unique(_group_key.(skipmissing(_table_column(data_observed, grp))))
         isequal(levels_kept, levels_all) && continue
         pos = Dict(l => i for (i, l) in enumerate(levels_all))
         ix = [pos[l] for l in levels_kept]
