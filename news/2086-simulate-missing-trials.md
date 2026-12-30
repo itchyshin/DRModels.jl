@@ -1,0 +1,1 @@
+- **Binomial and BetaBinomial simulation skips missing responses (Refs #2086).** `simulate` no longer fails on rows with missing training responses, and it now raises an error if `newdata.trials` contains values that are not finite non-negative integers.
