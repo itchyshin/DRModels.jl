@@ -94,6 +94,57 @@ const _O = DRModels.Optim
         @test kept_of([high, low]; objective = f) == 2
     end
 
+    @testset "a flat or singular point does not displace a positive-definite minimum" begin
+        lbfgs(f, x0) = _O.optimize(f, x0, _O.LBFGS(), _O.Options(g_tol = 1e-8); autodiff = :forward)
+        # Kept start for two starts of one objective under the default rule and under a route
+        # rule that looks at the optimiser flag only (NB2 with `(1 | g)`).
+        function kept(f, x1, x2; converged = nothing)
+            results = [lbfgs(f, x1), lbfgs(f, x2)]
+            k = Ref(0)
+            scope = DRModels._ControlScope(DRMControl(multi_start = 2), nothing, nothing, false,
+                                           false, false, Float64[], 0, NamedTuple[], :none)
+            task_local_storage(DRModels._CTL_KEY, scope) do
+                DRModels._ctl_optimize((x0, opts, method) -> results[k[] += 1], x1;
+                                       g_tol = 1e-8, objective = f, converged)
+            end
+            return scope.kept
+        end
+        # x1 < 0: objective -5 at a point that is flat in x2 (`curv` is its curvature there).
+        # x1 > 0: an ordinary minimum with objective 0.
+        wells(curv) = x -> x[1] < 0 ? 0.5 * (x[1] + 3)^2 + 0.5 * curv * x[2]^2 - 5 :
+                                      0.5 * (x[1] - 3)^2 + 0.5 * x[2]^2
+        flat, good = [-2.0, 0.5], [2.0, 0.5]
+        @testset "curvature $curv, rule $(rule === nothing ? "default" : "optimiser flag")" for
+                curv in (0.0, 1e-9), rule in (nothing, _O.converged)
+            f = wells(curv)
+            @test DRModels._ctl_start_rank(f, lbfgs(f, flat), rule) == 1
+            @test DRModels._ctl_start_rank(f, lbfgs(f, good), rule) == 2
+            @test kept(f, flat, good; converged = rule) == 2
+            @test kept(f, good, flat; converged = rule) == 1
+        end
+        # Both positive definite, or both flat: the lower objective, as before.
+        @test kept(wells(1.0), good, flat) == 2
+        both_flat(x) = x[1] < 0 ? 0.5 * (x[1] + 3)^2 - 5 : 0.5 * (x[1] - 3)^2
+        @test kept(both_flat, good, flat) == 2
+        @test kept(both_flat, flat, good) == 1
+        # A saddle is not a minimum.
+        @test DRModels._restart_hessian_pd([2.0 0.0; 0.0 1.0])
+        @test !DRModels._restart_hessian_pd([1.0 2.0; 2.0 1.0])
+        @test !DRModels._restart_hessian_pd([1.0 0.0; 0.0 NaN])
+        # A covariate in units of 1e6 does not make the other coordinates flat.
+        @test DRModels._restart_hessian_pd([100.0 0.0 0.0; 0.0 1e14 0.0; 0.0 0.0 200.0])
+    end
+
+    @testset "location-only pickers rank a flat point below a minimum" begin
+        rank = DRModels._loconly_start_rank
+        bowl(v) = (v[1] - 1)^2 + (v[2] + 1)^2
+        gutter(v) = (v[1] - 1)^2 - 5
+        @test rank(true, bowl, [1.0, -1.0]) == 2
+        @test rank(true, gutter, [1.0, -1.0]) == 1
+        @test rank(false, bowl, [1.0, -1.0]) == 0
+        @test rank(false, gutter, [1.0, -1.0]) == 0
+    end
+
     @testset "location-only pickers use the gradient, not Optim's flag" begin
         ok = DRModels._loconly_start_ok
         @test ok(1e-4, 1e-6)

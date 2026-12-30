@@ -1,9 +1,10 @@
 using DRModels, Test, Random, LinearAlgebra, Serialization
+using StableRNGs
 import Distributions
 
 function _binomial_nonlogit_animal_slope_fixture(link; G = 128, m = 32,
                                                   seed = link === :probit ? 20261030 : 20261031)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     order = randperm(rng, G)
     labels = ["animal_$(i)" for i in order]
     group = repeat(labels, inner = m)
@@ -69,8 +70,8 @@ end
             @test fitted(fit; re = :zero) ≈ expected_mean
 
             sim_seed = 20261032 + (link === :cloglog)
-            observed_simulation = simulate(fit; re = :zero, rng = MersenneTwister(sim_seed))
-            expected_rng = MersenneTwister(sim_seed)
+            observed_simulation = simulate(fit; re = :zero, rng = StableRNG(sim_seed))
+            expected_rng = StableRNG(sim_seed)
             expected_simulation = Float64[rand(expected_rng,
                 Distributions.Binomial(1, clamp(expected_mean[i], eps(), 1 - eps())))
                 for i in eachindex(expected_mean)]
@@ -80,7 +81,7 @@ end
             # when the bootstrap draws a fresh related animal field and refits.
             precision_boot = bootstrap_result(precision_fit;
                 data = fixture.data, Ainv, B = 1,
-                rng = MersenneTwister(sim_seed + 100), failures = :skip)
+                rng = StableRNG(sim_seed + 100), failures = :skip)
             @test precision_boot.attempted == 1
             @test precision_boot.used == 1
             @test precision_boot.failed == 0

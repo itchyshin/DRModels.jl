@@ -45,6 +45,15 @@ function _ls_bootstrap_same_sparse(a, b)
     return a == b
 end
 
+function _ls_bootstrap_check_predictors(eta, psi)
+    length(eta) == length(psi) ||
+        throw(ArgumentError("coupled location-scale bootstrap mean and sigma predictors have different lengths"))
+    all(x -> x isa Real && isfinite(x), eta) &&
+        all(x -> x isa Real && isfinite(x), psi) ||
+        throw(ArgumentError("coupled location-scale bootstrap requires finite real linear predictors"))
+    return nothing
+end
+
 function _ls_bootstrap_prepared_state(fit::DrmFit, data;
                                       K=nothing, A=nothing, tree=nothing, coords=nothing)
     fit.nll isa LocScaleObjective ||
@@ -86,6 +95,8 @@ function _ls_bootstrap_prepared_state(fit::DrmFit, data;
     beta_psi = Vector{Float64}(coef(fit, :sigma))
     length(beta_mu) == size(obj.Xμ, 2) && length(beta_psi) == size(obj.Xψ, 2) ||
         throw(ArgumentError("coupled location-scale bootstrap fixed-effect packing differs from the fitted objective"))
+    all(isfinite, beta_mu) && all(isfinite, beta_psi) ||
+        throw(ArgumentError("coupled location-scale bootstrap fixed-effect coefficients must be finite"))
     recov = Vector{Float64}(coef(fit, :recov))
     length(recov) == 3 ||
         throw(ArgumentError("coupled location-scale bootstrap requires three recov coefficients"))
@@ -124,6 +135,8 @@ function _ls_marginal_simulator(fit::DrmFit, data;
         effects = _ls_bootstrap_effect(state, rng)
         eta = state.Xmu * state.beta_mu .+ effects[state.gidx, 1]
         psi = state.Xpsi * state.beta_psi .+ effects[state.gidx, 2]
+        # Inverse links and clamping can turn infinite predictors into finite values.
+        _ls_bootstrap_check_predictors(eta, psi)
         mu = _mean_response(fit.family, eta)
         sigma = exp.(clamp.(psi, -psilim, psilim))
         all(isfinite, mu) && all(isfinite, sigma) ||
