@@ -1,9 +1,10 @@
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function _binomial_nonlogit_animal_sd_fixture(link; G = 128, m = 32,
                                                seed = link === :probit ? 20261027 : 20261028)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     order = randperm(rng, G)
     labels = ["animal_$(i)" for i in order]
     correlation = 0.4 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
@@ -68,8 +69,8 @@ end
             @test marginal_parameters(fit)[:mu] ≈ expected_mean
             @test residuals(fit; re = :zero) ≈ fixture.data.y .- expected_mean
             sim_seed = 20261029
-            observed_simulation = simulate(fit; re = :zero, rng = MersenneTwister(sim_seed))
-            expected_rng = MersenneTwister(sim_seed)
+            observed_simulation = simulate(fit; re = :zero, rng = StableRNG(sim_seed))
+            expected_rng = StableRNG(sim_seed)
             expected_simulation = Float64[rand(expected_rng,
                 Distributions.Binomial(1, clamp(expected_mean[i], eps(), 1 - eps())))
                 for i in eachindex(expected_mean)]

@@ -45,6 +45,9 @@ struct MetaVcovBivariate
     cov12::Vector{Float64}
 end
 
+# Geometric mean sqrt(v1*v2) without forming v1*v2 (underflow/overflow safe).
+@inline _biv_meta_geom_cov_bound(v1::Float64, v2::Float64) = sqrt(v1) * sqrt(v2)
+
 """
     meta_vcov_bivariate(v1, v2, cov12 = nothing; cor12 = nothing) -> MetaVcovBivariate
 
@@ -96,7 +99,8 @@ function meta_vcov_bivariate(v1::AbstractVector{<:Real}, v2::AbstractVector{<:Re
             "meta_vcov_bivariate: `cor12` must be a scalar or length-$(n) vector"))
         all(x -> isfinite(x) && abs(x) <= 1, r) || throw(ArgumentError(
             "meta_vcov_bivariate: every `cor12` must be a finite number in [-1, 1]"))
-        r .* sqrt.(Float64.(v1) .* Float64.(v2))
+        fv1 = Float64.(v1); fv2 = Float64.(v2)
+        r .* sqrt.(fv1) .* sqrt.(fv2)
     elseif cov12 !== nothing
         cc = cov12 isa Real ? fill(Float64(cov12), n) : Vector{Float64}(cov12)
         length(cc) == n || throw(ArgumentError(
@@ -117,9 +121,10 @@ function meta_vcov_bivariate(v1::AbstractVector{<:Real}, v2::AbstractVector{<:Re
     # the 4 eps relative slack only absorbs rounding in cor12 * sqrt(v1*v2), so a
     # sampling correlation of exactly +/-1 is still accepted as before.
     for i in 1:n
-        abs(c[i]) <= sqrt(Float64(v1[i])) * sqrt(Float64(v2[i])) * (1 + 4 * eps(Float64)) || throw(ArgumentError(
+        bound = _biv_meta_geom_cov_bound(Float64(v1[i]), Float64(v2[i]))
+        abs(c[i]) <= bound * (1 + 4 * eps(Float64)) || throw(ArgumentError(
             "meta_vcov_bivariate: study $(i) has |cov12| > sqrt(v1*v2) " *
-            "($(c[i]) vs $(sqrt(v1[i]*v2[i]))) — not a valid sampling covariance block"))
+            "($(c[i]) vs $(bound)) — not a valid sampling covariance block"))
     end
     return MetaVcovBivariate(Float64.(v1), Float64.(v2), c)
 end

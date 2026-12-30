@@ -8,13 +8,14 @@
 # atol 1e-4 (Laplace) / 1e-6 (Gaussian); rho recovery |rho_hat - 0.5| < 0.45
 # (one dataset, no calibration claim); labelled loglik >= unlabelled - 1e-6.
 using DRModels, Test, Random, LinearAlgebra, Statistics
+using StableRNGs
 import Distributions
 
 # Shared latent fields with a free correlation: unit fields (u0, u1) ~ N(0, R (x) A),
 # R = [1 rho; rho 1]; b0 = s0[g] u0, b1 = s1[g] u1 (drmTMB's q2 covariance contract).
 function _lrho_fixture(; G = 48, m = 24, seed = 202611073, rho = 0.5, sigma_nb = 0.45,
                        sigma_g = 0.5)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     ids = ["animal_$(i)" for i in randperm(rng, G)]
     R = 0.35 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     scale = collect(range(0.7, 1.4; length = G))
@@ -157,7 +158,7 @@ end
     cgg = diag(fx.A)[fx.gidx]
     v = exp(2 * fit.theta[3]) .+ cgg .* (s0 .^ 2 .+ data.x .^ 2 .* s1 .^ 2 .+
                                          2 * rho .* data.x .* s0 .* s1)
-    Y = simulate(fit; nsim = 3000, rng = MersenneTwister(11), data, A = fx.A)
+    Y = simulate(fit; nsim = 3000, rng = StableRNG(11), data, A = fx.A)
     vs = vec(var(Y; dims = 2))
     for rows in (findall(>(0.9), data.x), findall(<(-0.9), data.x))
         @test abs(mean(vs[rows]) / mean(v[rows]) - 1) < 0.05
