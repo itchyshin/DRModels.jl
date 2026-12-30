@@ -285,3 +285,84 @@ differences is exact apart from rounding, and it works for objectives that do no
 Two kinds of fit are different, because their likelihood is a Laplace approximation: q = 4, and a
 phylogenetic effect on `sigma`. For them `gradient` reads the REML criterion, and calling `fit.nll`
 still gives the ML value.
+
+## 13. Any set of random effects on the mean
+
+`src/aireml_general.jl` supplies a second model type for the loop of section 7. One response:
+
+```
+y = X b + sum_k Z_k u_k + e,   u_k ~ N(0, C_k (x) L_k L_k'),   e_i ~ N(0, v_i + exp(2 x_i' g))
+```
+
+Term `k` has one grouping factor, 1 to 4 coefficients per level, and either independent levels (`C_k = I`)
+or a known relatedness matrix. `v_i` are known sampling variances (zero without `meta_V`) and `g` are the
+coefficients of the `sigma` formula. A term with one coefficient may have its own SD formula,
+`exp(z_l' a)` for level `l`. The marginal is exactly Gaussian, so section 5 applies unchanged.
+
+With `Z L` the design after absorbing every `L_k`, `D = diag(v_i + exp(2 x_i' g))` and
+`Q = blockdiag(C_k^-1 (x) I)`, sections 2 and 3 hold with `R` replaced by `D`. Let `w_i = 1/d_i`, `l_i` the
+`i`th diagonal entry of `W C^-1 W'` and `a = P y`. The derivatives in the natural parameters are
+
+```
+df/dd_i  = 1/2 [ w_i - l_i w_i^2 - a_i^2 ]
+df/dL_k  = sum_i w_i Z_ki' [ (Z L)_i (H^-1 + F S^-1 F') - x_i' S^-1 F' ]_k - (Z_k' a) u_k'
+```
+
+and the chain rule gives the score in `g` (`dd_i = 2 exp(2 x_i' g) x_ij`), in the log diagonal of `L_k` and
+in the SD coefficients. `T/2` is the same natural score times the second derivatives of `(L_k L_k', d)`. For a
+term with an SD formula and related levels, the part of `T/2` between levels is left out. That changes the
+steps and not the solution.
+
+`H` is sparse if every term has independent levels, and dense otherwise. A model with many levels and a
+relatedness matrix therefore costs `O(r^3)` per step, with `r` the total number of random-effect columns.
+
+The search uses `y` divided by its residual SD, orthonormal columns of `X` and of the `sigma` design, and
+random-effect columns centred (if the term has an intercept) and scaled, so units and the zero of a covariate
+do not matter. It starts from three splits of the variance. At a singular `L_k L_k'` the score in `L_k` is zero
+whether or not the point is a minimum, so the engine then checks the eigenvalues of `df/d(L_k L_k')` and moves
+off if one is negative.
+
+The Hessian comes from central differences of the exact score, joined to the mean block as in section 10. It
+is the same matrix that the L-BFGS fitters take from automatic differentiation.
+
+`_reml_fit` returns the AI-REML result if it converged. Otherwise the L-BFGS search runs from its own start and
+from the AI-REML end point, and the better one is kept. `algorithm = :lbfgs` asks for the old search.
+
+### Which models use it
+
+Every Gaussian model with random effects on the mean and fixed effects on `sigma`, except those listed here.
+
+| Model | Engine | Reason |
+|:--|:--|:--|
+| one `relmat`, `animal` or `spatial` intercept, `sigma ~ 1` | one decomposition (section 8) | as fast, and simpler |
+| `phylo(1 \| g)`, `sigma ~ 1` | the loop on the sparse tree (section 7) | scales to large trees |
+| a correlated block with `sd()` formulas | none | REML is refused, as in drmTMB |
+| `sd()` formulas on trees of more than 500 species | sparse L-BFGS | the general engine is dense here |
+| two responses with different predictors, or predictors of `sigma` or `rho12` | L-BFGS | not derived |
+| random effects on `sigma`, q = 4 | L-BFGS on a Laplace approximation | the marginal is not Gaussian |
+
+### Timings
+
+Whole fits, one core, 5 rows per level, best of 5 (AI-REML) or of 1 to 3 (L-BFGS), in milliseconds. The two
+searches reached the same restricted log-likelihood to 1e-9 wherever both could fit. The computer was also running
+other work, so read these as sizes, not as precise ratios.
+
+| Model | 32 levels: AI-REML | L-BFGS | 128 levels: AI-REML | L-BFGS |
+|:--|--:|--:|--:|--:|
+| `(1\|g)` | 1.7 | 1.0 | 5.8 | 3.2 |
+| `(1+x\|g)` | 4.2 | 2.9 | 12.9 | 11.9 |
+| `(1\|g)+(0+x\|g)` | 4.4 | 128.9 | 33 | refused |
+| `(1\|g)+(1\|h)` | 5.8 | 124.8 | 93 | refused |
+| `phylo(1\|g)` | 2.3 | 6.6 | 6.9 | 18.2 |
+| `phylo(1+x\|g)` | 7.0 | 193.9 | 113.6 | 10941.5 |
+| `phylo+(1\|h)` | 6.8 | 154.5 | 79.1 | 7707.3 |
+| `relmat(1+x\|g)` | 7.5 | 54.5 | 110.8 | 8322.1 |
+| `relmat+(1\|h)` | 8.7 | 543.9 | 124.4 | 29505.9 |
+| `(1\|g), sigma~x` | 2.3 | 1.2 | 8.2 | 4.2 |
+| `relmat, sigma~x` | 3.3 | 60.2 | 26.6 | 3053.7 |
+| `meta_V+(1\|g)` | 1.8 | 6.2 | 6.7 | 440.2 |
+| `2 resp (1\|p\|g)` | 6.7 | 104.5 | 18.9 | 1671.7 |
+
+For `(1 \| g)` and `(1 + x \| g)` the old search was already fast, and AI-REML does not improve on it: with
+30,000 rows and 3,000 levels, `(1 \| g)` took 0.28 s against 0.12 s, and `(1 + x \| g)` 0.52 s against 0.46 s.
+"Refused" means that the L-BFGS route stops above 200 random-effect columns.
