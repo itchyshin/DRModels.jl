@@ -71,10 +71,10 @@ end
     data = (; g, s = Float64.(s), f = Float64.(tr .- s))
     fit = drm(bf(@formula(cbind(s, f) ~ 1), @formula(sigma ~ 1 + (1 | g)), @formula(sd(g, sigma) ~ 1)),
               BetaBinomial(); data)
-    eta0, sd = 16.0, 16.0            # fixed log sigma above the +-15 guard; b near -16 offsets it
+    eta0, tau = 16.0, 16.0           # fixed log sigma above the +-15 guard; b near -16 offsets it
     z = range(-2.0, 0.0; length = 40_001)
     function group_ll(rows, zv)
-        phi = exp(-2 * clamp(eta0 + sd * zv, -15.0, 15.0))
+        phi = exp(-2 * clamp(eta0 + tau * zv, -15.0, 15.0))
         a = 0.5phi; b = 0.5phi
         sum(loggamma(21) - loggamma(s[i] + 1) - loggamma(21 - s[i]) +
             logbeta(s[i] + a, 20 - s[i] + b) - logbeta(a, b) for i in rows) -
@@ -86,7 +86,7 @@ end
         top = maximum(v)
         top + log(sum(exp.(v .- top)) * step(z))
     end
-    @test fit.nll([0.0, eta0, log(sd)]) ≈ want rtol = 1e-6
+    @test fit.nll([0.0, eta0, log(tau)]) ≈ want rtol = 1e-6
     # the reported sigma is the guarded total the likelihood scored
     @test all(exp(-15.0) .<= fit.scales[:sigma] .<= exp(15.0))
 end
