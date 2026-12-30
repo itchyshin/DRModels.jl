@@ -55,12 +55,12 @@ native-vs-native agreement, not R-vs-Julia parity in the ordinary sense.
 | `plain_binomial_nonphylo` | Fixed-effect binomial trials, no random effects | ✅ | ✅ | ✅ supported | ✅ logLik/coef `2.48e-13`, SE `1.27e-9` abs |
 | `location_scale_scale` | Location-scale-scale, `sd(group)`/`sd(group, phylogenetic)` | ✅ | ✅ | 🔨 | ✅ exact agreement across the Mizuno M2–M6q ladder (Δlogℓik = 0.000000) |
 
-!!! note "Known twin differences with no parity row"
-    One DRModels.jl route has no drmTMB counterpart today, so it is not
-    covered by the table above: structured/phylogenetic effects on
-    `BetaBinomial()` (drmTMB refuses structured markers on `beta_binomial`;
-    #740). `hu` on `Poisson()` is refused on both sides (#726). See
-    [Families](families.md). This is documentation of current behaviour only.
+!!! note "Behaviour with no parity row"
+    `phylo(1 | group)` on `BetaBinomial()` is not covered by the table above.
+    The drmTMB development version (after the 0.9.0 release) fits it, and
+    drmTMB 0.9.0 and earlier refuse it (#740). `hu` on `Poisson()` is refused
+    on both sides (#726). See [Families](families.md). This is documentation of
+    current behaviour only.
 
 For these twelve selected rows, the source ledger records four R bridge routes
 as `supported` and eight as `experimental`. Ten have `claim_status = covered`;
