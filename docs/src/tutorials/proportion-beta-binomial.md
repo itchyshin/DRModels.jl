@@ -52,6 +52,61 @@ extrema(fitted(fit))
     The `sigma` slot is a dispersion handle: `φ = 1/σ²`. A large `φ` (small `σ`)
     means observations hug the mean; a small `φ` means they spread toward 0 and 1.
 
+## Plain binomial data, in drmTMB and in DRModels.jl
+
+When every trial in a row has the same success probability, use `Binomial()`. This is
+ordinary logistic regression. Here are eight seed trays with the number of seeds that
+germinated, the number sown, a standardised temperature and the soil.
+
+In R:
+
+```r
+library(drmTMB)
+trays <- data.frame(
+  germinated = c(4, 7, 6, 9, 3, 8, 11, 12),
+  seeds      = c(10, 12, 10, 12, 10, 12, 15, 14),
+  temp       = c(-1, 0, 0.5, 1.2, -1, 0, 0.5, 1.2),
+  soil       = rep(c("clay", "sand"), each = 4)
+)
+fit <- drmTMB(bf(cbind(germinated, seeds - germinated) ~ temp + soil), family = binomial(), data = trays)
+summary(fit)$coefficients
+logLik(fit)
+new_trays <- data.frame(temp = c(0, 0), soil = c("clay", "sand"))
+predict(fit, new_trays, type = "link")
+predict(fit, new_trays, type = "response")
+```
+
+```text
+                estimate std_error
+mu:(Intercept) 0.2117734 0.3280860
+mu:temp        0.9096613 0.2979876
+mu:soilsand    0.2958366 0.4518762
+'log Lik.' -11.61347 (df=3)
+[1] 0.2117734 0.5076100
+[1] 0.5527464 0.6242460
+```
+
+In Julia:
+
+```@example beta
+trays = (;
+    germinated = [4, 7, 6, 9, 3, 8, 11, 12],
+    seeds = [10, 12, 10, 12, 10, 12, 15, 14],
+    temp = [-1, 0, 0.5, 1.2, -1, 0, 0.5, 1.2],
+    soil = repeat(["clay", "sand"], inner = 4),
+)
+fit_trays = drm(bf(@formula(cbind(germinated, seeds - germinated) ~ temp + soil)), Binomial(); data = trays)
+new_trays = (; temp = [0.0, 0.0], soil = ["clay", "sand"])
+(; estimate = coef(fit_trays), std_error = stderror(fit_trays), loglik = loglik(fit_trays),
+   link = predict(fit_trays, new_trays; type = :link),
+   response = predict(fit_trays, new_trays; type = :response))
+```
+
+The response prediction is a probability, not a number of seeds. The two arguments of
+`cbind` are successes and failures, not successes and trials. If each row is one trial,
+give a `0/1` response instead: `@formula(alive ~ temp + soil)`. Neither package accepts a
+proportion with the number of trials in `weights`, as R's `glm()` does.
+
 ## Successes out of trials: the beta-binomial family
 
 When the data are **counts of successes out of a known number of trials** (not a

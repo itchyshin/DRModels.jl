@@ -33,6 +33,7 @@ exact O(p) gradient. The files form a single migrated chain (top calls down):
 | `gaussian_ranef.jl` | Ordinary Gaussian random intercepts / slopes on the mean (and the scale-RE GHQ marginal). |
 | `gaussian_meta.jl` | Gaussian meta-analysis with known sampling (co)variances (`meta_V`). |
 | `gaussian_structured.jl` | Structured random effects (`relmat` / `animal` / `phylo` / `spatial`) on the Gaussian mean. |
+| `aireml.jl` | Two faster ways to reach the same REML optimum, for one structured effect with constant residual SDs: an AI-REML loop (two responses) and one eigendecomposition of the relatedness matrix (one response). Internal switch, off by default. See [AI-REML for Gaussian models with one structured effect](aireml-gaussian.md). |
 | `location_only.jl` | Exact-Gaussian location-only phylogenetic mean REML diagnostics and internal row contracts. |
 
 ## Non-Gaussian families
