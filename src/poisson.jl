@@ -250,7 +250,8 @@ _refuse_offset_route(fam, route) = throw(ArgumentError(
     ". Fit without the offset, or add the term as an ordinary covariate if a free " *
     "slope is intended. See issue #938."))
 
-# #726: drmTMB has no hurdle Poisson; `hu` is refused with drmTMB's wording, before any fitting.
+# #726: `hu` is refused on Poisson() with drmTMB's wording, before any fitting; the hurdle Poisson
+# is `TruncatedPoisson()` + `hu` (#2170).
 function _refuse_poisson_hu(f::DrmFormula)
     any(p -> first(p) === :hu, f.forms) && throw(ArgumentError(
         "Poisson models only support mu and optional zi. Unsupported parameter: \"hu\"."))

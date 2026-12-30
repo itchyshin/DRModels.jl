@@ -5324,6 +5324,10 @@ function _simulate_once(fit::DrmFit, rng; mu = nothing, sigma = nothing)
         end
         return Float64[rand(rng, Distributions.NegativeBinomial(θ[i], θ[i] / (θ[i] + μ[i]))) for i in 1:n]
     elseif fam isa TruncatedPoisson
+        if haskey(fit.scales, :hu)                        # hurdle Poisson (#2170)
+            hu = fit.scales[:hu]
+            return Float64[rand(rng) < hu[i] ? 0 : _rand_positive_poisson(rng, μ[i]) for i in 1:n]
+        end
         return Float64[_rand_positive_poisson(rng, μ[i]) for i in 1:n]
     elseif fam isa TruncatedNegBinomial2
         σ = sigma === nothing ? _scale_vector(fit, :sigma) : sigma

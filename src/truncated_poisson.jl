@@ -33,16 +33,14 @@ multiplied by the row-level value of `x` in the linear predictor.
 Missing or `NaN` responses are dropped with a warning, following the package's
 observed-row policy; missing predictors still error.
 
-There is no hurdle Poisson: a `hu` part is refused with
-`Poisson models only support mu and optional zi. Unsupported parameter: "hu".`,
-exactly as `drmTMB` refuses it (#726). For hurdle counts use `NegBinomial2()` with
-`hu`, or `TruncatedNegBinomial2()`.
+Adding `hu ~ ...` fits the hurdle Poisson (fixed effects only), as drmTMB's
+`truncated_poisson()` + `hu` does: `P(y = 0)` is `logistic(X_hu β_hu)` and the
+positive counts are zero-truncated Poisson.
 """
 struct TruncatedPoisson end
 
 @drm_entry function drm(f::DrmFormula, fam::TruncatedPoisson; data, g_tol::Real = 1e-8,
              se::Bool = true, nAGQ::Union{Nothing,Int} = nothing)
-    _refuse_poisson_hu(f)            # #726: no hurdle Poisson (drmTMB has none)
     _drm_entry_guard(f, fam, data)   # #1027 #1022
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
         drm(f, fam; data = data_observed, g_tol = g_tol, se = se, nAGQ = nAGQ)
@@ -72,14 +70,22 @@ struct TruncatedPoisson end
     # real `sigma` model is refused.
     for (pname, rhs_p) in f.forms
         pname === :sigma && rhs_p isa ConstantTerm && continue
-        pname === :mu ||
-            error("TruncatedPoisson() supports `mu` only " *
+        pname in (:mu, :hu) ||
+            error("TruncatedPoisson() supports `mu` and `hu` only " *
                   "(no dispersion parameter); got an unsupported formula part `$pname`. A `zi` " *
                   "zero-inflation part belongs to Poisson(), whose count " *
                   "component is untruncated -- a different model, not a spelling.")
     end
     mu_fixed, offset_term = _extract_offset(rhs[:mu])   # #938: offset(z), coefficient fixed at 1
     y, Xμ, nmμ = _design(f.response, mu_fixed, data)
+    if haskey(rhs, :hu)                                   # hurdle Poisson (#2170, drmTMB parity)
+        all(yi -> yi ≥ 0 && isinteger(yi), y) ||
+            error("TruncatedPoisson() with `hu` requires non-negative integer counts as the response")
+        any(>(0), y) || error("TruncatedPoisson() with `hu` needs at least one positive count")
+        _, Xhu, nmhu = _design(f.response, rhs[:hu], data)
+        return _withformula(_fit_truncated_poisson_hu(fam, y, Xμ, Xhu, nmμ, nmhu, g_tol; se,
+            offset = _offset_for_fit(fam, offset_term, data, size(Xμ, 1))), f)
+    end
     all(yi -> yi ≥ 1 && isinteger(yi), y) ||
         error("TruncatedPoisson() requires positive integer counts (≥ 1) as the response")
     return _withformula(_fit_truncated_poisson(fam, y, Xμ, nmμ, g_tol; se, offset = _offset_for_fit(fam, offset_term, data, size(Xμ, 1))), f)
@@ -245,5 +251,46 @@ function _fit_truncated_poisson(fam::TruncatedPoisson, y, Xμ, nmμ, g_tol;
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂, offset))); obs = Dict(:mu => Vector{Float64}(y))   # untruncated Poisson mean λ̂
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, Dict{Symbol,Vector{Float64}}()), nll),
+        Optim.iterations(res))
+end
+
+# Hurdle Poisson (#2170): P(Y = 0) = π = logistic(X_hu β_hu); a positive count is zero-truncated
+# Poisson(λ) with weight 1 − π. The two parts share no coefficient.
+function _fit_truncated_poisson_hu(fam::TruncatedPoisson, y, Xμ, Xhu, nmμ, nmhu, g_tol;
+                                   se::Bool = true, offset = nothing)
+    n = length(y); pμ, ph = size(Xμ, 2), size(Xhu, 2)
+    pμ == 0 && _refuse_empty_mean("TruncatedPoisson()"; random = false)
+    zero_y = iszero.(y)
+    lf = [_logfactorial(round(Int, yi)) for yi in y]
+    w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
+    function nll(θ)
+        ημ = clamp.(_eta_with_offset(Xμ, θ[1:pμ], offset), -30.0, 30.0)
+        ηh = Xhu * θ[(pμ+1):(pμ+ph)]
+        s = zero(eltype(θ))
+        @inbounds for i in 1:n
+            if zero_y[i]
+                s -= w[i] * _log_hurdle(ηh[i])
+            else
+                λ = exp(ημ[i])
+                s -= w[i] * (_log1m_hurdle(ηh[i]) + (y[i] * ημ[i] - λ - lf[i]) - _log1mexp(-λ))
+            end
+        end
+        return s
+    end
+    θ0 = zeros(pμ + ph)
+    θ0[1] = log(sum(y) / count(!, zero_y) + eps())
+    θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
+    res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
+                        θ0; g_tol = g_tol, objective = nll)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    H = (capped && !_ctl_merge_se(se)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = se ? _ctl_se(() -> _vcov_from_hessian(H), θ̂) : fill(NaN, length(θ̂), length(θ̂))
+    converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    blocks = [:mu => 1:pμ, :hu => (pμ+1):(pμ+ph)]
+    names = [:mu => nmμ, :hu => nmhu]
+    means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))
+    scales = Dict{Symbol,Vector{Float64}}(:hu => _logistic.(Xhu * θ̂[(pμ+1):(pμ+ph)]))
+    return _withiterations(
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
 end

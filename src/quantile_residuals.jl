@@ -652,7 +652,7 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
             end
         end
         return r
-    elseif fam isa TruncatedPoisson
+    elseif fam isa TruncatedPoisson && !haskey(fit.scales, :hu)
         @inbounds for i in 1:n
             a, b = _ztpois_pit_interval(max(μ[i], eps()), round(Int, y[i]))
             u[i] = clamp(a + (b - a) * rand(rng), lo, hi)

@@ -1,4 +1,5 @@
-# #726: DRModels.jl refuses `hu` on Poisson() / TruncatedPoisson(), as drmTMB does.
+# #726: DRModels.jl refuses `hu` on Poisson(), as drmTMB does. `TruncatedPoisson()` + `hu` is the
+# hurdle Poisson (#2170).
 using DRModels
 using Test, Random
 
@@ -10,12 +11,12 @@ using Test, Random
     ypos = Float64.(rand(1:5, n)); dpos = (; y = ypos, x)
     hu_form = bf(@formula(y ~ x), @formula(hu ~ 1))
     expected = "Poisson models only support mu and optional zi. Unsupported parameter: \"hu\"."
-    # `dpos` has positive counts only, so `TruncatedPoisson()` cannot fail on the zeros instead.
-    for (fam, dat) in ((Poisson(), d), (TruncatedPoisson(), d), (TruncatedPoisson(), dpos))
+    for (fam, dat) in ((Poisson(), d), (Poisson(), dpos))
         err = try; drm(hu_form, fam; data = dat); nothing; catch e; e; end
         @test err isa ArgumentError
         @test (err isa ArgumentError ? err.msg : nothing) == expected
     end
+    @test isfinite(loglik(drm(hu_form, TruncatedPoisson(); data = d)))
     # non-hu cases keep working
     @test isfinite(loglik(drm(bf(@formula(y ~ x)), Poisson(); data = d)))
     @test isfinite(loglik(drm(bf(@formula(y ~ x)), TruncatedPoisson(); data = dpos)))

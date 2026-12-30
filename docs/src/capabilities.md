@@ -93,6 +93,7 @@ between -84 and -74. drmTMB's first fit on that set reaches about -81 (-80.8 in 
 rerun, flagged not converged), or -77.7 with `multi_start = 10`. On such data, compare
 the fit with drmTMB before you trust it. The Poisson set is in
 [#1371](https://github.com/itchyshin/DRModels.jl/issues/1371), which tracks the cause.
+The hurdle Poisson is `TruncatedPoisson()` + `hu`, for fixed effects only.
 
 **Beta boundary modifiers** `zoi` / `coi` (zero-/one-inflation): the
 `ZeroOneBeta()` family handles the boundary mass; **Tested** when the data

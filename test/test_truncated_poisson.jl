@@ -1,5 +1,5 @@
-# TruncatedPoisson(): zero-truncated Poisson. `hu` (hurdle Poisson) is refused
-# (issue #726, as in drmTMB). Mirrors TruncatedNegBinomial2 (test_hurdle.jl).
+# TruncatedPoisson(): zero-truncated Poisson. With `hu` it is the hurdle Poisson (#2170);
+# `hu` on Poisson() is refused (#726). Mirrors TruncatedNegBinomial2 (test_hurdle.jl).
 using DRModels
 using Test, Random
 import Distributions
@@ -11,15 +11,14 @@ const _TP_Y = Float64.([0, 1, 3, 0, 1, 0, 3, 0, 0, 2, 0, 3, 4, 0, 4, 7, 0, 0, 0,
 const _TP_X = [0.093, -1.593, 2.332, 0.18, -2.515, 0.532, -0.098, -1.276, 1.172, -0.325, -0.562, -1.153, -0.578, -0.747, 0.152, 0.714, 1.328, -1.004, 0.866, 0.702, -0.487, 0.497, 1.432, -0.51, -0.528, -1.254, -0.302, -0.041, 0.566, -0.791, -0.78, 0.211, 0.682, 0.471, 0.276, 0.889, 0.377, 0.532, 0.697, 0.72, -1.778, -0.207, -0.506, -0.424, -1.042, 0.138, 0.578, -0.328, 0.375, 0.487, -0.371, 0.731, -0.019, 0.999, 0.423, -1.13, -0.311, 0.208, 0.623, 0.657, -0.355, -0.829, 1.072, 0.106, 0.227, -1.101, -1.207, -0.081, 1.924, -0.483, -0.468, -1.379, 0.676, -1.296, -1.075, 0.09, 0.027, -0.225, -0.152, -0.771]
 const _TP_W = [1.419, 1.539, -0.011, -1.59, -0.287, 0.604, -0.752, 1.101, 1.052, 0.905, 1.031, -2.129, 0.101, 0.78, 0.206, 0.446, -0.483, 0.475, 0.827, -0.047, -2.175, -1.492, 0.514, -0.807, 0.392, 0.347, 0.522, 0.555, 0.399, -0.378, 1.576, 1.319, -2.051, 0.469, 0.875, -0.823, -0.236, 0.608, 0.908, 1.991, -0.02, 0.032, 0.832, -0.93, -0.685, -0.25, 0.587, 0.433, -0.004, 1.198, -1.407, 1.465, 0.227, 0.2, -0.088, 0.588, 0.408, 0.584, 0.536, 0.511, 0.03, -0.921, -0.732, 0.791, -0.167, -0.139, 0.434, -0.28, 0.681, -1.012, 0.795, -0.101, 2.34, 0.383, 1.67, 0.449, 0.038, -1.527, 0.65, 0.005]
 
-@testset "TruncatedPoisson() + hu is refused, like Poisson() + hu (#726)" begin
+@testset "Poisson() + hu is refused (#726); TruncatedPoisson() + hu is the hurdle (#2170)" begin
     data = (; y = _TP_Y, x = _TP_X, w = _TP_W)
     form = bf(@formula(y ~ x), @formula(hu ~ w))
-    for fam in (TruncatedPoisson(), Poisson())
-        err = try; drm(form, fam; data = data); nothing; catch e; e; end
-        @test err isa ArgumentError
-        @test occursin("Unsupported parameter", sprint(showerror, err))
-        @test occursin("\"hu\"", sprint(showerror, err))
-    end
+    err = try; drm(form, Poisson(); data = data); nothing; catch e; e; end
+    @test err isa ArgumentError
+    @test occursin("Unsupported parameter", sprint(showerror, err))
+    @test occursin("\"hu\"", sprint(showerror, err))
+    @test isfinite(loglik(drm(form, TruncatedPoisson(); data = data)))
 end
 
 @testset "TruncatedPoisson() without hu: zero-truncated Poisson likelihood" begin
