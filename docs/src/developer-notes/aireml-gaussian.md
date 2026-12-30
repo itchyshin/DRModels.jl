@@ -285,3 +285,32 @@ differences is exact apart from rounding, and it works for objectives that do no
 Two kinds of fit are different, because their likelihood is a Laplace approximation: q = 4, and a
 phylogenetic effect on `sigma`. For them `gradient` reads the REML criterion, and calling `fit.nll`
 still gives the ML value.
+
+## 12. Coverage of profile intervals
+
+`bench/reml_profile_coverage.jl` simulates data, fits ML and REML to the same data sets, and asks how often a
+95% profile interval contains the true value. A search that fails counts as a miss. There are 2,000 data sets per
+design with one response and 1,000 with two. The Monte Carlo standard error is 0.4 to 0.7 points with one response
+and 0.7 to 0.9 with two. Every group has 5 rows, or 3 for `phylo`. The group SD is 0.5 (0.7 with two responses), the
+residual SD 0.8. The script's header has the other values.
+
+Coverage in percent, ML then REML:
+
+| Design | Groups | Intercept | Slope of `x` (varies within groups) | Slope of `z` (group level) | Group SD | Residual SD | `rho12` |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| `(1 \| g)` | 6 | 89.3, 94.6 | 93.8, 94.8 | 89.1, 94.4 | 84.5, 97.0 | 93.0, 93.5 | |
+| `(1 \| g)` | 20 | 93.8, 95.1 | 94.7, 95.1 | 93.8, 95.1 | 92.2, 94.5 | 95.2, 96.0 | |
+| `relmat(1 \| g)` | 20 | 90.8, 93.8 | 94.0, 94.0 | 92.8, 94.3 | 88.0, 94.0 | 94.5, 94.7 | |
+| `phylo(1 \| g)` | 32 | 90.8, 94.3 | 94.5, 95.0 | 94.0, 94.8 | 88.8, 94.5 | 94.0, 94.7 | |
+| two responses, `(1 \| p \| g)` | 12 | 90.1, 93.7 | 94.0, 94.6 | 90.7, 93.1 | not run | 94.3, 94.7 | 94.1, 94.4 |
+| two responses, `(1 \| p \| g)` | 30 | 92.1, 92.8 | 95.0, 95.1 | 92.6, 93.7 | not run | 93.6, 94.2 | 94.5, 94.7 |
+| two responses, `relmat(1 \| g)` | 20 | 92.0, 95.0 | 92.9, 93.5 | 92.9, 94.5 | not run | 94.4, 95.0 | 94.1, 94.2 |
+
+For two responses the table shows the first response. REML coverage was at least as high as ML coverage in every
+cell. The gain is largest where few groups inform the parameter: the intercept, `z` and the group SD. For the
+slope of `x`, the residual SD and `rho12` the two are close. REML intervals are still a little short with two responses
+(92.8 to 95.1%), and long for the group SD with 6 groups (97.0%).
+
+`bench/out/aireml/profile_coverage.csv` has these numbers with the failed searches. Not covered: `animal` and
+`spatial` as their own designs, q = 4, random slopes, predictors of `sigma`, the group SDs and correlation of
+two-response fits, bootstrap intervals, and other families.
