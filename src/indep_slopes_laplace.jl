@@ -378,6 +378,26 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
         res = res2
     end
+    # #2159: the second Student start of #937. One start can slide to the Gaussian limit in nu
+    # and stop with a slope SD at zero; a restart at nu = 4 is run then (or when the first run
+    # did not converge) and the lower of the two fresh objectives is kept.
+    if kind isa Val{:student} && start === nothing
+        iν = (pμ+pσ+1):k0
+        runoff = _student_nu_runoff(2 .+ exp.(Xν * Optim.minimizer(res)[iν]))
+        if runoff || !Optim.converged(res)
+            θ1 = copy(θ0); θ1[iν] = _student_nu_second_start(Xν)
+            last_b .= 0.0
+            res2 = try
+                Optim.optimize(nll, θ1, Optim.BFGS(), opts; autodiff = :forward)
+            catch err
+                err isa Union{ErrorException,AssertionError} || rethrow()
+                nothing
+            end
+            res2 !== nothing && nll_cold(Optim.minimizer(res2)) < nll_cold(Optim.minimizer(res)) &&
+                (res = res2)
+            last_b .= 0.0
+        end
+    end
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)
     gfinal = ForwardDiff.gradient(nll, θ̂)
