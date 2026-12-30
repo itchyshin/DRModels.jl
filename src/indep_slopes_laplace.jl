@@ -409,6 +409,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     end
     fit = DrmFit(fam, blocks, names, θ̂, V, -nllhat, n, converged, means, obs, scales)
     nll_out = _IndepReNll(nll, nll_cold)
+    kind isa Val{:nb2} && _warn_nb2_dispersion_limit(fit, Xσ * θ̂[(pμ+1):(pμ+pσ)]; hi = 10.0)   # #959
     return _withiterations(_withmarginal(_withnll(fit, nll_out), :Laplace), Optim.iterations(res))
 end
 
