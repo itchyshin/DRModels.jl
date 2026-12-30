@@ -3712,7 +3712,7 @@ function _scales_bookkeeping_key(k::Symbol)
           :sigma_random_effect_slope, :sigma_group_index,
           :sigma_population, :mu_population,
           :eta_rho12,
-          :reml_fd_zero_fill) && return true
+          :reml_fd_zero_fill, :va_inner_ratio) && return true
     k in _COND_FIT_KEYS && return true
     k in _CLAMP_KEYS && return true
     startswith(String(k), "sdtarget_") && return true

@@ -5526,6 +5526,17 @@ function _prior_convergence_fields(fit::DrmFit)
             prior_held_params=held, se_type=:penalised)
 end
 
+# Optional `check_drm` field of the `marginal = :VA` fitters (#1246); other reports keep their
+# shape. `scales[:va_inner_ratio][g]` is group g's squared inner Newton decrement over its
+# tolerance at the fitted parameters; the group is solved when it is at most 1 (#965).
+function _va_inner_fields(fit::DrmFit)
+    ρ = get(fit.scales, :va_inner_ratio, nothing)
+    ρ === nothing && return NamedTuple()
+    unsolved = count(d -> !(d <= 1), ρ)
+    return (va_inner = (converged = unsolved == 0, groups_not_solved = unsolved,
+                        max_ratio = maximum(d -> isnan(d) ? Inf : Float64(d), ρ; init = 0.0)),)
+end
+
 function _legacy_phylo_prior_rows(fit::DrmFit)
     ranges = Dict(first(p) => last(p) for p in fit.blocks)
     keys = if haskey(ranges, :recov)
@@ -5627,6 +5638,13 @@ Returns a `NamedTuple` and logs a short report:
   `fixed_effect_rank_deficiency`). Such a fit is not converged (`is_converged` is
   `false`), the aliased coordinates' SEs are `NaN`, and `ok` is `false`. Detected on the
   Gaussian location-scale route.
+- `va_inner` — present only on a `marginal = :VA` fit (#1246):
+  `(converged, groups_not_solved, max_ratio)` for the inner solve of each group's
+  variational mean and variance at the fitted parameters. `max_ratio` is the largest
+  squared Newton decrement over its tolerance (solved when at most 1). A fit that is not
+  converged with `va_inner.converged == false` failed in the inner solve, and its ELBO is
+  below the profiled ELBO; with `true` the inner solve is fine and the outer optimiser, the
+  boundary rule or the Hessian is the reason (see `convergence_status`).
 - `ok` — `true` only when `convergence_status === :converged`, the stored
   covariance is positive definite, and no fixed-effect design is rank-deficient.
   Boundary and degenerate fits are not `ok`.
@@ -5694,7 +5712,7 @@ function check_drm(fit::DrmFit; grad_tol::Real=1e-3)
         skew_normal_nu_wald=snw,
         fixed_effect_rank_deficiency=frd,
         ok=ok,
-    ), _prior_convergence_fields(fit))
+    ), _prior_convergence_fields(fit), _va_inner_fields(fit))
     @info "check_drm" convergence_status = report.convergence_status converged = report.converged max_abs_grad = report.max_abs_grad grad_source =
         report.grad_source vcov_complete = report.vcov_complete vcov_posdef = report.vcov_posdef min_eigval =
         report.min_eigval cond = report.cond penalized_map = report.penalized_map ok = report.ok

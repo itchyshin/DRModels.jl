@@ -1973,7 +1973,7 @@ function _fit_tweedie_crossed_laplace(fam::Tweedie, y, Xμ, comps, nmμ, nmσ, n
             fam, Val(:tweedie_fixed), aux_from, n, Xμ,
             comps[1][2], comps[1][3], comps[2][2], comps[2][3], nmμ, nmσ,
             [comps[1][4], comps[2][4]], g_tol;
-            θβ0 = θβ0, θσ0 = 0.0, sigma_scale = exp, se = false,
+            θβ0 = θβ0, θσ0 = 0.0, sigma_scale = logσ -> exp(clamp(logσ, -8.0, 8.0)), se = false,
             alphaguess = Optim.LineSearches.InitialStatic(alpha = 1.0, scaled = true),
             polish_iterations = polish_iterations)
     end
