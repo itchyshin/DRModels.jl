@@ -291,6 +291,11 @@ function _twin_small_re_sds(fit::DrmFit)
         err isa ArgumentError || rethrow()
         return small
     end
+    # `re_sd` also lists the SDs of the Gaussian phylo location-scale blocks (#2167). They are
+    # not part of this rule, so the status of those fits is what it was.
+    for (p, r) in fit.blocks
+        (p === :resd_mu || p === :resd_sigma) && delete!(d, first(_phylo_block_sd(fit, p, r)))
+    end
     direct_keys = Set{Symbol}()
     for (p, r) in fit.blocks
         p === :resd || continue
