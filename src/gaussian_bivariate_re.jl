@@ -523,7 +523,11 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
                                 [std(Y[:, 1]), std(Y[:, 2])], clamp(cor(Y[:, 1], Y[:, 2]), -0.95, 0.95))
             f2 === nothing && return nothing
             z = [log.(f2.σ_res); atanh(f2.rho12 / RHO_GUARD); cov_to_lc(Matrix(f2.Λ))]
-            return all(isfinite, z) ? (; theta = z, converged = f2.converged, steps = f2.iterations) : nothing
+            all(isfinite, z) || return nothing
+            # `nll_reml` loses its digits where a residual SD is tiny beside the group SD. An end point where
+            # it does not reproduce the engine's own value is not used: the fit would report a wrong one.
+            abs(nll_reml(z) + f2.reml_loglik) < 1e-5 || return nothing
+            return (; theta = z, converged = f2.converged, steps = f2.iterations)
         end
         found = _reml_fit(fast, present, nll_reml)
         φz = found.theta

@@ -329,7 +329,7 @@ above, and it does so by delegation rather than by a second engine.
 | Capability | Status |
 |---|---|
 | `gaussian()` + `meta_V(v)` with **known diagonal** sampling variances; τ on the σ intercept | **Tested** |
-| `meta_V(v)` plus random intercepts on the mean: `(1 \| study)`, `phylo(1 \| sp)`, `relmat(1 \| id)`, `animal(1 \| id)`, and sums of these with distinct grouping columns; `sigma ~ x` allowed | **Tested** (ML). Fits the same model as drmTMB `engine = "tmb"`: on seven comparison fits the log-likelihoods agree within 3e-10 and the estimates within 3e-9 (relative). A phylo SD is on the raw branch-length scale (× √height = drmTMB's). Which scale a phylo SD is reported on depends on the route: Gaussian `phylo` on the mean reports the correlation scale for every `sigma` formula on an ultrametric tree ([DRModels.jl#979](https://github.com/itchyshin/DRModels.jl/issues/979)), but this `meta_V` route reports the raw scale. REML: `meta_V` alone or with ordinary `(1 \| g)` intercepts and a constant `sigma` (pinned to drmTMB 0.8.1, `test/test_meta_v_reml.jl`); REML with a `sigma` predictor or a phylo/relmat/animal term is refused. Not available: random slopes, `spatial()`, a `sigma` random effect, `sd(g) ~ …`, two fields on one grouping column, missing responses; bootstrap with more than one field refuses. |
+| `meta_V(v)` plus random intercepts on the mean: `(1 \| study)`, `phylo(1 \| sp)`, `relmat(1 \| id)`, `animal(1 \| id)`, and sums of these with distinct grouping columns; `sigma ~ x` allowed | **Tested** (ML). Fits the same model as drmTMB `engine = "tmb"`: on seven comparison fits the log-likelihoods agree within 3e-10 and the estimates within 3e-9 (relative). A phylo SD is on the raw branch-length scale (× √height = drmTMB's). Which scale a phylo SD is reported on depends on the route: Gaussian `phylo` on the mean reports the correlation scale for every `sigma` formula on an ultrametric tree ([DRModels.jl#979](https://github.com/itchyshin/DRModels.jl/issues/979)), but this `meta_V` route reports the raw scale. REML fits all of these models. `meta_V` alone or with ordinary `(1 \| g)` intercepts and a constant `sigma` is pinned to drmTMB 0.8.1 (`test/test_meta_v_reml.jl`); structured terms and `sigma` predictors are checked against a dense calculation (`test/test_aireml_general.jl`). Not available: random slopes, `spatial()`, a `sigma` random effect, `sd(g) ~ …`, two fields on one grouping column, missing responses; bootstrap with more than one field refuses. |
 | Bivariate known sampling covariance (`meta_vcov_bivariate`) | **Tested** |
 | Dense known sampling covariance `V = V` on the **univariate** Gaussian route (drmTMB's `meta_V(V = V)`) | **Not available**, by design (#974). `drm(f, Gaussian(); V = V)` throws an `ArgumentError`. Use the bivariate `meta_vcov_bivariate` route (wide `mu1`/`mu2` form), or `meta_V(vi)` for known diagonal sampling variances. |
 | R’s deprecated `meta_known_V` alias | **Not available** in Julia; use `meta_V` for known diagonal sampling variances. |
@@ -342,6 +342,7 @@ above, and it does so by delegation rather than by a second engine.
 | Profile-likelihood CIs (`profile_result`, `confint(:profile)`) | **Tested** |
 | Parametric bootstrap (`bootstrap_ci`/`_summary`/`_result`, serial + threaded) | **Tested** |
 | REML for fixed-effect Gaussian location–scale and Gaussian mean `(1 \| g)`, slope-only `(0 + x \| g)`, one correlated intercept/slope `(1 + x \| g)`, several independent scalar terms (including crossed `(1 \| g) + (1 \| g2)`), `relmat(1 \| g)` / `animal(1 \| g)` and `phylo(1 + x \| g)` (constant `sigma`) | **Tested**; the new routes agree with drmTMB 0.8.1 `REML = TRUE` on three simulated datasets per route (logLik to 1e-4); the correlated-slope cell is a single restricted route |
+| REML for the other sets of Gaussian random effects on the mean, with fixed effects on `sigma`: structured intercepts beside ordinary terms, two structured intercepts, correlated blocks beside slopes or other blocks, and `sigma` predictors with any of these | **Tested** against dense calculations of the restricted likelihood and against a second search (`test/test_aireml_general.jl`). No R comparison: drmTMB does not fit most of them by REML |
 | One objective for every exact Gaussian REML fit: `gradient`, `hessian`, `vcov`, `convergence_status`, `objective_at` and profile intervals all use the restricted likelihood | **Tested** on 14 model types against an independent dense calculation, and against drmTMB 0.9.0 profile intervals on one dataset with one and with two responses (`test/test_reml_objective_all.jl`). Earlier versions profiled the ML likelihood from the REML estimate. Not covered: q = 4 fits and phylogenetic effects on `sigma`, which use a Laplace approximation |
 | Standard errors of a REML fit on the fixed-effect Gaussian location–scale route | **Tested** against drmTMB 0.8.1 (relative gap under 1e-4 on four datasets). The location block is the GLS covariance plus a term for the uncertainty in the `sigma` coefficients, as drmTMB reports it, and `vcov` has the matching location–`sigma` cross block. With `sigma ~ 1` the extra term is zero. Earlier versions reported the GLS covariance alone, 0.5 to 0.8 percent too small when `sigma` had a regression. |
 | Standard errors of a REML fit of a Gaussian mean with `phylo(1 \| species)` and `sigma ~ 1` | **Tested** against drmTMB 0.9.0 on five datasets and against the inverse Hessian of the full restricted objective (`test/test_1091_reml_joint_mean_se.jl`). The mean block is the GLS covariance plus a term for the uncertainty in the two variance parameters, as drmTMB reports it, and `vcov` has the matching cross block. Mean-coefficient standard errors agree with drmTMB within 2e-6 relative on four simulated datasets and within 2e-5 on `ape::carnivora`. Earlier versions reported the GLS covariance alone, which is too small. Among these five test data sets the largest difference from drmTMB was 11 percent (`ape::carnivora` slope); it can be larger on other data, for example when the phylogenetic SD is poorly identified. |
@@ -356,50 +357,32 @@ above, and it does so by delegation rather than by a second engine.
 
 !!! warning "REML scope"
     `method=:REML` is opt-in. **ML is the default** (REML likelihoods are not
-    comparable across fixed-effect structures). Supported models are: the fixed-effect
-    Gaussian location–scale model; a single Gaussian mean intercept `(1 | g)`; one
-    correlated Gaussian mean intercept/slope `(1 + x | g)` with no `sigma` random
-    effect, structured term, `meta_V()`, crossed term, or additional random-effect
-    term; and, with a constant `sigma` and no `sigma` random effect or `meta_V()`:
-    slope-only `(0 + x | g)`, several independent scalar terms
-    (`(1 | g) + (0 + x | g)`, crossed `(1 | g) + (1 | g2)`; at most 200 random-effect
-    columns in total), one `relmat(1 | g)` or `animal(1 | g)`, and `phylo(1 + x | g)`
-    with two SDs (exact restricted likelihood; agrees with drmTMB 0.8.1 `REML = TRUE`
-    to 1e-4 on three simulated datasets per route); Location–Scale–Scale models (`sd(g) ~ z`, `sd(species, phylogenetic) ~ z`,
-    and multi-component LSS); the bivariate q=4 location–scale engine; and the
-    Gaussian `phylo(1 | g)`-on-`sigma` location–scale blocks (scale-only, separate,
-    coupled), where both the `mu` and `sigma` fixed effects are integrated out with
-    the phylogenetic effects. The structured intercept-and-slope SD blocks on the
-    mean (`KIND(1 + x | g)` with one `sd(g, KIND, coef(·))` formula per coefficient:
-    `phylo` labelled or not, unlabelled `animal` / `relmat` / `spatial` with
-    `sigma ~ 1`) and the structured `sigma` intercept with an SD formula
-    (`sigma ~ 1 + KIND(1 | g)`, `sd(g, KIND, sigma) ~ z`, fixed-effect mean; `beta_mu`
-    and `beta_sigma` are integrated out in one joint Laplace approximation) also
-    admit REML, as native drmTMB does. Also under REML (constant `sigma`, no `sd()`
-    formula): one correlated block of 3 or 4 coefficients `(1 + x + z [+ w] | g)`, a
-    correlated block of 2 to 4 coefficients beside random intercepts on other
-    groupings `(1 + x | g) + (1 | h)` (labelled or not), a structured intercept
-    `relmat` / `animal` / `spatial(1 | g)` with its own `sd(g, <level>) ~ …`, and the
-    bare unlabelled `relmat` / `animal` / `spatial(1 + x | g)` (completed to
-    `sd(·, coef(·)) ~ 1` for both coefficients, as under ML). Labelled `animal` / `relmat` / `spatial`
-    q2 blocks and heteroscedastic `sigma` with those providers still refuse REML. Ordinary `sd()` q2/q3/q4 routes stay ML only
-    (native refuses REML there too), as do the Gaussian shapes that fit by ML in
-    wave 9 (an unstructured q3/q4 block with `sd()` formulas, a labelled q3/q4 block, a correlated block
-    with `sd()` formulas beside random intercepts, and independent intercept and slope terms with `sd()`
-    formulas) and their wave-10 extensions (a block beside slope terms, two blocks,
-    a mean `sd(g)` formula with a `sigma` intercept): each refuses `method = :REML` with a
-    message that says REML is not implemented. A single labelled q2 block
-    `(1 + x | p | g)` is the ordinary correlated block once the label is removed, so
-    it fits under REML like `(1 + x | g)`; no R comparison was run for that shape.
-    Still refused under REML on the Gaussian mean routes: a correlated `(1 + x | g)` block beside a random slope term or on the same
-    grouping as another term,
-    ordinary σ-RE (including ordinary `sd(g, sigma)`, which native drmTMB admits
-    under REML), a `sigma` predictor with a multi-term mean, `meta_V()` beside a `sigma` predictor, a random slope or a
-    `phylo`/`relmat`/`animal` term (`meta_V()` alone or with ordinary `(1 | g)` intercepts and a constant `sigma` fits
-    under REML), missing responses on the new routes, and other random-slope structures. Separate
+    comparable across fixed-effect structures). For one Gaussian response REML fits:
+
+    - fixed effects only, on `mu` and `sigma`;
+    - any set of ordinary random effects on the mean that ML fits: intercepts, slopes, correlated
+      blocks of 2 to 4 coefficients (labelled or not), and several terms;
+    - `phylo`, `relmat`, `animal` and `spatial` intercepts and slopes, the first three also beside
+      ordinary terms, and two structured intercepts with `sigma ~ 1`;
+    - `meta_V` alone or with ordinary and structured intercepts;
+    - `sd()` formulas for the terms above, except on an ordinary correlated block;
+    - `phylo(1 | g)` on `sigma`, the structured `sigma` intercept with an SD formula, and the labelled
+      pair `(1 | p | g)` in both `mu` and `sigma`. These use a joint Laplace approximation.
+
+    With random effects on the mean only, `sigma` may have predictors. Two responses have REML with
+    one shared structured or ordinary effect, and in the q=4 location–scale engine.
+
+    REML is refused, with a message, for: `sd()` formulas on an ordinary correlated block, or on
+    blocks combined with other terms (drmTMB refuses these too); ordinary random effects on `sigma`
+    other than the pair above (drmTMB admits `sd(g, sigma)`); `spatial` beside another term; random
+    slopes with `meta_V`; row weights with most random effects; and missing responses on most routes.
+    Where drmTMB has the same REML model, the comparisons are listed in the table above. The other
+    models have dense checks only.
+
+    Separate
     opt-in Poisson Cox–Reid routes are described under [`Poisson`](@ref); their
     recovery evidence is limited and does not establish general non-Gaussian
-    REML support. This is not AI-REML. The retained
+    REML support. Those routes do not use AI-REML. The retained
     correlated-slope comparison covers one Gaussian `sleepstudy` point fit against
     lme4 and drmTMB; it does not establish route-wide recovery or interval coverage.
 

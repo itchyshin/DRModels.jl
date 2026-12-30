@@ -192,8 +192,8 @@ If that point does not pass the convergence test, the present L-BFGS fit runs fr
 from this point, and the higher restricted likelihood is kept.
 
 This engine, and the loop above for two responses, are the default for `method = :REML`.
-`algorithm = :lbfgs` asks for the L-BFGS search instead. Neither covers predictors on `sigma`, slopes, or
-a second random effect.
+`algorithm = :lbfgs` asks for the L-BFGS search instead. Section 13 has the engine for
+predictors of `sigma`, slopes and several random effects.
 
 ## 9. Comparison with drmTMB, and timings
 
@@ -319,26 +319,35 @@ relatedness matrix therefore costs `O(r^3)` per step, with `r` the total number 
 The search uses `y` divided by its residual SD, orthonormal columns of `X` and of the `sigma` design, and
 random-effect columns centred (if the term has an intercept) and scaled, so units and the zero of a covariate
 do not matter. It starts from three splits of the variance. At a singular `L_k L_k'` the score in `L_k` is zero
-whether or not the point is a minimum, so the engine then checks the eigenvalues of `df/d(L_k L_k')` and moves
-off if one is negative.
+whether or not the point is a minimum. The engine then checks the eigenvalues of `df/d(L_k L_k')` and moves
+off if one is negative. For a term with one coefficient it tries four fixed values of the SD instead.
 
 The Hessian comes from central differences of the exact score, joined to the mean block as in section 10. It
-is the same matrix that the L-BFGS fitters take from automatic differentiation.
+is the same matrix that the L-BFGS fitters take from automatic differentiation. The differences run along the
+columns of `C`, with `C C' = (AI + I)^-1`, so a step is a hundredth of a standard error. A fixed step in each
+parameter gave standard errors up to 4 times too large when a slope covariate had a mean of 100 SDs. With the
+steps along `C` they agree with automatic differentiation to 4e-4 for means up to 1,000 SDs.
 
-`_reml_fit` returns the AI-REML result if it converged. Otherwise the L-BFGS search runs from its own start and
-from the AI-REML end point, and the better one is kept. `algorithm = :lbfgs` asks for the old search.
+`_reml_fit` returns the AI-REML result if it converged. Otherwise the L-BFGS search runs from its own start, and
+again from the AI-REML end point if that point is better; the best is kept. `algorithm = :lbfgs` asks for the old
+search. With several terms and more than 200 random-effect columns there is no L-BFGS search to fall back on, so
+a fit that AI-REML does not finish stops with an error.
 
 ### Which models use it
 
-Every Gaussian model with random effects on the mean and fixed effects on `sigma`, except those listed here.
+Every Gaussian model with random effects on the mean and fixed effects on `sigma` that REML accepts, except
+those listed here.
 
 | Model | Engine | Reason |
 |:--|:--|:--|
 | one `relmat`, `animal` or `spatial` intercept, `sigma ~ 1` | one decomposition (section 8) | as fast, and simpler |
 | `phylo(1 \| g)`, `sigma ~ 1` | the loop on the sparse tree (section 7) | scales to large trees |
-| a correlated block with `sd()` formulas | none | REML is refused, as in drmTMB |
+| an ordinary correlated block with `sd()` formulas | none | REML is refused, as in drmTMB |
+| no fixed effect on the mean | L-BFGS | REML is ML there |
+| priors, or a `control` argument | L-BFGS | those options belong to that search |
 | `sd()` formulas on trees of more than 500 species | sparse L-BFGS | the general engine is dense here |
-| two responses with different predictors, or predictors of `sigma` or `rho12` | L-BFGS | not derived |
+| two responses with different predictors, predictors of `sigma` or `rho12`, missing values or weights | L-BFGS | not derived |
+| two responses with a residual SD that is tiny beside the group SD | L-BFGS | the stored likelihood loses its digits there |
 | random effects on `sigma`, q = 4 | L-BFGS on a Laplace approximation | the marginal is not Gaussian |
 
 ### Timings

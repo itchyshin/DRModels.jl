@@ -20,8 +20,8 @@ Random intercepts on the mean combine with `meta_V`, e.g.
 `bf(y ~ x + meta_V(v) + phylo(1 | species) + (1 | study), sigma ~ 1)` (with
 `tree = …`); `relmat` / `animal` take `K = …` / `A = …`. The marginal is
 `N(Xβ, diag(v + σ²) + Σₖ sₖ² Zₖ Cₖ Zₖᵀ)`, drmTMB's model. Each random component
-needs its own grouping column; slopes and `spatial` are not implemented. `method = :REML` is available for `meta_V` alone
-or with ordinary `(1 | g)` intercepts and a constant `σ`.
+needs its own grouping column; slopes and `spatial` are not implemented. `method = :REML` is available for
+all of these models, with predictors of `σ` too.
 """
 meta_V(v) = v     # identity stub; the marker is intercepted during formula parsing
 

@@ -891,7 +891,7 @@ end
 #   y_i = X_i b + s0_{g(i)} f0_{g(i)} + x_i s1_{g(i)} f1_{g(i)} + e_i,
 #   f0, f1 ~ iid N(0, C) (C RAW, not normalised), s_k = exp(Z_k alpha_k).
 # Exact marginal: y ~ N(X b, sigma_i^2 I + sum_k (w_k w_k') o (D_k C D_k)[g, g]),
-# w_0 = 1, w_1 = x. Dense n x n Cholesky, ForwardDiff, ML only, n <= 5000.
+# w_0 = 1, w_1 = x. Dense n x n Cholesky, ForwardDiff, ML and REML, n <= 5000.
 function _drm_gaussian_structured_q2_sd(f::DrmFormula, fam::Gaussian, kind::Symbol,
                                         structured, re, sigma_re, metav, structured_sigma,
                                         has_missing_response, y, Xμ, Xσ, nmμ, nmσ, data,

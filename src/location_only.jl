@@ -3793,6 +3793,11 @@ function _fit_structured_gaussian_sparse_lbfgs(
         # Not positive definite (e.g. a non-identified variance split, #697): keep the
         # value-based path, whose vcov guard reports that case as before.
         Hv = prof_ok[] && all(isfinite, Hg) && isposdef(Symmetric(Hg)) ? Hg : nothing
+        # REML with the phylo SD at zero: the likelihood is flat in its log, so the differences there are
+        # rounding of either sign. Set them to their limit, zero, which keeps the residual SD's own variance.
+        if reml && Hv === nothing && prof_ok[] && isfinite(Hg[1, 1]) && Hg[1, 1] > 0 && vhat[2] - vhat[1] < -10
+            Hv = [Hg[1, 1] 0.0; 0.0 0.0]
+        end
         Hv === nothing && (Hv = _finite_hessian(fv, vhat; h = _fd_hessian_step(n)))
         Vvv = _vcov_from_fd_hessian(Hv; context = "sparse phylo-mean variance block")
         Gβ = zeros(pμ, 2)

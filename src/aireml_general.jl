@@ -321,7 +321,7 @@ its log SD; of a longer term, the log diagonal and the other entries of `L`, by 
 """
 function _fit_aireml_general(y, X, Xs, terms::Vector{_AITerm}; v = nothing)
     n, K = size(X); m = size(Xs, 2)
-    n > K || return nothing
+    n > K > 0 || return nothing              # no mean coefficient: REML is ML, left to the present search
     fX = qr(Matrix{Float64}(X)); fS = qr(Matrix{Float64}(Xs)); RX = Matrix(fX.R); RS = Matrix(fS.R) ./ sqrt(n)
     ok(R) = all(isfinite, R) && minimum(abs, diag(R)) > 1e-10 * maximum(abs, diag(R))
     ok(RX) && ok(RS) || return nothing
@@ -400,16 +400,19 @@ function _fit_aireml_general(y, X, Xs, terms::Vector{_AITerm}; v = nothing)
     end
     out(H, conv) = (; theta, nll = st.nll + (n - K) * log(c) + sum(log ∘ abs, diag(RX)), H, converged = conv, steps = best.steps)
     bad = fill(NaN, K + M, K + M); s2 = _aireml_try(p2, phi2); s2 === nothing && return out(bad, false)
-    H = zeros(M, M); h = 1e-2
+    # Five-point differences of the score along the columns of C, with (AI + I)^-1 = C C'. A step is then a
+    # hundredth of a standard error, or 0.01 where the data say little. A step of 0.01 in each parameter is
+    # far too long for a block whose covariate has its zero far from the data.
+    U0 = cholesky(Symmetric(_aireml_derivatives(p2, s2)[2] + I)).U; C = inv(U0); H = zeros(M, M); h = 1e-2
     for j in 1:M, (t, w) in ((-2, 1), (-1, -8), (1, 8), (2, -1))
-        x = copy(phi2); x[j] += t * h; near = _aireml_try(p2, x); near === nothing && return out(bad, false)
-        H[:, j] .+= (w / 12h) .* _aireml_score(p2, near)
+        near = _aireml_try(p2, phi2 .+ (t * h) .* C[:, j]); near === nothing && return out(bad, false)
+        H[:, j] .+= (w / 12h) .* (C' * _aireml_score(p2, near))
     end
+    flat2 = _unitfree_converged(H, C' * _aireml_score(p2, s2)); H = U0' * ((H + H') ./ 2) * U0
     # With b(phi) the GLS coefficients and S = X'V^-1 X, the objective in (beta, phi) is
     # R(phi) + (beta - b(phi))' S (beta - b(phi)) / 2, so its blocks are S, -S J and R'' + J'S J.
     J = -_aig_gls(p2, s2, _aig_working(p2, s2))[1]; U = s2.Sfac.U; S = Matrix(U' * U); SJ = S * J
-    A = [S -SJ; -SJ' (H + H') ./ 2 + J' * SJ]; A = (A + A') ./ 2
-    ok2 = best.ok && all(isfinite, A) && _unitfree_converged(A, [zeros(K); _aireml_score(p2, s2)])
+    A = [S -SJ; -SJ' H + J' * SJ]; ok2 = best.ok && flat2 && all(isfinite, A)
     A = T' * A * T
     return out((A + A') ./ 2, ok2)
 end
@@ -425,7 +428,7 @@ function _reml_fit(fast, present, obj)
     new = fast()
     new !== nothing && new.converged && e.request !== :fast_fail && (e.finished = :aireml; return new)
     old = present(nothing); e.finished = :lbfgs
-    new !== nothing && all(isfinite, new.theta) || return old
+    new !== nothing && all(isfinite, new.theta) && all(isfinite, get(new, :H, 0.0)) || return old
     f(x) = (z = obj(x.theta); isfinite(z) ? z : Inf)
     f(new) < f(old) - 1e-6 || return old
     again = present(new.theta)

@@ -1394,11 +1394,11 @@ implemented for:
 (f) the Gaussian structured q2 SD routes `kind(1 + x | g)` with one `sd(g, level,
     coef(...))` formula per coefficient (labelled or not, fixed-effect `sigma` of any shape), and
 (g) any other set of Gaussian random effects on the mean that ML fits, with fixed effects on
-    `sigma`: random slopes, correlated blocks, several terms, structured terms alone or beside
-    ordinary ones, and `meta_V`. `β_μ` is integrated out exactly (`0.5·logdet(Xμ′V⁻¹Xμ) −
+    `sigma`: random slopes, correlated blocks, several terms, structured terms alone or (except
+    `spatial`) beside ordinary ones, and `meta_V`. `β_μ` is integrated out exactly (`0.5·logdet(Xμ′V⁻¹Xμ) −
     0.5·pμ·log 2π`).
 
-A random effect on `sigma` other than (e) and the labelled `(1 | p | g)` pair, a correlated block
+A random effect on `sigma` other than (e) and the labelled `(1 | p | g)` pair, an ordinary correlated block
 with `sd()` formulas, and temporal terms stay rejected. REML likelihoods are
 not comparable across fixed-effect structures.
 
@@ -1547,8 +1547,7 @@ function _gaussian_offset_shift(f::DrmFormula, fam, kwargs)
     elseif st !== nothing
         _refuse_offset_route(fam, "a structured term on the mean")
     end
-    # `meta_V` + offset under REML is not verified against drmTMB, so it is refused here
-    # (plain `meta_V` REML is itself refused on the generic route).
+    # `meta_V` + offset under REML is not verified against drmTMB, so it is refused here.
     mv === nothing || get(kwargs, :method, :ML) === :ML ||
         _refuse_offset_route(fam, "`meta_V` with `method = :$(kwargs[:method])` (offsets with `meta_V` are ML only)")
     for (p, r) in f.forms
@@ -2156,15 +2155,13 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         corr_mean_slope = length(re) == 1 && _kind_reml(re[1][1]) === :corr &&
             isempty(sigma_re) && structured === nothing && metav === nothing &&
             length(_collect_structured(rhs[:mu])) == 0
-        # (e) Gaussian-linear mean random effects with a constant residual scale, where the
+        # (e) Gaussian-linear mean random effects with fixed effects on sigma, where the
         # restriction `½ logdet(Xμ′V⁻¹Xμ) − ½ pμ log(2π)` is exact (R drmTMB puts β_μ in TMB's
         # random block with a flat prior, so its Laplace step is exact too). Each shape below
         # has a ML fitter that already agrees with R, and the REML term rides on that fitter:
         #   slope only `(0 + x | g)`; several independent scalar terms `(1 | g) + (0 + x | h)`;
         #   one `relmat(1 | g)` / `animal(1 | g)`; one `phylo(1 + x | g)` (two SDs).
-        # `spatial(1 | g)` (its ML logLik differs from R's) and a correlated `(1 + x | g)` block
-        # beside another term (fits by ML only since wave 9; no restricted objective) stay refused, with their own messages.
-        # No sigma random effect, meta_V, or missing response (untested). A sigma predictor is
+        # No sigma random effect or missing response (untested); `meta_V` has its own cells in (g). A sigma predictor is
         # checked against a dense calculation of the restricted likelihood (test/test_aireml_general.jl).
         reml_gauss_ok = isempty(sigma_re) && metav === nothing && (!has_missing_response || miss_obs)
         re_kinds_reml = [_kind_reml(rl) for (rl, _) in re]
@@ -2206,7 +2203,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             throw(ArgumentError("drm: method = :REML is not implemented for this model on the " *
                 "univariate Gaussian route. It is available for fixed effects only, and for random effects on " *
                 "the mean with fixed effects on `sigma`: `(1 | g)`, `(0 + x | g)`, correlated blocks, several " *
-                "terms, phylo / relmat / animal / spatial terms alone or beside ordinary ones, two structured " *
+                "terms, phylo / relmat / animal / spatial terms alone, the first three beside ordinary ones, two structured " *
                 "intercepts with `sigma ~ 1`, and `meta_V(v)` with random intercepts. Not available: a random " *
                 "effect on `sigma` (except the labelled pair `(1 | p | g)` in both mu and sigma, and `phylo` " *
                 "on `sigma`) and most models with missing responses. Use method = :ML (the default) for this " *

@@ -137,9 +137,46 @@ end
     ref = _GD._fit_aireml_general(y, X, one1, [T(g, G, [o x])])
     for k in (1e-4, 1e4)
         s = _GD._fit_aireml_general(k .* y, X, one1, [T(g, G, [o x])])
-        @test s.converged && s.theta[3] ≈ ref.theta[3] + log(k) atol = 1e-6
+        @test s.converged && isapprox(s.theta[3], ref.theta[3] + log(k); atol = 1e-6)
         @test s.nll ≈ ref.nll + (n - 2) * log(k) atol = 1e-6
         s = _GD._fit_aireml_general(y, [o k .* x], one1, [T(g, G, [o k .* x])])
-        @test s.converged && s.theta[6] ≈ ref.theta[6] - log(k) atol = 1e-5
+        @test s.converged
+        @test s.theta[6] ≈ ref.theta[6] - log(k) atol = 1e-5
     end
+end
+
+@testset "standard errors with a covariate whose zero is far from the data" begin
+    rng = MersenneTwister(2); G = 30; n = 6G; g = repeat(1:G, inner = 6); h = rand(rng, 1:8, n); x = randn(rng, n)
+    y = 1 .+ 0.5x + 0.8randn(rng, G)[g] + 0.5randn(rng, G)[g] .* x + 0.4randn(rng, 8)[h] + 0.4randn(rng, n)
+    for shift in (0, 60, 1000), f in (@formula(y ~ x + (1 + x | g)), @formula(y ~ x + (1 + x | g) + (1 | h)))
+        e = _GD._REMLEngine(:fast)
+        fit = _gen_fit(e, bf(f, @formula(sigma ~ 1)); data = (; y, x = x .+ shift, g, h))
+        @test e.finished === :aireml && fit.converged
+        H = ForwardDiff.hessian(fit.nll, fit.theta)
+        @test sqrt.(abs.(diag(vcov(fit)))) ≈ sqrt.(diag(inv(Symmetric(H)))) rtol = shift == 1000 ? 2e-2 : 1e-3
+    end
+end
+
+@testset "no fixed effect on the mean, and a tiny residual SD with two responses" begin
+    rng = MersenneTwister(1); G = 10; m = 8; g = repeat(1:G, inner = m); n = G * m; x = randn(rng, n)
+    d = (; g, y = 0.6randn(rng, G)[g] + randn(rng, n))
+    a = drm(bf(@formula(y ~ 0 + (1 | g)), @formula(sigma ~ 1)), Gaussian(); data = d, method = :REML)
+    @test a.converged
+    @test loglik(a) ≈ loglik(drm(bf(@formula(y ~ 0 + (1 | g)), @formula(sigma ~ 1)), Gaussian(); data = d)) atol = 1e-6
+    # The stored two-response likelihood loses its digits here; the fit must not report the rejection value.
+    b = 3randn(rng, G); e1 = randn(rng, n); e2 = 0.99 .* e1 + sqrt(1 - 0.99^2) .* randn(rng, n)
+    d2 = (; x, g, y = 1 .+ 0.5x .+ 1e-4 .* e1, y2 = 1 .- 0.5x .+ b[g] .+ 1e-4 .* e2)
+    f2 = bf(mu1 = @formula(y ~ x + (1 | p | g)), mu2 = @formula(y2 ~ x + (1 | p | g)), sigma1 = @formula(sigma1 ~ 1),
+            sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
+    @test isfinite(loglik(drm(f2, Gaussian(); data = d2, method = :REML)))
+end
+
+@testset "phylo SD at zero: the residual SD keeps its standard error" begin
+    rng = MersenneTwister(4); tree = random_balanced_tree(4); bad = 0
+    for _ in 1:40
+        g = repeat(1:4, inner = 5); y = randn(rng, 20); y .-= [sum(y[g .== k]) / 5 for k in 1:4][g]
+        fit = drm(bf(@formula(y ~ 1 + phylo(1 | g)), @formula(sigma ~ 1)), Gaussian(); data = (; y, g), tree, method = :REML)
+        bad += !isfinite(sqrt(abs(vcov(fit)[2, 2])))
+    end
+    @test bad == 0
 end
