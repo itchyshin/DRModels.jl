@@ -20,6 +20,7 @@ from the row vectors, so the fit records it as the bookkeeping entry `scales[:re
 ## 5. Checks Run
 Julia 1.12.7 on Kohaku, one thread, at most 4 cores. 51 targeted test files (including the two runner self-tests):
 3393 passes, 1 broken (`test_offset_owls_parity_938`), 0 failures.
+After merging `main` (one conflict in `_scales_bookkeeping_key`; both entries kept), 18 affected files: 2162 passes, 0 failures.
 The full suite was not run.
 
 ## 6. Tests of the Tests
