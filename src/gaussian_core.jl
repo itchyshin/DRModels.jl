@@ -4765,7 +4765,7 @@ directly with `predict_parameters(fit, prediction_grid(...))`.
 # Arguments
 - `reference::NamedTuple`: the predictor columns to hold constant. Each held
   value is reduced to a scalar by this rule:
-  * if `reference[col]` is an `AbstractArray` of numbers → its `mean`;
+  * if `reference[col]` is an `AbstractArray` of numbers other than `Bool` → its `mean`;
   * if `reference[col]` is any other `AbstractArray` → its `first` element;
   * otherwise → the value itself (already a scalar).
   Held columns are broadcast to the product length.
@@ -4830,7 +4830,9 @@ end
 
 # Reduce a held reference column to the scalar used across the grid: the mean of
 # a numeric array, the first element of any other array, or the value itself.
+# A logical column is held at its first value, as drmTMB and `centile_data` do (#2153).
 _reference_scalar(v::AbstractArray{<:Number}) = mean(v)
+_reference_scalar(v::AbstractArray{Bool}) = first(v)
 _reference_scalar(v::AbstractArray) = first(v)
 _reference_scalar(v) = v
 

@@ -56,6 +56,16 @@ using Statistics: mean
         @test g.x == [1.0, 2.0]
     end
 
+    # #2153: a logical column is held at its first value, not at its mean.
+    @testset "held Bool column takes its first value" begin
+        g = prediction_grid((; x = [0.0], a = Bool[true, false, true],
+                             b = Bool[false, true, true], k = [0, 1, 1]), x = [1.0, 2.0])
+        @test g.a == [true, true]
+        @test g.b == [false, false]
+        @test eltype(g.a) == Bool
+        @test all(==(2 / 3), g.k)   # integers still take the mean
+    end
+
     @testset "composes with a Gaussian loc-scale fit" begin
         Random.seed!(20260604)
         n = 400

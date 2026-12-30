@@ -1,0 +1,1 @@
+- **`prediction_grid` holds a logical predictor at its first value (refs #2153).** It used the mean (for example `flag = 0.67`); drmTMB and `centile_data` use the first observed value. Grids with a held `Bool` column change. Integer and other numeric columns still take the mean.
