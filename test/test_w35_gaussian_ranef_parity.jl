@@ -38,11 +38,11 @@ end
 
     # Labels given with `ids = …` match either sign of zero.
     data4 = (; y = zeros(4), id = id4)
-    @test DRModels._resolve_relatedness_labels(mk(), data4, K2, [-0.0, 1.0]) == K2[[2, 1], [2, 1]]
+    ped = bf(@formula(y ~ 1 + animal(1 | id)), @formula(sigma ~ 1))
+    @test DRModels._resolve_relatedness_labels(ped, data4, K2, [-0.0, 1.0]) == K2[[2, 1], [2, 1]]
 
     # `Ainv` is sized by the merged levels.
-    animal = bf(@formula(y ~ 1 + animal(1 | id)), @formula(sigma ~ 1))
-    A, levels = DRModels._ainv_as_labelled_A(animal, data4, nothing, [2.0 0.0; 0.0 4.0], nothing)
+    A, levels = DRModels._ainv_as_labelled_A(ped, data4, nothing, [2.0 0.0; 0.0 4.0], nothing)
     @test levels == [1.0, 0.0]
     @test A ≈ [0.5 0.0; 0.0 0.25]
 
