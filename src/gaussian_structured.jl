@@ -120,7 +120,7 @@ function _psd_factor(C::AbstractMatrix)
 end
 
 function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, nmσ, grp, g_tol;
-                                  reml::Bool = false)
+                                  reml::Bool = false, start = nothing, algorithm::Symbol = :auto)
     n = length(y)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     # #548: with a NON-CONSTANT residual scale the Woodbury quadratic below
@@ -133,6 +133,14 @@ function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, 
         return _fit_structured_gaussian_lss(fam, y, Xμ, Xσ, ones(G, 1), gidx, G, K,
                                             nmμ, nmσ, [String(grp)], grp, g_tol;
                                             block = :resd)
+    end
+    # #2065: REML with a constant sigma decomposes K once (src/aireml.jl); the L-BFGS search below is its
+    # fallback, and `algorithm = :lbfgs` asks for it. `sigma ~ 0 + x` also has one column, so the
+    # column itself is checked.
+    if reml && algorithm !== :lbfgs && all(==(1), Xσ)
+        present(θ) = _fit_structured_gaussian(fam, y, Xμ, Xσ, gidx, G, K, nmμ, nmσ, grp, g_tol;
+                                              reml = true, start = θ, algorithm = :lbfgs)
+        return _fit_relmat_reml(_reml_engine_request(), present, fam, y, Xμ, Xσ, gidx, K, nmμ, nmσ, grp)
     end
     Kfac = _checked_relmat_chol(K, grp)
     Kinv = inv(Kfac)            # constant (K fixed)
@@ -215,6 +223,7 @@ function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, 
     θ0[1:pμ] .= βμ0
     θ0[pμ+1] = log(std(res0) + eps())
     θ0[pμ+pσ+1] = log(std(res0) / 2 + eps())
+    start === nothing || (θ0 .= start)
     res = Optim.optimize(nll_opt, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     θ̂ = Optim.minimizer(res)
     H = ForwardDiff.hessian(nll_opt, θ̂)
@@ -234,7 +243,7 @@ function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, 
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))
     _record_cond_fit!(scales, _structured_gaussian_modes(y, Xμ, Xσ, gidx, G, Kinv, θ̂, pμ, pσ)[gidx])   # for `fitted(fit)`
     fit = _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales),
-                   reml ? _reml_fit_nll(nll_reml, nll) : nll)
+                   reml ? _reml_fit_nll(nll_reml) : nll)
     reml && return _withreml(fit, -nll_reml(θ̂), -nll(θ̂))
     return fit
 end
@@ -491,7 +500,7 @@ function _fit_phylo_slope_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, C, xs, n
     haskey(scales, :cond_blup_unavailable) ||
         _record_cond_fit!(scales, Z * blup[Symbol(grp)] .+ Zx * blup[Symbol("$(grp):$(var)")])   # fitted-row modes for `fitted(fit)`
     fit = DrmFit(fam, blocks, names, θ̂, Vθ, -nll(θ̂), n, converged, means, obs, scales)
-    fit = _withranef(_withnll(fit, reml ? _reml_fit_nll(nll_reml, nll) : nll), blup)
+    fit = _withranef(_withnll(fit, reml ? _reml_fit_nll(nll_reml) : nll), blup)
     reml && return _withreml(fit, -nll_reml(θ̂), -nll(θ̂))
     return fit
 end
