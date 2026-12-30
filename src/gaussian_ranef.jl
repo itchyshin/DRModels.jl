@@ -1440,6 +1440,8 @@ Random-effect covariance summary per grouping factor.
   a 1×1 matrix holding that component's variance `σ²`. A fit with two structured
   components (e.g. `phylo(1|species) + relmat(1|id)`) reports both, keyed by
   grouping factor.
+- Gaussian `phylo(1 | g)` on `sigma`, alone or beside one on `mu`: a 1×1 matrix under
+  `:g_logsigma` (the variance on the log σ scale) and, when `mu` has one, another under `:g`.
 """
 function vc(fit::DrmFit)
     # Location-scale-scale fits (#544): the RE variance varies by group-level
@@ -1485,6 +1487,9 @@ function vc(fit::DrmFit)
             Σ = [l11^2 cc*l11; cc*l11 cc^2+l22^2]
             nm = first(cn[2] for cn in fit.coefnames if cn[1] === :recov)[1]   # "g:L11"
             d[Symbol(split(nm, ":")[1])] = Σ
+        elseif p === :resd_mu || p === :resd_sigma
+            name, sd = _phylo_block_sd(fit, p, r)
+            d[name] = fill(sd^2, 1, 1)
         elseif p === :resd
             nms = first(cn[2] for cn in fit.coefnames if cn[1] === :resd)
             for (j, nm) in enumerate(nms)

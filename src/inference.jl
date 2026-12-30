@@ -4681,6 +4681,9 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
         Zg, _ = _sd_group_design(fit.formula.response, srhs, data, gidx, G, grp)
         exp.(Zg * coef(fit, isempty(lss_phy) ? :sd : :sd_phylo))
     else
+        # Gaussian phylo location-scale blocks: a draw of the mean field alone would leave out the
+        # `sigma` field, so there is no marginal simulator here.
+        any(p -> first(p) in (:resd_mu, :resd_sigma), fit.blocks) && return nothing
         sds = re_sd(fit)
         (sds isa AbstractDict && haskey(sds, grp)) || return nothing
         fill(Float64(sds[grp]), G)
@@ -5293,6 +5296,10 @@ end
 
 function _check_max_abs_grad(fit::DrmFit)
     nll = fit.nll
+    if nll === nothing && fit.nllgrad isa _IntegratedREMLObjective
+        score = _fit_objective_gradient(fit)
+        score === nothing || return (magnitude = maximum(abs, score), source = :objective)
+    end
     nll === nothing && return (magnitude = NaN, source = :none)
     if fit.estim_method === :MAP
         score = _map_objective_gradient(fit)

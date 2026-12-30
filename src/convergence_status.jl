@@ -434,8 +434,13 @@ _diagnostic_objective(nll) = nll
 
 function _fit_objective_gradient(fit::DrmFit)
     nll = fit.nll
-    nll === nothing && return nothing
     θ = Vector{Float64}(fit.theta)
+    if nll === nothing
+        restricted = fit.nllgrad
+        restricted isa _IntegratedREMLObjective || return nothing
+        g = restricted.gradient(θ)
+        return g !== nothing && all(isfinite, g) ? g : nothing
+    end
 
     if nll isa _FitObjectiveGradient
         g = zeros(length(θ))
@@ -528,9 +533,11 @@ end
 
 # `NaN` when the fit stores no objective or it cannot be evaluated.
 function _fitting_objective_value(fit::DrmFit)
-    fit.nll === nothing && return NaN
+    restricted = fit.nllgrad
+    integrated = fit.nll === nothing && restricted isa _IntegratedREMLObjective
+    fit.nll === nothing && !integrated && return NaN
     return try
-        Float64(_fitting_objective(fit)(fit.theta))
+        Float64(integrated ? restricted.objective(fit.theta) : _fitting_objective(fit)(fit.theta))
     catch err
         err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         NaN
@@ -608,11 +615,40 @@ function _objective_hessian(objective, score!, θ::Vector{Float64})
     return all(isfinite, H) ? Matrix{Float64}(H) : nothing
 end
 
+# The curvature of an integrated REML criterion, over the parameters it was minimised in. The
+# integrated-out coefficients have no variance here (NaN), so the Newton step leaves them unscored.
+function _integrated_reml_curvature(fit::DrmFit)
+    restricted = fit.nllgrad
+    restricted isa _IntegratedREMLObjective || return nothing
+    θ = Vector{Float64}(fit.theta)
+    outer = restricted.outer
+    function score!(g, α)
+        t = copy(θ); t[outer] = α
+        full = restricted.gradient(t)
+        g .= full === nothing ? NaN : full[outer]
+        return g
+    end
+    try
+        H = _finite_hessian_from_gradient(score!, θ[outer]; require_pd = false)
+        all(isfinite, H) || return nothing
+        F = cholesky(Symmetric(H); check = false)
+        isposdef(F) || return (positive_definite=false, finite_se=false, inflated_se=false)
+        V = fill(NaN, length(θ), length(θ))
+        V[outer, outer] = inv(F)
+        se = _twin_standard_errors(V[outer, outer])
+        return (positive_definite=true, finite_se=!isempty(se) && all(isfinite, se),
+                inflated_se=_twin_inflated_se(se), covariance=V)
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
+    end
+end
+
 # Check curvature only when requested for a fit that deliberately skipped SEs.
 # The covariance is temporary and is not attached to the returned fit.
 function _twin_objective_curvature(fit::DrmFit)
     nll = fit.nll
-    nll === nothing && return nothing
+    nll === nothing && return _integrated_reml_curvature(fit)
     reml = nll isa _FitObjectiveGradient && fit.estim_method !== :MAP
     score! = fit.estim_method === :MAP ? nothing : reml ? nll.gradient! :
         nll isa LocScaleObjective ? _ls_public_score(nll) : fit.nllgrad
