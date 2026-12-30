@@ -136,17 +136,21 @@ function _centile_reference(x::AbstractVector)
     return first(levels)
 end
 
-# The rows of `data` that the fit used (drmTMB's `object\$data`): no missing/NaN response
-# and no missing predictor. A table without the response column is taken as it is. An
-# `mi(x)` formula models its missing predictors, so it keeps those rows.
-function _centile_fitted_columns(f, cols)
+# The rows of `data` that drmTMB keeps in `object\$data`. Under
+# `miss_control(response = "include")` that is every row (a missing predictor is refused at
+# fit time). Otherwise: no missing/NaN response and no missing predictor. A response column
+# that is absent, or missing in every row, drops nothing.
+function _centile_fitted_columns(fit, cols)
+    haskey(fit.scales, :response_included) && return cols
+    f = fit.formula
     n = Tables.rowcount(cols)
     used = trues(n)
-    haskey(cols, f.response) && (used .&= .!_is_response_missing.(cols[f.response]))
-    if !any(p -> _joint_contains_mi(p.second), f.forms)
-        for c in _predictor_columns(f)
-            haskey(cols, c) && (used .&= .!ismissing.(cols[c]))
-        end
+    if haskey(cols, f.response)
+        observed = .!_is_response_missing.(cols[f.response])
+        any(observed) && (used .&= observed)
+    end
+    for c in _predictor_columns(f)
+        haskey(cols, c) && (used .&= .!ismissing.(cols[c]))
     end
     return all(used) ? cols : _subset_rows_narrowed(cols, used)
 end
@@ -161,8 +165,10 @@ held at a reference value (numeric predictors at their mean, logical
 predictors at their first observed value, others at their first level), at the fixed-effect estimates ([`predict_parameters`](@ref)).
 
 `data` is the data the model was fitted to; a DRModels fit does not store it (in
-drmTMB it is `object\$data`). Reference values and the covariate grid use only the rows of
+drmTMB it is `object\$data`). Reference values and the covariate grid use the rows of
 `data` with an observed response and no missing predictor, that is, the rows the fit used.
+A fit made with `miss_control(response = "include")` uses every row, including those with a
+missing response, as drmTMB does.
 The covariate grid follows drmTMB's
 `prediction_grid(..., margin = "mean_reference", n = n)`: the sorted unique values
 when there are at most `n`, otherwise `n` equally spaced points over the range.
@@ -198,7 +204,7 @@ function centile_data(fit::DrmFit, data; covariate,
         haskey(cols, k) || throw(ArgumentError(
             "centile_data: predictor :$k is missing from `data`"))
     end
-    cols = _centile_fitted_columns(f, cols)
+    cols = _centile_fitted_columns(fit, cols)
     xs = _centile_focal_values(cols[covariate], n)
     reference = (; (k => _centile_reference(cols[k]) for k in predictors if k !== covariate)...)
     grid = prediction_grid(reference; (covariate => xs,)...)

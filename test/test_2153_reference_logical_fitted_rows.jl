@@ -104,3 +104,52 @@ end
     fit = drm(bf(@formula(y ~ x + flag)), Gaussian(); data)
     @test centile_data(fit, (; x, flag); covariate = :x) == centile_data(fit, data; covariate = :x)
 end
+
+# Under `miss_control(response = "include")` drmTMB keeps the missing-response rows in
+# `object$data`, so they set reference values and the covariate range.
+@testset "centile_data keeps missing-response rows under response = \"include\" (#2156)" begin
+    n = 40
+    x = collect(range(-1.0, 1.0; length = n)); x[1] = -3.0
+    z = sin.(1:n); z[1] = 10.0
+    flag = vcat(false, fill(true, 19), fill(false, 20))
+    g = repeat(["a", "b", "c", "d"], 10)
+    o = cos.(1:n)
+    y = Union{Missing,Float64}[0.4 + 0.7x[i] + 0.3z[i] + 1.5flag[i] + cos(3i) +
+                              (g[i] == "a") for i in 1:n]
+    y[1] = missing
+    data = (; y, x, z, flag, g, o)
+    inc = DRModels.miss_control(response = "include")
+    forms = (bf(@formula(y ~ x + z + flag)), bf(@formula(y ~ x + z + flag + (1 | g))),
+             bf(@formula(y ~ x + z + flag + offset(o))))
+    for f in forms, kw in ((;), (; control = DRMControl(se = false)))
+        fit = drm(f, Gaussian(); data, missing = inc, kw...)
+        @test nobs(fit) == n - 1
+        d = centile_data(fit, data; covariate = :x, n = 3, prob = [0.5])
+        @test d.reference.flag === false
+        @test d.reference.z ≈ mean(z)
+        @test d.x == [-3.0, -1.0, 1.0]
+        @test sigma(fit) isa Vector{Float64}
+        @test !haskey(DRModels._bridge_dpars(fit), "response_included")
+    end
+    # the default and `"drop"` still leave the row out
+    for kw in ((;), (; missing = DRModels.miss_control(response = "drop")))
+        fit = drm(first(forms), Gaussian(); data, kw...)
+        d = centile_data(fit, data; covariate = :x, n = 3, prob = [0.5])
+        @test d.reference.flag === true
+        @test d.reference.z ≈ mean(z[2:end])
+    end
+end
+
+@testset "prediction_grid keeps returning NaN for an empty Bool column (#2153)" begin
+    @test isequal(prediction_grid((; a = Bool[])).a, [NaN])
+    @test isequal(prediction_grid((; a = falses(0))).a, [NaN])
+end
+
+@testset "centile_data takes an all-missing response column as no response column" begin
+    x = collect(range(-1.0, 1.0; length = 20))
+    flag = repeat([true, false], 10)
+    data = (; y = x .+ flag .+ sin.(1:20), x, flag)
+    fit = drm(bf(@formula(y ~ x + flag)), Gaussian(); data)
+    blank = (; y = fill(missing, 20), x, flag)
+    @test centile_data(fit, blank; covariate = :x) == centile_data(fit, data; covariate = :x)
+end

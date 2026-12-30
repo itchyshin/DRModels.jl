@@ -1490,7 +1490,10 @@ them.
             fit_s = _apply_design_rank(_warn_variance_boundary(_drm_gaussian_fit(f, fam; kw_s...)))
             _y_rescale_restore(fit_s, plan)
         end
-        fit_r === nothing || return _with_prior_table_input(fit_r, get(kwargs, :priors, nothing))
+        if fit_r !== nothing
+            include_response && _record_included_response!(fit_r)
+            return _with_prior_table_input(fit_r, get(kwargs, :priors, nothing))
+        end
     end
     f_fit, kw_fit, off = _with_included_response(include_response) do   # the offset shift drops rows too
         _gaussian_offset_shift(f, fam, kwargs)
@@ -1507,6 +1510,7 @@ them.
         fit = _gaussian_offset_restore(fit, f, off)
     end
     include_response && (fit = _mark_included_response_rows(fit, f, kwargs[:data]))
+    include_response && _record_included_response!(fit)
     strip_se && (fit = _withuncertainty(fit, kwargs[:se]))
     return _with_prior_table_input(fit, get(kwargs, :priors, nothing))
 end
@@ -3711,7 +3715,7 @@ function _scales_bookkeeping_key(k::Symbol)
           :sigma_fixed, :sigma_random_effect,
           :sigma_random_effect_slope, :sigma_group_index,
           :sigma_population, :mu_population,
-          :eta_rho12,
+          :eta_rho12, :response_included,
           :reml_fd_zero_fill, :va_inner_ratio) && return true
     k in _COND_FIT_KEYS && return true
     k in _CLAMP_KEYS && return true
@@ -4766,8 +4770,11 @@ directly with `predict_parameters(fit, prediction_grid(...))`.
 - `reference::NamedTuple`: the predictor columns to hold constant. Each held
   value is reduced to a scalar by this rule:
   * if `reference[col]` is a logical (`Bool` or `Union{Missing,Bool}`) array → its
-    first non-missing value, as in drmTMB (`missing` if there is none);
-  * if `reference[col]` is any other `AbstractArray` of numbers → its `mean`;
+    first non-missing value, as in drmTMB (an all-`missing` column gives `missing`; an
+    empty `Bool` array gives `NaN`; an empty `Union{Missing,Bool}` array is an error);
+  * if `reference[col]` is any other `AbstractArray` with element type `<: Number` → its
+    `mean` (a `Union{Missing,Float64}` column does not qualify: it takes the next rule, so
+    its `first` element, which may be `missing`);
   * if `reference[col]` is any other `AbstractArray` → its `first` element;
   * otherwise → the value itself (already a scalar).
   Held columns are broadcast to the product length.
@@ -4832,9 +4839,10 @@ end
 
 # Reduce a held reference column to the scalar used across the grid: the first
 # observed value of a logical array (`Bool <: Number`, so it needs its own methods),
-# the mean of another numeric array, the first element of any other array, or the value
-# itself. `centile_data` holds its logical columns through the same methods.
-_reference_scalar(v::AbstractArray{Bool}) = first(v)
+# the mean of another array with element type `<: Number` (not `Union{Missing,<:Number}`),
+# the first element of any other array, or the value itself. `centile_data` holds its
+# logical columns through the same methods. An empty `Bool` array keeps its `NaN` mean.
+_reference_scalar(v::AbstractArray{Bool}) = isempty(v) ? mean(v) : first(v)
 _reference_scalar(v::AbstractArray{Union{Missing,Bool}}) =
     v[something(findfirst(!ismissing, v), firstindex(v))]
 _reference_scalar(v::AbstractArray{<:Number}) = mean(v)
