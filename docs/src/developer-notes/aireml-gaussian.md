@@ -381,26 +381,26 @@ those listed here.
 
 ### Timings
 
-Whole fits, one core, 5 rows per level, best of 5 (AI-REML) or of 1 to 3 (L-BFGS), in milliseconds. The two
+`bench/aireml_all_gaussian.jl`: whole fits, one core, 5 rows per level, best of 5 (AI-REML) or of 1 to 3 (L-BFGS), in milliseconds. The two
 searches reached the same restricted log-likelihood to 1e-9 wherever both could fit. The computer was also running
 other work, so read these as sizes, not as precise ratios.
 
 | Model | 32 levels: AI-REML | L-BFGS | 128 levels: AI-REML | L-BFGS |
 |:--|--:|--:|--:|--:|
-| `(1\|g)` | 1.7 | 1.0 | 5.8 | 3.2 |
-| `(1+x\|g)` | 4.2 | 2.9 | 12.9 | 11.9 |
-| `(1\|g)+(0+x\|g)` | 4.4 | 128.9 | 33 | refused |
-| `(1\|g)+(1\|h)` | 5.8 | 124.8 | 93 | refused |
-| `phylo(1\|g)` | 2.3 | 6.6 | 6.9 | 18.2 |
-| `phylo(1+x\|g)` | 7.0 | 193.9 | 113.6 | 10941.5 |
-| `phylo+(1\|h)` | 6.8 | 154.5 | 79.1 | 7707.3 |
-| `relmat(1+x\|g)` | 7.5 | 54.5 | 110.8 | 8322.1 |
-| `relmat+(1\|h)` | 8.7 | 543.9 | 124.4 | 29505.9 |
-| `(1\|g), sigma~x` | 2.3 | 1.2 | 8.2 | 4.2 |
-| `relmat, sigma~x` | 3.3 | 60.2 | 26.6 | 3053.7 |
-| `meta_V+(1\|g)` | 1.8 | 6.2 | 6.7 | 440.2 |
-| `2 resp (1\|p\|g)` | 6.7 | 104.5 | 18.9 | 1671.7 |
+| `(1\|g)` | 1.9 | 1.1 | 6.0 | 3.9 |
+| `(1+x\|g)` | 4.2 | 3.1 | 12.0 | 13.3 |
+| `(1\|g)+(0+x\|g)` | 5.4 | 127.6 | 33 | refused |
+| `(1\|g)+(1\|h)` | 5.6 | 119.0 | 93 | refused |
+| `phylo(1\|g)` | 2.3 | 6.3 | 8.0 | 19.1 |
+| `phylo(1+x\|g)` | 6.8 | 199.4 | 119.9 | 11106.8 |
+| `phylo+(1\|h)` | 6.9 | 150.2 | 86.7 | 8212.5 |
+| `relmat(1+x\|g)` | 6.9 | 55.2 | 119.9 | 8822.5 |
+| `relmat+(1\|h)` | 10.2 | 538.7 | 122.9 | 29320.2 |
+| `(1\|g), sigma~x` | 2.5 | 1.3 | 7.7 | 4.3 |
+| `relmat, sigma~x` | 3.0 | 60.8 | 26.3 | 3060.6 |
+| `meta_V+(1\|g)` | 1.9 | 6.8 | 7.4 | 453.5 |
+| `2 resp (1\|p\|g)` | 7.1 | 108.1 | 24.1 | 1740.0 |
 
 For `(1 \| g)` and `(1 + x \| g)` the old search was already fast, and AI-REML does not improve on it: with
-30,000 rows and 3,000 levels, `(1 \| g)` took 0.28 s against 0.12 s, and `(1 + x \| g)` 0.52 s against 0.46 s.
+30,000 rows and 3,000 levels, `(1 \| g)` took 0.25 s against 0.12 s, and `(1 + x \| g)` 0.51 s against 0.48 s.
 "Refused" means that the L-BFGS route stops above 200 random-effect columns.

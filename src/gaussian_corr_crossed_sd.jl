@@ -320,7 +320,7 @@ function _fit_gaussian_corr_crossed(fam::Gaussian, y, Xμ, Xσ, blocks_, extras,
     end
     found = reml ? _reml_fit(fast, present, nll) : present(nothing)
     θ̂, H, converged = found.theta, found.H, found.converged
-    V = _vcov_from_hessian(H)
+    V = _q34_vcov(H, θ̂, reduce(vcat, collect.(rθ)))
     block_list = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     name_list = Pair{Symbol,Vector{String}}[:mu => nmμ, :sigma => nmσ]
     scales = Dict{Symbol,Vector{Float64}}(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))

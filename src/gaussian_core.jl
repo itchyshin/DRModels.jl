@@ -2204,7 +2204,8 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 "univariate Gaussian route. It is available for fixed effects only, and for random effects on " *
                 "the mean with fixed effects on `sigma`: `(1 | g)`, `(0 + x | g)`, correlated blocks, several " *
                 "terms, phylo / relmat / animal / spatial terms alone, the first three beside ordinary ones, two structured " *
-                "intercepts with `sigma ~ 1`, and `meta_V(v)` with random intercepts. Not available: a random " *
+                "intercepts with `sigma ~ 1`, and `meta_V(v)` with random intercepts; for every sd() LSS route; and for " *
+                "the bivariate structured routes (q=2 and q=4). Not available: a random " *
                 "effect on `sigma` (except the labelled pair `(1 | p | g)` in both mu and sigma, and `phylo` " *
                 "on `sigma`) and most models with missing responses. Use method = :ML (the default) for this " *
                 "model."))

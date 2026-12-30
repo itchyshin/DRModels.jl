@@ -180,3 +180,44 @@ end
     end
     @test bad == 0
 end
+
+@testset "standard errors do not depend on the origin or units of a covariate" begin
+    rng = MersenneTwister(2); G = 12; g = repeat(1:G, inner = 5); h = rand(rng, 1:6, 60)
+    x, a, b, c = randn(rng, 60), 0.8randn(rng, G), 0.5randn(rng, G), 0.4randn(rng, 6)
+    y = 1 .+ 0.5x .+ a[g] .+ b[g] .* x .+ c[h] .+ 0.5randn(rng, 60)
+    s1 = @formula(sigma ~ 1); ses(f) = sqrt.(diag(vcov(f)))
+    # A correlation near -1 only because x is far from zero is not a flat parameter.
+    fit(s) = drm(bf(@formula(y ~ x + (1 + x | g) + (1 | h)), s1), Gaussian(); data = (; g, h, y, x = x .+ s), method = :REML)
+    f0 = fit(0.0); s3 = ses(fit(1e3))
+    for s in (5e3, 1e4)
+        f = fit(s); v = ses(f)
+        @test loglik(f) ≈ loglik(f0) atol = 1e-6
+        @test v[[2, 3, 5, 7]] ≈ ses(f0)[[2, 3, 5, 7]] rtol = 1e-2       # slope, sigma, slope SD, SD of h
+        @test v[[1, 6]] ≈ (s / 1e3) .* s3[[1, 6]] rtol = 1e-2           # intercept and correlation
+        @test v[4] ≈ s3[4] rtol = 1e-2
+    end
+    K = [0.6^abs(i - j) for i in 1:G, j in 1:G]
+    rel(x) = ses(drm(bf(@formula(y ~ x + relmat(1 | g)), s1), Gaussian(); data = (; g, y, x), K, method = :REML))
+    r0 = rel(x)
+    @test rel(1e3 .* x) ≈ r0 ./ [1, 1e3, 1, 1] rtol = 1e-4
+    r = rel(x .+ 1e4)
+    @test r[2:4] ≈ r0[2:4] rtol = 1e-3
+    @test r[1] ≈ 1e4 * r0[2] rtol = 1e-2
+end
+
+@testset "phylo REML with a residual SD at zero, and without mean coefficients" begin
+    s1 = @formula(sigma ~ 1)
+    for G in (8, 16), seed in 1:20
+        tree = random_balanced_tree(G; branch_length = 1 / log2(G)); rng = MersenneTwister(seed)
+        L = cholesky(Symmetric(Matrix(sigma_phy_dense(tree; σ²_phy = 1.0)))).L; x = randn(rng, G)
+        data = (; x, g = collect(1:G), y = 1 .+ 0.5x + L * randn(rng, G) + 0.3randn(rng, G))
+        form = bf(@formula(y ~ x + phylo(1 | g)), s1)
+        A = drm(form, Gaussian(); data, tree, method = :REML)
+        B = drm(form, Gaussian(); data, tree, method = :REML, algorithm = :lbfgs)
+        @test loglik(A) >= loglik(B) - 1e-6
+    end
+    tree = random_balanced_tree(16; branch_length = 0.25); rng = MersenneTwister(4)
+    data = (; g = repeat(1:16, inner = 3), y = repeat(randn(rng, 16), inner = 3) .+ 0.5randn(rng, 48))
+    form = bf(@formula(y ~ 0 + phylo(1 | g)), s1)
+    @test loglik(drm(form, Gaussian(); data, tree, method = :REML)) ≈ loglik(drm(form, Gaussian(); data, tree)) atol = 1e-6
+end

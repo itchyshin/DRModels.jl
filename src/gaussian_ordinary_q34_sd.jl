@@ -48,6 +48,17 @@ function _q34_from_chol(v::AbstractVector, q::Int)
     end
     return [[log(norm(L[a, :])) for a in 1:q]; [L[a, c] / L[a, a] for a in 1:q for c in 1:(a-1)]]
 end
+
+# Covariance of the estimates from the Hessian `H` at `θ`, where `idx` are the correlation parameters of the
+# blocks. Such a parameter is a ratio, r / sqrt(1 - r^2) for two members, so near r = ±1 it is large and its
+# curvature is tiny. A covariate far from zero does this to a well estimated correlation, and the guard then
+# took the parameter for a flat one. It is judged here in relative terms: divided by its own size.
+function _q34_vcov(H, θ, idx)
+    u = ones(length(θ))
+    for i in idx; abs(θ[i]) > 10 && (u[i] = abs(θ[i])); end
+    all(==(1), u) && return _vcov_from_hessian(H)
+    return _derived_vcov(v -> v .* (u .* u'), _vcov_from_hessian(H .* (u .* u')), 1:length(u))
+end
 function _q34_corr_from_theta(θ::AbstractVector, q::Int = Int((1 + sqrt(1 + 8 * length(θ))) / 2))
     Lc = _q34_corr_chol(Vector{Float64}(θ), q)
     return Lc * Lc'
@@ -271,7 +282,7 @@ function _fit_gaussian_ordinary_q34_sd(fam::Gaussian, y, Xμ, Xσ, U, Zgs, gidx,
     end
     found = reml ? _reml_fit(fast, present, nll_reml) : present(nothing)
     θ̂, H, converged = found.theta, found.H, found.converged
-    V = _vcov_from_hessian(H)
+    V = _q34_vcov(H, θ̂, rθ)
     block_list = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     name_list = Pair{Symbol,Vector{String}}[:mu => nmμ, :sigma => nmσ]
     scales = Dict{Symbol,Vector{Float64}}(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))

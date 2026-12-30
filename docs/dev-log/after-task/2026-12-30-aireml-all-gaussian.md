@@ -13,8 +13,8 @@ structured intercepts. Refs #2065.
 
 ## 3a. Decisions and Rejected Alternatives
 - Shinichi asked for all Gaussian models before any test of other families (30 December 2026).
-- `(1 | g)` uses AI-REML too, although its old search is about twice as fast (3 ms against 6 ms with 128
-  groups). The request was for all models. Shinichi can reverse this one route.
+- `(1 | g)` uses AI-REML too, although its old search is 1.5 to 2 times as fast (4 ms against 6 ms with 128
+  groups, 0.12 s against 0.25 s with 30,000 rows). The request was for all models. Shinichi can reverse this one route.
 - One general loop, not one loop per model.
 - Random effects on `sigma` and the four-axis model stay outside: their REML objective is a Laplace
   approximation, so the average information matrix does not apply.
@@ -48,6 +48,17 @@ Independent checks before the first push (3,360 simulated data sets and a review
 - A two-response fit with a tiny residual SD could report a meaningless likelihood. It now uses the old search.
 - The SE of `sigma` was missing in 3 of 240 fits with the phylogenetic SD at zero.
 
+A second independent check (1,889 fits against a 220-bit dense calculation) found three more, all now fixed:
+- `phylo(1 | g)` with one row per tip stopped with an error in 26 of 600 small data sets, where the residual SD
+  goes to zero. It now uses the old search there.
+- `(1 + x | g) + (1 | h)` with a covariate about 5,000 SDs from zero reported standard errors up to 40% too small. The
+  check for flat parameters took a well estimated correlation near -1 for a flat one.
+- `relmat(1 | g)` lost the standard error of the intercept when the covariate was large or far from zero. This
+  one was already on `main` (#2078).
+- `y ~ 0 + phylo(1 | g)` also failed under REML, with either search. It now fits.
+
+The full suite then found two error messages that no longer named every supported model. Both are complete again.
+
 Two existing tests of the gradient at the optimum also failed: the loop stopped where the likelihood runs out of
 digits, although the exact score still had some. It now takes that last step.
 
@@ -57,6 +68,8 @@ digits, although the exact score still had some. It now takes that last step.
   with `sd()`; `spatial` beside an ordinary term.
 - Several terms with more than 200 random-effect columns have no fallback. If AI-REML does not converge there,
   the fit stops with an error.
+- ML, not changed here: for `(1 + x | g) + (1 | h)` with a covariate 1,000 SDs from zero, the ML search stopped
+  0.77 below the maximum and reported convergence. AI-REML reached the maximum. Centre such covariates under ML.
 - When a variance is at zero the fallback is common (65 of 240 fits of `(1 + x | g)` in the edge cases).
 
 ## 11. Team Learning

@@ -406,7 +406,7 @@ function _loconly_reml_components(prob::LocOnlyProblem, lσ::Real, lσ_phy::Real
         return (nll = _LOCONLY_PENALTY, ml_nll = ml_nll, penalty = _LOCONLY_PENALTY,
                 beta = β, info = info, converged = false)
     end
-    penalty = sum(log, diag(ch.U))            # 0.5 * logdet(X'V^{-1}X)
+    penalty = sum(log, diag(ch.U); init = 0.0)  # 0.5 * logdet(X'V^{-1}X)
     nll = ml_nll + penalty - _loconly_reml_constant_offset(prob)
     ok = isfinite(nll) && nll < _LOCONLY_PENALTY
     return (nll = ok ? nll : _LOCONLY_PENALTY, ml_nll = ml_nll, penalty = penalty,
@@ -3697,6 +3697,8 @@ function _fit_structured_gaussian_sparse_lbfgs(
         end
         best === nothing && return nothing
         phi = best.state.phi
+        # A residual SD this small beside the phylo SD is outside the range of the stored likelihood.
+        _loconly_resolvable_scales(phi[2], phi[1]) || return nothing
         return (; theta = [phi[2], phi[1]] .+ log(s0), steps = best.steps,
                 converged = best.ok && _scale_relative_stationary(best.score, phi, best.state.nll))
     end
