@@ -268,8 +268,50 @@ list(
     },
     formula = function() bf(y ~ x, sigma ~ 1, zoi ~ 1, coi ~ 1),
     family  = function() zero_one_beta()
+  ),
+  # fe_beta_binomial. Beta-binomial (logit mu, log sigma, trials), fixed effects.
+  # The draw is the committed Workflow G fixture (drmTMB
+  # tests/testthat/test-julia-family-beta_binomial.R, n = 1200, seed 20260510),
+  # so this interval cell sits on the same fit as the parity-fixtures.tsv and
+  # parity-se.tsv receipts. Trials cross as per-row context in cbind(success,
+  # failure), not as a dpar. Fixed-effect route only.
+  # Measured 2026-12-31 on Totoro (drmTMB 0.9.0 from main 58d51ecda9, DRModels.jl
+  # main 5c09e96f7): both engines reach logLik -2888.851. Wald agrees to 5.3e-08
+  # relative on all four coefficients, profile on `fixef:mu:x` to 8.3e-11
+  # relative (width ratio 1.0000000006). Bootstrap at R = 99 / seed 20260824 is
+  # scored as DISTRIBUTIONAL OVERLAP, as everywhere else: tmb [0.625776, 0.716079]
+  # vs julia [0.625841, 0.725723], overlapping (the table row reads
+  # INTERVAL_MISMATCH because each engine draws its own resamples).
+  list(
+    id    = "fe_beta_binomial",
+    label = "Beta-binomial (logit mu, log sigma, trials), fixed effects",
+    build = function() {
+      n <- 1200L
+      set.seed(20260510L)
+      dat <- data.frame(x = rnorm(n), z = rnorm(n),
+                        trials = sample(8:24, n, replace = TRUE))
+      mu <- plogis(-0.20 + 0.70 * dat$x)
+      sigma <- exp(-1.10 + 0.25 * dat$z)
+      phi <- 1 / sigma^2
+      p <- rbeta(n, shape1 = mu * phi, shape2 = (1 - mu) * phi)
+      dat$success <- rbinom(n, size = dat$trials, prob = p)
+      dat$failure <- dat$trials - dat$success
+      dat
+    },
+    formula = function() bf(cbind(success, failure) ~ x, sigma ~ z),
+    family  = function() beta_binomial()
   )
 )
+
+# Optional: DRM_INT_ONLY="id1,id2" runs a subset of cells, and DRM_INT_OUT sends
+# the table to another path, so one cell can be measured without overwriting the
+# banked table for every other cell. Unset, the behaviour is unchanged.
+only_ids <- strsplit(Sys.getenv("DRM_INT_ONLY", ""), ",", fixed = TRUE)[[1L]]
+if (length(only_ids)) {
+  cells <- Filter(function(cl) cl$id %in% only_ids, cells)
+  stopifnot(length(cells) > 0L)
+}
+if (nzchar(Sys.getenv("DRM_INT_OUT", ""))) out_path <- Sys.getenv("DRM_INT_OUT")
 
 methods <- c("wald", "profile", "bootstrap")
 
