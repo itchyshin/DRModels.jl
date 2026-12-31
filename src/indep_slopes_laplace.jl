@@ -348,6 +348,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     # probe (simulated growth data) while BFGS reaches drmTMB's optimum in 5–25 iterations.
     opts = Optim.Options(g_tol = g_tol, iterations = 1000, f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
     function optimise_from(θs)
+        local res                                      # not the outer `res`
         res = Optim.optimize(nll, θs, Optim.BFGS(), opts; autodiff = :forward)
         for k in 1:8                                   # bounded restarts (see student.jl #827)
             (Optim.converged(res) && nll(Optim.minimizer(res)) < 1e17) && break
@@ -366,9 +367,15 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         θ1 = copy(θ0)
         θ1[pμ+1] += log(2.0)
         θ1[pμ+pσ+1] = log(100.0)
+        b_first = copy(last_b)
+        nll_first = nll(Optim.minimizer(res))
         fill!(last_b, 0.0)                             # independent of the first run's modes
         res1 = optimise_from(θ1)
-        nll(Optim.minimizer(res1)) < nll(Optim.minimizer(res)) - 1e-6 && (res = res1)
+        if nll(Optim.minimizer(res1)) < nll_first - 1e-6
+            res = res1
+        else
+            last_b .= b_first                          # a kept first fit keeps its warm start
+        end
     end
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)

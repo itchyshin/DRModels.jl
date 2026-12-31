@@ -10,3 +10,7 @@ for (s in c(505, 526)) {
   # par: beta_mu (2), log sigma, log(nu - 2), log slope SD
   cat(s, sprintf("%.6f", as.numeric(logLik(f))), signif(f$opt$par, 6), "\n")
 }
+# o302.csv (from gen_outlier.jl): outlier data where the first start wins.
+d <- read.csv("o302.csv")
+f <- drmTMB(bf(y ~ x + (0 + x | g), sigma ~ 1, nu ~ 1), family = student(), data = d)
+cat("o302", sprintf("%.6f", as.numeric(logLik(f))), signif(f$opt$par, 6), "\n")
