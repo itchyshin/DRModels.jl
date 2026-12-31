@@ -73,8 +73,13 @@ accepted with `zi` on `Poisson()`, with `zi` or `hu` on `NegBinomial2()`, and wi
 or without `hu` on `TruncatedNegBinomial2()`; these fit by the Laplace approximation
 (tagged `marginal = :Laplace`) and agree with drmTMB 0.8.1 on the committed data
 sets. A random effect on `zi` or `hu` itself, random slopes, several random terms,
-structured markers, REML, `offset(...)` and `hu` on `Poisson()`
-(#726) are refused by name. On a few data sets with a boundary zero-inflation or
+structured markers, REML and `hu` on `Poisson()`
+(#726) are refused by name. `offset(...)` in the mean is accepted together with `zi`
+and `(1 | g)` on `Poisson()` and `NegBinomial2()` (one simulated data set each against
+drmTMB 0.8.1: log-likelihood, coefficients, standard errors, `fitted()` and
+population predictions; `test/test_zi_re_laplace_parity.jl`). With `hu`, truncated
+NB2 or `SkewNormal()` it is refused on this route; drmTMB itself refuses `offset()`
+for `truncated_nbinom2()`. On a few data sets with a boundary zero-inflation or
 dispersion estimate the fit reports `converged = false`; it then stands below or
 beside drmTMB's value and should not be read as a match. The reverse also happens:
 `converged = true` is not a guarantee that the fit sits at the best mode on
@@ -421,7 +426,7 @@ above, and it does so by delegation rather than by a second engine.
 | Capability | Status |
 |---|---|
 | `lrtest`, `anova`, `aicc`, `update` | **Tested** |
-| `weights(fit)` and `drm(...; weights = w)` | **Tested** on the fixed-effect ML routes of the univariate families (integer weights reproduce row duplication on all 16 routes, `test/test_lane_n3_drmcontrol.jl`); `weights(fit)` is `nothing` when none were given. Also **Tested** against drmTMB 0.8.1 (`test/test_weights_re_parity.jl`): Gaussian with one `(1 | g)` (ML and REML), Poisson with one `(1 | g)` (default marginal and `marginal = :Laplace`), Gaussian `meta_V(v)` (ML, and `method = :REML` in `test/test_meta_v_reml_weights.jl`, where the weights enter the REML restriction as `w/(v + sigma^2)`), the residual bivariate Gaussian (ML), and the bivariate Gaussian with `(1 \| p \| g)` on both means (ML and REML, `test/test_biv_re_weights.jl`). `meta_V(v)` with a random effect and `weights` refuses by name. Every other random-effect, structured, `sd()`, REML or `control` shape refuses `weights =` by name (#931 tracks the rollout) |
+| `weights(fit)` and `drm(...; weights = w)` | **Tested** on the fixed-effect ML routes of the univariate families (integer weights reproduce row duplication on all 16 routes, `test/test_lane_n3_drmcontrol.jl`); `weights(fit)` is `nothing` when none were given. Also **Tested** against drmTMB 0.8.1 (`test/test_weights_re_parity.jl`): Gaussian with one `(1 | g)` (ML and REML), Poisson with one `(1 | g)` (default marginal and `marginal = :Laplace`), Poisson with `zi` and one `(1 | g)` (`test/test_2169_zip_re_weights.jl`), Gaussian `meta_V(v)` (ML, and `method = :REML` in `test/test_meta_v_reml_weights.jl`, where the weights enter the REML restriction as `w/(v + sigma^2)`), the residual bivariate Gaussian (ML), and the bivariate Gaussian with `(1 \| p \| g)` on both means (ML and REML, `test/test_biv_re_weights.jl`). `meta_V(v)` with a random effect and `weights` refuses by name. Every other random-effect, structured, `sd()`, REML or `control` shape refuses `weights =` by name (#931 tracks the rollout) |
 | `drm(...; control = DRMControl(maxit, start, multi_start, se, optimizer))`, `gradient(fit)`, `hessian(fit)`, `control_info(fit)` | **Tested**: `se = false` on every route; `maxit` / `start` / `multi_start` on fixed-effect univariate ML routes; `maxit` / `start` / `multi_start` also on one mean random intercept `(1 | g)` with no other random term for Gaussian (ML, REML), Poisson (ML), NegBinomial2, Gamma, Beta, LogNormal, Student and Binomial on the default route, where the first start is the default fit; direct `optimizer = :lbfgs` / `:bfgs` on the fixed-effect routes and Gaussian ML with one mean random intercept. Other random, structured and bivariate routes refuse `maxit` / `start` / `multi_start` by name before fitting (#1219; drmTMB accepts them on mixed models); fit-based profile/bootstrap entrypoints refuse explicitly selected fits before refitting. |
 | `aic` / `bic` / `dof` / `nobs` / `deviance` / `dof_residual` | **Tested** |
 | `coef` / `vcov` / `confint` / `stderror` / `coeftable` | **Tested** |

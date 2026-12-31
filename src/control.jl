@@ -236,9 +236,9 @@ struct DRMControlReport
     discarded_curvature::Union{Nothing,NamedTuple}
 end
 
-_ctl_control_snapshot(c::DRMControl) =
+_ctl_control_snapshot(c::DRMControl; se::Bool = c.se) =
     DRMControl(; maxit = c.maxit, start = c.start === nothing ? nothing : copy(c.start),
-               multi_start = c.multi_start, se = c.se, seed = c.seed,
+               multi_start = c.multi_start, se = se, seed = c.seed,
                jitter = c.jitter, optimizer = c.optimizer)
 
 _ctl_native_controls(c::DRMControl) =
@@ -1053,7 +1053,14 @@ macro drm_entry(fdef)
         # `control = DRMControl(se = false)`: route it through the scope so the
         # fixed-effect fitters skip the Hessian too (#942).
         body = :(let se = _ctl_merge_se(se); $body; end)
-        pre = :(se || control !== nothing || _active_control_scope() !== nothing || (control = DRMControl(se = false)))
+        pre = quote
+            # Record the effective setting before the control scope is created.
+            if !se && control isa DRMControl && control.se
+                control = _ctl_control_snapshot(control; se = false)
+            elseif !se && control === nothing && _active_control_scope() === nothing
+                control = DRMControl(se = false)
+            end
+        end
     else
         pre = nothing
     end

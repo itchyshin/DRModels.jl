@@ -1,6 +1,6 @@
 using Test
 using DRModels
-using Distributions
+import Distributions
 using LinearAlgebra
 using QuadGK
 using Random
@@ -21,12 +21,12 @@ using StatsModels
     b = [randn(rng) * (z_grp[gi] == 0 ? 0.35 : 0.70) for gi in 1:G]
     mu_true = exp.(0.9 .+ 0.4 .* x .+ b[g])
 
-    y_nb = [rand(rng, NegativeBinomial(2.5, 2.5 / (2.5 + m))) for m in mu_true]
-    y_pois = [rand(rng, Poisson(m)) for m in mu_true]
+    y_nb = [rand(rng, Distributions.NegativeBinomial(2.5, 2.5 / (2.5 + m))) for m in mu_true]
+    y_pois = [rand(rng, Distributions.Poisson(m)) for m in mu_true]
     y_pos = [begin
         v = 0
         while v == 0
-            v = rand(rng, NegativeBinomial(2.5, 2.5 / (2.5 + m)))
+            v = rand(rng, Distributions.NegativeBinomial(2.5, 2.5 / (2.5 + m)))
         end
         v
     end for m in mu_true]
@@ -46,6 +46,24 @@ using StatsModels
     A = M * M' / G + 0.5 * I
     A = (A + A') / 2
     ids = collect(1:G)
+
+    @testset "Explicit se=false with a separate control" begin
+        ctl = DRMControl(seed = 731)
+        for (fam, model, data) in (
+            (NegBinomial2(), bf(@formula(y ~ x + (1 | g))), df_nb),
+            (NegBinomial2(), bf(@formula(y ~ x + (1 + x | g))), df_nb),
+            (TruncatedNegBinomial2(), bf(@formula(y ~ x)), df_pos),
+        )
+            fit = drm(model, fam; data, se = false, control = ctl)
+            report = control_info(fit)
+            @test report.se === :skipped
+            @test !report.control.se
+            @test report.control.seed == ctl.seed
+            @test fit.uncertainty === :skipped
+            @test all(isnan, fit.vcov)
+        end
+        @test ctl.se
+    end
 
     @testset "se = false & DRMControl(se = false) skip Hessian on NB2 (1|g) and (1+x|g)" begin
         for f in (
@@ -162,11 +180,11 @@ using StatsModels
         za = z_grpa[ga]
         ba = [randn(rng_acc) * (z_grpa[gi] == 0 ? 0.35 : 0.75) for gi in 1:Ga]
         mu_a = exp.(1.0 .+ 0.4 .* xa .+ ba[ga])
-        ya_nb = [rand(rng_acc, NegativeBinomial(2.5, 2.5 / (2.5 + m))) for m in mu_a]
+        ya_nb = [rand(rng_acc, Distributions.NegativeBinomial(2.5, 2.5 / (2.5 + m))) for m in mu_a]
         ya_pos = [begin
             v = 0
             while v == 0
-                v = rand(rng_acc, NegativeBinomial(2.5, 2.5 / (2.5 + m)))
+                v = rand(rng_acc, Distributions.NegativeBinomial(2.5, 2.5 / (2.5 + m)))
             end
             v
         end for m in mu_a]
