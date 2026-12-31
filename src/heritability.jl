@@ -381,44 +381,70 @@ function _ratio_profile_value(obj, res)
         f = obj(x)
         return isfinite(f) && !_profile_eval_failed(f) ? f : NaN
     end
-    function probe(i, di, j = i, dj = 0.0)
-        x = copy(z)
-        x[i] += di
-        x[j] += dj
-        return checked(x)
-    end
-
     try
         val = _objective_at_minimizer(checked, res)
         isfinite(val) || return NaN
-        n = length(z)
-        # The fourth-root step balances truncation and roundoff for the
-        # second derivatives, including parameters near zero.
-        h = eps(Float64)^(1 / 4) .* max.(1.0, abs.(z))
-        g = Vector{Float64}(undef, n)
-        H = Matrix{Float64}(undef, n, n)
-        for i in eachindex(z)
-            hi = h[i]
-            fp = probe(i, hi)
-            fm = probe(i, -hi)
-            isfinite(fp) && isfinite(fm) || return NaN
-            g[i] = (fp - fm) / (2 * hi)
-            H[i, i] = ((fp - val) + (fm - val)) / hi^2
-            for j in 1:(i - 1)
-                hj = h[j]
-                fpp = probe(i, hi, j, hj)
-                fpm = probe(i, hi, j, -hj)
-                fmp = probe(i, -hi, j, hj)
-                fmm = probe(i, -hi, j, -hj)
-                all(isfinite, (fpp, fpm, fmp, fmm)) || return NaN
-                H[i, j] = H[j, i] = ((fpp - fpm) - (fmp - fmm)) / (4 * hi * hj)
-            end
+        verdict = _ratio_stationarity(checked, z, val)
+        verdict === :stationary && return val
+        verdict === :invalid && return NaN
+        # Nelder-Mead can satisfy the rule's minimum only loosely. Polish with a
+        # gradient optimiser from its end point and judge the result again.
+        barriered(x) = (f = checked(x); isnan(f) ? 1e18 : f)
+        polished = try
+            Optim.minimizer(Optim.optimize(barriered, copy(z),
+                Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()),
+                Optim.Options(iterations = 200, g_tol = 1e-8)))
+        catch err
+            err isa InterruptException && rethrow()
+            nothing
         end
-        return _unitfree_converged(H, g) ? val : NaN
+        vp = polished === nothing ? NaN : checked(polished)
+        if isfinite(vp) && vp <= val
+            _ratio_stationarity(checked, polished, vp) === :stationary && return vp
+            # A lower value that is still not stationary: the solve is not finished.
+            vp < val - 1e-6 && return NaN
+        end
+        # The gradient optimiser cannot lower it, so keep a solve Optim finished.
+        return Optim.converged(res) ? val : NaN
     catch err
         err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return NaN
     end
+end
+
+# The rule of `_unitfree_converged` on central differences of `f` at `z`, where
+# `f(z) == val`. `:invalid` marks a probe that returned no usable value.
+function _ratio_stationarity(f, z, val)
+    # The fourth-root step balances truncation and roundoff for the
+    # second derivatives, including parameters near zero.
+    h = eps(Float64)^(1 / 4) .* max.(1.0, abs.(z))
+    function probe(i, di, j = i, dj = 0.0)
+        x = copy(z)
+        x[i] += di
+        x[j] += dj
+        return f(x)
+    end
+    n = length(z)
+    g = Vector{Float64}(undef, n)
+    H = Matrix{Float64}(undef, n, n)
+    for i in eachindex(z)
+        hi = h[i]
+        fp = probe(i, hi)
+        fm = probe(i, -hi)
+        isfinite(fp) && isfinite(fm) || return :invalid
+        g[i] = (fp - fm) / (2 * hi)
+        H[i, i] = ((fp - val) + (fm - val)) / hi^2
+        for j in 1:(i - 1)
+            hj = h[j]
+            fpp = probe(i, hi, j, hj)
+            fpm = probe(i, hi, j, -hj)
+            fmp = probe(i, -hi, j, hj)
+            fmm = probe(i, -hi, j, -hj)
+            all(isfinite, (fpp, fpm, fmp, fmm)) || return :invalid
+            H[i, j] = H[j, i] = ((fpp - fpm) - (fmp - fmm)) / (4 * hi * hj)
+        end
+    end
+    return _unitfree_converged(H, g) ? :stationary : :nonstationary
 end
 
 # Search one direction (dir = ±1) for the ratio v where the profile NLL crosses
