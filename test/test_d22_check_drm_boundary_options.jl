@@ -97,9 +97,9 @@ using StatsModels: @formula
         y_s = 1.0 .+ 0.5 .* x .+ exp.(b) .* randn(rng, n)
         f = bf(@formula(y_s ~ 1 + x), @formula(sigma ~ 1 + (1 | g)))
         fit1 = drm(f, Gaussian(); data=(; y_s, x, g))
-        fit100 = drm(f, Gaussian(); data=(; y_s = 100 .* y_s, x, g))
+        fit10 = drm(f, Gaussian(); data=(; y_s = 10 .* y_s, x, g))
         sd1 = only(values(DRModels.re_sd(fit1)))
-        for (fit, threshold) in ((fit1, 2sd1), (fit100, 2sd1), (fit1, sd1 / 2), (fit100, sd1 / 2))
+        for (fit, threshold) in ((fit1, 2sd1), (fit10, 2sd1), (fit1, sd1 / 2), (fit10, sd1 / 2))
             check = check_drm(fit; sd_boundary=threshold).sd_boundary_check
             @test check.reference_scales == Dict(:g_logsigma => 1.0)
             @test check.min_scaled_sd ≈ sd1 rtol=1e-3

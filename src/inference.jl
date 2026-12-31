@@ -5664,6 +5664,11 @@ Pass `rho_boundary` (strictly between 0 and 1) or `sd_boundary` (strictly
 positive) to append a report-only check for correlations or random-effect
 standard deviations, respectively. These checks do not change convergence
 classification, `ok`, or warnings. Both thresholds must be finite.
+
+`sd_boundary_check` divides each standard deviation by its own reference before
+comparing it with the threshold, and returns these as `reference_scales`: the
+standard deviation of the term's own response for `mu` terms of `Gaussian`,
+`Student` and `SkewNormal` fits, and 1 for terms on a link scale.
 """
 function check_drm(fit::DrmFit; grad_tol::Real=1e-3,
                    rho_boundary::Union{Nothing,Real}=nothing,
@@ -5764,7 +5769,8 @@ function check_drm(fit::DrmFit; grad_tol::Real=1e-3,
         "penalized fits are refused; AIC/BIC and likelihood-ratio comparisons require " *
         "unpenalized refits."
     if rho_boundary !== nothing
-        vals = vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit))
+        vals = vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit),
+                    Float64[last(pair) for pair in _twin_recov_correlations(fit)])
         checked = !isempty(vals)
         finite = all(isfinite, vals)
         max_abs_rho = checked && finite ? maximum(abs, vals) : NaN
@@ -5779,20 +5785,21 @@ function check_drm(fit::DrmFit; grad_tol::Real=1e-3,
             err isa ArgumentError || rethrow()
             nothing
         end
-        ref_scale = 1.0
-        if fit.family isa Union{Gaussian,Student,SkewNormal} && haskey(fit.obs, :mu)
-            response_sd = std(fit.obs[:mu])
-            if isfinite(response_sd) && response_sd > 0
-                ref_scale = response_sd
+        checked = sds !== nothing && !isempty(sds)
+        # One reference per term: sd(y) of its own response for identity-link location
+        # terms, 1 for terms already on a link scale (the rule `convergence_status` uses).
+        ref_scales = Dict{Symbol,Float64}()
+        if checked
+            for name in keys(sds)
+                ref_scales[name] = _twin_re_sd_scale(fit, String(name))
             end
         end
-        checked = sds !== nothing && !isempty(sds)
-        scaled = checked ? [sd / ref_scale for sd in values(sds)] : Float64[]
+        scaled = checked ? [sd / ref_scales[name] for (name, sd) in pairs(sds)] : Float64[]
         finite = all(isfinite, scaled)
         min_scaled_sd = checked && finite ? minimum(scaled) : NaN
         at_boundary = checked && (!finite || any(<=(0.0), scaled) || min_scaled_sd < sd_boundary)
         sd_check = (; threshold = Float64(sd_boundary), checked, min_scaled_sd,
-                    reference_scale = ref_scale, at_boundary)
+                    reference_scales = ref_scales, at_boundary)
         report = merge(report, (; sd_boundary_check = sd_check))
     end
     return report
