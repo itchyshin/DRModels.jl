@@ -41,7 +41,8 @@
 using Distributions: Chisq, ccdf
 
 """
-    chibar_pvalue(stat::Real, q::Integer = 1) -> Float64
+    chibar_pvalue(stat, q)
+    chibar_pvalue(stat; q = 1)
 
 Chi-bar-square (χ̄²) boundary-corrected upper-tail p-value for a likelihood-ratio
 statistic `stat = 2·(ℓ_full − ℓ_reduced)` that tests `q` **variance components =
@@ -49,6 +50,10 @@ statistic `stat = 2·(ℓ_full − ℓ_reduced)` that tests `q` **variance compo
 **boundary** problem and the naive `χ²(q)` reference distribution is wrong (and
 conservative); the correct null is a mixture of `χ²` distributions (Self & Liang
 1987; Stram & Lee 1994).
+
+Pass one statistic or a numeric array. For an array, the result is a vector
+in column-major order, as in drmTMB. Both `missing` and `NaN` propagate.
+The order `q` must be a single numeric value equal to 1 or 2.
 
 Supported `q`:
 
@@ -85,20 +90,35 @@ chibar_pvalue(stat, 1)              # 0.5 * P(χ²₁ > 3.5)
 chibar_pvalue(stat, 1) ≈ 0.5 * ccdf(Distributions.Chisq(1), stat)   # true
 chibar_pvalue(0.0, 1) == 0.5        # boundary point mass
 chibar_pvalue(0.0, 2) == 0.75
+chibar_pvalue([0.0, stat, missing]; q = 2)
 ```
 """
-function chibar_pvalue(stat::Real, q::Integer = 1)
-    s = max(float(stat), 0.0)               # boundary clamp (see docstring)
-    if q == 1
-        return 0.5 * ccdf(Chisq(1), s)
-    elseif q == 2
-        return 0.5 * ccdf(Chisq(1), s) + 0.25 * ccdf(Chisq(2), s)
-    else
+chibar_pvalue(stat; q = 1) = chibar_pvalue(stat, q)
+
+function chibar_pvalue(stat, q)
+    if !(q isa Real && !(q isa Bool) && q in (1, 2))
         throw(ArgumentError(
             "chibar_pvalue: only q = 1 or q = 2 boundary parameters are supported " *
             "(got q = $q). For q = 1 the mixture is 0.5·χ²(0)+0.5·χ²(1); for q = 2 " *
             "(independent components) it is 0.25·χ²(0)+0.5·χ²(1)+0.25·χ²(2)."))
     end
+    if stat isa AbstractArray
+        eltype(stat) <: Union{Missing,Real} && !(eltype(stat) <: Bool) ||
+            throw(ArgumentError("chibar_pvalue: statistic must be numeric."))
+        return map(s -> _chibar_tail(s, q), vec(stat))
+    end
+    return _chibar_tail(stat, q)
+end
+
+_chibar_tail(::Missing, q) = missing
+
+function _chibar_tail(stat, q)
+    stat isa Real && !(stat isa Bool) ||
+        throw(ArgumentError("chibar_pvalue: statistic must be numeric."))
+    isnan(stat) && return NaN
+    s = max(float(stat), 0.0)
+    p = 0.5 * ccdf(Chisq(1), s)
+    return q == 1 ? p : p + 0.25 * ccdf(Chisq(2), s)
 end
 
 # Same binomial weights as `chibar_pvalue`, on χ²(r + k) for k = 0…q.

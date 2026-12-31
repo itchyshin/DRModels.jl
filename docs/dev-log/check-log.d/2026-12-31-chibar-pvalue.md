@@ -1,0 +1,1 @@
+| 2026-12-31 | **`chibar_pvalue` against drmTMB** (Refs #2138) | Julia 1.13.5, one thread, four files | 141/141 passed including 50 new checks against drmTMB `fe68249fe` and its input rules. Existing fits warned at variance boundaries. | Codex |
