@@ -1133,19 +1133,8 @@ function _glsp_fd_newton(f, accept!, x0; h = 1e-5, hh = 1e-4, g_tol = 1e-9, maxi
         end
         all(isfinite, g) || return x, fx, false
         norm(g) <= g_tol * (1 + abs(fx)) && return x, fx, true
-        H = zeros(k, k)
-        for i in 1:k
-            xp = copy(x); xp[i] += hh; xm = copy(x); xm[i] -= hh
-            H[i, i] = (f(xp) - 2 * fx + f(xm)) / hh^2
-            for j in (i+1):k
-                xpp = copy(x); xpp[i] += hh; xpp[j] += hh
-                xpm = copy(x); xpm[i] += hh; xpm[j] -= hh
-                xmp = copy(x); xmp[i] -= hh; xmp[j] += hh
-                xmm = copy(x); xmm[i] -= hh; xmm[j] -= hh
-                H[i, j] = H[j, i] = (f(xpp) - f(xpm) - f(xmp) + f(xmm)) / (4hh^2)
-            end
-        end
-        all(isfinite, H) || return x, fx, false
+        H = _glsp_fd_hessian(f, x, fx, hh)
+        H === nothing && return x, fx, false
         λ = 0.0; moved = false; gain = 0.0; scale = 1 + maximum(abs, H)
         while λ <= 1e2 * scale
             ch = cholesky(Symmetric(H + λ * I); check = false)
@@ -1172,13 +1161,34 @@ function _glsp_fd_newton(f, accept!, x0; h = 1e-5, hh = 1e-4, g_tol = 1e-9, maxi
     return x, fx, false
 end
 
+# Central-difference Hessian of `f` at `x` (`fx = f(x)`), step `hh`: the one
+# `_glsp_fd_newton` steps with, and the one `_glsp_coupled_edge_vcov` inverts.
+# `nothing` when an entry is not finite.
+function _glsp_fd_hessian(f, x, fx, hh)
+    k = length(x)
+    H = zeros(k, k)
+    for i in 1:k
+        xp = copy(x); xp[i] += hh; xm = copy(x); xm[i] -= hh
+        H[i, i] = (f(xp) - 2 * fx + f(xm)) / hh^2
+        for j in (i+1):k
+            xpp = copy(x); xpp[i] += hh; xpp[j] += hh
+            xpm = copy(x); xpm[i] += hh; xpm[j] -= hh
+            xmp = copy(x); xmp[i] -= hh; xmp[j] += hh
+            xmm = copy(x); xmm[i] -= hh; xmm[j] -= hh
+            H[i, j] = H[j, i] = (f(xpp) - f(xpm) - f(xmp) + f(xmm)) / (4hh^2)
+        end
+    end
+    return all(isfinite, H) ? H : nothing
+end
+
 # The coupled ML fit ON native's correlation bound, cor = sgn·`_GLSP_COR_CAP`, from
 # x0 = [β; logL11; log sd_σ]. The model is evaluated in whitened coordinates, as
 # `_glsp_joint_reml_fit` does on the bound: a = L·u with u ~ N(0, Q⁻¹ ⊗ I) and
 # loadings (Zη·L, Zψ·L). The Laplace approximation is invariant to that linear
 # change of the latent variables, so this is the same marginal NLL, without the
-# ill-conditioned precision. Returns (x, nll, converged, θ) with θ the point in the
-# route's own coordinates [β; logL11, L21, logL22].
+# ill-conditioned precision. Returns (x, nll, converged, θ, f) with θ the point in the
+# route's own coordinates [β; logL11, L21, logL22] and `f` the bound objective in x
+# (for `_glsp_coupled_edge_vcov`).
 function _glsp_coupled_ml_edge(kind, y, Xμ, Xψ, gidx, G, Q, Zη, Zψ, sgn, x0)
     pμ = size(Xμ, 2); p = pμ + size(Xψ, 2)
     c = sgn * _GLSP_COR_CAP
@@ -1196,7 +1206,44 @@ function _glsp_coupled_ml_edge(kind, y, Xμ, Xψ, gidx, G, Q, Zη, Zψ, sgn, x0)
     f(x) = eval_x(x)[1]
     accept!(x) = (r = eval_x(x); r[2] === nothing || (warm[] = copy(r[2])); nothing)
     x, fx, conv = _glsp_fd_newton(f, accept!, x0)
-    return x, fx, conv, vcat(x[1:p], λ_of(x))
+    return x, fx, conv, vcat(x[1:p], λ_of(x)), f
+end
+
+# Wald covariance of a coupled ML fit ON the correlation bound, with the bound held
+# fixed: the inverse of the Hessian of the bound objective `f` (from
+# `_glsp_coupled_ml_edge`) in its own coordinates x = [β; log sd_μ; log sd_σ], mapped
+# to the fit's public order [β; log L11, log L22, L21] by the Jacobian of
+# L11 = sd_μ, L22 = sd_σ·√(1 - c²), L21 = c·sd_σ (c = sgn·`_GLSP_COR_CAP`).
+#
+# Why this is drmTMB's covariance for the parameters it identifies. Native drmTMB
+# fits rho = 0.999999·tanh(eta) and inverts the full Hessian in
+# (β, log sd_μ, log sd_σ, eta). On the bound eta is large, ∂rho/∂eta = O(sech² eta)
+# and the eta-eta curvature is dominated by the non-zero rho-score times
+# ∂²rho/∂eta², which is also O(sech² eta); so the eta coupling changes the
+# (β, log sd) block of the inverse by O(sech² eta) only, and that block is the
+# inverse of the Hessian with rho held fixed, which is this one. The result has rank
+# p + 2 in p + 3 public coordinates (log L22 and L21 move together along the bound).
+# `nothing` when the Hessian is not finite or not positive definite.
+function _glsp_coupled_edge_vcov(f, x̂::AbstractVector{<:Real}, sgn::Real, p::Int;
+                                 hh::Real = 1e-4)
+    length(x̂) == p + 2 || return nothing
+    fx = f(x̂)
+    isfinite(fx) || return nothing
+    H = _glsp_fd_hessian(f, x̂, fx, hh)
+    H === nothing && return nothing
+    ch = cholesky(Symmetric(H); check = false)
+    issuccess(ch) || return nothing
+    Vx = Matrix(inv(ch))
+    all(isfinite, Vx) || return nothing
+    c = sgn * _GLSP_COR_CAP
+    J = zeros(p + 3, p + 2)
+    for j in 1:(p + 1)
+        J[j, j] = 1.0                       # β and log L11 = log sd_μ
+    end
+    J[p + 2, p + 2] = 1.0                   # log L22 = log sd_σ + ½ log(1 - c²)
+    J[p + 3, p + 2] = c * exp(x̂[p + 2])     # L21 = c·sd_σ
+    V = J * Vx * J'
+    return Matrix((V .+ V') ./ 2)
 end
 
 # B2 — boundary-aware PROFILE-LIKELIHOOD CI for one variance (log-SD) parameter.
@@ -1433,6 +1480,17 @@ function _glsp_unscale_fit(fit::DrmFit, c::Float64, penalty)
     for k in (:lambda_sd_mu, :lambda_sd_sigma, :profile_ci_sd_mu, :profile_ci_sd_sigma)
         haskey(scales, k) && (scales[k] = scales[k] .* r)
     end
+    # The bound-fixed covariance of a coupled fit on the correlation bound takes the
+    # same Jacobian as `V`.
+    if haskey(scales, :phylo_vcov_cor_fixed) && length(scales[:phylo_vcov_cor_fixed]) == length(θ)^2
+        scales[:phylo_vcov_cor_fixed] = vec(reshape(scales[:phylo_vcov_cor_fixed], length(θ), length(θ)) .* (J * J'))
+    end
+    # The tree height, so a consumer can return to the tip scale drmTMB reports on:
+    # a tip of an ultrametric tree has variance c·sd_raw² = sd_unit². Read by the
+    # variance ratios (`_glsp_tree_height`, src/heritability.jl). Bookkeeping only
+    # (`_scales_bookkeeping_key`), so it is not a distributional parameter. Absent
+    # when c == 1 (this function is not called then), which means height 1.
+    scales[:phylo_tree_height] = [c]
     # The fitted objective is stored on the unit-height parameterization. Keep
     # convergence and derivative accessors valid after mapping the reported fit
     # back to raw branch lengths.
@@ -1868,6 +1926,7 @@ function _glsp_fit(fam::Gaussian, y, Xμ, Xψ, gidx, G, Q,
         # does not count. Not under a penalty: the penalised MAP fit is a different
         # objective, and the bound is fitted for the unpenalised likelihood only.
         on_edge = false
+        edge_obj = nothing; edge_x = Float64[]; edge_sgn = 0.0
         if penalty === nothing
             Λi = _glsp_coupled_Λ(θ̂[pμ+pψ+1:pμ+pψ+3])
             cor_i = Λi[1, 2] / sqrt(Λi[1, 1] * Λi[2, 2])
@@ -1878,9 +1937,10 @@ function _glsp_fit(fam::Gaussian, y, Xμ, Xψ, gidx, G, Q,
                       max(0.5 * log(Λi[2, 2]), log(0.05)))
             all(isfinite, x0) || (x0 = vcat(θ0[1:pμ+pψ], log(0.3), log(0.3)))
             for sgn in (1.0, -1.0)
-                _, fe, conv_e, θe = _glsp_coupled_ml_edge(kind, y, Xμ, Xψ, gidx, G, Q, Zη, Zψ, sgn, x0)
+                xe, fe, conv_e, θe, fobj_e = _glsp_coupled_ml_edge(kind, y, Xμ, Xψ, gidx, G, Q, Zη, Zψ, sgn, x0)
                 if fe < (isfinite(best_f) ? best_f - 1e-9 * (1 + abs(best_f)) : Inf)
                     θ̂, nll_val, conv, best_f, on_edge = θe, fe, conv_e, fe, true
+                    edge_obj, edge_x, edge_sgn = fobj_e, xe, sgn
                 end
             end
             (on_edge || isfinite(f_int)) || (conv = false)
@@ -1904,6 +1964,8 @@ function _glsp_fit(fam::Gaussian, y, Xμ, Xψ, gidx, G, Q,
         comp = _ls_components(Λ̂)
         # Wald via FD of the general gradient (ML); the joint-Laplace covariance under REML.
         # None on the correlation bound (native's standard errors there are NaN too).
+        # Not so on every fixture: on test/test_coupled_phylo_heritability.jl's, drmTMB
+        # 0.9.0's sdreport covariance is finite on the bound (see `V_bound` below).
         V = if reml
             V_reml
         elseif se && !on_edge
@@ -1929,6 +1991,12 @@ function _glsp_fit(fam::Gaussian, y, Xμ, Xψ, gidx, G, Q,
         else
             fill(NaN, length(θ̂), length(θ̂))
         end
+        # On the bound the Wald `V` above stays NaN (the correlation has no interior
+        # curvature). The covariance with the bound held fixed is kept apart, for the
+        # variance ratios only (`_glsp_bound_ratio_vcov`, src/heritability.jl), where it
+        # gives drmTMB's delta-method SE; see `_glsp_coupled_edge_vcov`.
+        V_bound = (on_edge && se && !reml && conv && edge_obj !== nothing) ?
+                  _glsp_coupled_edge_vcov(edge_obj, edge_x, edge_sgn, pμ + pψ) : nothing
         # `:recov` block: [logL11, logL22, L21] — matches the locscale_frontend convention.
         theta_out = vcat(βμ̂, βψ̂, λ̂[1], λ̂[3], λ̂[2])
         perm = vcat(collect(1:(pμ+pψ)), [pμ+pψ+1, pμ+pψ+3, pμ+pψ+2])
@@ -1950,6 +2018,8 @@ function _glsp_fit(fam::Gaussian, y, Xμ, Xψ, gidx, G, Q,
         scales[:lambda_sd_mu]    = [comp.sd_mu]
         scales[:lambda_sd_sigma] = [comp.sd_psi]
         scales[:lambda_cor]      = [comp.cor_mu_psi]
+        # Bookkeeping (`_scales_bookkeeping_key`): column-major, public order.
+        V_bound === nothing || (scales[:phylo_vcov_cor_fixed] = vec(V_bound))
         fit = DrmFit(fam, blocks, names, theta_out, V_out, -nll_val, n, conv, means, obs, scales)
         fit = reml ? _withreml(fit, -reml_nll, -ml_nll) : fit
         if reml
