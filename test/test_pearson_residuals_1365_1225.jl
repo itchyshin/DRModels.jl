@@ -66,7 +66,7 @@ end
         @test pr isa Vector{Float64}
         @test length(pr) == length(z) && all(isfinite, pr)
         @test pr[1:3] ≈ [1.5628332, -1.4855934, 0.2140454] atol = 1e-6
-        @test pr ≈ (log.(z) .- log.(pp[:mu])) ./ pp[:sigma] rtol = 1e-12
+        @test pr ≈ (log.(z) .- pp[:mu]) ./ pp[:sigma] rtol = 1e-12
         @test resp_std[1:3] ≈ [1.7426658, -1.1470400, -0.0030147] atol = 1e-6
         @test !(pr ≈ resp_std)
     end
@@ -156,7 +156,7 @@ end
         d = (; y, x)
         f = drm(bf(@formula(y ~ x), @formula(sigma ~ x)), DRModels.LogNormal(); data = d)
         pp = predict_parameters(f, d)
-        @test residuals(f; type = :pearson) ≈ (log.(y) .- log.(pp[:mu])) ./ pp[:sigma] rtol = 1e-12
+        @test residuals(f; type = :pearson) ≈ (log.(y) .- pp[:mu]) ./ pp[:sigma] rtol = 1e-12
     end
 
     @testset "Binomial (varying trials, Bernoulli 0/1, probit, cloglog)" begin
