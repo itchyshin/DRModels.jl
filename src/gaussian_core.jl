@@ -1395,7 +1395,11 @@ implemented for:
     coef(...))` formula per coefficient: `phylo` (labelled or not, fixed-effect `sigma`
     of any shape) and unlabelled `animal` / `relmat` / `spatial` with `sigma ~ 1` — exactly
     the cells native drmTMB admits. `β_μ` is integrated out exactly (GLS profile plus
-    `0.5·logdet(Xμ′V⁻¹Xμ) − 0.5·pμ·log 2π`).
+    `0.5·logdet(Xμ′V⁻¹Xμ) − 0.5·pμ·log 2π`), and
+(g) one Gaussian `phylo(1 | g)` / `relmat(1 | g)` / `animal(1 | g)` mean intercept together with
+    ordinary `(1 | h)` intercepts, crossed or on the structured term's own grouping
+    (`(1 | g) + phylo(1 | g)`; the ordinary SD is then labelled `g_iid`), with a constant
+    residual scale — the dense marginal with the same exact restriction (#2045).
 
 Ordinary σ-RE, random slopes, and non-Gaussian REML stay rejected. REML likelihoods are
 not comparable across fixed-effect structures.
@@ -2185,6 +2189,18 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         reml_meta = metav !== nothing && reml_gauss_ok_meta && structured === nothing &&
             length(all_structured) == 0 && length(_collect_structured(rhs[:mu])) == 0 &&
             all(k -> k === :intercept, re_kinds_reml)
+        # (h) #2045: ONE phylo / relmat / animal mean intercept TOGETHER with ordinary mean intercepts
+        # `(1 | h)` — crossed, or on the structured term's own grouping `(1 | g) + phylo(1 | g)`.
+        # `_fit_structured_ranef_gaussian(; reml = true)` adds the exact restriction
+        # ½ logdet(Xμ′V⁻¹Xμ) − ½ pμ log(2π) to the dense marginal V = σ²I + Σ_k σ_k² Z_k K_k Z_k′
+        # that its ML route already fits. Scoped to the shapes that route serves: intercepts only (no
+        # random slopes), a constant residual scale, no `meta_V()` / `sigma` RE / missing response /
+        # penalty, and an `algorithm` the dense closed-form marginal reaches. `spatial` stays refused.
+        reml_structured_ranef = structured !== nothing && structured[1] in (:phylo, :relmat, :animal) &&
+            structured_slope === nothing && length(all_structured) == 1 && !isempty(re) &&
+            isempty(sigma_re) && metav === nothing && !has_missing_response &&
+            _is_intercept_design(Xσ) && penalty === nothing && algorithm in (:auto, :gls, :lbfgs) &&
+            all(k -> k === :intercept, re_kinds_reml)
         length(re) >= 2 && any(k -> k in (:corr, :multicorr), re_kinds_reml) && !reml_corr_crossed &&
             throw(ArgumentError("drm: method = :REML is not implemented for a correlated " *
                 "`(1 + x | g)` block beside a random SLOPE term or on the same grouping as another " *
@@ -2193,7 +2209,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 "`(1 | h)` on other groupings."))
         (ordinary_mean_intercept || corr_mean_slope || phylo_mean_only ||
          reml_scalar_slope || reml_multi_scalar || reml_dense_structured || reml_phylo_slope ||
-         reml_corr_multi || reml_corr_crossed || reml_meta ||
+         reml_corr_multi || reml_corr_crossed || reml_meta || reml_structured_ranef ||
          (isempty(re) && isempty(sigma_re) && structured === nothing &&
           metav === nothing && length(_collect_structured(rhs[:mu])) == 0)) ||
             throw(ArgumentError("drm: method = :REML is not implemented for this model on the " *
@@ -2205,7 +2221,8 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 "intercept `(1 | g)`, slope `(0 + x | g)` or correlated slope `(1 + x | g)`, several independent " *
                 "scalar terms, a correlated block of 3 or 4 coefficients `(1 + x + z | g)` alone or beside random " *
                 "intercepts on other groupings, the labelled pair `(1 | p | g)` in both mu and sigma (fixed-effect predictors, no sd() formula), `relmat(1 | g)` / `animal(1 | g)`, `phylo(1 + x | g)` (each with a " *
-                "constant residual scale and no sd() formula); `relmat` / `animal` / `spatial(1 | g)` with " *
+                "constant residual scale and no sd() formula), one `phylo` / `relmat` / `animal` intercept together with ordinary " *
+                "`(1 | h)` intercepts (crossed or on the same grouping; constant sigma); `relmat` / `animal` / `spatial(1 | g)` with " *
                 "`sd(g, <level>) ~ …`; the bare unlabelled `relmat` / `animal` / `spatial(1 + x | g)`; every sd() LSS route (`sd(g)`, `sd_phylo` dense and " *
                 "sparse, and the multi-component sd() router); the bivariate structured " *
                 "routes (q=2 and q=4, both native and via drm_bridge); and Poisson `(1 | g)` " *
@@ -2505,7 +2522,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
     if structured !== nothing && !isempty(re)
         return _withphyloscale(_withformula(_drm_gaussian_structured_plus_ranef(fam, structured,
             re, metav, y, Xμ, Xσ, nmμ, nmσ, data; K = K, A = A, tree = tree,
-            algorithm = algorithm, penalty = penalty, g_tol = g_tol), f), :correlation)
+            algorithm = algorithm, penalty = penalty, g_tol = g_tol, reml = method === :REML), f), :correlation)
     end
     if structured !== nothing
         kind, grp = structured

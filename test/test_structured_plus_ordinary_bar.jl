@@ -225,7 +225,9 @@ end
     fit_err(f; kw...) = drm(f, Gaussian(); data = data, tree = phy, kw...)
     @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | species) + (1 + x | h)),
                                           @formula(sigma ~ 1)))
-    @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | species) + (1 | h)),
+    # (#2045: REML with ordinary + structured intercepts is now fitted; see
+    # test_2045_reml_mixed_structured.jl. A random SLOPE beside the marker stays refused under REML.)
+    @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | species) + (0 + x | h)),
                                           @formula(sigma ~ 1)); method = :REML)
     @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | species) + (1 | h)),
                                           @formula(sigma ~ 1)); algorithm = :sparse)

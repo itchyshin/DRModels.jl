@@ -527,7 +527,8 @@ end
 # lays out in drmTMB's own order: ordinary bars first (formula order), the
 # structured marker last. DENSE assembly (n×n), like
 # `_fit_two_structured_gaussian`; a sparse/Woodbury spine is a follow-up.
-function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol)
+function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol;
+                                        reml::Bool = false)
     n = length(y)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     m = length(comps)
@@ -560,6 +561,20 @@ function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ,
         return 0.5 * (logdet(Vfac) + dot(r, Vfac \ r)) + const_2pi
     end
 
+    # REML (#2045; exact for Gaussian): nll_ML + ½ logdet(Xμ′V⁻¹Xμ) − ½ pμ log(2π), with
+    # V = D + Σ_k σ_k² Z_k K_k Z_k′. The restriction comes from the stacked QR of the whitened
+    # Z̃ = [σ_1 Z_1 F_1, …, σ_m Z_m F_m] (F_k F_k′ = K_k; F_k = I for an ordinary bar, so Z_k F_k =
+    # Z_k), the same construction as the single-structured and crossed-ordinary REML routes. β_μ
+    # stays in θ and is profiled out exactly, so the restriction is exact, not an approximation.
+    ZFs = reml ? [comps[k][4] === nothing ? Zs[k] : Zs[k] * _psd_factor(comps[k][4]) for k in 1:m] : nothing
+    function nll_reml(θ)
+        val = nll(θ)
+        sdinv = exp.(-(Xσ * θ[pμ+1:pμ+pσ]))
+        Z̃ = hcat((exp(θ[pμ+pσ+k]) .* ZFs[k] for k in 1:m)...)
+        return _reml_add_restriction(val, _reml_xtvinvx_qr(Z̃, sdinv, Xμ), pμ)
+    end
+    nll_opt = reml ? nll_reml : nll
+
     βμ0 = Xμ \ y; res0 = y - Xμ * βμ0
     s0 = std(res0)
     θ0 = zeros(pμ + pσ + m)
@@ -568,14 +583,14 @@ function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ,
     for (k, c) in enumerate(comps)
         θ0[pμ+pσ+k] = log(s0 / sqrt(m + 1) / (sqrt(mean(abs2, c[1])) + eps()) + eps())
     end
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    res = Optim.optimize(nll_opt, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     θ̂ = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll, θ̂)
+    H = ForwardDiff.hessian(nll_opt, θ̂)
     # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
     # rescaled predictor trips on the same stationary fit.
     converged = !_optim_capped(res) &&
-        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+        _unitfree_converged(H, ForwardDiff.gradient(nll_opt, θ̂))
     # `V` is assigned after the gradient call: the objective closure assigns an
     # outer `V`, which a Dual-valued call would otherwise leave in the fit.
     Vθ = _vcov_from_hessian(H)
@@ -613,7 +628,9 @@ function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ,
     _flag_blup_unavailable!(scales, blup)
     haskey(scales, :cond_blup_unavailable) || _record_cond_fit!(scales, eta_rows)   # for `fitted(fit)`
     fit = DrmFit(fam, blocks, names, θ̂, Vθ, -nll(θ̂), n, converged, means, obs, scales)
-    return _withranef(_withnll(fit, nll), blup)
+    fit = _withranef(_withnll(fit, reml ? _reml_fit_nll(nll_reml) : nll), blup)
+    reml && return _withreml(fit, -nll_reml(θ̂), -nll(θ̂))
+    return fit
 end
 
 # Router for one structured marker + ordinary bars on the Gaussian mean (see
@@ -627,7 +644,7 @@ end
 # grouping — `(1 | sp) + phylo(1 | sp)` — the ordinary one is keyed `sp_iid` so
 # every `:resd` name (and `re_sd`/`vc`/`ranef` key) stays unique.
 function _drm_gaussian_structured_plus_ranef(fam::Gaussian, structured, re, metav, y, Xμ, Xσ,
-        nmμ, nmσ, data; K, A, tree, algorithm::Symbol, penalty, g_tol)
+        nmμ, nmσ, data; K, A, tree, algorithm::Symbol, penalty, g_tol, reml::Bool = false)
     kind, sgrp = structured
     marker = "$(kind)(1 | $(sgrp))"
     metav === nothing ||
@@ -673,7 +690,7 @@ function _drm_gaussian_structured_plus_ranef(fam::Gaussian, structured, re, meta
         Kmat = _resolve_structured_matrix(kind, sgrp, G; K = K, A = A, tree = nothing, coords = nothing)
         push!(comps, (ones(n), gidx, G, Kmat, String(sgrp)))
     end
-    return _fit_structured_ranef_gaussian(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol)
+    return _fit_structured_ranef_gaussian(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; reml = reml)
 end
 
 # Coordinate-spatial structured intercept: K(ρ) = exp(-d/ρ) from site distances,
