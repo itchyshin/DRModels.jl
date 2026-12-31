@@ -1,0 +1,1 @@
+- **Coordinate-spatial Student fits judge convergence in standard-error units (refs #1430).** `converged` for `spatial(...)` Student fits with `coords` now means the Newton step is at most 0.001 standard errors, not the optimiser's own flag. The reported log-likelihood is the fit's own objective at the reported estimates.

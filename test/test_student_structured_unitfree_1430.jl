@@ -156,6 +156,22 @@ end
             end
         end
     end
+
+    @testset "the reported logLik is the fit's own objective at the estimates" begin
+        # One response raised by 1e4: the inner objective has several modes.
+        for (seed, slope) in ((11, false), (10, true), (7, true), (2, true))
+            r = Xoshiro(seed); ns = 8; g = repeat(1:ns, inner = 2); n = length(g)
+            xy = [rand(r, 2) for _ in 1:ns]
+            coords = Dict(string(i) => xy[i] for i in 1:ns)
+            x1 = randn(r, n); b = 0.6 .* randn(r, ns)
+            y = 0.5 .+ 0.3 .* x1 .+ b[g] .+ 0.5 .* randn(r, n)
+            y[1] += 1e4
+            μ = slope ? @formula(y ~ x1 + spatial(1 + x1 | g)) : @formula(y ~ x1 + spatial(1 | g))
+            fit = drm(bf(μ, @formula(sigma ~ 1)), Student(); data = (; y, x1, g = string.(g)),
+                      coords = coords)
+            @test loglik(fit) ≈ -fit.nll(fit.theta) rtol = 1e-8
+        end
+    end
 end
 
 end # module TestStudentStructuredUnitfree1430
