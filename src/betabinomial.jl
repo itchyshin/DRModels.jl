@@ -236,6 +236,17 @@ function _drm_betabinomial_fit(f::DrmFormula, fam::BetaBinomial; data, tree = no
     return _withformula(_fit_betabinomial(fam, s, ntr, Xμ, Xσ, nmμ, nmσ, g_tol; offset = _offset_for_fit(fam, offset_term, data, size(Xμ, 1))), f)
 end
 
+# #2160: independent slopes have no fresh random-effect draw, so `bootstrap_summary` /
+# `bootstrap_result` / `bootstrap_ci` and the default `simulate(fit; data)` refuse them by name,
+# as for Binomial (`_no_fresh_draw_message`).
+function _no_fresh_draw_bars(fit::DrmFit{BetaBinomial})
+    fit.formula isa DrmFormula || return nothing
+    _, re, _, st = _split_ranef(Dict(fit.formula.forms)[:mu]; allow_phylo_slope = true)
+    st === nothing || return nothing
+    kinds = [first(_re_kind_or_other(lhs)) for (lhs, _) in re]
+    return :slope in kinds && all(in((:intercept, :slope)), kinds) ? re : nothing
+end
+
 # Predictor-dependent SD for one ordinary random coefficient on the log-sigma
 # (beta-binomial overdispersion) predictor. The mean remains fixed-effect only.
 function _drm_betabinomial_sigma_sd_regression(f::DrmFormula, fam::BetaBinomial; data,

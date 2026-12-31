@@ -17,5 +17,11 @@ using Test
         se = [vcov(fit)[k, k] for k in 1:length(fit.theta)]
         @test all(v -> isfinite(v) && v > 0, se[1:3])
         @test isnan(se[4])
+        # The boundary marker is bookkeeping: `sigma` stays a vector and R gets only mu and sigma.
+        @test sigma(fit) isa Vector{Float64} && length(sigma(fit)) == length(y)
+        payload = DRModels.drm_bridge(; formula = "y ~ x; sigma ~ phylo(1 | g)", family = "gaussian",
+            data = Dict("y" => y, "x" => x, "g" => g), tree,
+            options = Dict("method" => String(method)))
+        @test sort(string.(collect(keys(payload["dpars"])))) == ["mu", "sigma"]
     end
 end

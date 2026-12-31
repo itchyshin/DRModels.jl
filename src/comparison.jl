@@ -64,6 +64,8 @@ plain `χ²` p-value is conservative there, as described below for `Poisson` in
 `NegBinomial2`. Two `Binomial` fits with different links are refused, unless the reduced
 fit has an intercept-only mean (no random effect, no `offset`), which is the same model
 under every link (#1002).
+A reduced mean with only categorical predictors can be link-invariant too, but this is not
+checked and it is refused as well.
 `lrt_boundary` warns when `q` does not match the number of standard deviations that
 differ, in the cases its docstring lists (#1002).
 
@@ -749,9 +751,10 @@ function _family_compare_guard(reduced::DrmFit, full::DrmFit, verb::AbstractStri
     rb isa Binomial && fb isa Binomial && rb.link !== fb.link && !_constant_mean(reduced) &&
         throw(ArgumentError(
             "$verb: the two Binomial fits use different links ($(rb.link) for the reduced " *
-            "fit, $(fb.link) for the full fit), so they are not nested and the " *
-            "likelihood-ratio statistic has no reference distribution. Refit both with " *
-            "the same link, or compare the two fits with `aic` or `bic`."))
+            "fit, $(fb.link) for the full fit). Nesting is not checked across links: only an " *
+            "intercept-only reduced mean is accepted, although a reduced mean with only " *
+            "categorical predictors can also be the same model under both links. Refit both " *
+            "with the same link, or compare the two fits with `aic` or `bic`."))
     _family_nested(reduced.family, full.family) && return nothing
     nr, nf = _family_name(reduced.family), _family_name(full.family)
     rf = reduced.family

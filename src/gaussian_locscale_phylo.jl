@@ -1669,7 +1669,9 @@ function _glsp_fit(fam::Gaussian, y, Xμ, Xψ, gidx, G, Q,
         means  = Dict(:mu => Xμ * βμ̂)
         obs    = Dict(:mu => Float64.(y))
         scales = Dict(:sigma => exp.(Xψ * βψ̂))
-        collapsed && (scales[:sigma_phylo_collapsed] = [logL22])   # read by `convergence_status`
+        # #2168: read by `convergence_status`. The `cond_` prefix makes it bookkeeping
+        # (`_scales_bookkeeping_key`), so `sigma`, the R bridge and `simulate` skip it.
+        collapsed && (scales[:cond_sigma_phylo_collapsed] = [logL22])
         # B2 — boundary-aware profile CI for the σ-phylo SD (the most boundary-prone
         # cell: Ayumi's collapsing σ-SDs). Reports `[0, x]` honestly when the scale
         # signal is absent. Opt-in (profile_ci) — the root-find re-fits the route NLL.
