@@ -26,6 +26,21 @@ qq_plot
 centile_chart
 ```
 
+### Table forms return data and draw nothing
+
+Two of these functions also accept a plain table (a `NamedTuple` of columns or a
+Tables.jl table) instead of a fit:
+
+- `plot_corpairs(; data = table)`
+- `plot_parameter_surface(table, x)`
+
+These forms **return the prepared plot data as a `NamedTuple` and draw nothing**,
+with or without a Makie backend loaded. The drmTMB functions of the same names
+draw a figure from such a table; pass the returned columns to a plotting package
+of your choice to draw one. The fit-based forms, `plot_corpairs(fit)` and
+`plot_parameter_surface(fit, k1, k2)`, are unchanged and draw through the Makie
+extension.
+
 The code below needs the `CairoMakie` and `AlgebraOfGraphics` packages. If you have not added them to your Julia environment, run `using Pkg; Pkg.add(["CairoMakie", "AlgebraOfGraphics"])` once first.
 
 To draw locally (not in default CI):
