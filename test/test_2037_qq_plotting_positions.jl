@@ -120,6 +120,18 @@ _worm_plot_xy(d) = (Float64.(d.theoretical[d.sim .== 1]), Float64.(d.deviation[d
         @test yn == q_native.sample
     end
 
+    @testset "public qq_data and worm_data pass the rule through" begin
+        # Gaussian quantile residuals are exact z-scores, so an infinite one is
+        # made by hand: one observed value of the fitted issue data set to Inf.
+        fit = _issue_2037_fit()
+        fit.obs[:mu][401] = Inf
+        @test count(isinf, residuals(fit; type = :quantile)) == 1
+        for data in (qq_data, worm_data)
+            @test maximum(data(fit).theoretical) ≈ 3.024096890448567 atol = 1e-10
+            @test maximum(data(fit; rule = :drmtmb).theoretical) ≈ 2.675459605692732 atol = 1e-10
+        end
+    end
+
     @testset "rule validation and plot entry points accept the keyword" begin
         fit = _issue_2037_fit()
         @test_throws ArgumentError qq_data(fit; rule = :other)
