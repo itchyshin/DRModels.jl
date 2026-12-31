@@ -207,7 +207,7 @@ end
 
     @testset "flat log-SD barrier cannot certify convergence" begin
         start = [2.0, 0.0, DRModels._INDEP_LOGSD_GUARD + 1.0, log(0.3)]
-        fit = @test_logs (:warn, r"Hessian at the optimum is not finite") match_mode = :any fit_poisson(d; start = start)
+        fit = @test_logs (:warn, r"Hessian is not finite at the optimum") match_mode = :any fit_poisson(d; start = start)
         @test !fit.converged
         @test all(isnan, DRModels.vcov(fit))
     end

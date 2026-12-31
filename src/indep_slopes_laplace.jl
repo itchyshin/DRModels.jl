@@ -387,12 +387,13 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     end
     θ̂ = Optim.minimizer(res)
     famname = _indep_famname(kind)
-    # A barrier or non-finite Hessian gives a NaN covariance with a warning and
-    # `converged = false`: the fit is returned, so later rescue starts still run.
-    V = all(isfinite, Hfinal) ?
-        _vcov_from_hessian(Hfinal;
-                           context = "Laplace $famname (independent random intercepts/slopes)") :
-        _vcov_or_nan(Hfinal)
+    # A barrier or non-finite Hessian on finite data gives a NaN covariance with a
+    # warning and `converged = false`, so the fit is returned and later rescue starts
+    # still run. Non-finite data still throws (#1220, owner decision 14).
+    data_finite = all(isfinite, yv) && all(isfinite, Xμ) && all(w -> all(isfinite, w), W)
+    V, hessian_finite = _vcov_from_hessian_checked(Hfinal, data_finite;
+                           context = "Laplace $famname (independent random intercepts/slopes)")
+    converged &= hessian_finite
     labels = [c[4] for c in comps]
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ]
     names = Pair{Symbol,Vector{String}}[:mu => nmμ]
