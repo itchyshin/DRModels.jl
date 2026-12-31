@@ -385,6 +385,20 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
             optimizer = optimizer)
 end
 
+function _ls_fd_hessian!(H, g!, θ̂)
+    n = length(θ̂)
+    gp = fill(NaN, n); gm = fill(NaN, n)
+    for k in 1:n
+        h = 1e-5 * max(1.0, abs(θ̂[k]))
+        xp = collect(Float64, θ̂); xp[k] += h
+        xm = collect(Float64, θ̂); xm[k] -= h
+        g!(gp, xp); g!(gm, xm)
+        H[:, k] .= (gp .- gm) ./ (2h)
+    end
+    H .= (H .+ H') ./ 2
+    return H
+end
+
 # The `converged` decision of `_fit_locscale` (#1005, #1430): a finite objective,
 # no iteration limit, and `_unitfree_converged` on the exact gradient and the
 # observed information at θ̂.
@@ -395,6 +409,9 @@ function _ls_converged_flag(g!, h!, θ̂, nll_val::Real, capped::Bool)
     try
         g!(g, θ̂)
         h!(H, θ̂)
+        # The observed information can overflow when a variance has collapsed;
+        # differences of the exact gradient still give the curvature there.
+        all(isfinite, H) || _ls_fd_hessian!(H, g!, θ̂)
     catch err
         err isa InterruptException && rethrow(err)
         return false

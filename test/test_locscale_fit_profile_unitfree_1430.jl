@@ -29,7 +29,11 @@ end
     unit!(H, u) = (H .= [1.0 0.0; 0.0 1.0]; H)
     @test !D._ls_converged_flag(zero_score, unit!, x, 100.0, true)
     @test !D._ls_converged_flag(zero_score, unit!, [Inf, 0.0], 100.0, false)
-    @test !D._ls_converged_flag(zero_score, (H, u) -> (H .= NaN; H), x, 100.0, false)
+    # An unusable information matrix is replaced by differences of the score.
+    linear = (g, u) -> (g .= u .- x; g)
+    nan_info = (H, u) -> (H .= NaN; H)
+    @test D._ls_converged_flag(linear, nan_info, x, 100.0, false)
+    @test !D._ls_converged_flag((g, u) -> (g .= u .- x .+ 1.0; g), nan_info, x, 100.0, false)
     interrupted = (g, u) -> throw(InterruptException())
     @test_throws InterruptException D._ls_converged_flag(interrupted, unit!, x, 100.0, false)
 end
