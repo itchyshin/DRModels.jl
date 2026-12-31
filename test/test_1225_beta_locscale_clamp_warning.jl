@@ -62,10 +62,31 @@ end
          1 / (1 + exp(-(0.2 + 0.5 * sin(3 * mod1(i, 20)) + 0.3 * x[i]))) + 0.06 * sin(7 * i)
          for i in 1:n]
     d = (; y, x, g, lev)
-    # The fixed-effect fit of these data does warn, so the start below hits the clamp.
+    # The fixed-effect fit of these data warns at the clamp. From the default start the
+    # optimiser stops short of it on some processors, so start it there: level "a" fitted
+    # exactly with log sigma -16, level "b" at its own fit.
+    b = drm(bf(@formula(y ~ 1), @formula(sigma ~ 1)), Beta(); data = (; y = y[11:n]))
+    start = [0.0, b.theta[1], -16.0, b.theta[2] + 16.0]
+    fixed = bf(@formula(y ~ lev), @formula(sigma ~ lev))
     @test_logs (:warn, r"log sigma at its lower clamp") match_mode = :any begin
-        drm(bf(@formula(y ~ lev), @formula(sigma ~ lev)), Beta(); data = d)
+        drm(fixed, Beta(); data = d, control = DRMControl(start = start))
     end
+
+    # The slope route's own starting fit, run to the same point, stays quiet. The route
+    # takes no `control`, so open the scope that hands `start` to the optimiser here.
+    X = hcat(ones(n), Float64.(lev .== "b"))
+    scope = DRModels._ControlScope(DRMControl(start = start), nothing, fixed, false, false,
+                                   false, Float64[], 0, NamedTuple[], :primary)
+    logs, theta = task_local_storage(DRModels._CTL_KEY, scope) do
+        Test.collect_test_logs(; min_level = Logging.Warn) do
+            DRModels._indep_fixed_start(Val(:beta), Beta(), y, X, X, nothing,
+                                        ["(Intercept)", "lev: b"], ["(Intercept)", "lev: b"],
+                                        nothing, 1e-8)
+        end
+    end
+    @test !any(l -> occursin("Beta fixed effects", string(l.message)), logs)
+    @test scope.used_optim
+    @test theta[3] <= -15 + 1e-3
     fm = bf(@formula(y ~ lev + (1 | g) + (0 + x | g)), @formula(sigma ~ lev))
     logs, _ = Test.collect_test_logs(; min_level = Logging.Warn) do
         drm(fm, Beta(); data = d)
