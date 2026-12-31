@@ -207,25 +207,27 @@ end
 
     @testset "flat log-SD barrier cannot certify convergence" begin
         start = [2.0, 0.0, DRModels._INDEP_LOGSD_GUARD + 1.0, log(0.3)]
-        # Restoring `_vcov_from_hessian` (#1220): the barrier fit no longer
-        # returns a silent NaN covariance; it raises the #1220 ArgumentError.
-        err = try
-            fit_poisson(d; start = start)
-            nothing
-        catch e
-            e
-        end
-        @test err isa ArgumentError
-        @test occursin("contains Inf or NaN entries", sprint(showerror, err))
-        @test occursin("Laplace Poisson (independent random intercepts/slopes)",
-                       sprint(showerror, err))
+        fit = @test_logs (:warn, r"Hessian at the optimum is not finite") match_mode = :any fit_poisson(d; start = start)
+        @test !fit.converged
+        @test all(isnan, DRModels.vcov(fit))
     end
 
-    @testset "barrier and non-finite Hessian covariance raises #1220 error" begin
+    @testset "no log-likelihood that the fit's objective does not repeat" begin
+        r = Xoshiro(13); g = repeat(1:5, inner = 4); n = length(g); x = randn(r, n)
+        b0 = 0.4 .* randn(r, 5); b1 = 0.3 .* randn(r, 5)
+        η = 0.5 .+ 0.2 .* x .+ b0[g] .+ b1[g] .* x
+        foreach(e -> rand(r, DRModels.Distributions.Poisson(exp(e))), η)   # keep the probe's stream
+        y = η .+ 0.5 .* rand(r, DRModels.Distributions.TDist(4), n)
+        fit = DRModels.drm(
+            DRModels.bf(DRModels.@formula(y ~ x + (1 | g) + (0 + x | g)),
+                        DRModels.@formula(sigma ~ 1)),
+            DRModels.Student(); data = (; y, x, g = string.(g)))
+        own = -fit.nll(fit.theta)
+        @test isnan(DRModels.loglik(fit)) || isapprox(DRModels.loglik(fit), own; rtol = 1e-8)
+    end
+
+    @testset "barrier and non-finite Hessian covariance" begin
         rng = Xoshiro(1430)
-        start = [2.0, 0.0, DRModels._INDEP_LOGSD_GUARD + 1.0, log(0.3)]
-        # Barrier fit (nll == 1e18).
-        @test_throws ArgumentError fit_poisson(d; start = start)
         # Non-finite Hessians handed to the covariance step.
         k = 4
         for bad in (NaN, Inf, -Inf)
