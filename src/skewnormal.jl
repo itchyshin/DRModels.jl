@@ -61,10 +61,11 @@ fit_slope_sd = drm(bf(@formula(y ~ x + (0 + x | site)), @formula(sigma ~ 1),
     therefore also runs from four fixed extra starts (the default start with the
     slant sign reversed, the first optimum with the slant coefficients negated,
     and slant intercepts of +8 and -8). An extra start replaces the fit so far only
-    if all three hold: Optim reports convergence and every estimate is finite; its
-    log-likelihood, from a plain evaluation at the estimate, is higher by more than
-    1e-5; and the estimate is an interior optimum (positive definite Hessian, finite
-    standard errors, none inflated out of proportion). So a restart never gives a
+    if all three hold: the run is not iteration-capped and every estimate is finite;
+    its log-likelihood, from a plain evaluation at the estimate, is higher by more
+    than 1e-5; and the estimate passes the unit-free convergence test and is an
+    interior optimum (positive definite Hessian, finite standard errors, none
+    inflated out of proportion). So a restart never gives a
     lower log-likelihood, an unconverged fit or a degenerate one, whether or not
     the default fit converged, and a fit whose default start is already best is
     returned unchanged. There are no random numbers. The extra starts multiply the
@@ -263,7 +264,11 @@ function _fit_skewnormal_sd_regression(fam::SkewNormal, y, Xmu, Xsigma, Xnu,
     res = Optim.optimize(nll, theta0, Optim.LBFGS(),
         Optim.Options(g_tol = g_tol); autodiff = :forward)
     theta_hat = Optim.minimizer(res)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, theta_hat))
+    H = ForwardDiff.hessian(nll, theta_hat)
+    V = _vcov_from_hessian(H)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, theta_hat))
     i_sigma = pmu + psigma
     i_nu = i_sigma + pnu
     i_sd = i_nu + psd
@@ -278,7 +283,7 @@ function _fit_skewnormal_sd_regression(fam::SkewNormal, y, Xmu, Xsigma, Xnu,
                   :sd_group => sd_group, :sd_group_index => Float64.(gidx),
                   :aghq_nodes => Float64[nAGQ])
     fit = DrmFit(fam, blocks, names, theta_hat, V, -nll(theta_hat), n,
-        drm_optim_converged(res), means, obs, scales)
+        opt_converged, means, obs, scales)
     return _withiterations(_withranef(_withnll(fit, nll), Dict(grp => bcache[1][1, :])),
                            Optim.iterations(res))
 end
@@ -298,13 +303,14 @@ end
 #
 # Rule (`_skewnormal_slant_restarts`). A restart replaces the incumbent (the default fit, then the
 # best restart so far) only if ALL of these hold, checked in this order:
-#   1. Optim reports convergence and every estimate is finite;
+#   1. the run is not iteration-capped and every estimate is finite;
 #   2. its objective, evaluated by a plain call of `nll` at the returned estimate, is lower than
 #      the incumbent's by more than `_SKEWNORMAL_RESTART_GAIN` (1e-5). The plain call is used
 #      because the objective Optim stores comes from dual numbers and is not trustworthy on a
 #      ridge to infinity (it can differ by thousands of nats there);
-#   3. the estimate is an interior optimum (`_skewnormal_interior_ok`: positive definite Hessian,
-#      finite standard errors, none inflated out of proportion).
+#   3. the estimate passes unit-free stationarity and is an interior optimum
+#      (`_skewnormal_interior_ok`: positive definite Hessian, finite standard errors,
+#      none inflated out of proportion).
 # So a restart never replaces a fit by an unconverged or degenerate one, and never by one with a
 # lower log-likelihood, whether or not the default fit itself converged. The runs this keeps out
 # push the slant to 1e3 .. 1e14 (the half-normal limit): a higher objective, but coefficients and
@@ -316,7 +322,7 @@ const _SKEWNORMAL_RESTART_SLANT = 8.0
 const _SKEWNORMAL_RESTART_GAIN = 1e-5
 
 # Interior optimum: rules 3 to 5 of `convergence_status` (a positive definite Hessian, finite
-# standard errors, none inflated out of proportion).
+# standard errors, none inflated out of proportion). Stationarity is checked separately.
 function _skewnormal_interior_ok(nll, θ; se_scale = 1.0)
     H = try
         ForwardDiff.hessian(nll, θ)
@@ -324,6 +330,10 @@ function _skewnormal_interior_ok(nll, θ; se_scale = 1.0)
         e isa InterruptException && rethrow()
         return false
     end
+    return _skewnormal_interior_ok(H; se_scale)
+end
+
+function _skewnormal_interior_ok(H; se_scale = 1.0)
     all(isfinite, H) || return false
     F = cholesky(Symmetric(Matrix(H)); check = false)
     issuccess(F) || return false
@@ -337,6 +347,18 @@ end
 # default fit, k = k-th of `_SKEWNORMAL_RESTARTS`), the objective gain of the winner over the
 # default fit (plain `nll` calls), and whether the converged status changed.
 function _skewnormal_slant_restarts(nll, res0, θ0, iα, g_tol; se_scale = 1.0)
+    # #1050: positive curvature alone does not establish stationarity at a kink.
+    # Check uncapped runs for both conditions, sharing the Hessian between them.
+    function stationary_interior(θ)
+        H, g = try
+            ForwardDiff.hessian(nll, θ), ForwardDiff.gradient(nll, θ)
+        catch e
+            e isa InterruptException && rethrow()
+            return false
+        end
+        return _unitfree_converged(H, g) && _skewnormal_interior_ok(H; se_scale)
+    end
+
     best, winner = res0, 0
     f0 = nll(Optim.minimizer(res0))
     f_best = isfinite(f0) ? f0 : Inf
@@ -357,14 +379,16 @@ function _skewnormal_slant_restarts(nll, res0, θ0, iα, g_tol; se_scale = 1.0)
         end
         r === nothing && continue
         θr = Optim.minimizer(r)
-        (drm_optim_converged(r) && all(isfinite, θr)) || continue
+        (!_optim_capped(r) && all(isfinite, θr)) || continue
         f = nll(θr)
         f_best - f > _SKEWNORMAL_RESTART_GAIN || continue     # also false for NaN
-        _skewnormal_interior_ok(nll, θr; se_scale) || continue
+        stationary_interior(θr) || continue
         best, f_best, winner = r, f, k
     end
     winner == 0 && return (res0, 0, 0.0, false)
-    first_ok = drm_optim_converged(res0) && _skewnormal_interior_ok(nll, Optim.minimizer(res0); se_scale)
+    θfirst = Optim.minimizer(res0)
+    first_ok = !_optim_capped(res0) && all(isfinite, θfirst) &&
+        stationary_interior(θfirst)
     return (best, winner, f0 - f_best, !first_ok)
 end
 
@@ -419,7 +443,12 @@ function _fit_skewnormal(fam::SkewNormal, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_
                                                                 se_scale)
         restart_info = (winner = winner, gain = gain, flipped = flipped)
     end
-    θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
+    θ̂ = Optim.minimizer(res); capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !_ctl_merge_se(true)) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = _ctl_se(() -> _vcov_from_hessian(H), θ̂)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):(pμ+pσ+pν)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν]
     means = Dict(:mu => _eta_with_offset(Xμ, θ̂[1:pμ], offset)); obs = Dict(:mu => Vector{Float64}(y))   # μ = response-scale mean
@@ -430,7 +459,7 @@ function _fit_skewnormal(fam::SkewNormal, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_
     restart_info === nothing || (scales[:q2_restarts] =
         [1.0, Float64(restart_info.winner), Float64(restart_info.gain), restart_info.flipped ? 1.0 : 0.0])
     return _withiterations(
-        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll),
+        _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
         Optim.iterations(res))
 end
 

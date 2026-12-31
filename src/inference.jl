@@ -68,7 +68,9 @@ _display_se(fit::DrmFit) = (_wald_withheld(fit) || _wald_unreliable(fit) !== not
 # definite; drmTMB refuses `vcov()` there. Returns the reason `show` prints, or
 # `nothing` when the printed SEs stand. `stderror()` / `vcov()` are unchanged.
 function _wald_unreliable(fit::DrmFit)
-    if fit.uncertainty !== :skipped && !_twin_vcov_positive_definite(fit.vcov)
+    # The same test as `convergence_status`, so that the printout does not contradict it (#936).
+    if fit.uncertainty !== :skipped &&
+       !_twin_vcov_positive_definite(_twin_vcov_for_pd_test(fit, _status_vcov(fit)))
         d = diag(fit.vcov)
         flagged = isempty(_aliased_coords(fit)) &&
             (fit.uncertainty === :boundary_all || (any(isnan, d) && any(isfinite, d)))
@@ -416,6 +418,18 @@ function _glsp_stored_profile_rows(fit::DrmFit; level::Real = _GLSP_STORED_PROFI
     return rows
 end
 
+# The REML fits that rest on a Laplace approximation (q = 4, a phylogenetic effect on `sigma`) keep the
+# ML objective in `fit.nll`. A profile of it is an ML profile around the REML estimate: say so.
+function _warn_ml_profile_of_reml(fit::DrmFit, what::AbstractString)
+    fit.estim_method === :REML && fit.nll isa _FitObjectiveGradient || return nothing
+    gap = abs(fit.nll(copy(fit.theta)) + fit.loglik)
+    gap <= 1e-6 * max(1.0, abs(fit.loglik)) && return nothing
+    @warn "$what: this REML fit stores only its ML likelihood for profiling, so the profile is that of the " *
+          "ML likelihood, measured from the REML estimate. It is not a REML interval. Prefer " *
+          "`method = :wald`, or refit with `method = :ML`." maxlog = 5
+    return nothing
+end
+
 """
     profile_result(fit; level = 0.95, threads = false, parm = nothing)
 
@@ -497,6 +511,7 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
             "(σ-phylo location-scale: fit with profile_ci=true to get boundary-aware SD CIs)",
         ),
     )
+    _warn_ml_profile_of_reml(fit, "profile_result")
     nll = fit.nll
     nllgrad = fit.nllgrad
     θ̂ = copy(fit.theta)
@@ -2009,6 +2024,10 @@ Binomial `phylo_interaction()` SD route, supply `tree1` and `tree2` to preserve
 the fitted pair field during refits.
 The fit-based form refuses a fit with an explicit `DRMControl.optimizer`
 before any bootstrap refit.
+
+`bootstrap_summary(result)` returns the existing `result.summary` vector from
+[`bootstrap_result`](@ref) without copying it or running another bootstrap.
+A `NamedTuple` without a vector-valued `summary` field raises `ArgumentError`.
 """
 function bootstrap_summary(
     formula::DrmFormula,
@@ -2046,6 +2065,15 @@ function bootstrap_summary(
         algorithm,
         g_tol,
     )
+    return result.summary
+end
+
+function bootstrap_summary(result::NamedTuple)
+    if !haskey(result, :summary) || !isa(result.summary, AbstractVector)
+        throw(ArgumentError(
+            "bootstrap_summary expects a result from bootstrap_result with a vector-valued summary field"
+        ))
+    end
     return result.summary
 end
 
@@ -2213,17 +2241,19 @@ penalty. `algorithm` and `g_tol` are Gaussian-overload controls. A joint
 `bootstrap_result` method for `JointDrmFit`, and the call raises a `MethodError`
 rather than refitting with default settings.
 
-!!! warning "Silent conditional fallback (#997)"
-    When the marginal simulator cannot be built, `bootstrap_result` draws replicates
-    from the CONDITIONAL `simulate(fit)` (random effects held at `b = 0`), which
-    collapses variance-component intervals (#459), and it does so **without a
-    warning**. Known cases, kept as `@test_broken` in
-    `test/test_marginal_simulator_fallback_997.jl`: a mean grouping column missing
-    from `data`, a correlated slope `(1 + x | g)`, and several ordinary bars that
-    repeat a group or mix intercepts with slopes. (Crossed ordinary intercepts on
-    distinct groups, `(1 | g1) + (1 | g2)`, now get a proper marginal draw.) Only a `meta_V(...)` + random-effect fit
-    throws. Pass the same `data` (and `tree` / `K` / `A`) used to fit, and treat
-    variance-component intervals from these fits as unreliable.
+!!! warning "Conditional fallback (#997)"
+    When no fresh draw of the random effects can be built, `bootstrap_result` warns and draws
+    replicates from the CONDITIONAL `simulate(fit)` (random effects held at `b = 0`), which
+    collapses variance-component intervals (#459). Known case: the grouping column of a mean
+    `(1 | g)` is missing from `data` (`test/test_marginal_simulator_fallback_997.jl`). Pass the
+    same `data` (and `tree` / `K` / `A`) used to fit, and treat variance-component intervals from
+    a bootstrap that gave this warning as unreliable.
+
+    Ordinary random slopes on the mean do not fall back for `Gaussian`, `Student`, `Poisson`,
+    `NegBinomial2`, `Gamma`, `LogNormal`, `Beta` and `Binomial`. `(1 + x | g)` and
+    `(1 | g) + (0 + x | g)` get a fresh draw, except for `Binomial` (#1496); the other slope
+    shapes that have no fresh draw stop with an error that names them. A `meta_V(...)` fit
+    with a random effect also stops with an error when its draw cannot be built.
 """
 function bootstrap_result(
     formula::DrmFormula,
@@ -2307,6 +2337,11 @@ function bootstrap_result(
     # this call.
     refit = if formula isa BivariateDrmFormula
         biv_kw = _bootstrap_bivariate_refit_kwargs(refit_options)
+        # A fit that kept partly observed rows (`miss_control(response = "include")`) has them as NaN in
+        # `fit.obs`. The replicates have the same cells missing and must keep those rows too, or each
+        # refit would be a complete-case fit.
+        any(k -> haskey(fit.obs, k) && any(isnan, fit.obs[k]), (:mu1, :mu2)) &&
+            (biv_kw = merge(biv_kw, (; missing = miss_control(response = "include"))))
         datab -> drm(formula, fit.family; data=datab, K, A, tree, coords, g_tol, biv_kw...)
     else
         datab -> drm(formula, fit.family; data=datab, K, A, tree, coords, algorithm, g_tol, refit_options...)
@@ -2740,9 +2775,7 @@ function _marginal_simulator(fit::DrmFit, data; K=nothing, A=nothing, tree=nothi
             "`meta_V(...)` + random-effect fit (pass the same `data` and `tree` / `K` / `A` " *
             "used to fit it); the conditional fallback would drop the random effect"))
     end
-    # Gamma, Beta, Student, LogNormal and Binomial fits whose random effects have no fresh-draw simulator
-    # (every Binomial shape except one `(1 | g)`; two or more ordinary terms, or one `(0 + x | g)` /
-    # `(1 + x | g)`, on the other four) would fall back to the conditional draw (random effects at zero).
+    # Fits whose ordinary random effects got no fresh-draw simulator (see `_no_fresh_draw_bars`) would fall back to the conditional draw (random effects at zero).
     # That collapses the variance-component interval without a message, so refuse, naming the fitted terms.
     # The check does not depend on whether the fit stores its trial counts.
     if sim === nothing && _is_no_fresh_draw_slope_fit(fit)
@@ -2771,7 +2804,7 @@ end
 function _scales_on_data_rows(fit::DrmFit, data)
     (data === nothing || fit.formula === nothing) && return fit
     pp = try
-        predict_parameters(fit, data)
+        _predict_parameters_zero_re(fit, data)
     catch e
         e isa InterruptException && rethrow()
         return fit
@@ -2830,6 +2863,8 @@ end
 # terms, or a single `(0 + x | g)` / `(1 + x | g)`.
 # Poisson and NB2 (#1387): the same, but several intercept-only terms keep their draw. Gaussian (#1387):
 # `(1 + x | g)` and two or more terms that are not all intercepts; a single `(0 + x | g)` keeps its draw.
+# This is asked only when no simulator was built. `(1 + x | g)` and `(1 | g) + (0 + x | g)` have one on every
+# family above except Binomial (#1496), so they come here only when `data` does not match the fit.
 function _no_fresh_draw_bars(fit::DrmFit)
     fit.family isa Union{Gamma,Binomial,Beta,Student,LogNormal,Poisson,NegBinomial2,Gaussian} &&
         fit.formula isa DrmFormula || return nothing
@@ -2894,6 +2929,12 @@ function _no_fresh_draw_message(fit::DrmFit)
         "a mix of random-effect terms"
     end
     fam = string(nameof(typeof(fit.family)), "()")
+    covered = _ordinary_slope_shape(fit, re)
+    covered === nothing || return "could not build the fresh random-effect draw for $fam with $shape " *
+        "($terms). Pass the `data` the model was fitted to: every fitted row, with the grouping column " *
+        "`$(covered.grp)` and finite values in `$(covered.slope)`. A random effect on another " *
+        "parameter of the same model may also have no draw. `simulate(fit; data = data, re = :zero)` " *
+        "draws with the random effects set to zero; the bootstrap has no such option."
     keep = fit.family isa Binomial ? " A single `(1 | g)` keeps its fresh draw." : ""
     return "no fresh random-effect draw is implemented for $fam with $shape ($terms), so " *
         "`bootstrap_summary` / `bootstrap_result` / `bootstrap_ci` and the default " *
@@ -2933,7 +2974,7 @@ function _binomial_mesh_sd_marginal_simulator(fit::DrmFit, data, mesh_metadata)
     qchol = cholesky(Symmetric(precision); check = false)
     issuccess(qchol) || throw(ArgumentError(
         "bootstrap: stored mesh precision is not positive definite."))
-    eta_fixed = predict(fit, data; type = :link)
+    eta_fixed = _predict_zero_re(fit, data; type = :link)
     length(eta_fixed) == length(row_sd) || throw(ArgumentError(
         "bootstrap: mesh fixed predictions and SD rows do not align."))
     return function (rng)
@@ -3034,7 +3075,7 @@ function _binomial_sd_marginal_simulator(fit::DrmFit, data, re;
             "bootstrap: fitted SD target identities do not match the animal/IID formulas"))
         sd_animal = _binomial_sd_scale(Wa * coef(fit, animal_block))
         sd_iid = _binomial_sd_scale(Wi * coef(fit, iid_block))
-        eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+        eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
         length(eta_fixed) == fit.nobs || throw(ArgumentError(
             "bootstrap: fixed Binomial predictions do not match fitted response rows"))
         return function (rng)
@@ -3088,7 +3129,7 @@ function _binomial_sd_marginal_simulator(fit::DrmFit, data, re;
             "bootstrap: IID SD design does not match fitted block `$iid_block`"))
         sd_rel = _binomial_sd_scale(Wr * coef(fit, rel_block))
         sd_iid = _binomial_sd_scale(Wi * coef(fit, iid_block))
-        eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+        eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
         length(eta_fixed) == fit.nobs || throw(ArgumentError(
             "bootstrap: fixed Binomial predictions do not match fitted response rows"))
         return function (rng)
@@ -3159,7 +3200,7 @@ function _binomial_sd_marginal_simulator(fit::DrmFit, data, re;
         names == _block_coefnames(fit, :sd) || throw(ArgumentError(
             "bootstrap: the structured SD design columns do not match fitted block `:sd`"))
         group_sd = _binomial_structured_sd_group_scale(Zg, coef(fit, :sd))
-        eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+        eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
         length(eta_fixed) == length(gidx) == fit.nobs || throw(ArgumentError(
             "bootstrap: Binomial structured prediction, grouping, and fitted response lengths do not match"))
         return function (rng)
@@ -3334,7 +3375,7 @@ function _binomial_sd_marginal_simulator(fit::DrmFit, data, re;
     end
 
     eta_fixed = try
-        Vector{Float64}(predict(fit, data; type = :link))
+        Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     catch err
         throw(ArgumentError("bootstrap: cannot build the fixed Binomial link prediction: $(sprint(showerror, err))"))
     end
@@ -3454,7 +3495,7 @@ function _binomial_phylo_interaction_sd_marginal_simulator(fit::DrmFit, data,
     names == _block_coefnames(fit, block) || throw(ArgumentError(
         "bootstrap: phylogenetic-interaction SD design differs from the fitted coefficient schema"))
     sd_pair = _binomial_sd_scale(Zpair * coef(fit, block))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs || throw(ArgumentError(
         "bootstrap: fixed Binomial predictions do not match fitted responses"))
     re_design = if marker.slope === nothing
@@ -3515,7 +3556,7 @@ function _poisson_structured_sd_marginal_simulator(
     sd_group = exp.(Zg * coef(fit, :sd))
     loading = fitted_animal_slope === nothing ? ones(Float64, length(gidx)) :
         _poisson_animal_slope_loading(data, fitted_animal_slope, length(gidx))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs == length(gidx) || throw(ArgumentError(
         "bootstrap: Poisson $(matrix_name) prediction, grouping, and fitted response lengths do not match"))
     return function (rng)
@@ -3628,7 +3669,7 @@ function _gamma_structured_sd_marginal_simulator(fit::DrmFit, data, matrix;
                 "bootstrap: Gamma animal slope predictor `$animal_slope` must be finite numeric values with one value per response"))
         Float64.(raw)
     end
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs == length(gidx) || throw(ArgumentError(
         "bootstrap: Gamma structured prediction, grouping, and fitted response lengths do not match"))
     return function (rng)
@@ -3680,7 +3721,7 @@ function _gamma_animal_intercept_slope_sd_marginal_simulator(fit::DrmFit,
     x = getproperty(data, slope)
     x isa AbstractVector{<:Real} && length(x) == fit.nobs && all(isfinite, x) ||
         throw(ArgumentError("bootstrap: Gamma animal slope must be finite numeric values with one value per response"))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     return function (rng)
         b0 = scales[1] .* (factor.L * randn(rng, G))
         b1 = scales[2] .* (factor.L * randn(rng, G))
@@ -3739,7 +3780,7 @@ function _structured_q2_sd_marginal_simulator(fit::DrmFit, data, matrix;
     x = getproperty(data, slope)
     x isa AbstractVector{<:Real} && all(isfinite, x) || throw(ArgumentError(
         "bootstrap: $(label) slope must be finite numeric values with one value per response"))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == length(gidx) == length(x) || throw(ArgumentError(
         "bootstrap: $(label) prediction, grouping and slope lengths do not match"))
     xf = Float64.(x)
@@ -3840,7 +3881,7 @@ function _gamma_phylo_sd_marginal_simulator(fit::DrmFit, data, tree)
         "bootstrap: Gamma phylogenetic SD design does not match observed groups"))
     Ztip = Zgroup[tip_group, :]
     tip_sd = exp.(Ztip * coef(fit, :sd_phylo))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs == length(row_tip) || throw(ArgumentError(
         "bootstrap: Gamma phylogenetic prediction, grouping, and fitted response lengths do not match"))
     return function (rng)
@@ -3893,7 +3934,7 @@ function _negbin2_hu_sd_marginal_simulator(fit::DrmFit, data, re)
                 "bootstrap: hurdle NB2 random-slope predictor `$slope` must be finite numeric values with one value per response"))
         Float64.(raw)
     end
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == length(gidx) == fit.nobs || throw(ArgumentError(
         "bootstrap: hurdle NB2 prediction, grouping, and fitted response lengths do not match"))
     return function (rng)
@@ -3941,7 +3982,7 @@ function _beta_animal_sd_marginal_simulator(fit::DrmFit, data, matrix)
     size(Wsd, 1) == G || throw(ArgumentError(
         "bootstrap: Beta animal SD design must have one row per animal group"))
     sd_group = exp.(Wsd * coef(fit, :sd))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     return function (rng)
         u = sd_group .* (factor.L * randn(rng, G))
         mu_star = 1 ./ (1 .+ exp.(-clamp.(eta_fixed .+ u[gidx], -30.0, 30.0)))
@@ -3985,7 +4026,7 @@ function _negbin2_animal_sd_precision_marginal_simulator(fit::DrmFit, data, Ainv
     size(Wsd, 1) == G || throw(ArgumentError(
         "bootstrap: NB2 animal SD design must have one row per animal group"))
     sd_group = exp.(Wsd * coef(fit, :sd))
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs == length(gidx) || throw(ArgumentError(
         "bootstrap: NB2 fitted prediction and animal grouping lengths do not match"))
     return function (rng)
@@ -4165,9 +4206,16 @@ function _ordinary_multi_marginal_simulator(fit::DrmFit, data, re)
         push!(comps, (gidx, G, sd))
     end
     draw_re(rng) = sum(sd .* randn(rng, G)[gidx] for (gidx, G, sd) in comps)
+    return _ordinary_fresh_draw(fit, data, obs, draw_re)
+end
+
+# One response draw around fresh ordinary random effects. `draw_re(rng)` returns the summed group
+# contribution per row (on the link scale; the mean for Gaussian); `obs` marks the rows the fit used
+# (`nothing` for Gaussian, whose draw spans every row of `data`).
+function _ordinary_fresh_draw(fit::DrmFit, data, obs, draw_re)
     if fit.family isa Gaussian
         mu_fixed = try
-            v = Vector{Float64}(predict(fit, data))
+            v = Vector{Float64}(_predict_zero_re(fit, data))
             length(v) == length(fit.means[:mu]) ? v : nothing
         catch e
             e isa InterruptException && rethrow()
@@ -4183,7 +4231,7 @@ function _ordinary_multi_marginal_simulator(fit::DrmFit, data, re)
         end
     end
     eta_fixed = try
-        Vector{Float64}(predict(fit, data; type = :link))
+        Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     catch e
         e isa InterruptException && rethrow()
         nothing
@@ -4197,6 +4245,68 @@ function _ordinary_multi_marginal_simulator(fit::DrmFit, data, re)
     end
 end
 
+# Group, slope column and kind of the ONE ordinary slope shape on the mean that has a fresh draw
+# (#1496): a correlated `(1 + x | g)` or an independent `(1 | g) + (0 + x | g)`; `nothing` otherwise.
+function _ordinary_slope_shape(fit::DrmFit, re)
+    fit.family isa Union{Gaussian,Student,Poisson,NegBinomial2,Gamma,LogNormal,Beta} || return nothing
+    grp = re[1][2]
+    all(t -> t[2] === grp, re) || return nothing
+    kinds = [_re_kind_or_other(t[1]) for t in re]
+    corr = length(re) == 1 && kinds[1][1] === :corr
+    corr || (length(re) == 2 && Set(first.(kinds)) == Set((:intercept, :slope))) || return nothing
+    slope = last(kinds[findfirst(k -> k[1] !== :intercept, kinds)])
+    return (; grp, slope, corr)
+end
+
+# Fresh draw for the shapes of `_ordinary_slope_shape` (#1496). The per-group effects (b0, b1) are drawn from the fitted
+# covariance `vc(fit)` (the same quantity drmTMB's `re.form = NA` draw uses), added on the link
+# scale, then passed through the existing family draw. A single `(0 + x | g)` has its own path.
+function _ordinary_slope_marginal_simulator(fit::DrmFit, data, re)
+    isempty(_sd_parts(fit.formula)) && isempty(_sdphylo_parts(fit.formula)) || return nothing
+    shape = _ordinary_slope_shape(fit, re)
+    shape === nothing && return nothing
+    (; grp, slope, corr) = shape
+    # A random effect on another parameter that the draw below would leave out: no simulator.
+    # (Gaussian `sigma ~ (1 | g)` is drawn there.)
+    for (dpar, rhs) in fit.formula.forms
+        dpar === :mu && continue
+        _, dre, _, dst = _split_ranef(rhs)
+        isempty(dre) && dst === nothing && continue
+        dpar === :sigma && _sigma_ranef_components(fit, data) !== nothing || return nothing
+    end
+    n = length(fit.means[:mu])
+    obs = fit.family isa Gaussian ? nothing : _marginal_observed_rows(fit, data, n)
+    fit.family isa Gaussian || obs !== nothing || return nothing
+    (hasproperty(data, grp) && hasproperty(data, slope)) || return nothing
+    labels = getproperty(data, grp)
+    x = getproperty(data, slope)
+    length(labels) == length(x) == n || return nothing
+    obs === nothing || (labels = labels[obs]; x = x[obs])
+    any(ismissing, labels) && return nothing
+    all(v -> v isa Real && isfinite(v), x) || return nothing
+    gidx, G = _group_index(labels; col = grp)
+    V = vc(fit)
+    A = if corr
+        haskey(V, grp) || return nothing
+        S = V[grp]
+        size(S) == (2, 2) && all(isfinite, S) || return nothing
+        F = eigen(Symmetric(S))
+        F.vectors * Diagonal(sqrt.(max.(F.values, 0.0)))
+    else
+        ks = Symbol(grp, ":", slope)
+        (haskey(V, grp) && haskey(V, ks)) || return nothing
+        v = [only(V[grp]), only(V[ks])]
+        all(isfinite, v) || return nothing
+        Matrix(Diagonal(sqrt.(v)))
+    end
+    xf = Float64.(x)
+    function draw_re(rng)
+        U = A * randn(rng, 2, G)
+        return U[1, gidx] .+ xf .* U[2, gidx]
+    end
+    return _ordinary_fresh_draw(fit, data, obs, draw_re)
+end
+
 function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
                                    Ainv=nothing, tree=nothing, tree1=nothing,
                                    tree2=nothing, coords=nothing)
@@ -4205,6 +4315,7 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     _is_temporal_fit(fit) && return rng -> _temporal_simulate(fit, rng)
     # Bivariate Gaussian with an ordinary `(1 | p | g)`: fresh 2-vector group effect per group.
     _is_biv_ordinary_re_fit(fit) && return _biv_ordinary_re_simulator(fit, data)
+    _is_biv_sigma_re_fit(fit) && return _biv_sigma_re_simulator(fit, data)
     # sigma random effects with constant SDs (src/sigma_ranef_blocks_laplace.jl)
     let sim = _sigma_blocks_marginal_simulator(fit, data)
         sim === nothing || return sim
@@ -4528,6 +4639,9 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     else
         # Ordinary independent scalar effect. A slope uses the supplied numeric
         # covariate as its observation-level loading on the group coefficient.
+        let sim = _ordinary_slope_marginal_simulator(fit, data, re)
+            sim === nothing || return sim
+        end
         length(re) > 1 && return _ordinary_multi_marginal_simulator(fit, data, re)
         length(re) == 1 || return nothing
         re_kind, re_slope = _re_kind(re[1][1])
@@ -4594,7 +4708,7 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     # directly instead of inferring it. Fall back to `means[:mu]` only if `predict`
     # is unavailable, and refuse rather than guess if that is also unusable.
     mu_fixed = try
-        v = Vector{Float64}(predict(fit, data))
+        v = Vector{Float64}(_predict_zero_re(fit, data))
         length(v) == length(fit.means[:mu]) ? v : nothing
     catch err
         err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
@@ -4632,7 +4746,7 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     # mu = ...)` reuses the verified per-family draw at the new mean rather than
     # duplicating it here.
     eta_fixed = try
-        Vector{Float64}(predict(fit, data; type = :link))
+        Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     catch err
         err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         nothing
@@ -4741,9 +4855,9 @@ function _bootstrap_result(
     refit_error = zeros(UInt8, B)
     refit_estimator = fill((:unknown, :unknown), B)
     seeds = rand(rng, UInt, B)
-    if check_converged && _bootstrap_binomial_separation_fit(fit0)
-        @warn "bootstrap: seed fit has (quasi-)complete binomial separation " *
-              "(`geometry` is :binomial_separation; `is_converged` is false). " *
+    if check_converged && _bootstrap_separation_fit(fit0)
+        @warn "bootstrap: seed fit has (quasi-)complete separation " *
+              "(`geometry` is $(repr(fit0.geometry)); `is_converged` is false). " *
               "Percentile intervals are not reliable; separated refits are dropped " *
               "when `check_converged = true`."
     end
@@ -5412,6 +5526,17 @@ function _prior_convergence_fields(fit::DrmFit)
             prior_held_params=held, se_type=:penalised)
 end
 
+# Optional `check_drm` field of the `marginal = :VA` fitters (#1246); other reports keep their
+# shape. `scales[:va_inner_ratio][g]` is group g's squared inner Newton decrement over its
+# tolerance at the fitted parameters; the group is solved when it is at most 1 (#965).
+function _va_inner_fields(fit::DrmFit)
+    ρ = get(fit.scales, :va_inner_ratio, nothing)
+    ρ === nothing && return NamedTuple()
+    unsolved = count(d -> !(d <= 1), ρ)
+    return (va_inner = (converged = unsolved == 0, groups_not_solved = unsolved,
+                        max_ratio = maximum(d -> isnan(d) ? Inf : Float64(d), ρ; init = 0.0)),)
+end
+
 function _legacy_phylo_prior_rows(fit::DrmFit)
     ranges = Dict(first(p) => last(p) for p in fit.blocks)
     keys = if haskey(ranges, :recov)
@@ -5479,6 +5604,9 @@ Returns a `NamedTuple` and logs a short report:
 - `min_eigval` / `cond` — smallest eigenvalue and condition number of the
   covariance; a near-zero `min_eigval` flags a singular / weakly identified
   direction (e.g. a variance pinned at the boundary).
+  For an uncentred predictor such as `year + year^2`, whose status is read for the model
+  with centred predictors ([`convergence_status`](@ref), #936), `vcov_posdef`,
+  `min_eigval` and `cond` describe the covariance of that model.
 - `penalized_map` — whether this is a penalized (MAP) fit, using a phylogenetic
   penalty or fixed-effect priors. Standard errors describe local penalized
   curvature, and `loglik` is the unpenalized data log-likelihood.
@@ -5510,6 +5638,13 @@ Returns a `NamedTuple` and logs a short report:
   `fixed_effect_rank_deficiency`). Such a fit is not converged (`is_converged` is
   `false`), the aliased coordinates' SEs are `NaN`, and `ok` is `false`. Detected on the
   Gaussian location-scale route.
+- `va_inner` — present only on a `marginal = :VA` fit (#1246):
+  `(converged, groups_not_solved, max_ratio)` for the inner solve of each group's
+  variational mean and variance at the fitted parameters. `max_ratio` is the largest
+  squared Newton decrement over its tolerance (solved when at most 1). A fit that is not
+  converged with `va_inner.converged == false` failed in the inner solve, and its ELBO is
+  below the profiled ELBO; with `true` the inner solve is fine and the outer optimiser, the
+  boundary rule or the Hessian is the reason (see `convergence_status`).
 - `ok` — `true` only when `convergence_status === :converged`, the stored
   covariance is positive definite, and no fixed-effect design is rank-deficient.
   Boundary and degenerate fits are not `ok`.
@@ -5538,8 +5673,9 @@ function check_drm(fit::DrmFit; grad_tol::Real=1e-3)
     # returning a report, which is backwards. Report the incompleteness as a field.
     vcov_complete = all(isfinite, V)
     pd, mineig, cnd = if vcov_complete
-        _pd = isposdef(Symmetric(V))
-        ev = eigvals(Symmetric(V))
+        S = Symmetric(_status_vcov(fit))   # as `convergence_status` reads it (#936)
+        _pd = isposdef(S)
+        ev = eigvals(S)
         _mineig = minimum(ev)
         _maxeig = maximum(ev)
         (_pd, _mineig, _mineig > 0 ? _maxeig / _mineig : Inf)
@@ -5576,7 +5712,7 @@ function check_drm(fit::DrmFit; grad_tol::Real=1e-3)
         skew_normal_nu_wald=snw,
         fixed_effect_rank_deficiency=frd,
         ok=ok,
-    ), _prior_convergence_fields(fit))
+    ), _prior_convergence_fields(fit), _va_inner_fields(fit))
     @info "check_drm" convergence_status = report.convergence_status converged = report.converged max_abs_grad = report.max_abs_grad grad_source =
         report.grad_source vcov_complete = report.vcov_complete vcov_posdef = report.vcov_posdef min_eigval =
         report.min_eigval cond = report.cond penalized_map = report.penalized_map ok = report.ok

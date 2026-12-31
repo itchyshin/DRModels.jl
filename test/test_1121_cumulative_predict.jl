@@ -75,9 +75,12 @@ const _R1121_FIXED_SE = [0.131946023699645, 0.0, 0.197919035549467,
         ri = _read_1121("cumulative_logit_ri.csv")
         fr = drm(bf(@formula(y ~ x + f + (1 | g))), CumulativeLogit(); data = ri)
         η = _X1121(nd) * coef(fr, :mu)
-        @test predict(fr, nd; type = :link) ≈ η
-        @test predict(fr, nd; se = true).prediction ≈ η
-        @test predict_parameters(fr, nd; se = true)[:mu].value ≈ η
+        pop = (; nd.x, nd.f)                     # without `g`: the population-level value
+        @test predict(fr, pop; type = :link) ≈ η
+        @test predict(fr, pop; se = true).prediction ≈ η
+        @test predict_parameters(fr, pop; se = true)[:mu].value ≈ η
+        @test predict(fr, map(v -> v[1:9], (; nd.x, nd.f, nd.g)); type = :link) ≈ η[1:9]
+        @test_throws "gNEW not seen" predict(fr, nd)     # #1564
     end
 
     @testset "a factor-level subset keeps the fitted contrasts" begin

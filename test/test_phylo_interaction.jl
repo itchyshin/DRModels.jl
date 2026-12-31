@@ -6,6 +6,7 @@
 # finite-difference gradient gate (≤ 1e-6) on the marginal logLik vs ForwardDiff
 # AND vs central differences.
 using DRModels
+using StableRNGs
 using Test, Random, LinearAlgebra
 using ForwardDiff: gradient as fd_gradient
 
@@ -15,7 +16,7 @@ cov2cor_ref(Σ) = Σ ./ sqrt.(diag(Σ) * diag(Σ)')
 @testset "phylo_interaction: bipartite two-tree RE" begin
 
     @testset "covariance recovery (n_A=n_B=8 → 64 obs)" begin
-        Random.seed!(20260610)
+        rng = StableRNG(20260610)
         nA = 8; nB = 8; n = nA * nB
 
         # C_A, C_B from small random trees (built by sigma_phy_dense → unit-diag
@@ -38,7 +39,7 @@ cov2cor_ref(Σ) = Σ ./ sqrt.(diag(Σ) * diag(Σ)')
         Vtrue = σ^2 .* CAB .+ σe^2 .* Matrix(I, n, n)
         L = cholesky(Symmetric(Vtrue)).L
         X = ones(n, 1)
-        y = β0 .+ L * randn(n)
+        y = β0 .+ L * randn(rng, n)
 
         fit = fit_phylo_interaction(y, X, C_A, C_B; group = :interaction)
 
@@ -53,7 +54,7 @@ cov2cor_ref(Σ) = Σ ./ sqrt.(diag(Σ) * diag(Σ)')
     end
 
     @testset "FD gradient gate (≤ 1e-6) on the marginal logLik" begin
-        Random.seed!(424242)
+        rng = StableRNG(424242)
         nA = 8; nB = 8; n = nA * nB
         phyA = random_balanced_tree(nA; branch_length = 0.3)
         phyB = random_balanced_tree(nB; branch_length = 0.5)
@@ -65,7 +66,7 @@ cov2cor_ref(Σ) = Σ ./ sqrt.(diag(Σ) * diag(Σ)')
         Vtrue = σ^2 .* CAB .+ σe^2 .* Matrix(I, n, n)
         L = cholesky(Symmetric(Vtrue)).L
         X = ones(n, 1)
-        y = β0 .+ L * randn(n)
+        y = β0 .+ L * randn(rng, n)
 
         pμ = size(X, 2)
         # Marginal NLL as a pure function of θ = [βμ; log σ_e; log σ]; the gate
@@ -89,14 +90,14 @@ cov2cor_ref(Σ) = Σ ./ sqrt.(diag(Σ) * diag(Σ)')
     end
     # Shared helper: simulate y from V = σ²(C_A⊗C_B) + σ_e² I on a nA×nB grid.
     function _sim_interaction(seed, nA, nB; σ = 0.9, σe = 0.4, β0 = 0.5)
-        Random.seed!(seed)
+        rng = StableRNG(seed)
         C_A = phylo_correlation(random_balanced_tree(nA; branch_length = 0.35))
         C_B = phylo_correlation(random_balanced_tree(nB; branch_length = 0.45))
         n = nA * nB
         CAB = kron(C_A, C_B)
         L = cholesky(Symmetric(σ^2 .* CAB .+ σe^2 .* Matrix(I, n, n))).L
         X = ones(n, 1)
-        y = β0 .+ L * randn(n)
+        y = β0 .+ L * randn(rng, n)
         return (; C_A, C_B, CAB, X, y, n)
     end
 
@@ -182,7 +183,7 @@ cov2cor_ref(Σ) = Σ ./ sqrt.(diag(Σ) * diag(Σ)')
             @test f(θp) > f0
         end
         # Consistent permutation of y, X rows and CAB rows/cols leaves nll fixed.
-        perm = randperm(d.n)
+        perm = randperm(StableRNG(186), d.n)
         fperm = phylo_interaction_nll(θ̂, d.y[perm], d.X[perm, :],
                                       d.CAB[perm, perm]; pμ = 1)
         @test fperm ≈ f0 rtol = 1e-10

@@ -288,7 +288,8 @@ function _temporal_layout(tt, data; has_ordinary::Bool, paired::Bool = false,
     # equally spaced occasions, every series observing all of them.
     occasions = nothing
     if tt.structure === :homtoep
-        occasions = sort(unique(tv))
+        # Julia's unique distinguishes signed zeros, but R pools them.
+        occasions = sort(unique(iszero(t) ? 0.0 : t for t in tv))
         K = length(occasions)
         K <= 12 ||
             throw(ArgumentError("drm: Temporal HOMTOEP supports at most 12 common occasions; found " *
@@ -389,7 +390,9 @@ using Printf: @sprintf
                 term *= φ2
                 acc += term
             end
-            return a, acc / cosh(ψ)^2
+            # Invert before squaring so cosh² cannot overflow.
+            s = sech(ψ)
+            return a, acc * s * s
         end
         # Large gap: φ^g and 1 − φ^{2g} from log tanh|θ| = log1p(−e^{−2|θ|}) −
         # log1p(e^{−2|θ|}), which stays accurate where tanh θ itself rounds to ±1
@@ -1092,7 +1095,7 @@ end
 
 The fitted temporal process of a `temporal(...)` Gaussian fit, on natural
 scales: `label` (drmTMB's term label), `structure` (`:ar1` / `:ou`), `sd`
-(process SD σ_t; drmTMB `sdpars\$mu["temporal_sd: <label>"]`), `phi` (AR1
+(process SD `σ_t`; drmTMB `sdpars\$mu["temporal_sd: <label>"]`), `phi` (AR1
 persistence, one occasion apart; drmTMB `corpars\$temporal`) or `decay` (OU
 rate λ in the units of `time`; drmTMB `decaypars\$temporal`) — the other is
 `nothing` — `sd_iid` (the ordinary `(1 | id)` SD, or `nothing`), `sd_phylo`
@@ -1102,7 +1105,7 @@ fit, on the tip-correlation scale; drmTMB `sdpars\$mu["sd_phylo_stable"]`, or
 process SD `sd_temporal` and the rate `decay_temporal`. For a homogeneous
 Toeplitz fit (`homtoep`) `sigma` is the TOTAL within-series SD, `sd`, `phi`,
 `decay`, `sd_iid` and `sd_phylo` are `nothing`, `cor` holds the lag
-correlations ρ_1…ρ_{K−1} (drmTMB `corpars\$temporal`, `cor_lag1…`) and `pac`
+correlations `ρ_1…ρ_{K−1}` (drmTMB `corpars\$temporal`, `cor_lag1…`) and `pac`
 the partial autocorrelations; both are `nothing` for the other structures.
 Errors on a fit without a temporal term.
 """
