@@ -37,6 +37,24 @@ end
     @test all(>(1e-3), filter(isfinite, _se_1225(fit0)))
 end
 
+# With a continuous predictor the Hessian guard can flag the runaway coordinates itself and
+# then lift its flags when the fit is re-judged; the `NaN`s of this rule must survive that.
+@testset "#1225 Beta: the NaNs survive the re-judged flags with a continuous predictor" begin
+    d = _constant_level_1225(1)
+    fit = _quiet_1225(() -> drm(bf(@formula(y ~ lev + x), @formula(sigma ~ lev)), Beta(); data = d))
+    @test !fit.converged
+    # One row fixes neither mean coefficient on its own, and no other row is in level "a".
+    @test isnan.(_se_1225(fit)) == [false, false, false, true, true]
+    V = vcov(fit)
+    @test all(isnan, V[4:5, :]) && all(isnan, V[:, 4:5])
+    @test all(>(1e-3), filter(isfinite, _se_1225(fit)))
+
+    fit0 = _quiet_1225(() -> drm(bf(@formula(y ~ 0 + lev + x), @formula(sigma ~ 0 + lev)),
+                                 Beta(); data = d))
+    @test !fit0.converged
+    @test isnan.(_se_1225(fit0)) == [false, false, false, true, false]
+end
+
 @testset "#1225 Beta: barley, one site with sigma running to zero" begin
     m, h = readdlm(joinpath(@__DIR__, "fixtures", "beta_locscale_1225", "wedderburn_barley.csv"),
                    ',', Any; header = true)
