@@ -465,11 +465,12 @@ Three things differ:
 | What | drmTMB (R) | DRModels.jl (Julia) | Effect |
 | --- | --- | --- | --- |
 | Predictor that is an *ordered* factor | Polynomial contrasts (`f.L`, `f.Q`), R's default for ordered factors | Treatment contrasts, as for any other factor | Same likelihood and predictions, different coefficients. To compare them, use `factor(f, ordered = FALSE)` in R. |
-| Level order of a *text* predictor, and so its reference level | The sorting rules of the computer's language setting. In English, `apple`, `Banana`, `cherry`: the reference is `apple`. | Character codes: capital letters come before small ones, and accented letters after both. `Banana`, `apple`, `cherry`: the reference is `Banana`. | Same likelihood and predictions, but the coefficients can differ in value and sign. It matters when the labels mix capital and small letters or have accents. Set the order yourself, as shown below. |
+| Level order of a *text* predictor, and so its reference level | The sorting rules of R's collation locale (`Sys.getlocale("LC_COLLATE")`), so it can change between computers. In English, `apple`, `Banana`, `cherry`: the reference is `apple`. In the `C` locale it is `Banana`. | Character codes: capital letters come before small ones, and accented letters after both. `Banana`, `apple`, `cherry`: the reference is `Banana`. | Same likelihood and predictions, but the coefficients can differ in value and sign. It matters when the labels mix capital and small letters or have accents. Set the order yourself, as shown below. |
 | Coefficient names | `fb`, `x:fb` | `f: b`, `x & f: b` | Labels only |
 
 To give a text predictor the same reference level in both languages, state the level order.
-The first level is the reference:
+The first level is the reference (in Julia this needs the `CategoricalArrays`
+package):
 
 ```r
 dat$f <- factor(dat$f, levels = c("apple", "Banana", "cherry"))
