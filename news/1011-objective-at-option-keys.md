@@ -1,0 +1,1 @@
+- **`drm_bridge_objective_at` rejects unknown option keys (#1011).** A misspelled key in `options` was ignored. It is now an `ArgumentError` that names the key and lists the known ones, as in `drm_bridge`.

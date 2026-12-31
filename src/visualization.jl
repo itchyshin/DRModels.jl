@@ -46,6 +46,7 @@ function profile_curve(
     1 <= k <= p || throw(ArgumentError("k must be an index in 1:$p"))
     _homtoep_refuse_nonmean_index(fit, "profile_curve", k)
     npoints >= 3 || throw(ArgumentError("npoints must be at least 3"))
+    _warn_ml_profile_of_reml(fit, "profile_curve")
     θ̂ = copy(fit.theta)
     nll = _public_order_objective(fit.nll)   # accepts `fit.theta` on every route (#1660)
     nllgrad = fit.nllgrad
@@ -126,6 +127,7 @@ function parameter_surface(fit::DrmFit, k1::Int, k2::Int; npoints::Int=25, span:
     (1 <= k1 <= p && 1 <= k2 <= p && k1 != k2) ||
         throw(ArgumentError("k1, k2 must be distinct indices in 1:$p"))
     _homtoep_refuse_nonmean_index(fit, "parameter_surface", k1, k2)
+    _warn_ml_profile_of_reml(fit, "parameter_surface")
     npoints >= 2 || throw(ArgumentError("npoints must be at least 2"))
     nll = _public_order_objective(fit.nll)
     nllgrad = fit.nllgrad

@@ -1,9 +1,10 @@
 # #1220: BetaBinomial() on perfectly separated cbind data used to throw LAPACK's bare
-# "matrix contains Infs or NaNs" from `eigvals` inside `_vcov_from_hessian`. It must
-# now throw an ArgumentError that says what went wrong, why, and what to do. Fit
-# results (and `se = false` behaviour) are unchanged.
+# "matrix contains Infs or NaNs" from `eigvals` inside `_vcov_from_hessian`, then an
+# informative ArgumentError. The fitter now returns the fit with a NaN covariance
+# (test_1220_1221_nonfinite_hessian_fit.jl); the guard itself still throws the
+# informative ArgumentError on a non-finite matrix.
 using DRModels
-using Test
+using Test, Logging
 
 @testset "#1220 non-finite Hessian gives an informative error" begin
     n = 40
@@ -12,19 +13,10 @@ using Test
     fl = 10 .- s
     f = bf(@formula(cbind(s, fl) ~ x), @formula(sigma ~ 1))
 
-    err = try
+    fs = with_logger(NullLogger()) do
         drm(f, BetaBinomial(); data = (; s, fl, x))
-        nothing
-    catch e
-        e
     end
-    @test err isa ArgumentError
-    msg = sprint(showerror, err)
-    @test !occursin("matrix contains Infs or NaNs", msg)
-    @test occursin("Hessian", msg)
-    @test occursin("Inf or NaN", msg)
-    @test occursin("separation", msg)
-    @test occursin("se = false", msg)
+    @test length(coef(fs)) == 3
 
     # Unchanged: se = false still returns a fit (no Hessian step).
     fz = drm(f, BetaBinomial(); data = (; s, fl, x), se = false)
@@ -39,6 +31,12 @@ using Test
         e
     end
     @test e2 isa ArgumentError
+    msg = sprint(showerror, e2)
+    @test !occursin("matrix contains Infs or NaNs", msg)
+    @test occursin("Hessian", msg)
+    @test occursin("Inf or NaN", msg)
+    @test occursin("separation", msg)
+    @test occursin("se = false", msg)
     @test occursin("(unit)", sprint(showerror, e2))
     @test occursin("[1, 2]", sprint(showerror, e2))
 end
