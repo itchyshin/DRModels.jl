@@ -7,7 +7,7 @@
 Zero-truncated Poisson family for strictly-positive counts (≥ 1) — litter sizes,
 group sizes given presence. Log link on the mean `λ`, no dispersion parameter,
 conditioned on `y ≥ 1`: `P(k) = Poisson(k; λ) / (1 − e^{-λ})`. Mirrors
-the Poisson limit of `drmTMB`'s `truncated_nbinom2()`.
+`drmTMB`'s `truncated_poisson()`.
 
 ```julia
 fit = drm(bf(@formula(y ~ x)), TruncatedPoisson(); data = dat)
