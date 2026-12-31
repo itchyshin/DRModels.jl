@@ -198,8 +198,9 @@ function _fit_truncated_poisson_sd_regression(fam::TruncatedPoisson, y, Xmu,
     theta0 = zeros(pmu + psd)
     theta0[1] = log(max(mean(y) * 0.6, 0.1))
     theta0[(pmu+1):end] .= Zg \ fill(log(0.5), G)
-    res = Optim.optimize(nll, theta0, Optim.LBFGS(),
-        Optim.Options(g_tol = g_tol); autodiff = :forward)
+    # Without a clip on eta a line-search probe can overflow (finite value, NaN gradient) and
+    # HagerZhang asserts. Only then is the fit rerun with BackTracking on the sentinel objective.
+    res = _optimize_or_backtrack(nll, theta0, Optim.Options(g_tol = g_tol), Optim.LBFGS())
     theta_hat = Optim.minimizer(res); capped = _optim_capped(res)
     # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
     H = (capped && !se) ? nothing : ForwardDiff.hessian(nll, theta_hat)

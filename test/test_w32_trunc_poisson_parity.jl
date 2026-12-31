@@ -1,5 +1,6 @@
 using DRModels, Test
-import ForwardDiff
+import ForwardDiff, Distributions
+using StableRNGs: StableRNG
 
 @testset "Truncated Poisson log mass across log rates" begin
     logp = DRModels._truncated_poisson_logmass
@@ -29,4 +30,20 @@ end
     @test fit.nll([0., 38.]) ≈ base + exp(40.) - 80. + 38. + 2 * log(2.)
     weighted = drm(f, TruncatedPoisson(); data, weights = [1., 1., 1., 0., 1.], se = false)
     @test weighted.nll([0., 800.]) ≈ base + 800. + log(2.)
+end
+
+# Without the clip a line-search trial point can overflow (finite objective, NaN gradient), and
+# HagerZhang then asserts `isfinite(phi_c) && isfinite(dphi_c)`. These data did.
+@testset "Truncated Poisson sd() fit survives an overflowing line-search probe" begin
+    rng = StableRNG(24); G = 30; m = 10; n = G * m
+    g = repeat(1:G, inner = m); z = repeat([-1.0, 1.0], inner = G ÷ 2)[g]; x = randn(rng, n)
+    b = exp.(-0.7 .+ 0.3 .* repeat([-1.0, 1.0], inner = G ÷ 2)) .* randn(rng, G)
+    positive(λ) = while true
+        v = rand(rng, Distributions.Poisson(λ)); v > 0 && return v
+    end
+    y = [positive(exp(0.5 + 0.2x[i] + b[g[i]])) for i in 1:n]
+    fit = drm(bf(@formula(y ~ x + (1 | g)), @formula(sd(g) ~ z)), TruncatedPoisson();
+              data = (; y, x, g, z), se = false)
+    @test fit.converged
+    @test fit.loglik ≈ -434.677334 atol = 1e-5          # main at 5c09e96f7
 end
