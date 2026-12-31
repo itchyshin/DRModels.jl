@@ -406,7 +406,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     # A barrier or non-finite Hessian on finite data gives a NaN covariance with a
     # warning and `converged = false`, so the fit is returned and later rescue starts
     # still run. Non-finite data still throws (#1220, owner decision 14).
-    data_finite = all(isfinite, yv) && all(isfinite, Xμ) && all(w -> all(isfinite, w), W)
+    data_finite = all(v -> all(isfinite, v), yv) && all(isfinite, Xμ) && all(w -> all(isfinite, w), W)
     V, hessian_finite = _vcov_from_hessian_checked(Hfinal, data_finite;
                            context = "Laplace $famname (independent random intercepts/slopes)")
     converged &= hessian_finite
