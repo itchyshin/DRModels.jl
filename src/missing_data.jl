@@ -136,7 +136,7 @@ function _check_drop_keeps_levels(f::Union{DrmFormula,BivariateDrmFormula}, cols
         kind === :phylo && continue
         haskey(cols, grp) || continue
         labels = cols[grp]
-        isequal(unique(labels[keep]), unique(labels)) && continue
+        isequal(unique(_group_key.(labels[keep])), unique(_group_key.(labels))) && continue
         throw(ArgumentError("drm: dropping the $(count(!, keep)) rows with a missing value " *
             "would change the levels of `$grp`, or their order of first appearance, and " *
             "`$kind(1 | $grp)` matches its matrix to those levels by position. Drop the rows " *
