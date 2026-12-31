@@ -19,6 +19,12 @@ import Statistics
     @test row.lower ≈ 0.8 && row.upper ≈ 0.8
     @test row.std_error == 0.0
     @test all(isnan, (DRModels._q4_boot_row(:c, 0.8, fill(NaN, 5), 0.025).lower,))
+    # The floor of `max(10, attempted ÷ 2)` applies to the draws each row has left (#1650).
+    for (draws, given) in ((10, true), (9, false))
+        r = DRModels._q4_boot_row(:c, 0.8, vcat(fill(0.8, draws), fill(NaN, 20 - draws)), 0.025, 20)
+        @test isfinite(r.lower) == isfinite(r.upper) == given
+        @test r.std_error == 0.0
+    end
 
     # Ridge is returned: 0.0 for a regular Σ_a, > 0 for a singular one.
     Q = sparse(1.0I, 3, 3)

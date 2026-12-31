@@ -109,17 +109,28 @@ using Test, Random, LinearAlgebra, Statistics
           DRModels._loconly_reml_nll(prob, lσ_ml, lσphy_ml) + 1e-8
 
     # Standard errors are finite on every block (the variance block uses the
-    # RESTRICTED curvature under REML), and the mean block is the canonical
-    # REML/GLS (Xmu' V^-1 Xmu)^-1.
+    # RESTRICTED curvature under REML). The mean block is the JOINT covariance
+    # (Xmu' V^-1 Xmu)^-1 + G Vvv G', G = d betahat / d v (#1091), as drmTMB reports;
+    # it was the conditional GLS block (Xmu' V^-1 Xmu)^-1 before.
     # OBJECTIVE HONESTY: `fit.nll` on a REML fit must be the RESTRICTED objective,
     # not the ML one. Attaching the ML objective/score would report an ML gradient
     # at the REML optimum -- measured (1.01, 0.99) on the two variance parameters,
     # which reads as "not converged" for a converged fit -- through the R bridge's
-    # `gradient` field. The ML fit keeps its analytic score; the REML fit carries
-    # none, because there is no analytic score for the log-determinant term here.
+    # `gradient` field. Each fit carries the exact score of its own objective: under REML the
+    # ML score plus the derivative of the log-determinant term (#1091).
     @test fit_reml.nll !== nothing
     @test fit_reml.nll(fit_reml.theta) ≈ -fit_reml.reml_loglik rtol = 1e-9
-    @test fit_reml.nllgrad === nothing
+    let g = zeros(length(fit_reml.theta)), h = 1e-5
+        fit_reml.nllgrad(g, fit_reml.theta)
+        @test maximum(abs, g) < 1e-5                    # stationary for the RESTRICTED objective
+        θ = fit_reml.theta .+ [0.05, -0.02, 0.1, -0.08]
+        fit_reml.nllgrad(g, θ)
+        fd = map(eachindex(θ)) do j
+            up = copy(θ); up[j] += h; lo = copy(θ); lo[j] -= h
+            (fit_reml.nll(up) - fit_reml.nll(lo)) / 2h
+        end
+        @test g ≈ fd rtol = 1e-6
+    end
     @test fit_ml.nll(fit_ml.theta) ≈ -fit_ml.loglik rtol = 1e-9
     @test fit_ml.nllgrad !== nothing
 
@@ -129,8 +140,14 @@ using Test, Random, LinearAlgebra, Statistics
     σ²_reml = exp(2 * lσ_reml)
     _, _, chM, _ = DRModels.build_M(prob, exp(2 * lσphy_reml), σ²_reml)
     VX = DRModels.Vinv_mul(prob, chM, σ²_reml, prob.X)
-    gls_se = sqrt.(diag(inv(Symmetric(0.5 .* (prob.X' * VX .+ VX' * prob.X)))))
-    @test se[1:pμ] ≈ gls_se rtol = 1e-8
+    Vgls = inv(Symmetric(0.5 .* (prob.X' * VX .+ VX' * prob.X)))
+    gls_se = sqrt.(diag(Vgls))
+    Gβ = DRModels._loconly_beta_jacobian(prob, [lσ_reml, lσphy_reml])
+    Vvv = fit_reml.vcov[(pμ + 1):(pμ + 2), (pμ + 1):(pμ + 2)]
+    @test fit_reml.vcov[1:pμ, 1:pμ] ≈ Vgls .+ Gβ * Vvv * Gβ' rtol = 1e-8
+    @test fit_reml.vcov[1:pμ, (pμ + 1):(pμ + 2)] ≈ Gβ * Vvv rtol = 1e-8
+    @test all(se[1:pμ] .>= gls_se)
+    @test any(se[1:pμ] .> gls_se .* (1 + 1e-6))
 end
 
 @testset "Gaussian mean-only phylo REML: adjacent shapes still refuse" begin

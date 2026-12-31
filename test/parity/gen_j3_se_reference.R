@@ -8,6 +8,8 @@
 # reference numbers, all re-ordered into DRModels.jl's theta order:
 #   theta     drmTMB opt$par
 #   se        sqrt(diag(sdreport cov.fixed)) at opt$par
+#   (REML rows: the leading mean entries are coef(f)$mu and sqrt(diag(vcov(f))), the JOINT REML
+#    mean SEs, because TMB integrates the mean out of opt$par; see the carnivora block)
 #   max_grad  max |gradient of the TMB marginal objective at opt$par| (must be < 1e-6)
 #   loglik    drmTMB logLik
 # License boundary: numbers and simulated data only. No drmTMB source is copied (see
@@ -26,15 +28,29 @@ out_root <- file.path("test", "fixtures", "j3_se")
 only <- Sys.getenv("DRM_J3_ONLY", "")
 only <- if (nzchar(only)) strsplit(only, ",")[[1]] else NULL
 
-fmt <- function(x) paste0("[", paste(formatC(x, digits = 17, format = "g"), collapse = ", "), "]")
+# TOML has no `NaN` / `NA` / `Inf` literals (formatC writes those). NA and NaN alike are
+# written as TOML `nan`, +/-Inf as `inf` / `-inf`, so a missing or NaN reference number reaches
+# the Julia harness as NaN (a NaN SE makes the row "not comparable" there, dropped like a
+# missing value) instead of a TOML parse error. Used for every number written to ref.toml.
+tomlnum <- function(x, ...) {
+  v <- formatC(x, ...)
+  v[is.na(x)] <- "nan"
+  inf <- !is.na(x) & is.infinite(x)
+  v[inf] <- ifelse(x[inf] > 0, "inf", "-inf")
+  v
+}
+fmt <- function(x) paste0("[", paste(tomlnum(x, digits = 17, format = "g"), collapse = ", "), "]")
+
+drmtmb_commit <- Sys.getenv("DRMTMB_COMMIT", unset = NA_character_)
 
 write_ref <- function(route, fit, perm, data, tree = NULL, extra = character(),
-                      se_ok = TRUE) {
+                      se_ok = TRUE, theta_lead = numeric(), se_lead = numeric(),
+                      lead_names = character()) {
   dir <- file.path(out_root, route)
   dir.create(dir, recursive = TRUE, showWarnings = FALSE)
   utils::write.csv(data, file.path(dir, "data.csv"), row.names = FALSE)
   if (!is.null(tree)) {
-    ape::write.tree(tree, file.path(dir, "tree.newick"))
+    ape::write.tree(tree, file.path(dir, "tree.newick"), digits = 17)
     # ape's own tip covariance (height-1 tree, so covariance = correlation): the independent
     # dense reference in test/j3_dense_reference.jl builds its prior from this, not from
     # DRModels' sparse augmented tree precision.
@@ -45,22 +61,35 @@ write_ref <- function(route, fit, perm, data, tree = NULL, extra = character(),
   gr <- as.numeric(fit$obj$gr(par))
   se <- sqrt(diag(fit$sdr$cov.fixed))
   stopifnot(length(perm) == length(par), all(sort(perm) == seq_along(par)))
+  # Per-row validity of the REFERENCE: drmTMB's own optimiser converged and its sdreport
+  # Hessian is positive definite. If either fails the row is "not comparable" (neither pass
+  # nor fail) and the Julia test reports it as such instead of comparing numbers.
+  conv_ok <- identical(as.integer(fit$opt$convergence), 0L)
+  pd_ok <- isTRUE(fit$sdr$pdHess)
+  # Every SE written to ref.toml counts, the REML lead (mean) SEs included: a NaN SE on the
+  # drmTMB side is dropped like a missing value, exactly as a NaN SE on the DRModels side is.
+  comparable <- conv_ok && pd_ok && all(is.finite(c(se_lead, se)))
   lines <- c(
     sprintf("route = \"%s\"", route),
     sprintf("drmTMB_version = \"%s\"", as.character(utils::packageVersion("drmTMB"))),
+    sprintf("drmTMB_commit = \"%s\"", if (is.na(drmtmb_commit)) "unrecorded" else drmtmb_commit),
     sprintf("R_version = \"%s\"", paste(R.version$major, R.version$minor, sep = ".")),
+    sprintf("opt_convergence = %d", as.integer(fit$opt$convergence)),
+    sprintf("pd_hess = %s", tolower(as.character(pd_ok))),
+    sprintf("comparable = %s", tolower(as.character(comparable))),
     sprintf("tmb_names = %s",
-            paste0("[", paste(sprintf("\"%s\"", names(par)[perm]), collapse = ", "), "]")),
-    sprintf("loglik = %s", formatC(as.numeric(logLik(fit)), digits = 17, format = "g")),
-    sprintf("max_grad = %s", formatC(max(abs(gr)), digits = 6, format = "e")),
-    sprintf("theta = %s", fmt(as.numeric(par)[perm])),
-    sprintf("se = %s", fmt(se[perm])),
+            paste0("[", paste(sprintf("\"%s\"", c(lead_names, names(par)[perm])), collapse = ", "), "]")),
+    sprintf("loglik = %s", tomlnum(as.numeric(logLik(fit)), digits = 17, format = "g")),
+    sprintf("max_grad = %s", tomlnum(max(abs(gr)), digits = 6, format = "e")),
+    sprintf("theta = %s", fmt(c(theta_lead, as.numeric(par)[perm]))),
+    sprintf("se = %s", fmt(c(se_lead, se[perm]))),
     extra
   )
   writeLines(lines, file.path(dir, "ref.toml"))
-  cat(sprintf("%-18s n=%d  max|grad|=%.2e  se=%s\n", route, nrow(data), max(abs(gr)),
+  cat(sprintf("%-22s n=%d  conv=%d pd.hess=%s  max|grad|=%.2e  se=%s\n", route, nrow(data),
+              as.integer(fit$opt$convergence), pd_ok, max(abs(gr)),
               paste(signif(se[perm], 4), collapse = " ")))
-  stopifnot(max(abs(gr)) < 1e-6)
+  if (comparable) stopifnot(max(abs(gr)) < 1e-6)
 }
 
 want <- function(route) is.null(only) || route %in% only
@@ -175,6 +204,20 @@ ordinary_data <- function(seed, G, m, sd_g) {
        eta = 0.3 + 0.4 * x + stats::rnorm(G, 0, sd_g)[g], n = G * m)
 }
 
+if (want("ordinary_poisson")) {           # ordinary_laplace.jl :193 (Poisson kernel)
+  o <- ordinary_data(20261008, 40, 8, 0.7)
+  o$d$y <- stats::rpois(o$n, exp(o$eta))
+  f <- drmTMB(drm_formula(y ~ x + (1 | g)), family = poisson(), data = o$d)
+  write_ref("ordinary_poisson", f, 1:3, o$d)
+}
+
+if (want("ordinary_nb2")) {               # ordinary_laplace.jl :193 (scale kernel)
+  o <- ordinary_data(20261009, 40, 8, 0.7)
+  o$d$y <- stats::rnbinom(o$n, mu = exp(o$eta), size = 4)
+  f <- drmTMB(drm_formula(y ~ x + (1 | g), sigma ~ 1), family = nbinom2(), data = o$d)
+  write_ref("ordinary_nb2", f, 1:4, o$d)
+}
+
 # ---- cumulative logit, phylogenetic mean intercept --------------------------------------
 if (want("cumulative_phylo")) {           # cumulative.jl :614
   g <- phylo_data(1, 60, 6, 1.6)
@@ -187,6 +230,14 @@ if (want("cumulative_phylo")) {           # cumulative.jl :614
 }
 
 # ---- Gaussian phylogenetic mean (location-only sparse route) ----------------------------
+if (want("gaussian_phylo")) {             # location_only.jl :3540
+  g <- phylo_data(20261010, 40, 6, 1.0)
+  d <- data.frame(species = g$sp, x = g$x,
+                  y = 0.3 + 0.5 * g$x + g$u[as.integer(g$sp)] + stats::rnorm(g$n, 0, 0.7))
+  f <- drmTMB(bf(y ~ x + phylo(1 | species, tree = tree), sigma ~ 1), family = gaussian(),
+              data = d)
+  write_ref("gaussian_phylo", f, 1:4, d, g$tree)
+}
 
 # ---- bivariate Gaussian q = 2, shared phylogenetic intercept (value-closure route) ----------
 # DRModels parameterises the 2x2 group covariance by a Cholesky factor, drmTMB by
@@ -194,3 +245,50 @@ if (want("cumulative_phylo")) {           # cumulative.jl :614
 # residual SDs, atanh rho12 and the log of the first group SD) share a parameterisation. A block of the covariance of
 # the other coordinates is invariant under a reparameterisation of THEM, so the SEs of
 # those 8 are comparable; `n_shared` tells the test how many to compare.
+
+# ---- F4: ape::carnivora, Gaussian + phylo mean (location_only.jl :3540), ML and REML ---------
+carnivora_data <- function() {
+  utils::data("carnivora", package = "ape", envir = environment())
+  cv <- get("carnivora", envir = environment())
+  cv$Species <- gsub(" ", "_", as.character(cv$Species))
+  cv <- cv[!is.na(cv$SB) & !is.na(cv$SW) & !duplicated(cv$Species), ]
+  for (k in c("SuperFamily", "Family", "Genus", "Species")) cv[[k]] <- factor(as.character(cv[[k]]))
+  tr <- ape::compute.brlen(ape::as.phylo(~SuperFamily/Family/Genus/Species, data = cv),
+                           method = "Grafen")
+  tr <- ape::multi2di(tr, random = FALSE)
+  tr$edge.length[tr$edge.length <= 0] <- 1e-6
+  tr$node.label <- NULL
+  dep <- ape::node.depth.edgelength(tr); n <- ape::Ntip(tr)
+  te <- match(seq_len(n), tr$edge[, 2])
+  tr$edge.length[te] <- tr$edge.length[te] + (max(dep[seq_len(n)]) - dep[seq_len(n)])
+  tr$edge.length <- tr$edge.length / max(ape::node.depth.edgelength(tr)[seq_len(n)])
+  list(tree = tr, data = data.frame(species = cv$Species, lSB = log(cv$SB), lSW = log(cv$SW)))
+}
+
+for (reml in c(FALSE, TRUE)) {
+  r <- if (reml) "carnivora_reml" else "carnivora_ml"
+  if (want(r)) {
+    cc <- carnivora_data(); assign("tree", cc$tree, envir = globalenv())
+    f <- drmTMB(bf(lSB ~ lSW + phylo(1 | species, tree = tree), sigma ~ 1), family = gaussian(),
+                data = cc$data, REML = reml)
+    if (reml) {
+      # Under REML the mean coefficients are integrated out (TMB `random`), so `opt$par` holds
+      # only (sigma, log sd_phylo). The mean coefficients and their SEs are the ones drmTMB
+      # reports through coef() / vcov(); they lead the vector, matching DRModels' theta order.
+      # Those SEs are the JOINT ones from sdreport, (X'V^-1 X)^-1 + G Vvv G' (variance-parameter
+      # uncertainty propagated through beta_hat(v)), not the conditional GLS (X'V^-1 X)^-1: on
+      # this fixture 0.026863 vs 0.023784 for the lSW slope (#1091).
+      mu_names <- names(coef(f)$mu)
+      lead <- paste0("mu:", mu_names)
+      # a naming mismatch must stop here, not reach ref.toml as NA (which the harness would
+      # then drop as "not comparable" without anyone noticing)
+      stopifnot(all(lead %in% names(diag(vcov(f)))))
+      write_ref(r, f, 1:2, cc$data, cc$tree,
+                theta_lead = as.numeric(coef(f)$mu),
+                se_lead = sqrt(diag(vcov(f)))[lead],
+                lead_names = lead, extra = "reml = true")
+    } else {
+      write_ref(r, f, 1:4, cc$data, cc$tree)
+    }
+  }
+}

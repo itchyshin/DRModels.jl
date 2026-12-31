@@ -30,7 +30,8 @@ using Test
     @test err isa ErrorException
     @test occursin("all 20 bootstrap replicates failed", sprint(showerror, err))
     @test occursin("degenerate optimum", sprint(showerror, err))
-    @test any(l -> occursin("binomial separation", string(l.message)), logs)
+    @test any(l -> occursin("seed fit has (quasi-)complete separation", string(l.message)) &&
+                 occursin(":binomial_separation", string(l.message)), logs)
     @test fit.geometry === :binomial_separation
 end
 
@@ -50,6 +51,6 @@ end
 
 @testset "#1570 the gate accepts fits that are not a DrmFit" begin
     # the joint missing-data fits define only `_converged_nondegenerate`
-    @test DRModels._bootstrap_binomial_separation_fit(nothing) === false
+    @test DRModels._bootstrap_separation_fit(nothing) === false
     @test hasmethod(DRModels._bootstrap_refit_ok, Tuple{DRModels.JointDrmFit})
 end

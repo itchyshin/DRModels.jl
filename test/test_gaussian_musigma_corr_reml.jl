@@ -171,15 +171,15 @@ end
 end
 
 # Correlation near the boundary. On these two datasets drmTMB 0.8.1 converges (REML log-likelihood -235.221 and
-# -443.4403, eta_cor -10 and 10.91) while this route does not reach a usable optimum: the correlation runs to
-# the edge and the objective is almost flat there. The ML route on the same data fails too (it is the shared
-# engine, not this change). The contract tested here is honesty, not agreement: the fit is not reported as
-# converged, no failure sentinel is shown as a log-likelihood, and the displayed standard errors are withheld
-# (NaN) rather than made up. The outcome differs by Julia version (1.13.3: a finite log-likelihood on b4;
-# 1.10.12: the failure value on both), so each branch states only what must hold in every case. If the
-# optimiser is later fixed, the converged branch takes over.
+# -443.4403, eta_cor -10 and 10.91). This route used to stop short of a usable optimum there (the failure value
+# on Julia 1.10.12, a finite value on b4 only on 1.13.3), because its correlated prior lost precision at the
+# edge. It now works in whitened coordinates (#1366) and reaches drmTMB's log-likelihood on both (checked on
+# Julia 1.12.6), with `fit.converged` true. The honesty contract below is kept as it was: no failure sentinel is
+# shown as a log-likelihood, and while `convergence_status` does not say converged (this route stores no
+# objective, so the relative-gradient rule cannot pass) the displayed standard errors are withheld (NaN).
+
 @testset "REML (1 | p | g) near the correlation boundary: an honest failure, never a sentinel logLik" begin
-    for case in ("b2", "b4")
+    for (case, rll) in (("b2", -235.221), ("b4", -443.4403))
         raw, hdr = readdlm(joinpath(_GMC_DIR, "data_$(case).csv"), ','; header = true)
         col(nm) = raw[:, findfirst(==(nm), vec(hdr))]
         d = (; y = Float64.(col("y")), x1 = Float64.(col("x1")), x2 = Float64.(col("x2")), g = String.(col("g")))
@@ -190,6 +190,8 @@ end
         ll = Logging.with_logger(Logging.NullLogger()) do
             loglikelihood(fit)
         end
+        @test fit.converged
+        @test isapprox(fit.loglik, rll; atol = 1e-3)       # drmTMB 0.8.1, as quoted above
         @test isnan(ll) || ll > -1e15                      # the -1e18 failure value is never shown as a logLik
         @test ll != -1e18
         if is_converged(fit)

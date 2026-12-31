@@ -60,7 +60,7 @@ end
                drm(bf(@formula(cbind(succ, fail) ~ x)), DRModels.Binomial(); data = dk))
 
     # bootstrap: the refits keep the original trials
-    boot(form) = bootstrap_result(drm(form, DRModels.Binomial(); data = d); data = d, B = 5,
+    boot(form) = bootstrap_result(drm(form, DRModels.Binomial(); data = d); data = d, B = 10,
                                   rng = Random.MersenneTwister(1)).summary
     a = boot(bf(@formula(cbind(y, trials - y) ~ x))); c = boot(bf(@formula(cbind(succ, fail) ~ x)))
     @test [r.lower for r in a] ≈ [r.lower for r in c]

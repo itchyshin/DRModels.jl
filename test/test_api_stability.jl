@@ -39,7 +39,7 @@ const API_STABLE = [
     "predict", "predict_parameters", "marginal_parameters", "prediction_grid",
     "fitted_distribution", "FittedDistribution",
     "exceedance", "ExceedanceVector",
-    "simulate", "family", "is_converged", "converged", "convergence_status", "niterations",
+    "simulate", "family", "is_converged", "converged", "convergence_status", "convergence_info", "niterations",
     "estimation_method", "reml_loglik", "ml_loglik",
     # control + derivative accessors (owner decision 8a, #942 #948 #994 #971)
     "DRMControl", "gradient", "hessian",
@@ -78,8 +78,8 @@ const API_EXPERIMENTAL = [
     "drm_bridge", "drm_bridge_inference", "drm_bridge_objective_at", "drm_listwise",
     "bridge_diagnostics",
     # cross-family surface (permanent claim_boundary, D-179 #3)
-    "mf_coef", "mf_aic", "mf_bic", "mf_fitted", "mf_summary",
-    "associate_pairs", "latent_normal", "association", "PairAssociation",
+    "mf_coef", "mf_aic", "mf_bic", "mf_fitted", "mf_summary", "rho_latent",
+    "associate_pairs", "biv_associate", "latent_normal", "association", "PairAssociation",
     "integration_diagnostics",
     # penalized MAP (A4c)
     "AbstractDrmPrior", "drm_priors", "drm_prior_normal", "drm_prior_ridge",

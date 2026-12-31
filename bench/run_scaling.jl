@@ -159,6 +159,7 @@ function _fit_case(prob, Q, β0)
         g_tol = 1e-3,
         iterations = 400,
         n_newton = 40,
+        check_status = false,
     )
 end
 

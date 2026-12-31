@@ -138,3 +138,28 @@ end
     @test !Optim.converged(r)
     @test Optim.iterations(r) <= window + 2
 end
+
+# Failure stop. A refinement run whose objective keeps returning the failed-solve
+# sentinel is set aside, tried last, and never dropped for good.
+@testset "location–scale refinement failure stop" begin
+    limit = DRModels._LS_REFINE_MAX_FAILED
+    SetAside = DRModels._LSRefineSetAside
+    calls = Ref(0)
+    failing = DRModels._ls_refine_failure_stop(θ -> (calls[] += 1; 1e18), limit)
+    @test_throws SetAside foreach(_ -> failing([0.0]), 1:2_000)
+    @test calls[] == limit
+    # Values are passed through, and good calls never count.
+    good = DRModels._ls_refine_failure_stop(θ -> θ[1], limit)
+    @test all(k -> good([Float64(k)]) == k, 1:2_000)
+
+    # A run accepted by the ladder ends it; a rejected run and one set aside do not.
+    seen = Any[]
+    ladder(f) = (empty!(seen); DRModels._ls_first_accepted((r, m) -> (push!(seen, (r, m)); f(r, m)), 1:3))
+    @test ladder((r, m) -> r == 1 ? SetAside() : r == 2 ? nothing : :third) === :third
+    @test seen == [(1, limit), (2, limit), (3, limit)]
+    # Nothing accepted: only the run set aside is repeated, without the limit.
+    @test ladder((r, m) -> r != 2 ? nothing : m == limit ? SetAside() : :second) === :second
+    @test seen == [(1, limit), (2, limit), (3, limit), (2, typemax(Int))]
+    @test ladder((r, m) -> nothing) === nothing
+    @test length(seen) == 3
+end

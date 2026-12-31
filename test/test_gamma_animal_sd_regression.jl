@@ -1,8 +1,9 @@
 using DRModels, Test, Random, LinearAlgebra, Serialization
+using StableRNGs
 import Distributions
 
 function _gamma_animal_sd_fixture(; G = 32, m = 16, seed = 20261022)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     order = randperm(rng, G)
     ids = ["animal_$(i)" for i in order]
     R = 0.5 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
@@ -93,8 +94,8 @@ end
 
     seed = 20261027
     simulator = DRModels._marginal_simulator_build(fit, data; A)
-    actual = simulator(MersenneTwister(seed))
-    oracle_rng = MersenneTwister(seed)
+    actual = simulator(StableRNG(seed))
+    oracle_rng = StableRNG(seed)
     sd_group = exp.(hcat(ones(length(fixture.zgroup)), fixture.zgroup) *
                     coef(fit, :sd))
     latent = sd_group .* (cholesky(Symmetric(fixture.A)).L *
@@ -113,7 +114,7 @@ end
     reloaded = open(deserialize, path)
     @test predict_parameters(reloaded, data)[:sd] ≈ fit.scales[:sd]
     boot = bootstrap_result(fit; data, A, B = 1,
-        rng = MersenneTwister(20261028), failures = :skip)
+        rng = StableRNG(20261028), failures = :skip)
     @test boot.attempted == boot.used == 1
     @test boot.failed == 0
 end

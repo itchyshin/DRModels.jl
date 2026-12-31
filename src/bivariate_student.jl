@@ -51,6 +51,10 @@
 # reference implementation on either side of the port to mirror. The residual
 # (fixed-effects-only) route below is unaffected and stays parity-verified.
 
+# The bivariate control gate uses the same fixed-effect formula check for both densities.
+_ctl_weights_latent_ok(f::BivariateDrmFormula, ::Student) =
+    _ctl_weights_latent_ok(f, Gaussian())
+
 """
     drm(f::BivariateDrmFormula, ::Student; data, g_tol = 1e-8, method = :ML)
 
@@ -61,10 +65,19 @@ Fit a bivariate **Student-t** scatter-correlation model — drmTMB's
 parameters (log link) — not standard deviations; for `ν > 2` the marginal
 `SD = σ·sqrt(ν/(ν−2))` — `rho12` is the **scatter** correlation (guarded
 `atanh` link), and `nu` is the shared degrees of freedom on the `logm2` scale
-`ν = 2 + exp(η)`, so `ν > 2` and the variance is finite.
+`ν = 2 + exp(η)`, so `ν > 2` and the variance is finite. In `Float64`, `2 + exp(η)`
+rounds to `2.0` once `exp(η) <= 2^-52`; public fitted scales and response-scale
+predictions floor the published `ν` at `nextfloat(2.0)` for finite working coordinates, so published `ν`
+stays strictly above `2`, while the working coordinate `η` and likelihood evaluation
+remain unmodified. Near the `ν → 2⁺` boundary (`ν − 2 < 1e-6`), marginal variances
+`σ²·ν/(ν − 2)` diverge and `convergence_status` is `:boundary`.
 
 `nu` is shared across both responses by construction, and **zero `rho12` does
 not mean independent margins** at finite `ν`.
+
+Supply `weights` with one prior weight per input row. Each weight multiplies the
+row's log likelihood, including its marginal likelihood when only one response
+is observed. Rows with zero weight contribute nothing to the likelihood.
 
 ## Structured markers (`phylo`/`relmat`/`animal`/`spatial`) — NOT implemented
 
@@ -113,6 +126,7 @@ f = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
        nu = @formula(nu ~ 1), rho12 = @formula(rho12 ~ 1))
 fit = drm(f, Student(); data = dat)
 2 + exp(coef(fit, :nu)[1])   # estimated shared degrees of freedom
+weighted_fit = drm(f, Student(); data = dat, weights = dat.w)  # dat.w holds prior weights
 ```
 """
 @drm_entry function drm(f::BivariateDrmFormula, fam::Student; data, g_tol::Real = 1e-8,
@@ -140,7 +154,7 @@ fit = drm(f, Student(); data = dat)
             "0.7.0). Use `Gaussian()` for the structured bivariate engines, or " *
             "`LogNormal()` if the response is lognormal (it delegates to the same " *
             "verified Gaussian machinery on log(y))."))
-    return _fit_bivariate_residual(f, fam, data, rhs, g_tol)
+    return _warn_student_nu_boundary(_fit_bivariate_residual(f, fam, data, rhs, g_tol))
 end
 
 function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs,
@@ -161,6 +175,15 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     count(obs1 .& obs2) > 0 ||
         throw(ArgumentError("drm: at least one row must observe both bivariate Student-t " *
             "responses to estimate rho12"))
+    pw = _ctl_weights_or_nothing(n)
+    if pw !== nothing
+        positive = pw .> 0
+        obs1 .&= positive
+        obs2 .&= positive
+        any(obs1 .& obs2) ||
+            throw(ArgumentError("drm: at least one positive-weight row must observe both " *
+                "bivariate Student-t responses to estimate rho12"))
+    end
 
     # Parameter order mirrors drmTMB's dpar order for `biv_student()`:
     # mu1, mu2, sigma1, sigma2, NU, rho12 — nu before rho12.
@@ -176,8 +199,8 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
         ην = Xν * bν; ηr = Xr * br
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            ν = 2 + exp(ην[i])                 # logm2 link ⇒ ν > 2, finite variance
             if obs1[i] && obs2[i]
+                ν = 2 + exp(ην[i])             # logm2 link ⇒ ν > 2, finite variance
                 ρ = RHO_GUARD * tanh(ηr[i])
                 om = 1 - ρ * ρ
                 z1 = (y1[i] - η1[i]) * exp(-ls1[i])
@@ -195,8 +218,9 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
                 # was off by ~36 nats, so the bivariate loglik silently diverged from
                 # the correct bivariate-Normal limit. Reproduced and fixed on branch
                 # claude/twin-gap-bivstudent (test/test_bivariate_student_large_nu.jl).
-                s += log(2π) + ls1[i] + ls2[i] + 0.5 * log(om) +
-                     ((ν + 2) / 2) * log1p(d2 / ν)
+                c = log(2π) + ls1[i] + ls2[i] + 0.5 * log(om) +
+                    ((ν + 2) / 2) * log1p(d2 / ν)
+                s += pw === nothing ? c : pw[i] * c
             elseif obs1[i]
                 # A margin of a bivariate-t is a univariate t with the SAME ν. This
                 # loggamma((ν+1)/2) − loggamma(ν/2) is NOT an exact-recursion case
@@ -205,10 +229,12 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
                 # evaluator `_student_logpdf_std` from student.jl instead of
                 # re-deriving it by hand.
                 z1 = (y1[i] - η1[i]) * exp(-ls1[i])
-                s += -_student_logpdf_std(z1, ην[i]) + ls1[i]
+                c = -_student_logpdf_std(z1, ην[i]) + ls1[i]
+                s += pw === nothing ? c : pw[i] * c
             elseif obs2[i]
                 z2 = (y2[i] - η2[i]) * exp(-ls2[i])
-                s += -_student_logpdf_std(z2, ην[i]) + ls2[i]
+                c = -_student_logpdf_std(z2, ην[i]) + ls2[i]
+                s += pw === nothing ? c : pw[i] * c
             end
         end
         return s
@@ -229,7 +255,10 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol);
                          autodiff = :forward)
     θ̂ = Optim.minimizer(res)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂); context = "bivariate Student-t")
+    H = ForwardDiff.hessian(nll, θ̂)
+    V = _vcov_from_hessian(H; context = "bivariate Student-t")
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
 
     blocks = [:mu1 => rng(1), :mu2 => rng(2), :sigma1 => rng(3), :sigma2 => rng(4),
               :nu => rng(5), :rho12 => rng(6)]
@@ -237,14 +266,17 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
              :nu => nmν, :rho12 => nmr]
     means = Dict(:mu1 => X1 * θ̂[rng(1)], :mu2 => X2 * θ̂[rng(2)])
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
+    ην_hat = Float64.(Xν * θ̂[rng(5)])
     scales = Dict(:sigma1 => exp.(Xs1 * θ̂[rng(3)]),
                   :sigma2 => exp.(Xs2 * θ̂[rng(4)]),
-                  :nu => 2 .+ exp.(Xν * θ̂[rng(5)]),
-                  :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(6)]))
+                  :nu => _student_nu_response.(ην_hat),
+                  :eta_nu => ην_hat,
+                  :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(6)]),
+                  :eta_rho12 => Xr * θ̂[rng(6)])
     return _withiterations(
         _withformula(
             _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n_like,
-                            drm_optim_converged(res), means, obs, scales), nll), f),
+                            opt_converged, means, obs, scales), nll), f),
         Optim.iterations(res))
 end
 
