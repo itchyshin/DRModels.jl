@@ -1,7 +1,9 @@
 # refs #2159: `Student()` with an independent random slope stopped at slope SD = 0, with the
 # log-likelihood of the no-random-effect fit, on near-Gaussian data. The fit now also tries a
-# second start and keeps the higher likelihood. Data and reference values (drmTMB 0.7.0):
-# fixtures/student_indep_start_2159/gen_ref.R; o302.csv comes from gen_outlier.jl.
+# second start and keeps the higher likelihood, unless that would replace a converged fit by one
+# that is not. Data and reference values (drmTMB 0.7.0):
+# fixtures/student_indep_start_2159/gen_ref.R; o302.csv comes from gen_outlier.jl,
+# d155.csv from gen_d155.jl.
 using DRModels, Test, DelimitedFiles
 
 function _data_2159(tag)
@@ -25,5 +27,19 @@ end
         fit = drm(form, Student(); data = _data_2159("o302"))
         @test loglik(fit) ≈ -186.740614 atol = 1e-3
         @test exp(only(coef(fit, :resd))) ≈ exp(-0.778627) rtol = 2e-2
+    end
+    # The second start ends higher on the Laplace value (-195.776) with nu coefficients in the
+    # thousands and no finite covariance. Its exact (quadrature) likelihood is lower.
+    @testset "converged first start is kept" begin
+        m = readdlm(joinpath(@__DIR__, "fixtures", "student_indep_start_2159", "d155.csv"), ',';
+                    header = true)[1]
+        data = (x = Float64.(m[:, 1]), g = String.(m[:, 2]), w = Float64.(m[:, 3]),
+                y = Float64.(m[:, 4]))
+        fit = drm(bf(@formula(y ~ x + (0 + x | g)), @formula(sigma ~ w), @formula(nu ~ w)),
+                  Student(); data = data)
+        @test is_converged(fit)
+        @test all(isfinite, vcov(fit))
+        @test loglik(fit) ≈ -195.989 atol = 1e-3
+        @test coef(fit, :nu) ≈ [1.235, 0.434] atol = 2e-3
     end
 end
