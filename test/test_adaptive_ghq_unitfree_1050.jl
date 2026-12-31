@@ -129,6 +129,20 @@ end
         end
     end
 
+    @testset "badly scaled Gamma slopes still return a fit" begin
+        # The retry ends where the Hessian is not finite for one of the two candidates.
+        for (seed, scale) in ((6048, 1e4), (6024, 3e4))
+            r = Xoshiro(seed); G = 8 + seed % 3 * 4; m = 5; g = repeat(1:G, inner = m)
+            n = length(g); x = randn(r, n); b0 = 0.4 .* randn(r, G); b1 = 0.2 .* randn(r, G)
+            η = 0.3 .+ 0.2 .* x .+ b0[g] .+ b1[g] .* x
+            y = [rand(r, DRModels.Distributions.Gamma(3, exp(e) / 3)) for e in η]
+            fit = DRModels.drm(
+                DRModels.bf(DRModels.@formula(y ~ x1 + (1 + x1 | g)), DRModels.@formula(sigma ~ 1)),
+                DRModels.Gamma(); data = (; y, x1 = x .* scale, g = string.(g)))
+            @test isfinite(fit.loglik)
+        end
+    end
+
     @testset "Unrelated exceptions propagate" begin
         broken = x -> throw(ArgumentError("not a line-search assertion"))
         @test_throws ArgumentError DRModels._optimize_corr_ranef(broken, [0.0], 1e-8, zeros(2, 1))
