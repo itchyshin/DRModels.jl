@@ -760,6 +760,8 @@ function _resolve_relatedness_labels(f::DrmFormula, data, A, ids; coords = nothi
     if labels_A === nothing
         # once per bootstrap_ci / profile call: its refits run under `_without_boundary_warnings`
         get(task_local_storage(), :drm_quiet_boundary, false) === true && return M
+        # the R bridge already matched `A` to this grouping column by label
+        get(task_local_storage(), :drm_labels_aligned_A, nothing) === grp && return M
         @warn "drm: `A` has no labels, so its rows and columns are taken to be the levels " *
               "of `$grp` in order of first appearance in the data. Pass `ids = …` (the " *
               "label of each row of `A`), or `A` as a table whose column names are the " *
