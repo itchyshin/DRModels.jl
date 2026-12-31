@@ -159,3 +159,26 @@ end
         end
     end
 end
+
+# #1225: an intercept and a mean predictor in ordinary units are enough when a `sigma`
+# predictor is in large units (a mass near 3e4): its curvature makes the guard flag every
+# mean coefficient, so the standard errors again came out in the units of y / sd(y), and a
+# Gaussian fit with a small y was read as `:degenerate` from them.
+@testset "#1225 rescaled response with a large-unit sigma predictor" begin
+    mass = 30_000 .+ 5_000 .* randn(StableRNG(936_100), 240)
+    for (fam, d) in ((Gaussian(), _data_936(3)), (Student(), _data_936(2; nu = 4))),
+        f in (bf(@formula(y ~ x), @formula(sigma ~ mass)),
+              bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ mass)))
+
+        base = drm(f, fam; data = (; d.y, d.x, d.g, mass))    # not rescaled
+        se0 = sqrt.(diag(vcov(base)))
+        for k in (1e-3, 1e3)
+            fk = drm(f, fam; data = (; y = k .* d.y, d.x, d.g, mass))
+            want = copy(se0)
+            want[Dict(fk.blocks)[:mu]] .*= k
+            @test isapprox(sqrt.(diag(vcov(fk))) ./ want, ones(length(want)); rtol = 1e-3)
+            @test convergence_status(fk) == convergence_status(base)
+            @test check_drm(fk).ok == check_drm(base).ok
+        end
+    end
+end
