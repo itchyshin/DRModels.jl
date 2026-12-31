@@ -16,7 +16,7 @@ using DRModels, Test, Random
                       "prior_expected"=>[Dict("dpar"=>"mu","coef"=>"x")])
     options = payload.(specs)
     for method in ("profile", "bootstrap")
-        kwargs = (; formula, family="gaussian", data, method, level=0.9, B=5, seed=2026,
+        kwargs = (; formula, family="gaussian", data, method, level=0.9, B=10, seed=2026,
                   parm="fixef:mu:x")
         plain = drm_bridge_inference(;kwargs...)
         for opts in options

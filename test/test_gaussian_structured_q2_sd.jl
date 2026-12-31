@@ -8,10 +8,11 @@
 # coefficient recovery |est - truth| < 1.0 (G = 30 levels, loose, no calibration
 # claim); fit sits at an optimum of the oracle surface (+/- 0.05 steps).
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function _gq2_fixture(; G = 30, m = 12, seed = 20261107)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     R = 0.4 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     s = collect(range(0.7, 1.6; length = G))
     C = Matrix(Diagonal(s) * R * Diagonal(s))
@@ -153,10 +154,11 @@ end
         beta = coef(fit, :mu)
         @test predict(fit, data) ≈ fitted(fit; re = :zero) atol = 1e-10
         @test predict(fit, data; type = :link) ≈ hcat(ones(n), data.x) * beta atol = 1e-10
-        nd = (; x = [-0.7, 0.0, 0.5, 1.1], g = fill("never_seen", 4),
+        nd = (; x = [-0.7, 0.0, 0.5, 1.1],
               z0 = zeros(4), z1 = zeros(4))
         Xnd = hcat(ones(4), nd.x)
         @test predict(fit, nd) ≈ Xnd * beta atol = 1e-10
+        @test_throws "never_seen not seen" predict(fit, merge(nd, (; g = fill("never_seen", 4))))   # #1564
         @test predict(fit, merge(nd, (; g = fill(first(data.g), 4)))) ≈ Xnd * beta atol = 1e-10
         sel = predict(fit, nd; type = :link, se = true)
         @test sel.se ≈ sqrt.(diag(Xnd * vcov(fit)[1:2, 1:2] * Xnd')) atol = 1e-8

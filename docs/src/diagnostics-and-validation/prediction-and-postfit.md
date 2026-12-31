@@ -51,12 +51,42 @@ restores the fitted levels. A fixed-effect level the model never saw is an error
 that names the column, the level and the fitted levels (drmTMB: "unknown factor
 level"); it is never silently coded as the reference level.
 
-**Grouping columns** (the site / group ID in a `(1 | g)` term) are not part of the
-fixed-effect design for population-level `predict`: labels are ignored and an
-unseen site or integer group code is allowed, with every random effect set to
-zero (see [`predict`](@ref) docstring). A site the model did see gets this same
-population-level value, so there is no warning for either. For values that include
-the fitted group effects, call `predict(fit)` without `newdata`.
+**Grouping columns** (the site or group ID in a `(1 | g)` or `phylo(1 | g)` term) do not
+change a prediction at new data, because every random effect is set to zero. A site the
+model did see gets the same population-level value as no site at all. A missing label, or a
+site that was not fitted, is an error that names the column, the level and the fitted
+levels, as in drmTMB:
+
+```@example postfit
+site = repeat(["A", "B", "C", "D"], inner = 125)
+site_dat = (; y = dat.y .+ repeat([-0.6, -0.2, 0.2, 0.6], inner = 125), x = dat.x, site)
+site_fit = drm(bf(@formula(y ~ 1 + x + (1 | site)), @formula(sigma ~ 1 + x)), Gaussian(); data = site_dat)
+try
+    predict(site_fit, (; x = [0.0], site = ["E"]))
+catch err
+    println(err.msg)
+end
+```
+
+To predict for a new site, leave the column out:
+
+```@example postfit
+predict(site_fit, (; x = [0.0]))
+```
+
+- Only the grouping columns of the parameter being predicted are checked: `mu` for
+  `predict`, and every parameter for `predict_parameters`, with the group of an
+  `sd(g) ~ z` formula.
+- Labels are compared by their text, so `"3"` is the integer group `3`.
+- Only levels on rows the fit used count. A site whose responses are all missing, or a tree
+  tip without data, was not fitted.
+- A grouping column that is also a predictor, such as a numeric `year` in
+  `y ~ year + (1 | year)`, may hold new values. So may a column of numbers that another
+  parameter uses as a number, because one table serves every parameter.
+- With an `sd(g) ~ z` formula, `predict_parameters` treats each row as its own group when
+  the grouping column is left out.
+
+For values that include the fitted group effects, call `predict(fit)` without `newdata`.
 
 ### Standard errors (the delta method)
 
@@ -93,6 +123,14 @@ pp = predict_parameters(fit, nd; se = true)
 pp[:sigma].value, pp[:sigma].se  # fitted σ and its SE at x = -1, 0, 1
 ```
 
+Some fits limit a linear predictor to a fixed band, for example log `σ` to ±15 in Gamma and Beta
+fits. Far outside the data a prediction can leave that band. Its standard error is then `NaN`, and
+a warning names the parameter and the rows. [`predict_parameters`](@ref) lists the bands.
+
+Without new data, `predict_parameters(fit)` returns the parameters for the rows used in
+the fit. As in `predict(fit)`, the random and structured effects are at their fitted
+modes. An error names any parameter that the fit does not keep for each row.
+
 ## Sweeping a predictor: `prediction_grid`
 
 To trace a parameter across a covariate, build a grid with
@@ -104,6 +142,9 @@ holds everything else at a reference value, then composes straight into
 grid = prediction_grid((; x = dat.x), x = range(-2, 2; length = 5))
 predict_parameters(fit, grid)[:sigma]   # σ̂ rising across the x sweep
 ```
+
+Leave grouping columns out of the reference table. A numeric group id would be held at its
+mean, which is not a fitted group, so the prediction stops.
 
 ## In-sample fitted parameters
 
@@ -154,9 +195,13 @@ rq = residuals(fit; type = :quantile)
     0.12 at 10 and 0.21 at 20. Read the residuals from those routes as
     approximate when σ̂_b/σ̂ is above about 3. Gaussian `(1 | g)` on the mean and
     Gaussian / LogNormal `phylo(1 | g)` already use the closed-form marginal and
-    are not affected. Separately, every continuous family computes
-    `Φ⁻¹(clamp(Φ(z), eps, 1 − eps))`, which loses upper-tail precision (error
-    about 6e-6 at z = 7 and 8e-3 at z = 8) and caps |r| at about 8.13.
+    are not affected. Separately, a fixed-effect or plug-in Gaussian fit returns the
+    exact standardised residual, and the other continuous families invert the
+    smaller tail probability directly instead of clipping it at (eps, 1 − eps), so
+    |r| is no longer capped at about 8.13; it is clipped (at about 37) only when the
+    tail probability underflows. The closed-form routes above are unchanged. The
+    Gauss–Hermite mixture routes still evaluate the mixture CDF numerically, so
+    their residuals are only as precise as that mixture.
 
 !!! note "Quantile residuals with a structured mean: DRModels.jl vs drmTMB"
     **Decisions (Shinichi, 25 Oct and 17 Nov 2026, [#1101](https://github.com/itchyshin/DRModels.jl/issues/1101)):**
@@ -176,7 +221,7 @@ rq = residuals(fit; type = :quantile)
     |---|---|---|
     | marginal | `(y − Xβ̂) / √(σ̂² + σ̂_b² C_ii)` | DRModels.jl (default Gaussian `phylo(1 \| g)` route) |
     | conditional | `(y − Xβ̂ − û) / σ̂` | drmTMB's `residuals(type = "quantile")` code |
-    | fixed-effect only | `(y − Xβ̂) / σ̂` | what drmTMB's residual help text describes |
+    | fixed-effect only | `(y − Xβ̂) / σ̂` | neither package for these fits (drmTMB's help described this form until October 2026) |
 
     On that model the two engines agree to within 3.5e-9 under either
     convention, so the gap is the convention, not the fit. Marginal residuals
