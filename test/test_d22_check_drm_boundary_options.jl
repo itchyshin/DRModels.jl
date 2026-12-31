@@ -41,7 +41,7 @@ using StatsModels: @formula
                       (threshold=0.9, checked=false, max_abs_rho=NaN, at_boundary=false))
         @test isequal(report.sd_boundary_check,
                       (threshold=0.01, checked=false, min_scaled_sd=NaN,
-                       reference_scale=std(fit.obs[:mu]), at_boundary=false))
+                       reference_scales=Dict{Symbol,Float64}(), at_boundary=false))
     end
 
     @testset "Gaussian random intercept SD" begin
@@ -60,7 +60,7 @@ using StatsModels: @formula
             check = report.sd_boundary_check
             @test check.threshold === threshold
             @test check.checked === true
-            @test check.reference_scale ≈ reference_scale
+            @test check.reference_scales[:g] ≈ reference_scale
             @test check.min_scaled_sd ≈ min_scaled_sd
             @test check.at_boundary === at_boundary
         end
@@ -89,5 +89,55 @@ using StatsModels: @formula
             @test check.max_abs_rho ≈ max_abs_rho
             @test check.at_boundary === at_boundary
         end
+    end
+
+    @testset "Random effect on sigma: its SD is on the log scale" begin
+        g = repeat(string.(1:12); inner=8)
+        b = repeat(range(-1.0, 1.0; length=12); inner=8)
+        y_s = 1.0 .+ 0.5 .* x .+ exp.(b) .* randn(rng, n)
+        f = bf(@formula(y_s ~ 1 + x), @formula(sigma ~ 1 + (1 | g)))
+        fit1 = drm(f, Gaussian(); data=(; y_s, x, g))
+        fit100 = drm(f, Gaussian(); data=(; y_s = 100 .* y_s, x, g))
+        sd1 = only(values(DRModels.re_sd(fit1)))
+        for (fit, threshold) in ((fit1, 2sd1), (fit100, 2sd1), (fit1, sd1 / 2), (fit100, sd1 / 2))
+            check = check_drm(fit; sd_boundary=threshold).sd_boundary_check
+            @test check.reference_scales == Dict(:g_logsigma => 1.0)
+            @test check.min_scaled_sd ≈ sd1 rtol=1e-3
+            @test check.at_boundary === (threshold > sd1)
+        end
+    end
+
+    @testset "Two-response (1 | p | g): each SD in the units of its own response" begin
+        g = repeat(string.(1:16); inner=6)
+        u = repeat(randn(rng, 16); inner=6)
+        y1 = 1.0 .+ 0.4 .* x .+ u .+ randn(rng, n)
+        y2 = -0.5 .+ 0.2 .* x .+ 0.6 .* u .+ randn(rng, n)
+        f = bf(; mu1=@formula(y1 ~ 1 + x + (1 | p | g)), mu2=@formula(y2 ~ 1 + x + (1 | p | g)),
+               sigma1=@formula(sigma1 ~ 1), sigma2=@formula(sigma2 ~ 1), rho12=@formula(rho12 ~ 1))
+        checks = map((1.0, 1e4)) do k
+            fit = drm(f, Gaussian(); data=(; y1 = k .* y1, y2, x, g))
+            check = check_drm(fit; sd_boundary=0.01).sd_boundary_check
+            @test check.reference_scales[:g_mu1] ≈ std(k .* y1)
+            @test check.reference_scales[:g_mu2] ≈ std(y2)
+            check
+        end
+        @test checks[2].min_scaled_sd ≈ checks[1].min_scaled_sd rtol=1e-3
+        @test checks[2].at_boundary === checks[1].at_boundary
+    end
+
+    @testset "rho check reads a recov correlation that vc refuses" begin
+        rho = 0.99
+        theta = [0.1, 0.2, -0.5, 0.3, -0.7, atanh(rho / DRModels._Q2_RHO_BOUND)]
+        fit = DRModels.DrmFit(DRModels.Poisson(),
+            [:mu => 1:2, :sd_intercept => 3:4, :sd_slope => 5:5, :recov => 6:6],
+            [:mu => ["(Intercept)", "x"], :sd_intercept => ["(Intercept)", "z"],
+             :sd_slope => ["(Intercept)"], :recov => ["g:atanh_rho"]],
+            theta, [i == j ? 0.01 : 0.0 for i in 1:6, j in 1:6], -10.0, 10, true,
+            Dict(:mu => fill(1.0, 10)), Dict(:mu => Float64.(0:9)), Dict{Symbol,Vector{Float64}}())
+        fit = DRModels._withnll(fit, t -> 10.0 + sum(abs2, t .- theta) / 2, (gr, t) -> (gr .= t .- theta))
+        check = check_drm(fit; rho_boundary=0.98).rho_boundary_check
+        @test check.checked
+        @test check.max_abs_rho ≈ rho
+        @test check.at_boundary
     end
 end
