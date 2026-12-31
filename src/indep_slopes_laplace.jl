@@ -202,6 +202,19 @@ function _indep_laplace_restarts(restart, nll, res, last_b)
         end
         res, nllhat, Hfinal, converged = res2, nll2, H2, converged2
     end
+    # The inner mode is warm-started and a Student inner objective can have several
+    # modes, so report only a value that a further call to `nll` repeats. Otherwise
+    # the fit keeps no likelihood, curvature or convergence claim.
+    θ̂ = Optim.minimizer(res)
+    if isfinite(nllhat) && nllhat < 1e17
+        bprev = copy(last_b)
+        again = nll(θ̂)
+        last_b .= bprev
+        if !isapprox(again, nllhat; rtol = 1e-10)
+            nllhat, converged = NaN, false
+            Hfinal = fill(NaN, length(θ̂), length(θ̂))
+        end
+    end
     return res, nllhat, Hfinal, converged
 end
 
@@ -374,10 +387,12 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     end
     θ̂ = Optim.minimizer(res)
     famname = _indep_famname(kind)
-    # A barrier or non-finite Hessian goes through `_vcov_from_hessian`, which
-    # raises the #1220 `ArgumentError` instead of returning a silent NaN covariance.
-    V = _vcov_from_hessian(Hfinal;
-                           context = "Laplace $famname (independent random intercepts/slopes)")
+    # A barrier or non-finite Hessian gives a NaN covariance with a warning and
+    # `converged = false`: the fit is returned, so later rescue starts still run.
+    V = all(isfinite, Hfinal) ?
+        _vcov_from_hessian(Hfinal;
+                           context = "Laplace $famname (independent random intercepts/slopes)") :
+        _vcov_or_nan(Hfinal)
     labels = [c[4] for c in comps]
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ]
     names = Pair{Symbol,Vector{String}}[:mu => nmμ]
