@@ -81,21 +81,13 @@ end
         end
     end
 
-    @testset "Raw Hessian reuse and covariance contract" begin
+    @testset "Covariance verdict is independent of the convergence verdict" begin
         for predictor in (:ordinal, :categorical), singular in (false, true)
             model = finite_fixture(predictor; singular = singular)
             theta = zeros(D._finite_joint_ntheta(model))
             nll = t -> D.prepared_joint_nll(model, t)
-            reference_H = FD.hessian(nll, theta)
-            reference_cov, reference_status = D._joint_hessian_covariance(nll, theta)
-            info = D._FiniteJointInformation(nll, nothing)
-            @test info.H === nothing
-            covariance, status = D._joint_hessian_covariance(info, theta)
-            @test info.H !== nothing
-            @test info.H ≈ reference_H
-            @test status === reference_status
-            @test isequal(covariance, reference_cov)
-            @test D._unitfree_converged(reference_H, FD.gradient(nll, theta))
+            _, reference_status = D._joint_hessian_covariance(nll, theta)
+            @test D._unitfree_converged(FD.hessian(nll, theta), FD.gradient(nll, theta))
 
             fit = D.fit_prepared_joint(model; initial = theta, g_tol = 1e-6)
             summary = D.joint_missing_summary(fit)
@@ -114,33 +106,29 @@ end
     @testset "Capped, invalid and barrier points cannot pass stationarity" begin
         bowl = t -> t[1]^2 + 9.0 * t[2]^2
         theta = zeros(2)
-        H = FD.hessian(bowl, theta)
         stationary = Opt.optimize(bowl, theta, Opt.LBFGS(),
                                   Opt.Options(g_tol = 1e-10); autodiff = :forward)
         capped = Opt.optimize(bowl, ones(2), Opt.LBFGS(),
                               Opt.Options(iterations = 1, g_tol = 1e-14); autodiff = :forward)
         @test !D._optim_capped(stationary)
         @test D._optim_capped(capped)
-        @test D._finite_joint_converged(stationary, bowl, theta, 0.0, H)
+        @test D._finite_joint_converged(stationary, bowl, theta, 0.0)
         # Supply a stationary point deliberately to isolate the cap guard.
-        @test !D._finite_joint_converged(capped, bowl, theta, 0.0, H)
+        @test !D._finite_joint_converged(capped, bowl, theta, 0.0)
         for value in (NaN, Inf, -Inf, 1e18, 2e18)
-            @test !D._finite_joint_converged(stationary, bowl, theta, value, H)
+            @test !D._finite_joint_converged(stationary, bowl, theta, value)
         end
         for value in (NaN, Inf, -Inf)
-            @test !D._finite_joint_converged(stationary, bowl, [value, 0.0], 0.0, H)
-            invalid_H = copy(H)
-            invalid_H[1, 1] = value
-            @test !D._finite_joint_converged(stationary, bowl, theta, 0.0, invalid_H)
+            @test !D._finite_joint_converged(stationary, bowl, [value, 0.0], 0.0)
         end
-        @test !D._finite_joint_converged(stationary, bowl, theta, 0.0, nothing)
-        @test !D._finite_joint_converged(stationary, bowl, theta, 0.0, [-1.0 0.0; 0.0 1.0])
+        saddle = t -> t[2]^2 - t[1]^2
+        @test !D._finite_joint_converged(stationary, saddle, theta, 0.0)
         bad_gradient = t -> sqrt(t[1]) + t[2]^2
-        @test !D._finite_joint_converged(stationary, bad_gradient, theta, 0.0, H)
+        @test !D._finite_joint_converged(stationary, bad_gradient, theta, 0.0)
         failed_gradient = t -> throw(DomainError(t))
-        @test !D._finite_joint_converged(stationary, failed_gradient, theta, 0.0, H)
+        @test !D._finite_joint_converged(stationary, failed_gradient, theta, 0.0)
         interrupted = t -> throw(InterruptException())
-        @test_throws InterruptException D._finite_joint_converged(stationary, interrupted, theta, 0.0, H)
+        @test_throws InterruptException D._finite_joint_converged(stationary, interrupted, theta, 0.0)
     end
 
     @testset "Barrier rejection through the prepared fit" begin

@@ -379,31 +379,16 @@ function _finite_joint_blocks(model::PreparedFiniteJointModel)
     return blocks, names
 end
 
-# Keep the observed information computed by _joint_hessian_covariance, which
-# owns the covariance inversion and failure-status conventions. Retain the raw
-# Hessian even when inversion fails: stationarity has a singular-Hessian fallback.
-mutable struct _FiniteJointInformation{F} <: Function
-    nll::F
-    H::Union{Nothing,Matrix{Float64}}
-end
-
-(info::_FiniteJointInformation)(theta) = info.nll(theta)
-
-function ForwardDiff.hessian(info::_FiniteJointInformation, theta::AbstractVector{Float64})
-    H = ForwardDiff.hessian(info.nll, theta)
-    info.H = copy(H)
-    return H
-end
-
-function _finite_joint_converged(res, nll, theta, nll_value, H)
+# The Hessian is evaluated here rather than taken from _joint_hessian_covariance,
+# so that the verdict does not depend on how that helper differentiates.
+function _finite_joint_converged(res, nll, theta, nll_value)
     _optim_capped(res) && return false
     all(isfinite, theta) || return false
     isfinite(nll_value) && nll_value < 1e18 || return false
-    H === nothing && return false
-    all(isfinite, H) || return false
     try
+        H = ForwardDiff.hessian(nll, theta)
         g = ForwardDiff.gradient(nll, theta)
-        all(isfinite, g) || return false
+        all(isfinite, H) && all(isfinite, g) || return false
         return _unitfree_converged(H, g)
     catch err
         err isa InterruptException && rethrow()
@@ -425,10 +410,9 @@ function fit_prepared_joint(model::PreparedFiniteJointModel;
     theta = Float64.(Optim.minimizer(result))
     finite_theta = all(isfinite, theta)
     nll_value = finite_theta ? nll(theta) : Inf
-    info = _FiniteJointInformation(nll, nothing)
-    covariance, covariance_status = _joint_hessian_covariance(info, theta)
-    converged = _finite_joint_converged(result, nll, theta, nll_value, info.H)
+    converged = _finite_joint_converged(result, nll, theta, nll_value)
     optimizer_status = converged ? :converged : :not_converged
+    covariance, covariance_status = _joint_hessian_covariance(nll, theta)
     moments = if finite_theta && isfinite(nll_value)
         prepared_joint_conditional_moments(frozen, theta)
     else
