@@ -366,11 +366,15 @@ end
 _profile_eval_failed(f) = isnan(f) || f == -Inf || (isfinite(f) && f >= 1e16)
 
 # #1430: Nelder-Mead's simplex-spread stopping rule is not a stationarity
-# test. Check the constrained objective in nuisance coordinates at the actual
-# minimizer. The stored NLL need not accept dual numbers, so use central
-# differences, sharing the axial probes between the gradient and Hessian.
+# test. Judge the constrained objective in nuisance coordinates at the actual
+# minimizer, and polish an end point that fails. The stationarity verdict only
+# chooses whether to polish, and whether to use the polished point: it never
+# refuses a solve that Optim finished. Refusing lost profile limits that agree
+# with a dense likelihood (badly scaled covariates). The stored NLL need not
+# accept dual numbers, so use central differences, sharing the axial probes
+# between the gradient and Hessian.
 function _ratio_profile_value(obj, res)
-    _optim_capped(res) && return NaN
+    Optim.converged(res) || return NaN
     z = Optim.minimizer(res)
     all(isfinite, z) || return NaN
 
@@ -381,29 +385,27 @@ function _ratio_profile_value(obj, res)
         f = obj(x)
         return isfinite(f) && !_profile_eval_failed(f) ? f : NaN
     end
-    try
-        val = _objective_at_minimizer(checked, res)
-        isfinite(val) || return NaN
-        verdict = _ratio_stationarity(checked, z, val)
-        verdict === :stationary && return val
-        verdict === :invalid && return NaN
-        # Nelder-Mead can satisfy the rule's minimum only loosely. Polish with a
-        # gradient optimiser from its end point and judge the result again.
-        barriered(x) = (f = checked(x); isnan(f) ? 1e18 : f)
-        polished = try
-            Optim.minimizer(Optim.optimize(barriered, copy(z),
-                Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()),
-                Optim.Options(iterations = 200, g_tol = 1e-8)))
-        catch err
-            err isa InterruptException && rethrow()
-            nothing
-        end
-        vp = polished === nothing ? NaN : checked(polished)
-        isfinite(vp) && vp <= val || return NaN
-        return _ratio_stationarity(checked, polished, vp) === :stationary ? vp : NaN
+    val = try
+        _objective_at_minimizer(checked, res)
     catch err
         err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return NaN
+    end
+    isfinite(val) || return NaN
+    try
+        _ratio_stationarity(checked, z, val) === :nonstationary || return val
+        # Nelder-Mead can satisfy the rule's minimum only loosely. Polish with a
+        # gradient optimiser from its end point and judge the result again.
+        barriered(x) = (f = checked(x); isnan(f) ? 1e18 : f)
+        polished = Optim.minimizer(Optim.optimize(barriered, copy(z),
+            Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()),
+            Optim.Options(iterations = 200, g_tol = 1e-8)))
+        vp = checked(polished)
+        isfinite(vp) && vp <= val || return val
+        return _ratio_stationarity(checked, polished, vp) === :stationary ? vp : val
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        return val
     end
 end
 
@@ -439,7 +441,12 @@ function _ratio_stationarity(f, z, val)
             H[i, j] = H[j, i] = ((fpp - fpm) - (fmp - fmm)) / (4 * hi * hj)
         end
     end
-    return _unitfree_converged(H, g) ? :stationary : :nonstationary
+    # A variance component at its floor leaves a flat coordinate (zero curvature).
+    # `_unitfree_converged` then judges the gradient without rescaling it, so the
+    # verdict would move with the units of the other coordinates. Put every
+    # coordinate that has curvature on its own scale before asking.
+    d = [H[i, i] > 0 ? 1 / sqrt(H[i, i]) : 1.0 for i in 1:n]
+    return _unitfree_converged(H .* (d .* d'), g .* d) ? :stationary : :nonstationary
 end
 
 # Search one direction (dir = ±1) for the ratio v where the profile NLL crosses
