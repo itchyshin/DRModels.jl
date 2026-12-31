@@ -37,7 +37,8 @@ for (q in 1:2) for (kind in names(C)) if (q == 2 || kind != "phylo") for (seed i
   g <- fit$obj$gr(fit$opt$par)
   v <- if (q == 1) c(b0 = fit$par$mu[[1]], b1 = fit$par$mu[[2]], sd = fit$sdpars$mu[[1]], sigma = exp(fit$par$sigma[[1]]), se0 = se[1], se1 = se[2]) else
     c(b10 = fit$par$mu1[[1]], b11 = fit$par$mu1[[2]], b20 = fit$par$mu2[[1]], b21 = fit$par$mu2[[2]], sd1 = fit$sdpars$mu[[1]], sd2 = fit$sdpars$mu[[2]],
-      cor = fit$corpars[[kind]][[1]], sigma1 = exp(fit$par$sigma1[[1]]), sigma2 = exp(fit$par$sigma2[[1]]), rho12 = tanh(fit$par$rho12[[1]]))
+      cor = fit$corpars[[kind]][[1]], sigma1 = exp(fit$par$sigma1[[1]]), sigma2 = exp(fit$par$sigma2[[1]]), rho12 = tanh(fit$par$rho12[[1]]),
+      setNames(se, paste0("se", seq_along(se))))     # b10 b11 b20 b21 log(sigma1) log(sigma2) atanh(rho12)
   ref[[length(ref) + 1]] <- data.frame(kind, q, seed, quantity = c(names(v), "loglik", "maxgrad", "code"), value = c(v, as.numeric(logLik(fit)), max(abs(g)), fit$opt$convergence))
 }
 ref <- do.call(rbind, ref); ref$value <- format(ref$value, digits = 15, trim = TRUE)

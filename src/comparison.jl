@@ -64,8 +64,8 @@ refused: the two are different models of the same rows, not nested ones (#1002).
 from `SkewNormal`, these nests put the extra parameter at the edge of its range, so the
 plain `χ²` p-value is conservative there, as described below for `Poisson` in
 `NegBinomial2`. Two `Binomial` fits with different links are not checked.
-`lrt_boundary` does not verify that `q` matches the number of variance-component
-parameters that differ (#1002).
+`lrt_boundary` warns when `q` does not match the number of standard deviations that
+differ, in the cases its docstring lists (#1002).
 
 !!! warning "Variance components and Poisson ⊂ NB2 are a boundary null"
     The `χ²(dof)` reference is only valid when the extra parameters in `full` are
@@ -352,6 +352,24 @@ function _single_variance_boundary_guard(reduced::DrmFit, full::DrmFit, Δdof::I
         "lrtest: `mixture = true` is only for a pair that differs by exactly one " *
         "variance component (reference 0.5 χ²(0) + 0.5 χ²(1)); $reason. " *
         "Call `lrtest(reduced, full)` for the plain test, or use a parametric bootstrap."))
+end
+
+# `lrt_boundary` (#1002): `q` should count the variances at 0 that separate the two fits.
+# Warn only where that count is known and positive: the same family (or Poisson ⊂
+# NegBinomial2). A pair that adds no variance stays quiet, and so does one that differs in a
+# zero-inflation or hurdle block (a boundary null that is not a variance).
+function _boundary_q_warn(reduced::DrmFit, full::DrmFit, q::Integer)
+    nest = _family_boundary_nest(reduced, full)
+    nest === nothing && nameof(typeof(reduced.family)) !== nameof(typeof(full.family)) &&
+        return nothing
+    width(f, p) = sum(Int[length(r) for (k, r) in f.blocks if k === p])
+    any(p -> width(reduced, p) != width(full, p), (:zi, :hu, :zoi, :coi)) && return nothing
+    nsd = _sd_and_correlation_counts(full)[1] - _sd_and_correlation_counts(reduced)[1]
+    expected = nsd + (nest === nothing ? 0 : nest.q)
+    (expected <= 0 || q == expected) && return nothing
+    @warn "lrt_boundary: `q` = $q, but the two fits differ by $expected variance " *
+          "component(s) tested at 0. Check `q`."
+    return nothing
 end
 
 # Number of SD parameters and of correlation parameters in the variance-component

@@ -68,11 +68,12 @@ end
     _or_check(fit, ref)
     # an offset is not an estimated column
     @test !any(occursin("offset", n) for (_, v) in fit.coefnames for n in v)
-    # hurdle Poisson is refused outright (#726); ZIP + offset + a random effect is refused below
+    # hurdle Poisson is refused outright (#726); ZIP + offset + a random slope is refused below
+    # (ZIP + offset + `(1 | g)` is fitted: test_zi_re_laplace_parity.jl)
     @test_throws ArgumentError drm(bf(@formula(y_zip ~ x1 + offset(off)), @formula(hu ~ x2)), Poisson(); data = _OR_D)
     g = repeat(string.("g", 1:10), inner = 16)
     dg = merge(_OR_D, (; g))
-    @test_throws ErrorException drm(bf(@formula(y_zip ~ x1 + offset(off) + (1 | g)), @formula(zi ~ x2)), Poisson(); data = dg)
+    @test_throws ErrorException drm(bf(@formula(y_zip ~ x1 + offset(off) + (1 + x1 | g)), @formula(zi ~ x2)), Poisson(); data = dg)
     # predict gives the Poisson mean and moves with the offset
     @test predict(fit, _OR_D) ≈ exp.(fit.theta[1] .+ fit.theta[2] .* _OR_D.x1 .+ _OR_D.off) rtol = 1e-8   # the Poisson mean lambda
     nd = (; x1 = _OR_D.x1[1:5], x2 = _OR_D.x2[1:5], off = _OR_D.off[1:5])

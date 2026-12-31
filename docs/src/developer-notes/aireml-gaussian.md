@@ -107,7 +107,7 @@ Hessian = 2 AI - E + T,        average of Hessian and E = AI + T/2
 `T[k,l] = sum_m (df/dtheta_m) d2theta_m / dphi_k dphi_l`. `T` is thus 0 at an interior optimum, but
 not on the way there. As a variance goes to 0, the score on the log scale is O(sigma^2) and AI is
 O(sigma^4), so a plain AI step grows like 1/sigma^2 and `T` is the leading term of the Hessian. The
-solver therefore uses `AI + T/2`; in trials plain AI took up to 190 steps where this took 5 to 12. The AI matrix is never used for standard errors.
+solver therefore uses `AI + T/2`; in trials plain AI took up to 190 steps where this took 5 to 12. The AI matrix is never used for standard errors (section 10).
 
 ## 7. The loop
 
@@ -131,7 +131,7 @@ Two responses use this loop from four starts and keep the highest end point. The
 divided by their residual SDs, so units do not matter. The scale-free gradient rule of
 `convergence_status` is then applied to the exact score. If it fails, the present L-BFGS fit runs from
 its own starts and from this end point, and the higher restricted likelihood is kept. Standard errors
-are computed as before.
+are described in section 10.
 
 If the best end point has a group SD near 0 or a group correlation near +-1, a further check follows.
 The score in `phi` vanishes at such an edge whether or not it is a maximum. So the solver looks at the
@@ -201,7 +201,8 @@ a second random effect.
 with one response, the same three and `phylo` with two, three data sets each. The new engine gives the
 same restricted likelihood to 1.6e-5 or better. The largest gap is at a group correlation of 1, where the
 new engine is higher. Means, SDs and correlations agree to 6e-6. With one response, standard errors agree
-to 3e-9. Two-response standard errors were not compared.
+to 3e-9. With two, those of the means, log residual SDs and `atanh(rho12)` agree to a relative 1e-4 or
+better on all 12 data sets.
 
 Whole-fit times in seconds, standard errors included, on one core of the same machine. Each entry is the
 median over 10 data sets of the fastest repeat, except 500 levels, which is a single fit. Julia engines
@@ -222,8 +223,94 @@ ran in random order; drmTMB ran afterwards on the same data. There were four row
 | `relmat`, two responses | 200 | 14 | 1.4 | 1.4 |
 
 With two responses and a dense relatedness matrix the new engine loses its lead over drmTMB as the number
-of levels grows. Most of its time then goes to the standard errors, which use finite differences.
+of levels grows. The two-response rows were measured when the standard errors still came from finite
+differences of the likelihood, which took most of the time; section 10 gives the later change.
 
 A simpler method was also tried for two responses: L-BFGS with the exact score, from the same four
 starts. Its search took 5 to 7 times as long as the AI-REML loop and reached the same likelihood
 (`bench/aireml_q2_exact_lbfgs.jl`; gradient tolerance 1e-6).
+
+## 10. Two responses: stored objective and standard errors
+
+`fit.nll` of a two-response REML fit is the objective that was minimised:
+
+```
+R(beta, phi) = -(ML log-likelihood at beta, phi) + 1/2 log|X'V^-1 X| - 1/2 p log(2 pi)
+```
+
+with `p` the number of mean coefficients in both responses. Over `beta` it is smallest at the GLS
+coefficients `b(phi)`, where it equals minus the restricted log-likelihood. `gradient`, `hessian`,
+`check_drm`, `convergence_status` and profile intervals all read it. `objective_at` puts `beta` at
+`b(phi)` for the variances it is given. Before, `fit.nll` was the ML objective, whose gradient at the REML
+optimum is not zero.
+
+`vcov` is the inverse of the Hessian of `R`. Since `R(beta, phi) = R(b(phi), phi) + 1/2 (beta - b)' S (beta - b)`
+with `S = X'V^-1 X`, that Hessian at `beta = b(phi)` has the blocks
+
+```
+S          -S J
+-J'S       H + J'S J,        J = db/dphi,   db/dphi_k = -(X'V^-1 X)^-1 X'V^-1 V_k P y
+```
+
+`J` uses the working variates `V_k P y` of section 5. `H` is the Hessian of the restricted likelihood in
+`phi`. It is a five-point difference of the exact score with step 0.01. Its error is of order `h^4`, about 1e-8 on the
+correlation scale. A narrower step was worse: with a residual SD of 1e-4 beside a group SD near 1, a
+two-point difference with step 1e-5 left no usable standard error. At that ratio the errors are now
+within 1 percent of a dense calculation, at 1e-3 within 1e-4.
+
+At an edge, such as a group correlation of +-1, the standard error of the parameter that the data do not
+identify is missing and the others are reported.
+
+Whole-fit times in seconds before and after this change, on one core of a Mac, four rows per level, median
+over 5 data sets of the fastest of 3 repeats:
+
+| Model | Levels | Before | After |
+|:--|--:|--:|--:|
+| `relmat`, two responses | 50 | 0.082 | 0.034 |
+| `relmat`, two responses | 100 | 0.31 | 0.13 |
+| `relmat`, two responses | 200 | 1.3 | 0.65 |
+| `phylo`, two responses | 128 | 0.056 | 0.028 |
+| `phylo`, two responses | 512 | 0.20 | 0.094 |
+
+## 11. The same objective for the other REML models
+
+Every exact Gaussian REML fit now stores `R(beta, phi)` of section 10 in `fit.nll`: fixed effects,
+ordinary, crossed and structured effects, `meta_V`, `sd()` formulas, and two responses with fixed effects
+or `(1 | p | g)`. Some of them search with the mean profiled out. Their `fit.nll.objective` is
+`R(b(phi), phi)`, whose gradient in the mean slots is zero, and calling `fit.nll` gives `R(beta, phi)`.
+
+`objective_at` moves `beta` to `b(phi)`. As `R` is quadratic in `beta`, one Newton step from central
+differences is exact apart from rounding, and it works for objectives that do not take dual numbers.
+
+Two kinds of fit are different, because their likelihood is a Laplace approximation: q = 4, and a
+phylogenetic effect on `sigma`. For them `gradient` reads the REML criterion, and calling `fit.nll`
+still gives the ML value.
+
+## 12. Coverage of profile intervals
+
+`bench/reml_profile_coverage.jl` simulates data, fits ML and REML to the same data sets, and asks how often a
+95% profile interval contains the true value. A search that fails counts as a miss. There are 2,000 data sets per
+design with one response and 1,000 with two. The Monte Carlo standard error is 0.4 to 0.7 points with one response
+and 0.7 to 0.9 with two. Every group has 5 rows, or 3 for `phylo`. The group SD is 0.5 (0.7 with two responses), the
+residual SD 0.8. The script's header has the other values.
+
+Coverage in percent, ML then REML:
+
+| Design | Groups | Intercept | Slope of `x` (varies within groups) | Slope of `z` (group level) | Group SD | Residual SD | `rho12` |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| `(1 \| g)` | 6 | 89.3, 94.6 | 93.8, 94.8 | 89.1, 94.4 | 84.5, 97.0 | 93.0, 93.5 | |
+| `(1 \| g)` | 20 | 93.8, 95.1 | 94.7, 95.1 | 93.8, 95.1 | 92.2, 94.5 | 95.2, 96.0 | |
+| `relmat(1 \| g)` | 20 | 90.8, 93.8 | 94.0, 94.0 | 92.8, 94.3 | 88.0, 94.0 | 94.5, 94.7 | |
+| `phylo(1 \| g)` | 32 | 90.8, 94.3 | 94.5, 95.0 | 94.0, 94.8 | 88.8, 94.5 | 94.0, 94.7 | |
+| two responses, `(1 \| p \| g)` | 12 | 90.1, 93.7 | 94.0, 94.6 | 90.7, 93.1 | not run | 94.3, 94.7 | 94.1, 94.4 |
+| two responses, `(1 \| p \| g)` | 30 | 92.1, 92.8 | 95.0, 95.1 | 92.6, 93.7 | not run | 93.6, 94.2 | 94.5, 94.7 |
+| two responses, `relmat(1 \| g)` | 20 | 92.0, 95.0 | 92.9, 93.5 | 92.9, 94.5 | not run | 94.4, 95.0 | 94.1, 94.2 |
+
+For two responses the table shows the first response. REML coverage was at least as high as ML coverage in every
+cell. The gain is largest where few groups inform the parameter: the intercept, `z` and the group SD. For the
+slope of `x`, the residual SD and `rho12` the two are close. REML intervals are still a little short with two responses
+(92.8 to 95.1%), and long for the group SD with 6 groups (97.0%).
+
+`bench/out/aireml/profile_coverage.csv` has these numbers with the failed searches. Not covered: `animal` and
+`spatial` as their own designs, q = 4, random slopes, predictors of `sigma`, the group SDs and correlation of
+two-response fits, bootstrap intervals, and other families.
