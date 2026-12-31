@@ -1,0 +1,1 @@
+- **`aicc` applies the `aic` checks even when the small-sample correction is undefined.** When `n <= k + 1`, `aicc` on a penalized (MAP) fit returned `Inf`; it is now refused, as `aic` and `aicc` with larger `n` already are. Unconverged or REML fits of this size now give the same warnings as `aic`. ML results are unchanged.
