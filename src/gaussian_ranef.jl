@@ -424,9 +424,35 @@ function _split_ranef(rhs; allow_phylo_slope::Bool = false,
             push!(fixed, t)
         end
     end
+    _refuse_repeated_re(re)
     fixed_rhs = isempty(fixed) ? ConstantTerm(1) :
                 length(fixed) == 1 ? fixed[1] : Tuple(fixed)
     return fixed_rhs, re, metav, structured, structured_slope, temporal_term, animal_slope
+end
+
+# The coefficients of a random-effect lhs as a sorted list, whatever the spelling: `0 + x` and `x + 0`
+# are the same term. `nothing` for a form that the routes refuse themselves.
+function _re_coefficients(lhs)
+    args = lhs isa FunctionTerm && lhs.f === (+) ? lhs.args : [lhs]
+    all(a -> a isa Term || (a isa ConstantTerm && a.n in (0, 1)), args) || return nothing
+    vars = String[string(a.sym) for a in args if a isa Term]
+    const_ = [a.n for a in args if a isa ConstantTerm]
+    return sort!(1 in const_ && !(0 in const_) ? push!(vars, "(Intercept)") : vars)
+end
+
+# The same coefficients twice on one grouping put one variance in the model twice: only the sum of the
+# two is determined, and the fit can still report convergence. drmTMB refuses it too. An exact repeat
+# does not reach this check, because StatsModels' `@formula` keeps one copy.
+function _refuse_repeated_re(re)
+    seen = Set{Tuple{Vector{String},Symbol}}()
+    for (lhs, grp) in re
+        coefs = _re_coefficients(lhs)
+        coefs === nothing && continue
+        (coefs, grp) in seen && throw(ArgumentError(
+            "drm: repeated random-effect term on `$grp`: the coefficient(s) `$(join(coefs, "`, `"))` " *
+            "appear in two terms, so their variance would enter the model twice. Keep one of them."))
+        push!(seen, (coefs, grp))
+    end
 end
 
 # Collect EVERY structured marker on a right-hand side, in source order, as a
@@ -476,6 +502,11 @@ function _re_kind(re_lhs)
     error("unsupported random-effect term: `($re_lhs | …)`")
 end
 
+# The value a group label is compared by. R's factor() groups both signs of numeric
+# zero together; `Dict` and `unique` distinguish them. Every level list built beside
+# `_group_index` must go through this, or a matrix is paired with the wrong groups.
+_group_key(l) = l isa AbstractFloat && iszero(l) ? zero(l) : l
+
 # Map group labels to 1:G (stable first-seen order), O(n).
 #
 # A `missing` (or non-finite numeric, e.g. NaN) label is refused rather than
@@ -495,7 +526,7 @@ function _group_index(labels; col = nothing)
     lvl = Dict{eltype(labels),Int}()
     gidx = Vector{Int}(undef, length(labels))
     for (i, l) in enumerate(labels)
-        gidx[i] = get!(lvl, l, length(lvl) + 1)
+        gidx[i] = get!(lvl, _group_key(l), length(lvl) + 1)
     end
     return gidx, length(lvl)
 end
@@ -675,6 +706,38 @@ function _ranef_sdg_mom_start(res0::AbstractVector, gidx::AbstractVector{<:Integ
     return 0.5 * log(max(σb2_mom, σb2_floor))
 end
 
+# #936: with an uncentred predictor (`year` beside `year^2`) the objective is so flat along one
+# direction that LBFGS can stop a fraction of a standard error short of the optimum, and where it
+# stops depends on the BLAS kernel. Finish with full Newton steps, each kept only if it lowers the
+# objective. A point that met `g_tol`, whose Newton step is within `_UNITFREE_SE_TOL` standard
+# errors, or whose Hessian is not positive definite, is returned unchanged, and so is the point of
+# a run that stopped at a user's `maxit`, which stays the limit of the work done. A `maxit` that
+# the run did not reach changes nothing.
+function _newton_finish(nll, res, g_tol::Real; maxsteps::Int = 5)
+    θ = Optim.minimizer(res)
+    scope = _active_control_scope()
+    scope !== nothing && scope.control.maxit !== nothing && _optim_capped(res) && return θ
+    x, fx = θ, nll(θ)
+    isfinite(fx) || return θ
+    for _ in 1:maxsteps
+        g = ForwardDiff.gradient(nll, x)
+        all(isfinite, g) && maximum(abs, g) > g_tol || break
+        H = ForwardDiff.hessian(nll, x)
+        all(isfinite, H) && all(>(0), diag(H)) || break
+        D = 1 ./ sqrt.(diag(H))
+        C = cholesky(Symmetric(H .* (D * D')); check = false)
+        issuccess(C) || break
+        V = inv(C)                                     # covariance in units of `D`
+        δ = V * (D .* g)
+        maximum(abs.(δ) ./ sqrt.(abs.(diag(V)))) > _UNITFREE_SE_TOL || break
+        xn = x .- D .* δ
+        fn = nll(xn)
+        fn < fx || break
+        x, fx = xn, fn
+    end
+    return x
+end
+
 # One restart, deterministic, keep the best objective (mirrors the boundary-
 # restart pattern in `_fit_correlated_ranef_gaussian`, #762/#837). `θ0` is the
 # data-driven start; `θ0_restart` is always-interior (the historical default).
@@ -707,6 +770,7 @@ function _re_lbfgs_with_restart(nll, θ0::AbstractVector, θ0_restart::AbstractV
     scope = _active_control_scope()
     if scope !== nothing && _ctl_starts_requested(scope.control)
         return _ctl_optimize_nll(nll, θ0; g_tol = g_tol,
+            finish = res -> _newton_finish(nll, res, g_tol),
             first_run = (x0, opts, method) -> _re_lbfgs_restart_run(
                 nll, x0, θ0_restart, g_tol, lσb_idx, scale_ref, nothing, :default, method, opts))
     end
@@ -985,7 +1049,7 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
     j0σ = findfirst(==("(Intercept)"), nmσ)
     _y_rescale_layout!(1:pμ, j0σ === nothing ? [pμ + pσ + 1] : [pμ + j0σ, pμ + pσ + 1])
     res = _re_lbfgs_with_restart(nll, θ0, θ0_restart, g_tol, pμ + pσ + 1, std(res0))
-    θ̂ = Optim.minimizer(res)
+    θ̂ = _newton_finish(nll, res, g_tol)
     H = ForwardDiff.hessian(nll, θ̂)
     # #1114 (#968 convention): sigma running off to 0 overflows the Hessian; withhold
     # the vcov and report converged = false instead of the LAPACK ArgumentError.
@@ -1060,13 +1124,8 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
         _unitfree_converged(H, score) &&
         (sd_prior === nothing || (_sd_prior_interior(θ̂[end]) &&
             _sd_prior_stationary(score, θ̂, map_objective)))
-    # Profile intervals use the full ML objective, while stationarity for an
-    # unpenalized REML fit is assessed against the restricted objective that was
-    # optimized. Keep both roles in a callable objective so inference still sees
-    # ML and the convergence gate sees REML.
-    reml_full_grad!(g, θ) = ForwardDiff.gradient!(g, nll_reml, θ)
     fit_nll = if reml && prior_rows === nothing && sd_prior === nothing
-        _FitObjectiveGradient(nll_reml, reml_full_grad!, nll_ml)
+        _reml_fit_nll(nll_reml)
     else
         prior_rows === nothing ? nll_ml : nll
     end
@@ -1660,6 +1719,7 @@ function _fit_multi_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ
               "objective is flat there, so the reported σ is the clamped value and the " *
               "scale-coefficient Wald SEs are unreliable."
     scales = Dict(:sigma => exp.(clamp.(ησ̂, -30.0, 30.0)))
+    _record_clamps!(scales; sigma = (-30.0, 30.0))
     # Conditional RE estimates (BLUPs) per component. The whitened solve C\ZtDir is
     # in σ-scaled units; the BLUP is b̂ = σ_col ⊙ (C \ ZtDir), split back per factor.
     blup = let
@@ -1701,12 +1761,12 @@ function _fit_multi_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ
         # where the optimiser itself targets `nll_opt`.
         converged = _multi_sd_prior_converged(converged, score, θ̂, sd_priors, nll(θ̂))
     end
-    fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, converged, means, obs, scales), nll, grad!), blup)
+    fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, converged, means, obs, scales),
+        reml && !penalized ? nll_reml : nll, reml && !penalized ? nothing : grad!), blup)
     if penalized
         return isempty(sd_priors) ? _with_fixed_priors(fit, prior_rows, data_nll; preserve_grad=true) :
                _with_multi_sd_priors(fit, prior_rows, sd_priors, data_nll, prior_specs)
     end
-    # Profile intervals reuse the ML nll (same convention as the `(1 | g)` REML route).
     reml && return _withreml(fit, -nll_reml(θ̂), -nll(θ̂))
     return fit
 end

@@ -1,9 +1,9 @@
 # #1961. REML optimises log-scale coefficients after integrating out the mean.
-# Calling fit.nll directly instead evaluates the full ML profile objective.
+# A separate ML fit provides the wrong-objective control at the REML estimate.
 using DRModels, Test, DelimitedFiles, LinearAlgebra
 import ForwardDiff
 
-@testset "#1961 fixed Gaussian REML curvature and ML profiles" begin
+@testset "#1961 fixed Gaussian REML curvature and likelihood profiles" begin
     # The API candidate adds REML=true and an explicit drmTMB rule. On main the
     # same 0.001 SE rule is part of the native convergence report.
     explicit_rule = isdefined(DRModels, :R)
@@ -12,7 +12,7 @@ import ForwardDiff
     report(fit) = explicit_rule ? convergence_info(fit; rule=:drmtmb) : convergence_info(fit)
     step(g, H) = maximum(abs.(H \ g) ./ sqrt.(diag(inv(H))))
 
-    function check_reml(fit)
+    function check_reml(fit, ml)
         @test fit.estim_method === :REML
         @test convergence_status(fit) === :converged
         μ, σ = last.(fit.blocks)
@@ -31,9 +31,10 @@ import ForwardDiff
 
         # Reproduce the bug using the full ML score at the very same estimate.
         # For a log-scale intercept, the difference in scores is exactly p_mu.
-        gml = ForwardDiff.gradient(fit.nll, θ)
-        Hml = Symmetric(ForwardDiff.hessian(fit.nll, θ))
-        @test fit.nll(θ) ≈ -fit.ml_loglik atol=1e-10
+        gml = ForwardDiff.gradient(ml.nll, θ)
+        Hml = Symmetric(ForwardDiff.hessian(ml.nll, θ))
+        @test fit.nll(θ) ≈ -fit.reml_loglik atol=1e-10
+        @test ml.nll(θ) ≈ -fit.ml_loglik atol=1e-10
         @test !isapprox(fit.ml_loglik, fit.reml_loglik)
         @test gml[first(σ)] - g[1] ≈ length(μ) atol=1e-8
         wrong_step = step(gml, Hml)
@@ -69,7 +70,8 @@ import ForwardDiff
             @testset "restricted log likelihood $ll" begin
                 fit = reml(form, data)
                 @test loglik(fit) ≈ ll atol=2e-6
-                @test check_reml(fit) ≈ old_step atol=1e-6
+                ml = drm(form, Gaussian(); data)
+                @test check_reml(fit, ml) ≈ old_step atol=1e-6
             end
         end
     end
@@ -88,7 +90,8 @@ import ForwardDiff
             (constant, [0.2]), (varying, [0.2, -0.1]),
         )
             fit = reml(form, data)
-            check_reml(fit)
+            ml = drm(form, Gaussian(); data)
+            check_reml(fit, ml)
             # At a different scale the balanced design still has the same
             # weighted mean fit. X'WX is diagonal, so the REML adjustment is
             # known even when the supplied mean coefficients are wrong.
@@ -98,23 +101,24 @@ import ForwardDiff
             adjustment = log(sum(w) * dot(w, x .^ 2)) / 2 - log(2π)
             moved = vcat(1.5, 0.7, b)
             @test fit.nll.objective(moved) ≈ base + adjustment atol=1e-10
-            @test fit.nll(moved) ≈ base + 0.3^2 * sum(w) / 2 atol=1e-10
+            @test ml.nll(moved) ≈ base + 0.3^2 * sum(w) / 2 atol=1e-10
+            @test fit.nll(moved) ≈ base + adjustment + 0.3^2 * sum(w) / 2 atol=1e-10
 
-            ml = drm(form, Gaussian(); data)
             @test ml.estim_method === :ML
             @test convergence_status(ml) === :converged
             gml = ForwardDiff.gradient(ml.nll, ml.theta)
             Hml = Symmetric(ForwardDiff.hessian(ml.nll, ml.theta))
             @test norm(gml, Inf) < 1e-6
             @test report(ml).max_gradient ≈ step(gml, Hml) atol=1e-10
-            @test fit.nll(ml.theta) ≈ -loglik(ml) atol=1e-10
-            @test fit.nll(ml.theta) < fit.nll(fit.theta)
+            @test ml.nll(ml.theta) ≈ -loglik(ml) atol=1e-10
+            @test ml.nll(ml.theta) < ml.nll(fit.theta)
+            @test fit.nll(ml.theta) > fit.nll(fit.theta)
             if length(b) == 1
                 rss = sum(abs2, e)
                 @test exp(2 * fit.theta[end]) ≈ rss / (n - 2) rtol=1e-8
                 @test exp(2 * ml.theta[end]) ≈ rss / n rtol=1e-8
-                profile(b) = n * b + rss * exp(-2b) / 2
-                for model in (ml, fit)
+                for (model, df) in ((ml, n), (fit, n - 2))
+                    profile = b -> df * b + rss * exp(-2b) / 2
                     curve = profile_curve(model, 3; npoints=5, span=2.0)
                     expected = 2 .* (profile.(curve.x) .- profile(model.theta[3]))
                     @test curve.deviance ≈ expected atol=1e-8

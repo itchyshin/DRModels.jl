@@ -6,6 +6,10 @@ Reproduce #1961 and check that the convergence report uses the restricted likeli
 
 ## 2. Implemented
 
+On 31 December I updated the regression for the restricted objective introduced in `95f4baa67`. The test now evaluates a separate ML fit at the REML estimate to reproduce the original diagnostic error. Both fits have two mean coefficients in the balanced example, so the log-scale term in the profile uses `n` for ML and `n - 2` for REML.
+
+### Original comparison on 27 December
+
 Wave 40 starts at `dc354601`. It already checks the restricted score in `convergence_info(fit)` and has no `src/r_interface.jl`. The new regression test runs this native route. On builds with the R interface it also calls `DRModels.R._curvature` and requests `rule=:drmtmb`.
 
 On an isolated copy of the reported commit `3d8d607f`, I applied just the diagnostic changes from its successor `e9d9f3c7`. The check uses the retained restricted score and covariance for the fitted log-scale coefficients. The full ML objective remains callable for profiling.
@@ -23,6 +27,10 @@ I kept the candidate repair separate. Importing the whole R interface would chan
 The local run also produced `DRModels.jl-1961-3d8d607f.patch` for the candidate's `src/r_interface.jl` and `summary-DRModels.jl.md` in the Wave 40 logs. No package source changed on this branch.
 
 ## 5. Checks Run
+
+On 31 December, 21 of the original 87 assertions failed against main `5c09e96f7`. The revised file passed 95 of 95 on Julia 1.13.5 using `julia --project=. test/test_w40_issue_1961_reml_location_parity.jl`. The tolerances and two reference log likelihoods stayed unchanged.
+
+### Original runs
 
 Julia 1.13.5 on Studio, with one Julia thread and one OpenBLAS thread. With the test environment instantiated, run `julia --project=test test/test_w40_issue_1961_reml_location_parity.jl`.
 
@@ -47,11 +55,11 @@ Removing the patch restored four wrong steps and nine refusals by the public dia
 
 ## 7a. Issue Ledger
 
-Refs #1961. The repair applies to the original API candidate. The Wave 40 branch alone cannot close that issue. Active PRs cover the source files needed for #1992, #2000 and #2008.
+Issue #1961 was already closed when the regression was updated. This change adds coverage only.
 
 ## 8. Consistency Audit
 
-The tests compare both objectives at a moved scale and mean, and check ML profile curves against their closed form. The changed paths are disjoint from the supplied PR list and the newer Wave 39 PR.
+The tests compare both objectives at a moved scale and mean, and check both ML and REML profiles against their closed forms. The changed paths are disjoint from the supplied PR list and the newer Wave 39 PR.
 
 ## 9. What Did Not Go Smoothly
 
@@ -59,11 +67,11 @@ The installed drmTMB library failed to load under R 4.6.2. The matching R 4.5.3 
 
 ## 10. Known Residuals
 
-Only the targeted local checks ran. The orchestrator owns remote verification and publication.
+The new run covers the focused regression only.
 
 ## 11. Team Learning
 
-**Memory receipt:** The DRM.jl project note and the cross-repo guidance on derivatives led to separate checks of the fitted objective and the ML profile. For the log-scale intercept, their scores differ by the number of mean coefficients.
+**Memory receipt:** The DRM.jl project note and the cross-repo guidance on derivatives led to separate checks of the restricted objective and a separate ML fit. For the log-scale intercept, their scores differ by the number of mean coefficients.
 
 **Golden Set:** The Gaussian REML examples in `memory_regression.py` concern recovery and scope. This comparison holds the estimates fixed and changes only the objective being evaluated.
 
