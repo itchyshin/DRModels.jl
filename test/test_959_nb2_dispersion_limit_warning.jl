@@ -23,6 +23,11 @@ end
         _, text = _nb2_logs_959(() -> drm(form, NegBinomial2(); data))
         @test occursin(limit, text)
     end
+    # The hurdle `sd(...)` route has its own call site and message.
+    hdata = (; y = [i % 5 == 0 ? 0.0 : y[i] for i in 1:n], x, g)
+    _, text = _nb2_logs_959(() -> drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1), @formula(hu ~ 1),
+                                        @formula(sd(g) ~ 1)), NegBinomial2(); data = hdata))
+    @test occursin("no overdispersion", text)
     # The upper side, on the helper itself (counts that reach it need extreme data).
     fit, _ = _nb2_logs_959(() -> drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), NegBinomial2(); data))
     _, text = _nb2_logs_959(() -> DRModels._warn_nb2_dispersion_limit(fit, fill(25.0, n); hi = 20.0))
