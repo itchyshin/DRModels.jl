@@ -287,12 +287,6 @@ function _fit_sigma_blocks_laplace(fam, y, Xμ, Xσ, blocks, nmμ, nmσ, g_tol, 
         push!(fblocks, :cor => (pμ+pσ+nsd+1):ntheta); push!(fnames, :cor => cor_names)
     end
     fit = DrmFit(fam, fblocks, fnames, θ̂, V, -nllhat, n, conv, means, obs, scales)
-    # Tag `:Laplace` on Gaussian mean+sigma different-group fits, whose `drm(..., marginal = :Laplace)`
-    # front end accepts `:Laplace` (so `update(fit, ...)` and scorecard logLik comparison work).
-    # Other shapes here only accept the default `:LA` at their front ends, so keep `:LA` for `update`.
-    if fam isa Gaussian && any(b -> b.target == 1, blocks) && any(b -> b.target == 2, blocks)
-        fit = _withmarginal(fit, :Laplace)
-    end
     return _withranef(_withnll(fit, nll, grad!), ranef)
 end
 

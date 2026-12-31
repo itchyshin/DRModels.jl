@@ -3,7 +3,7 @@
 # sigma-RE shapes, and non-Gaussian `sigma ~ ... + (1|h)` routes (LogNormal, Gamma,
 # NegBinomial2, BetaBinomial), verified against an independent Laplace marginal
 # log-likelihood and central-FD observed information evaluator.
-using DRModels, Test, LinearAlgebra, Statistics, Random, ForwardDiff, SpecialFunctions
+using DRModels, Test, LinearAlgebra, Statistics, ForwardDiff, SpecialFunctions, DelimitedFiles
 import Distributions
 
 function _indep_obs_nll(::Gaussian, y, lin, eta)
@@ -107,37 +107,39 @@ function _indep_fd_se(f, θ; h = 1e-4)
     return sqrt.(diag(inv(Matrix(Symmetric(H)))))
 end
 
-@testset "sigma_ranef_blocks_laplace: interior, boundary, and DRMControl(se = false)" begin
-    rng = MersenneTwister(20261227)
-    n = 360; G = 20; H = 12
-    g_int = rand(rng, 1:G, n); h_int = rand(rng, 1:H, n)
-    g_str = ["g$(lpad(i, 2, '0'))" for i in g_int]
-    h_str = ["h$(lpad(i, 2, '0'))" for i in h_int]
-    x = randn(rng, n)
-    f_str = rand(rng, ["a", "b"], n)
-    fb = Float64.(f_str .== "b")
-    ug = 0.55 .* randn(rng, G)
-    uh = 0.45 .* randn(rng, H)
-    uh2 = 0.35 .* randn(rng, G)
-    lin_mu = 0.4 .+ 0.6 .* x .+ 0.3 .* fb .+ ug[g_int]
-    eta_sig = -0.35 .+ uh[h_int]
+# A sigma random effect is tested against the fit without it. Both must carry the same marginal tag,
+# or `lrtest` refuses the pair.
+@testset "lrtest of a sigma random effect against (1 | g)" begin
+    m, hdr = readdlm(joinpath(@__DIR__, "fixtures", "musigma_ranef_blocks_2144.csv"), ',', Any;
+                     header = true)
+    column(name) = m[:, findfirst(==(name), vec(String.(hdr)))]
+    dat = (y = Float64.(column("y_int")), x = Float64.(column("x")), g = String.(column("g")),
+           h = String.(column("h")))
+    fit0 = drm(bf(@formula(y ~ x + (1 | g))), Gaussian(); data = dat)
+    fit1 = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1 + (1 | h))), Gaussian(); data = dat)
+    @test fit1.marginal === fit0.marginal
+    t = lrtest(fit0, fit1)
+    @test t.dof == 1
+    @test t.statistic ≈ 2 * (loglik(fit1) - loglik(fit0))
+    @test t.statistic > 10
+end
 
-    y_int    = lin_mu .+ exp.(eta_sig) .* randn(rng, n)
-    y_zero_h = lin_mu .+ exp(-0.35) .* randn(rng, n)
-    y_zero_g = (0.4 .+ 0.6 .* x .+ 0.3 .* fb) .+ exp.(eta_sig) .* randn(rng, n)
-    y_two    = (0.4 .+ 0.6 .* x) .+ exp.(-0.35 .+ uh2[g_int] .+ uh[h_int]) .* randn(rng, n)
-    y_ln     = exp.(0.3 .+ 0.4 .* x .+ exp.(-0.4 .+ uh[h_int]) .* randn(rng, n))
-    k_gam    = exp.(-2 .* (-0.4 .+ uh[h_int]))
-    mu_gam   = exp.(0.5 .+ 0.3 .* x)
-    y_gam    = [rand(rng, Distributions.Gamma(k_gam[i], mu_gam[i] / k_gam[i])) for i in 1:n]
-    r_nb     = exp.(-2 .* (-0.3 .+ uh[h_int]))
-    mu_nb    = exp.(1.0 .+ 0.3 .* x)
-    y_nb     = [rand(rng, Distributions.NegativeBinomial(r_nb[i], r_nb[i] / (r_nb[i] + mu_nb[i]))) for i in 1:n]
-    ntr      = rand(rng, 10:20, n)
-    p_bb     = 1 ./ (1 .+ exp.(-(0.2 .+ 0.5 .* x)))
-    phi_bb   = exp.(-2 .* (-0.3 .+ uh[h_int]))
-    s_bb     = [rand(rng, Distributions.BetaBinomial(ntr[i], p_bb[i] * phi_bb[i], (1 - p_bb[i]) * phi_bb[i])) for i in 1:n]
-    fl_bb    = ntr .- s_bb
+@testset "sigma_ranef_blocks_laplace: interior, boundary, and DRMControl(se = false)" begin
+    # The data are committed, not drawn here: `MersenneTwister` gives other data on Julia 1.10, and
+    # the zero-SD cases are then not on the boundary. Drawn on Julia 1.13 with seed 20261227.
+    m, hdr = readdlm(joinpath(@__DIR__, "fixtures", "musigma_ranef_blocks_2144.csv"), ',', Any;
+                     header = true)
+    column(name) = m[:, findfirst(==(name), vec(String.(hdr)))]
+    num(name) = Float64.(column(name))
+    int(name) = Int.(column(name))
+    str(name) = String.(column(name))
+    y_int, y_zero_h, y_zero_g = num("y_int"), num("y_zero_h"), num("y_zero_g")
+    y_two, y_ln, y_gam = num("y_two"), num("y_ln"), num("y_gam")
+    y_nb, s_bb, fl_bb = int("y_nb"), int("s_bb"), int("fl_bb")
+    x, f_str, g_str, h_str = num("x"), str("f"), str("g"), str("h")
+    n = length(x); G = 20; H = 12
+    g_int = [parse(Int, v[2:end]) for v in g_str]; h_int = [parse(Int, v[2:end]) for v in h_str]
+    fb = Float64.(f_str .== "b")
 
     dat = (y_int = y_int, y_zero_h = y_zero_h, y_zero_g = y_zero_g, y_two = y_two,
            y_ln = y_ln, y_gam = y_gam, y_nb = y_nb, s_bb = s_bb, fl_bb = fl_bb,
@@ -150,7 +152,6 @@ end
         form = bf(@formula(y_int ~ x + f + (1 | g)), @formula(sigma ~ 1 + (1 | h)))
         fit = drm(form, Gaussian(); data = dat, marginal = :Laplace)
         @test is_converged(fit)
-        @test fit.marginal === :Laplace
         co = coef(fit); se = stderror(fit)
         @test all(isfinite, se)
         g = zeros(length(co)); fit.nllgrad(g, co)
@@ -172,7 +173,6 @@ end
         fit_ms = @test_logs (:warn, r"Gaussian sigma random effect|numerically singular") match_mode = :any begin
             drm(form_ms, Gaussian(); data = dat, marginal = :Laplace)
         end
-        @test fit_ms.marginal === :Laplace
         @test !is_converged(fit_ms)
         @test re_sd(fit_ms)[:h_logsigma] < 1e-4
         se_ms = stderror(fit_ms)
@@ -186,7 +186,6 @@ end
     @testset "Gaussian boundary: zero sd(mu:g) withholds mu-SD SE, keeps sigma-SD SE" begin
         form = bf(@formula(y_zero_g ~ x + f + (1 | g)), @formula(sigma ~ 1 + (1 | h)))
         fit = drm(form, Gaussian(); data = dat, marginal = :Laplace)
-        @test fit.marginal === :Laplace
         @test !is_converged(fit)
         se = stderror(fit)
         @test isnan(se[5])
