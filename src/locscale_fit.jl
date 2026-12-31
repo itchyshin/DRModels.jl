@@ -385,23 +385,9 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
             optimizer = optimizer)
 end
 
-function _ls_fd_hessian!(H, g!, θ̂)
-    n = length(θ̂)
-    gp = fill(NaN, n); gm = fill(NaN, n)
-    for k in 1:n
-        h = 1e-5 * max(1.0, abs(θ̂[k]))
-        xp = collect(Float64, θ̂); xp[k] += h
-        xm = collect(Float64, θ̂); xm[k] -= h
-        g!(gp, xp); g!(gm, xm)
-        H[:, k] .= (gp .- gm) ./ (2h)
-    end
-    H .= (H .+ H') ./ 2
-    return H
-end
-
 # The `converged` decision of `_fit_locscale` (#1005, #1430): a finite objective,
 # no iteration limit, and `_unitfree_converged` on the exact gradient and the
-# observed information at θ̂.
+# observed information at θ̂ (the relative gradient where that is not finite).
 function _ls_converged_flag(g!, h!, θ̂, nll_val::Real, capped::Bool)
     (!capped && isfinite(nll_val) && nll_val < 1e17 && all(isfinite, θ̂)) || return false
     n = length(θ̂)
@@ -409,13 +395,13 @@ function _ls_converged_flag(g!, h!, θ̂, nll_val::Real, capped::Bool)
     try
         g!(g, θ̂)
         h!(H, θ̂)
-        # The observed information can overflow when a variance has collapsed;
-        # differences of the exact gradient still give the curvature there.
-        all(isfinite, H) || _ls_fd_hessian!(H, g!, θ̂)
     catch err
         err isa InterruptException && rethrow(err)
         return false
     end
+    # A collapsed variance can overflow the observed information. No standard
+    # error exists there, so the relative gradient is what can be judged.
+    all(isfinite, H) || return _scale_relative_stationary(g, θ̂, nll_val)
     return _unitfree_converged(H, g)
 end
 
