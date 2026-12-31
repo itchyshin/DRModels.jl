@@ -73,8 +73,13 @@ accepted with `zi` on `Poisson()`, with `zi` or `hu` on `NegBinomial2()`, and wi
 or without `hu` on `TruncatedNegBinomial2()`; these fit by the Laplace approximation
 (tagged `marginal = :Laplace`) and agree with drmTMB 0.8.1 on the committed data
 sets. A random effect on `zi` or `hu` itself, random slopes, several random terms,
-structured markers, REML, `offset(...)` and `hu` on `Poisson()`
-(#726) are refused by name. On a few data sets with a boundary zero-inflation or
+structured markers, REML and `hu` on `Poisson()`
+(#726) are refused by name. `offset(...)` in the mean is accepted together with `zi`
+and `(1 | g)` on `Poisson()` and `NegBinomial2()` (one simulated data set each against
+drmTMB 0.8.1: log-likelihood, coefficients, standard errors, `fitted()` and
+population predictions; `test/test_zi_re_laplace_parity.jl`). With `hu`, truncated
+NB2 or `SkewNormal()` it is refused on this route; drmTMB itself refuses `offset()`
+for `truncated_nbinom2()`. On a few data sets with a boundary zero-inflation or
 dispersion estimate the fit reports `converged = false`; it then stands below or
 beside drmTMB's value and should not be read as a match. The reverse also happens:
 `converged = true` is not a guarantee that the fit sits at the best mode on
@@ -289,8 +294,8 @@ This is a complete-response exact-Gaussian model with matching
 structured random intercepts on `mu1` and `mu2`. ML is the default; the public
 route also accepts opt-in `method = :REML`. It requires the same fixed-effect
 design on both mean formulas and intercept-only `sigma1`, `sigma2`, and `rho12`
-formulas. Current support covers point estimates and exported summaries only.
-It does not establish calibrated intervals, non-Gaussian q2 support, or a
+formulas. Current support covers point estimates, standard errors and exported
+summaries. It does not establish calibrated intervals, non-Gaussian q2 support, or a
 full R bridge workflow.
 
 | Capability | Status |
@@ -298,6 +303,7 @@ full R bridge workflow.
 | `phylo(1\|species)` on `mu1` and `mu2`, with residual `rho12` | **Tested** through `drm()` and direct export |
 | `relmat(1\|id)` and `animal(1\|id)` on `mu1` and `mu2`, using known `K` / `A` | **Tested** |
 | `spatial(1\|site)` on `mu1` and `mu2`, using `coords` | **Tested**; the range is fixed, never estimated: `spatial_range` if given, else drmTMB's native kernel (median positive pairwise distance, 1e-6 ridge). An explicit `spatial_range` uses a 1e-8 ridge. The range in force is `fit.ranef.spatial_range` |
+| Standard errors with `method = :REML` | **Tested** against drmTMB 0.9.0 on 12 datasets (mean, `sigma` and `rho12` coefficients, relative gap under 1e-4) and against the inverse Hessian of a dense restricted likelihood (`test/test_aireml.jl`). They come from the restricted likelihood; earlier versions used the ML curvature at the REML estimates. Interval coverage has not been simulated |
 
 ## Bivariate and paired responses (residual correlation)
 
@@ -336,6 +342,7 @@ above, and it does so by delegation rather than by a second engine.
 | Profile-likelihood CIs (`profile_result`, `confint(:profile)`) | **Tested** |
 | Parametric bootstrap (`bootstrap_ci`/`_summary`/`_result`, serial + threaded) | **Tested** |
 | REML for fixed-effect Gaussian location–scale and Gaussian mean `(1 \| g)`, slope-only `(0 + x \| g)`, one correlated intercept/slope `(1 + x \| g)`, several independent scalar terms (including crossed `(1 \| g) + (1 \| g2)`), `relmat(1 \| g)` / `animal(1 \| g)` and `phylo(1 + x \| g)` (constant `sigma`) | **Tested**; the new routes agree with drmTMB 0.8.1 `REML = TRUE` on three simulated datasets per route (logLik to 1e-4); the correlated-slope cell is a single restricted route |
+| One objective for every exact Gaussian REML fit: `gradient`, `hessian`, `vcov`, `convergence_status`, `objective_at` and profile intervals all use the restricted likelihood | **Tested** on 14 model types against an independent dense calculation, and against drmTMB 0.9.0 profile intervals on one dataset with one and with two responses (`test/test_reml_objective_all.jl`). Earlier versions profiled the ML likelihood from the REML estimate. Not covered: q = 4 fits and phylogenetic effects on `sigma`, which use a Laplace approximation |
 | Standard errors of a REML fit on the fixed-effect Gaussian location–scale route | **Tested** against drmTMB 0.8.1 (relative gap under 1e-4 on four datasets). The location block is the GLS covariance plus a term for the uncertainty in the `sigma` coefficients, as drmTMB reports it, and `vcov` has the matching location–`sigma` cross block. With `sigma ~ 1` the extra term is zero. Earlier versions reported the GLS covariance alone, 0.5 to 0.8 percent too small when `sigma` had a regression. |
 | Standard errors of a REML fit of a Gaussian mean with `phylo(1 \| species)` and `sigma ~ 1` | **Tested** against drmTMB 0.9.0 on five datasets and against the inverse Hessian of the full restricted objective (`test/test_1091_reml_joint_mean_se.jl`). The mean block is the GLS covariance plus a term for the uncertainty in the two variance parameters, as drmTMB reports it, and `vcov` has the matching cross block. Mean-coefficient standard errors agree with drmTMB within 2e-6 relative on four simulated datasets and within 2e-5 on `ape::carnivora`. Earlier versions reported the GLS covariance alone, which is too small. Among these five test data sets the largest difference from drmTMB was 11 percent (`ape::carnivora` slope); it can be larger on other data, for example when the phylogenetic SD is poorly identified. |
 | REML for a Gaussian correlated block of 2 to 4 coefficients `(1 + x1 + x2 [+ x3] \| g)` (labelled or not) alone or beside crossed intercepts `+ (1 \| g2)`, and for `relmat` / `animal` / `spatial(1 \| g)` with `sd(g, <level>) ~ 1` or `~ z`, and the bare unlabelled `relmat` / `animal` / `spatial(1 + x \| g)` (constant `sigma`, no `sd()` formula on the blocks) | **Tested** for the ordinary, crossed and `sd(g, <level>)` shapes: agrees with drmTMB 0.8.1 `REML = TRUE` on three simulated datasets per shape (logLik to 1e-4), except ordinary q = 4 seed 22, where neither R nor Julia converges and the cell rests on two datasets. The labelled forms have an R comparison on one shape only (ordinary q = 3). The bare structured q = 2 cells have no R reference: they are completed to the explicit `sd() ~ 1` form and tested only for equality with it |
@@ -419,7 +426,7 @@ above, and it does so by delegation rather than by a second engine.
 | Capability | Status |
 |---|---|
 | `lrtest`, `anova`, `aicc`, `update` | **Tested** |
-| `weights(fit)` and `drm(...; weights = w)` | **Tested** on the fixed-effect ML routes of the univariate families (integer weights reproduce row duplication on all 16 routes, `test/test_lane_n3_drmcontrol.jl`); `weights(fit)` is `nothing` when none were given. Also **Tested** against drmTMB 0.8.1 (`test/test_weights_re_parity.jl`): Gaussian with one `(1 | g)` (ML and REML), Poisson with one `(1 | g)` (default marginal and `marginal = :Laplace`), Gaussian `meta_V(v)` (ML, and `method = :REML` in `test/test_meta_v_reml_weights.jl`, where the weights enter the REML restriction as `w/(v + sigma^2)`), the residual bivariate Gaussian (ML), and the bivariate Gaussian with `(1 \| p \| g)` on both means (ML and REML, `test/test_biv_re_weights.jl`). `meta_V(v)` with a random effect and `weights` refuses by name. Every other random-effect, structured, `sd()`, REML or `control` shape refuses `weights =` by name (#931 tracks the rollout) |
+| `weights(fit)` and `drm(...; weights = w)` | **Tested** on the fixed-effect ML routes of the univariate families (integer weights reproduce row duplication on all 16 routes, `test/test_lane_n3_drmcontrol.jl`); `weights(fit)` is `nothing` when none were given. Also **Tested** against drmTMB 0.8.1 (`test/test_weights_re_parity.jl`): Gaussian with one `(1 | g)` (ML and REML), Poisson with one `(1 | g)` (default marginal and `marginal = :Laplace`), Poisson with `zi` and one `(1 | g)` (`test/test_2169_zip_re_weights.jl`), Gaussian `meta_V(v)` (ML, and `method = :REML` in `test/test_meta_v_reml_weights.jl`, where the weights enter the REML restriction as `w/(v + sigma^2)`), the residual bivariate Gaussian (ML), and the bivariate Gaussian with `(1 \| p \| g)` on both means (ML and REML, `test/test_biv_re_weights.jl`). `meta_V(v)` with a random effect and `weights` refuses by name. Every other random-effect, structured, `sd()`, REML or `control` shape refuses `weights =` by name (#931 tracks the rollout) |
 | `drm(...; control = DRMControl(maxit, start, multi_start, se, optimizer))`, `gradient(fit)`, `hessian(fit)`, `control_info(fit)` | **Tested**: `se = false` on every route; `maxit` / `start` / `multi_start` on fixed-effect univariate ML routes; `maxit` / `start` / `multi_start` also on one mean random intercept `(1 | g)` with no other random term for Gaussian (ML, REML), Poisson (ML), NegBinomial2, Gamma, Beta, LogNormal, Student and Binomial on the default route, where the first start is the default fit; direct `optimizer = :lbfgs` / `:bfgs` on the fixed-effect routes and Gaussian ML with one mean random intercept. Other random, structured and bivariate routes refuse `maxit` / `start` / `multi_start` by name before fitting (#1219; drmTMB accepts them on mixed models); fit-based profile/bootstrap entrypoints refuse explicitly selected fits before refitting. |
 | `aic` / `bic` / `dof` / `nobs` / `deviance` / `dof_residual` | **Tested** |
 | `coef` / `vcov` / `confint` / `stderror` / `coeftable` | **Tested** |
@@ -435,7 +442,7 @@ above, and it does so by delegation rather than by a second engine.
 | `fitted` / `residuals` / response-scale `predict` | **Tested** |
 | `predict_parameters` / `marginal_parameters` / `prediction_grid` / delta-method prediction SEs | **Tested** |
 | `simulate` / `check_drm` / Dunn–Smyth quantile residuals | **Tested** |
-| `residuals(fit; type = :pearson)` | **Tested** against drmTMB 0.8.1 (1e-6) for fixed-effect Gaussian, Poisson, NegBinomial2, Gamma, Beta, LogNormal and Binomial fits: `(y - E[Y]) / sqrt(Var[Y])` from the fitted distribution (`LogNormal()` and `Binomial()` follow drmTMB's log- and proportion-scale definitions); a diagonal `meta_V` without a random effect is supported and matches drmTMB; one entry per row of `data`, `NaN` at rows dropped for a missing response (drmTMB returns the kept rows only). Every other family or route (random effects, structured or temporal terms, zero inflation, hurdles, Student, ordinal, bivariate) is refused by name (`test/test_pearson_residuals.jl`) |
+| `residuals(fit; type = :pearson)` | **Tested** against drmTMB (1e-6) for fixed-effect fits of every family drmTMB defines it for: Gaussian, Student, SkewNormal, LogNormal, Gamma, Tweedie, Beta, ZeroOneBeta, Binomial, BetaBinomial, CumulativeLogit, Poisson, NegBinomial2 and TruncatedNegBinomial2, with `zi` and `hu` parts. It is `(y - E[Y]) / sqrt(Var[Y])` except where drmTMB uses another scale: log scale for `LogNormal()`, proportion scale for `Binomial()` and `BetaBinomial()`, the t scale for `Student()`, the category number for `CumulativeLogit()`. A diagonal `meta_V` without a random effect is supported; one entry per kept row, as for `:response` and `:quantile` and as in drmTMB (rows dropped for a missing response are not returned). `TruncatedPoisson()`, bivariate fits, random effects and structured or temporal terms are refused by name; drmTMB does return Pearson residuals for its random-effect and bivariate Gaussian fits, and for a univariate Gaussian fit with a dense known sampling covariance, a model that `drm` does not fit (`test/test_pearson_residuals.jl`) |
 | Visualization data (`profile_curve` / `parameter_surface` / `corpairs_data`) | **Tested** |
 | Drawing (`drm_figure` / thin `plot_*`; Confidence Eye on `:profile`) | Optional with Makie and AlgebraOfGraphics; package checks cover the no-Makie fallback, not rendered figures |
 

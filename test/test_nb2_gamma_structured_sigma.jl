@@ -22,6 +22,7 @@
 # because the phylo fit sat at a variance boundary (both log-SDs flat, SEs not finite), which
 # makes the finite-SE check meaningless; the oracle comparison itself had not failed.
 using DRModels, Random, Test, LinearAlgebra, ForwardDiff, Statistics
+using StableRNGs
 import Distributions
 using Distributions: Normal, NegativeBinomial, logpdf
 
@@ -107,7 +108,7 @@ end
 # shape :A  two independent fields (intercept, x-slope) with fixed SDs;
 # shape :B  one field with an SD formula in z.
 function _nss_fixture(fam, provider, shape; seed, n_g = 24, n_each = 10)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     ids = [string("s", lpad(string(j), 2, '0')) for j in 1:n_g]
     K, tree, coords = _nss_kernel(provider, rng, ids)
     L = cholesky(Symmetric(K)).L
@@ -359,10 +360,13 @@ end
     @test all(v -> length(v) == fx.n_g && all(isfinite, v), values(re))
     @test length(re) == (shape === :B ? 1 : 2)
     # simulate: re = :zero is a plain draw; the marginal needs the data and kernel inputs
-    @test length(simulate(fit; re = :zero, rng = MersenneTwister(1))) == length(d.y)
-    @test_throws ArgumentError simulate(fit; rng = MersenneTwister(1))
-    nsim = 300
-    rng = MersenneTwister(77)
+    @test length(simulate(fit; re = :zero, rng = StableRNG(1))) == length(d.y)
+    @test_throws ArgumentError simulate(fit; rng = StableRNG(1))
+    # The wrong-answer check below compares spreads that differ by only about 1.5% for the Gamma
+    # phylo and NB2 spatial fits. With 300 data sets the noise is larger than that (the check
+    # missed on 8 of 10 seeds for Gamma phylo), so these two use 20000.
+    nsim = (fam, prov) in ((:gamma, :phylo), (:nb2, :spatial)) ? 20_000 : 300
+    rng = StableRNG(77)
     S = simulate(fit; nsim, rng, data = d, inp...)
     @test size(S) == (length(d.y), nsim)
     R = reduce(hcat, [h(_nss_reference(fam, fit, fx, shape, prov, rng)) for _ in 1:nsim])
@@ -449,7 +453,7 @@ end
     # bootstrap simulator gets the same kernel from Ainv as from A
     sA = DRModels._marginal_simulator_build(fA, fx.data; A = fx.K)
     sI = DRModels._marginal_simulator_build(fI, fx.data; Ainv)
-    @test sI(MersenneTwister(9)) ≈ sA(MersenneTwister(9)) rtol = 1e-6
+    @test sI(StableRNG(9)) ≈ sA(StableRNG(9)) rtol = 1e-6
 end
 
 @testset "structured sigma: simulate(newdata) is population level ($fam $prov $shape)" for
@@ -457,10 +461,10 @@ end
     fx = _nss_fixture(fam, prov, shape; seed = _NSS_SEEDS[(fam, prov)] + (shape === :A ? 100 : 0))
     fit = drm(_nss_form(prov, shape), _NSS_FAM[fam]; data = fx.data, _nss_inputs(fx, prov)...)
     nd = shape === :B ? (; x = [-0.5, 0.0], id = ["s01", "s02"], z = [fx.z[1], fx.z[2]]) : (; x = [-0.5, 0.0])
-    S = simulate(fit; newdata = nd, nsim = 4000, rng = MersenneTwister(1))
+    S = simulate(fit; newdata = nd, nsim = 4000, rng = StableRNG(1))
     @test size(S) == (2, 4000)
     b = coef(fit, :mu)
     mu = exp.(b[1] .+ b[2] .* nd.x)
     @test vec(mean(S; dims = 2)) ≈ mu rtol = 0.1          # no random effects in a newdata draw
-    @test size(simulate(fit; newdata = nd, nsim = 3, rng = MersenneTwister(1), re = :zero)) == (2, 3)
+    @test size(simulate(fit; newdata = nd, nsim = 3, rng = StableRNG(1), re = :zero)) == (2, 3)
 end
