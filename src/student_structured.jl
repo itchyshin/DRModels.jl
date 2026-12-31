@@ -162,6 +162,17 @@ function _fit_student_structured_laplace(fam::Student, y, Xμ, Xσ, Xν, C, labe
     return _withiterations(_withmarginal(_withnll(fit, nll), :Laplace), Optim.iterations(res))
 end
 
+# The value of `nll` at `θ` once two successive calls agree, or NaN.
+function _student_settled_nll(nll, θ)
+    value = nll(θ)
+    for _ in 1:5
+        again = nll(θ)
+        isapprox(again, value; rtol = 1e-10) && return again
+        value = again
+    end
+    return NaN
+end
+
 # Judge every accepted minimizer by the same stationarity rule, including the
 # last allowed restart. Keep its Hessian for covariance rather than recomputing it.
 # `warm` is the inner-mode start that `nll` reads and writes. The Student inner
@@ -210,8 +221,23 @@ function _student_structured_optimize(nll, θ0, opts; se::Bool, warm = Float64[]
             end
         end
     end
-    # Report the value at the returned point from the inner mode kept for it.
-    all(isfinite, Optim.minimizer(res)) && (nllhat = nll(Optim.minimizer(res)))
+    # The inner mode is warm-started and the Student inner objective can have several
+    # modes, so report only a value that a further call to `nll` repeats.
+    θ̂ = Optim.minimizer(res)
+    if all(isfinite, θ̂)
+        settled = _student_settled_nll(nll, θ̂)
+        if !isapprox(settled, nllhat; rtol = 1e-10)
+            nllhat = settled
+            converged = false
+            H = nothing
+            if isfinite(settled) && settled < 1e17
+                H = ForwardDiff.hessian(nll, θ̂)
+                g = ForwardDiff.gradient(nll, θ̂)
+                all(isfinite, H) && all(isfinite, g) || (H = nothing)
+                converged = H !== nothing && !_optim_capped(res) && _unitfree_converged(H, g)
+            end
+        end
+    end
     V = se && H !== nothing ?
         _vcov_from_hessian(H; context = "Laplace Student (coordinate spatial effect)") :
         fill(NaN, length(θ0), length(θ0))
