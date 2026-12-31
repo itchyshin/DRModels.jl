@@ -156,6 +156,29 @@ end
     @test !any(isfinite, stderror(scaled(1e6)))
 end
 
+# A positive definite Hessian at a point far from the maximum is not a covariance either. In these
+# units the optimiser stops short, and finite, wrong standard errors were reported.
+@testset "no standard error where the optimiser stopped short of the maximum" begin
+    function short_fit(seed, s1, s2; method = :ML)
+        D = simulate(seed, K_PHY)
+        kw = method === :ML ? TOL : (;)
+        drm(SPLIT, Gaussian(); data = merge(D, (; y1 = s1 .* D.y1, y2 = s2 .* D.y2)),
+            tree = TREE, method = method, kw...)
+    end
+    for (seed, s1, s2) in ((5, 1e5, 1e5), (5, 1e-3, 1e-3), (2, 1e5, 1e5), (19, 1e4, 1.0),
+                           (19, 100.0, 0.01))
+        @testset "seed $seed, y times ($s1, $s2)" begin
+            @test !any(isfinite, stderror(short_fit(seed, s1, s2)))
+        end
+    end
+    @test !any(isfinite, stderror(short_fit(2, 1e-4, 1e-4; method = :REML)))
+    # At a maximum the standard errors stay, under ML and under REML.
+    for method in (:ML, :REML)
+        fit = short_fit(2, 1.0, 1.0; method = method)
+        @test all(isfinite, stderror(fit)[setdiff(1:17, pins(fit, LS))])
+    end
+end
+
 @testset "a full-block fit keeps all 17 coordinates" begin
     fit = drm(FULL, Gaussian(); data = simulate(10, K_PHY), tree = TREE, TOL...)
     @test isempty(DRModels._q4_block_lc_zero([nothing, nothing, nothing, nothing]))

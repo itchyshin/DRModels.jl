@@ -11,6 +11,7 @@
   `bias_correct` treats those entries as constants. Estimates and log-likelihoods do not change, and
   neither do fits with one full covariance. For these split fits the Hessian is now
   taken in units of each response, so the standard errors scale with the response; where it is not
-  positive definite (the optimiser stopped away from the maximum, seen for responses in very large
-  or very small units) no standard error is reported. `coeftable` and `show` now print `NaN`, as
+  positive definite, where the fit did not converge, or where the optimiser stopped away from the
+  maximum (the score predicts a gain of more than 0.05 log-likelihood units; seen for responses in
+  very large or very small units, under ML and REML), no standard error is reported. `coeftable` and `show` now print `NaN`, as
   `stderror` does, at a flagged boundary coordinate of any fit.
