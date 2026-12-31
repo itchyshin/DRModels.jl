@@ -64,8 +64,8 @@ function drm_prior_residual_sd_gamma(; dpar=:sigma, coef="(Intercept)", shape, r
     return ResidualSDGammaPrior(mean, a, b)
 end
 
-"""`drm_prior_sd_gamma(; dpar, group, coef="(Intercept)", shape, rate)` specifies a Gamma density on the natural random-intercept SD (shape > 1, rate > 0)."""
-function drm_prior_sd_gamma(; dpar, group, coef="(Intercept)", shape, rate)
+"""`drm_prior_sd_gamma(; dpar=:mu, group, coef="(Intercept)", shape, rate)` specifies a Gamma density on the natural random-intercept SD (shape > 1, rate > 0)."""
+function drm_prior_sd_gamma(; dpar=:mu, group, coef="(Intercept)", shape, rate)
     d = Symbol(dpar); g = String(group); c = String(coef)
     d === :mu || throw(ArgumentError("SD Gamma prior requires dpar=mu"))
     isempty(g) && throw(ArgumentError("SD Gamma prior requires an exact group name"))

@@ -1062,7 +1062,7 @@ function _tweedie_restore_full_relmat_sd_outputs!(fit::DrmFit{Tweedie},
     group = target.target.group
     labels = getproperty(data, group)
     _, group_index, kernel_variance = _tweedie_relmat_cov_setup(K, labels)
-    sd_rows = predict_parameters(fit, data)[:sd]
+    sd_rows = _predict_parameters_zero_re(fit, data)[:sd]
     sd_group = Float64[
         sd_rows[findfirst(==(g), group_index)] for g in 1:length(kernel_variance)
     ]
@@ -1459,6 +1459,8 @@ function _fit_tweedie_relmat_sd_laplace(fam, y, Xmu, Xsigma, Xnu, Zg,
         :marginal_sd_group => marginal_sd_group,
         :marginal_sd => marginal_sd_group[gidx],
         :sd_group_index => Float64.(gidx))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
+    _record_cond_fit!(scales, final_b[gidx])   # fitted-row modes for `fitted(fit)` and `predict(fit)`
     _warn_at_clamp("Tweedie", ["log sigma" => ([theta_hat[pmu + 1]], -15.0, 15.0),
         "power (logit scale)" => ([theta_hat[pmu + 2]], -12.0, 12.0)])
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pmu,
@@ -1485,6 +1487,13 @@ delta-method standard errors. Without `K`, only the SD multiplier is returned.
 function predict_parameters(fit::DrmFit{Tweedie}, newdata;
                             type::Symbol = :response, se::Bool = false,
                             K = nothing)
+    _check_newdata_groups(fit, newdata; context = "predict_parameters")
+    return _predict_parameters_zero_re(fit, newdata; type, se, K)
+end
+
+function _predict_parameters_zero_re(fit::DrmFit{Tweedie}, newdata;
+                                     type::Symbol = :response, se::Bool = false,
+                                     K = nothing)
     f = fit.formula
     f === nothing && throw(ArgumentError(
         "predict_parameters: this fit did not retain its formula"))
@@ -1517,9 +1526,9 @@ function predict_parameters(fit::DrmFit{Tweedie}, newdata;
                 "predict_parameters: Tweedie SD prediction requires one random-effect target"))
             target = only(targets)
             grp = target.target.group
-            hasproperty(nd, grp) || throw(ArgumentError(
-                "predict_parameters: newdata must contain the random-effect grouping column `$grp`"))
-            gidx, G = _group_index(getproperty(nd, grp))
+            K === nothing || hasproperty(nd, grp) || throw(ArgumentError(
+                "predict_parameters: newdata must contain the random-effect grouping column `$grp` when `K` is given"))
+            gidx, G = _newdata_group_index(nd, grp)
             Zg, nmsd = _sd_group_design(f.response, target.rhs, ndr, gidx, G, grp;
                 schema_cache = f.schema_cache, schema_key = target.key,
                 store_schema = false)
@@ -1565,6 +1574,7 @@ function predict_parameters(fit::DrmFit{Tweedie}, newdata;
         value = type === :link ? eta : _param_response(fit.family, p, eta)
         if se
             se_value = _delta_se(Xp, view(V, r, r), eta, type, fit.family, p)
+            _blank_clamped_se!(se_value, fit, p, eta, type, :predict_parameters)   # #1796
             out[p] = (; value, se = se_value)
         else
             out[p] = value
@@ -1644,6 +1654,7 @@ function _fit_tweedie_sd_regression(fam::Tweedie, y, Xmu, Xsigma, Xnu, loading, 
                   :nu => _reported_tweedie_power(Xnu * theta_hat[(i1+1):i2]),
                   :sd_group => sd_group, :sd => sd_group[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xsigma * theta_hat[(pmu+1):i1], -15.0, 15.0),
                                "power (logit scale)" => (Xnu * theta_hat[(i1+1):i2], -12.0, 12.0)])
     return _withiterations(_withnll(DrmFit(fam, blocks, names, theta_hat, V,
@@ -1696,6 +1707,7 @@ function _fit_tweedie(fam::Tweedie, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol; o
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))   # response-scale μ̂
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # scored values (#1795)
                   :nu => _reported_tweedie_power(Xν * θ̂[(i1+1):i2]))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # #959
                                "power (logit scale)" => (Xν * θ̂[(i1+1):i2], -12.0, 12.0)])
     return _withiterations(
@@ -1761,6 +1773,7 @@ function _fit_tweedie_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # scored values (#1795)
                   :nu => _reported_tweedie_power(Xν * θ̂[(i1+1):i2]))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # #959
                                "power (logit scale)" => (Xν * θ̂[(i1+1):i2], -12.0, 12.0)])
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
@@ -1812,6 +1825,7 @@ function _fit_tweedie_slope_ranef(fam::Tweedie, y, Xμ, Xσ, Xν, xs, gidx, G, n
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # scored values (#1795)
                   :nu => _reported_tweedie_power(Xν * θ̂[(i1+1):i2]))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _warn_at_clamp("Tweedie", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0),   # #959
                                "power (logit scale)" => (Xν * θ̂[(i1+1):i2], -12.0, 12.0)])
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
@@ -1959,12 +1973,13 @@ function _fit_tweedie_crossed_laplace(fam::Tweedie, y, Xμ, comps, nmμ, nmσ, n
             fam, Val(:tweedie_fixed), aux_from, n, Xμ,
             comps[1][2], comps[1][3], comps[2][2], comps[2][3], nmμ, nmσ,
             [comps[1][4], comps[2][4]], g_tol;
-            θβ0 = θβ0, θσ0 = 0.0, sigma_scale = exp, se = false,
+            θβ0 = θβ0, θσ0 = 0.0, sigma_scale = logσ -> exp(clamp(logσ, -8.0, 8.0)), se = false,
             alphaguess = Optim.LineSearches.InitialStatic(alpha = 1.0, scaled = true),
             polish_iterations = polish_iterations)
     end
 
-    obj(ηp) = -inner_fit(_logit12(ηp)).loglik
+    # Quiet during the search: only the fit at the chosen power is the user's (#959).
+    obj(ηp) = -_without_boundary_warnings(() -> inner_fit(_logit12(ηp))).loglik
     res = Optim.optimize(obj, -6.0, 6.0, Optim.Brent())
     p̂ = _logit12(Optim.minimizer(res))
     fit = inner_fit(p̂; polish_iterations = 25)
