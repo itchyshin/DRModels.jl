@@ -399,13 +399,8 @@ function _ratio_profile_value(obj, res)
             nothing
         end
         vp = polished === nothing ? NaN : checked(polished)
-        if isfinite(vp) && vp <= val
-            _ratio_stationarity(checked, polished, vp) === :stationary && return vp
-            # A lower value that is still not stationary: the solve is not finished.
-            vp < val - 1e-6 && return NaN
-        end
-        # The gradient optimiser cannot lower it, so keep a solve Optim finished.
-        return Optim.converged(res) ? val : NaN
+        isfinite(vp) && vp <= val || return NaN
+        return _ratio_stationarity(checked, polished, vp) === :stationary ? vp : NaN
     catch err
         err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return NaN
