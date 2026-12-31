@@ -447,11 +447,27 @@ function _corr_ranef_retry_status(nll, res)
     end
 end
 
+# The callers invert the Hessian at the returned point, so it must be finite there.
+function _corr_ranef_usable(nll, res, modes)
+    θ = Optim.minimizer(res)
+    all(isfinite, θ) || return false
+    keep = copy(modes)
+    try
+        return all(isfinite, ForwardDiff.gradient(nll, θ)) && all(isfinite, ForwardDiff.hessian(nll, θ))
+    catch e
+        e isa AssertionError || rethrow()
+        return false
+    finally
+        modes .= keep
+    end
+end
+
 # L-BFGS for the `(1 + x | g)` routes. The first attempt is the plain default call, so every fit
 # that worked before is bit-for-bit unchanged. Only a fit that threw an AssertionError (the default
 # HagerZhang line search met a non-finite objective) is retried from the start with a finite
 # sentinel and BackTracking. Unless that retry is stationary in SE units, polish it with the
 # default line search and keep the polish only if its fresh objective is finite and no higher.
+# An end point without a finite gradient and Hessian gives way to the other one.
 # `bcache` holds the per-group modes; it is reset so modes cached at the extreme probe are dropped.
 function _optimize_corr_ranef(nll, θ0, g_tol, bcache)
     try
@@ -470,12 +486,17 @@ function _optimize_corr_ranef(nll, θ0, g_tol, bcache)
         catch e2
             e2 isa AssertionError ? nothing : rethrow()
         end
-        if r2 !== nothing
-            v2 = _corr_ranef_value(nll, r2)
-            isfinite(v2) && v2 <= v1 && return r2
-        end
-        bcache .= modes1
-        return r1
+        r2 === nothing && (bcache .= modes1; return r1)
+        modes2 = copy(bcache)
+        v2 = _corr_ranef_value(nll, r2)
+        take2 = isfinite(v2) && v2 <= v1
+        bcache .= take2 ? modes2 : modes1
+        chosen, other = take2 ? (r2, r1) : (r1, r2)
+        _corr_ranef_usable(nll, chosen, bcache) && return chosen
+        bcache .= take2 ? modes1 : modes2
+        _corr_ranef_usable(nll, other, bcache) && return other
+        bcache .= take2 ? modes2 : modes1
+        return chosen
     end
 end
 
