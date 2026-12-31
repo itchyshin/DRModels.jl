@@ -63,6 +63,13 @@ struct JointImputeModel{F,L}
     formula::FormulaTerm
     family::F
     levels::L
+    # A predictor formula never passes through `bf`, so its `I(expr)` terms are
+    # tagged here (i_term.jl); a formula without `I(...)` is stored as given.
+    function JointImputeModel(formula::FormulaTerm, family::F, levels::L) where {F,L}
+        family isa Binomial && family.link !== :logit && throw(ArgumentError(
+            "JointImputeModel: Binomial predictor models support only the :logit link; got :$(family.link)"))
+        return new{F,L}(_i_mark(formula), family, levels)
+    end
 end
 
 # Source compatibility for callers that constructed the original two-field
@@ -73,14 +80,16 @@ JointImputeModel(formula::FormulaTerm, family) = JointImputeModel(formula, famil
     impute_model(formula; family = Gaussian(), levels = nothing)
 
 Wrap a predictor model when its distribution is not the default Gaussian.
-The bounded frontend admits Gaussian, Bernoulli (`Binomial()`), ordinal
-(`CumulativeLogit()`), and categorical (`CategoricalLogit()`) predictors.
+The bounded frontend admits Gaussian, Bernoulli (`Binomial()`, logit link only),
+ordinal (`CumulativeLogit()`), and categorical (`CategoricalLogit()`) predictors.
 `levels` is required for textual ordinal data, recommended for categorical
 data, and rejected for Gaussian/Bernoulli predictors.
 """
 function impute_model(formula::FormulaTerm; family = Gaussian(), levels = nothing)
     family isa Gaussian || family isa Binomial || family isa CumulativeLogit || family isa CategoricalLogit ||
         throw(ArgumentError("impute_model: `family` must be Gaussian(), Binomial(), CumulativeLogit(), or CategoricalLogit()"))
+    family isa Binomial && family.link !== :logit &&
+        throw(ArgumentError("impute_model: Binomial predictor models support only the :logit link; got :$(family.link)"))
     (family isa Gaussian || family isa Binomial) && levels !== nothing &&
         throw(ArgumentError("impute_model: `levels` applies only to CumulativeLogit() or CategoricalLogit() predictor models"))
     if levels !== nothing
@@ -882,6 +891,10 @@ function _fit_joint_formula(f::DrmFormula, data;
         return _fit_finite_joint_formula(f, data, variable, fixed_mu, rhs[:sigma], spec;
             missing = missing, g_tol = g_tol)
     end
+    if spec.family isa Binomial && spec.family.link !== :logit
+        throw(ArgumentError(
+            "joint missing-predictor frontend: Binomial predictor models support only the :logit link; got :$(spec.family.link)"))
+    end
     predictor = spec.family isa Gaussian ? :gaussian : spec.family isa Binomial ? :bernoulli :
         throw(ArgumentError("joint missing-predictor frontend: predictor family must be Gaussian() or Binomial()"))
     if predictor === :bernoulli
@@ -1205,6 +1218,36 @@ function predict(fit::JointFiniteDrmFit; dpar = :mu, type = :response, se = fals
     s = copy(sigma(fit.prepared.fit))
     return type === :response ? s : log.(s)
 end
+
+"""
+    predict(fit::Union{JointDrmFit,JointTwoDrmFit}; dpar = :mu, type = :response, se = false)
+
+Fitted values for the rows of a continuous-`mi()` fit, as drmTMB's `predict(fit)`. A missing
+predictor value is at its conditional mean given the data in that row. Every row is returned,
+including one whose response is missing under `miss_control(response = "include")`, so the
+length can exceed `nobs(fit)`. `dpar` is `:mu` or `:sigma`; `type = :link` is the linear
+predictor (`log` for `sigma`). `fitted(fit)` is `predict(fit)`. Prediction for new data is
+not implemented for these fits.
+"""
+function predict(fit::Union{JointDrmFit,JointTwoDrmFit}; dpar = :mu, type = :response, se = false)
+    dpar isa Symbol && dpar in (:mu, :sigma) || throw(ArgumentError(
+        "joint missing-predictor frontend: `dpar` must be :mu or :sigma"))
+    type isa Symbol && type in (:response, :link) || throw(ArgumentError(
+        "joint missing-predictor frontend: `type` must be :response or :link"))
+    se === false || throw(ArgumentError(
+        "joint missing-predictor frontend: standard errors are not available from `predict` for " *
+        "continuous `mi()` fits; use `predict(fit)` without `se`"))
+    dpar === :mu && return copy(fit.prepared.fit.means[:mu])
+    s = fit.prepared.fit.scales[:sigma]
+    return type === :response ? copy(s) : log.(s)
+end
+
+predict(::Union{JointDrmFit,JointTwoDrmFit}, newdata; kwargs...) = throw(ArgumentError(
+    "joint missing-predictor frontend: prediction for new data is not implemented for " *
+    "continuous `mi()` fits; call `predict(fit)` for the fitted rows, or multiply your design " *
+    "matrix by `coef(fit, :mu)`"))
+
+fitted(fit::Union{JointDrmFit,JointTwoDrmFit}) = predict(fit)
 
 """
     predict(fit::JointFiniteDrmFit, newdata; dpar = :mu, type = :response, se = false)

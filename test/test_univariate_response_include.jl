@@ -16,7 +16,7 @@ function _uni_data(seed; n = 80, miss = (3, 11, 12, 40, 77))
 end
 _complete(d) = (k = findall(!ismissing, d.y); (y = Float64.(d.y[k]), x = d.x[k], g = d.g[k]))
 const _INC = miss_control(response = "include")
-const _quiet = Logging.NullLogger()
+const _quiet_logger = Logging.NullLogger()
 
 @testset "univariate Gaussian response include (P53c)" begin
     d = _uni_data(1); dc = _complete(d); nmiss = count(ismissing, d.y)
@@ -128,6 +128,10 @@ const _quiet = Logging.NullLogger()
             sd_values(m) = [parse(Float64, r.match) for r in eachmatch(r"\d+\.\d+", only(sd_line(m)))]
             @test sd_values(fi) ≈ sd_values(fc) atol = 2e-4   # printed to 4 decimals
             @test length(simulate(fi; re = :zero, rng = MersenneTwister(1))) == nobs(fi)
+            # the draw is centred on the population mean, on the used rows
+            z = DRModels._fit_random_effects_zero(fi)
+            @test z.means[:mu][used] ≈ fitted(fc; re = :zero) atol = 1e-6
+            @test length(z.means[:mu]) == length(z.scales[:sigma]) == length(d.y)
         end
     end
 
@@ -137,14 +141,19 @@ const _quiet = Logging.NullLogger()
         cc = map(col -> identity.(col[used]), full)
         cc = merge(cc, (y = Float64.(cc.y),))
         tree = "(((s1:0.25,s2:0.25):0.25,(s3:0.25,s4:0.25):0.25):0.5,((s5:0.25,s6:0.25):0.25,(s7:0.25,s8:0.25):0.25):0.5);"
-        for (fm, kw) in ((f, (;)), (bf(@formula(y ~ x + meta_V(v))), (;)),
-                         (bf(@formula(y ~ x), @formula(sigma ~ 1 + phylo(1 | sp))), (; tree)))
-            fi = drm(fm, Gaussian(); data = full, missing = _INC, kw...)
-            fc = drm(fm, Gaussian(); data = cc, kw...)
+        for fm in (f, bf(@formula(y ~ x + meta_V(v))))
+            fi = drm(fm, Gaussian(); data = full, missing = _INC)
+            fc = drm(fm, Gaussian(); data = cc)
             r = residuals(fi; type = :pearson)
             @test length(r) == nobs(fi) && all(isfinite, r)
             @test r ≈ residuals(fc; type = :pearson) atol = 1e-6
         end
+        # A random effect on sigma is refused (#1365): `scales[:sigma]` is the population sigma, so
+        # this route used to return residuals that ignored the effect (off by up to 1.2 from
+        # drmTMB's on a 120-row example).
+        fp = drm(bf(@formula(y ~ x), @formula(sigma ~ 1 + phylo(1 | sp))), Gaussian();
+                 data = full, missing = _INC, tree)
+        @test_throws "fixed-effect fits only" residuals(fp; type = :pearson)
     end
 
     @testset "simulate and bootstrap on a (1 | g) fit with the marker" begin
@@ -153,10 +162,10 @@ const _quiet = Logging.NullLogger()
         ys = simulate(fi; data = d, rng = MersenneTwister(2))
         @test length(ys) == nobs(fi) && all(isfinite, ys)
         dh = merge(d, (h = repeat(1:10, 8),))   # two crossed random intercepts
-        f2 = with_logger(() -> drm(bf(@formula(y ~ x + (1 | g) + (1 | h))), Gaussian(); data = dh, missing = _INC), _quiet)
+        f2 = with_logger(() -> drm(bf(@formula(y ~ x + (1 | g) + (1 | h))), Gaussian(); data = dh, missing = _INC), _quiet_logger)
         y2 = simulate(f2; data = dh, rng = MersenneTwister(2))
         @test length(y2) == nobs(f2) && all(isfinite, y2)
-        b = with_logger(() -> bootstrap_ci(fi; data = d, B = 10, rng = MersenneTwister(3)), _quiet)
+        b = with_logger(() -> bootstrap_ci(fi; data = d, B = 10, rng = MersenneTwister(3)), _quiet_logger)
         @test all(r -> isfinite(r.lower) && isfinite(r.upper) && r.lower < r.upper, b)
     end
 

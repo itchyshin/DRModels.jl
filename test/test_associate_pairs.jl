@@ -171,3 +171,46 @@ import Distributions
         @test occursin("frozen", s.uncertainty)
     end
 end
+
+
+@testset "biv_associate convenience wrapper (drmTMB parity D10)" begin
+    N = Distributions.Normal()
+    rng = MersenneTwister(19)
+    n = 600
+    x = randn(rng, n)
+    eta_true = 0.45
+    z1 = randn(rng, n)
+    z2 = eta_true .* z1 .+ sqrt(1 - eta_true^2) .* randn(rng, n)
+    y = 0.2 .+ 0.5 .* x .+ z1
+    pb = 1 ./ (1 .+ exp.(-(0.1 .+ 0.4 .* x)))
+    zb = Float64.(z2 .> [Distributions.quantile(N, 1 - p) for p in pb])
+    data = (; y = y, z = zb, x = x)
+
+    f1 = bf(@formula(y ~ x), @formula(sigma ~ 1))
+    f2 = bf(@formula(z ~ x))
+    fg = drm(f1, Gaussian(); data = data)
+    fb = drm(f2, Binomial(); data = data)
+    a_ref = associate_pairs(fg, fb; kernel = latent_normal())
+
+    a_tup = biv_associate(f1, f2, (Gaussian(), Binomial()); data = data)
+    @test isapprox(a_tup.eta, a_ref.eta; atol = 1e-10)
+    @test isapprox(a_tup.loglik, a_ref.loglik; atol = 1e-10)
+
+    a_vec = biv_associate(f1, f2, Any[Gaussian(), Binomial()]; data = data)
+    @test isapprox(a_vec.eta, a_ref.eta; atol = 1e-10)
+
+    @test_throws ArgumentError biv_associate(f1, f2, (Gaussian(),); data = data)
+    @test_throws ArgumentError biv_associate(f1, f2, Gaussian(); data = data)
+
+    # Bare @formula(...) inputs are refused by name before either margin is fitted.
+    err1 = try biv_associate(@formula(y ~ x), f2, (Gaussian(), Binomial()); data = data); nothing catch e; e end
+    @test err1 isa ArgumentError
+    @test occursin("formula_1", sprint(showerror, err1)) && occursin("bf()", sprint(showerror, err1))
+    err2 = try biv_associate(f1, @formula(z ~ x), (Gaussian(), Binomial()); data = data); nothing catch e; e end
+    @test err2 isa ArgumentError
+    @test occursin("formula_2", sprint(showerror, err2))
+    # The drm_formula alias is accepted like bf.
+    a_alias = biv_associate(drm_formula(@formula(y ~ x), @formula(sigma ~ 1)), drm_formula(@formula(z ~ x)),
+                            (Gaussian(), Binomial()); data = data)
+    @test isapprox(a_alias.eta, a_ref.eta; atol = 1e-10)
+end

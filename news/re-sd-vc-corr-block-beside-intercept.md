@@ -1,0 +1,1 @@
+- **`re_sd()` and `vc()` now work on a Gaussian `(1 + x | g) + (1 | h)` fit.** They refused it with a message about `sd(group) ~ ...` although no `sd()` formula was written; they now return the SDs and the 2×2 block covariance, in the shape used for `(1 + x | g)` and `(1 | g) + (1 | h)`, and a fit with a real `sd()` covariate is still refused.

@@ -145,36 +145,58 @@ function _fit_gaussian_ordinary_q34_sd(fam::Gaussian, y, Xμ, Xσ, U, Zgs, gidx,
         push!(rows[gidx[i]], i)
     end
     const_2pi = 0.5 * n * log(2π)
+    # Per group, ½[logdet(S_g + Z̃_g Z̃_g′) + r_g′(S_g + Z̃_g Z̃_g′)⁻¹ r_g] with Z̃_g = U_g L_g, from
+    # ONE Householder QR of the stacked whitened design [S_g^-1/2 Z̃_g; I_q]:
+    #   R′R = I + Z̃_g′ S_g⁻¹ Z̃_g = M_g, so logdet(M_g) = 2 Σ log|R_kk|, and
+    #   r_g′ V_g⁻¹ r_g = min_z ‖S_g^-1/2 (r_g − Z̃_g z)‖² + ‖z‖² = ‖(Q′ [S_g^-1/2 r_g; 0])[q+1:end]‖².
+    # The quadratic form is a sum of squares, so it is ≥ 0 by construction. The earlier
+    # Woodbury subtraction r′S⁻¹r − v′M⁻¹v cancelled catastrophically when sigma → 0 and
+    # the slope SD is large (x scaled 1e6): at log sigma ≈ −110 it returned ≈ −1e106,
+    # the optimiser accepted that as an improvement and the fit ran away to a stored
+    # logLik of +1e63…+1e106, decided by last-digit platform noise. Same value in exact
+    # arithmetic; `nll_reml` already uses this stacked-QR form for its restriction term.
     function nll(θ)
         T = eltype(θ)
         ημ = Xμ * θ[1:pμ]; ησ = Xσ * θ[pμ+1:pμ+pσ]
         Lc = _q34_corr_chol(θ[rθ], q)
         sdg = [exp.(Zgs[k] * θ[rg[k]]) for k in 1:q]
         tot = zero(T)
+        L = Matrix{T}(undef, q, q)
         for g in 1:G
             rg_ = rows[g]
-            A = zeros(T, q, q); b = zeros(T, q)
-            ldS = zero(T); rr = zero(T)
-            for i in rg_
-                si = exp(-2 * ησ[i]); ri = y[i] - ημ[i]
-                ldS += 2 * ησ[i]; rr += si * ri * ri
-                for a in 1:q
-                    ua = U[i, a] * si
-                    b[a] += ua * ri
-                    for c in 1:q
-                        A[a, c] += ua * U[i, c]
-                    end
-                end
-            end
-            L = Matrix{T}(undef, q, q)
+            ng = length(rg_)
             for a in 1:q, c in 1:q
                 L[a, c] = sdg[a][g] * Lc[a, c]
             end
-            M = Matrix{T}(I, q, q) + L' * A * L
-            chM = cholesky(Symmetric(M); check = false)
-            issuccess(chM) || return convert(T, 1e18)
-            v = L' * b
-            tot += 0.5 * (ldS + 2 * sum(log, diag(chM.L)) + rr - dot(v, chM \ v))
+            W = zeros(T, ng + q, q); w = zeros(T, ng + q)
+            ldS = zero(T)
+            for (j, i) in enumerate(rg_)
+                wi = exp(-ησ[i])                 # S_g^-1/2 entry, without squaring first
+                ldS += 2 * ησ[i]
+                w[j] = wi * (y[i] - ημ[i])
+                for c in 1:q
+                    acc = zero(T)
+                    for a in 1:q
+                        acc += U[i, a] * L[a, c]
+                    end
+                    W[j, c] = wi * acc
+                end
+            end
+            for k in 1:q
+                W[ng+k, k] = one(T)
+            end
+            F = qr(W)
+            ldM = zero(T)
+            for k in 1:q
+                ldM += log(abs(F.R[k, k]))
+            end
+            c = F.Q' * w
+            qf = zero(T)
+            for j in (q+1):(ng+q)
+                qf += abs2(c[j])
+            end
+            (isfinite(ldM) && isfinite(qf)) || return convert(T, 1e18)
+            tot += 0.5 * (ldS + 2 * ldM + qf)
         end
         return tot + const_2pi
     end

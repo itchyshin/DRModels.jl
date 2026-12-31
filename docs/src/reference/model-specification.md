@@ -23,6 +23,10 @@ These exported names have no separate entry below:
   [StatsModels.jl documentation](https://juliastats.org/StatsModels.jl/stable/formula/).
 - `drm_formula` is another name for [`bf`](@ref) (drmTMB's spelling); the two
   are the same function.
+- `I(expr)` adds the arithmetic value of `expr` as one column, as in R, for example
+  `@formula(y ~ x + I(x^2))`. It accepts `+`, `-`, `*`, `/` and `^` on numeric columns
+  and numbers, in formulas passed to `bf` or `impute_model`. The name is Julia's own
+  `LinearAlgebra.I`, re-exported. Experimental.
 - `offset(x)` inside the mean formula adds `x` to the linear predictor with its
   coefficient fixed at 1, as in R, for example
   `@formula(y ~ x + offset(log_exposure))`; several offset terms are added, as in R.
@@ -30,9 +34,10 @@ These exported names have no separate entry below:
   effects it is applied for `Poisson()` with one ordinary `(1 | g)`, for
   `NegBinomial2()` with one ordinary `(1 | g)` (`:LA` or `:Laplace`), and for
   `Gamma()` and `Beta()` with one `(1 | g)` under `marginal = :Laplace`.
-  Fixed-effects `NegBinomial2()` routes with `zi` or `hu` also support offsets;
-  they cannot be combined with a random effect. Other routes refuse offsets by
-  name (see [`offset`](@ref)).
+  Fixed-effects `NegBinomial2()` routes with `zi` or `hu` also support offsets.
+  `zi` with one ordinary `(1 | g)` takes an offset on `Poisson()` and
+  `NegBinomial2()`; `hu` with a random effect does not. Other routes refuse offsets
+  by name (see [`offset`](@ref)).
   An offset in `sigma` or any other non-mean formula is refused, as in drmTMB.
 
 ## Response families

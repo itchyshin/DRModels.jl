@@ -78,6 +78,55 @@ _subset_kept_rows(col, keep) = _narrow_nomissing(col[keep])
 _subset_rows_narrowed(cols::NamedTuple, keep) =
     NamedTuple{keys(cols)}(map(col -> _subset_kept_rows(col, keep), values(cols)))
 
+# Reserved `schema_cache` key (#1562): a digest of each predictor column over the rows
+# the fit uses, so `lrtest` / `anova` / `lrt_boundary` can refuse two fits to the same
+# responses but different predictor values. Rows with a missing response or predictor are
+# left out, whether or not the route drops them itself. A bivariate fit keeps two digests:
+# `complete` (both responses observed) and `partial` (at least one, for
+# `miss_control(response = "include")`).
+const _PREDICTOR_DIGEST_KEY = :__predictor_digest__
+
+_column_digest(col, rows) = foldl((h, i) -> hash(col[i], h), rows; init = UInt(0))
+
+# The rows of `cols` a fit uses: no missing predictor, and every response (`complete`) or at least
+# one (`partial`) observed.
+function _used_row_masks(f, cols::NamedTuple)
+    observed = [.!_is_response_missing.(_response_column(cols, r))
+                for r in _formula_responses(f) if r !== nothing]
+    preds = filter(c -> haskey(cols, c), _predictor_columns(f))
+    present = reduce((k, c) -> k .& .!ismissing.(cols[c]), preds; init = trues(length(observed[1])))
+    return (; complete = reduce(.&, observed) .& present, partial = reduce(.|, observed) .& present)
+end
+
+# Never throws, like `_record_factor_levels!`: a table the fit cannot read is refused by
+# the fit itself, with its own message.
+function _record_predictor_digest!(f, data)
+    hasproperty(f, :schema_cache) && hasproperty(f, :forms) || return nothing
+    try
+        cols = Tables.columntable(data)
+        preds = filter(c -> haskey(cols, c), _predictor_columns(f))
+        isempty(preds) && return nothing
+        digest(rows) = Dict{Symbol,UInt}(c => _column_digest(cols[c], findall(rows)) for c in preds)
+        f.schema_cache[][_PREDICTOR_DIGEST_KEY] = map(digest, _used_row_masks(f, cols))
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+    end
+    return nothing
+end
+
+# The digests of the rows `fit` used, or `nothing` when none were recorded.
+function _predictor_digest(fit::DrmFit)
+    f = fit.formula
+    hasproperty(f, :schema_cache) || return nothing
+    d = get(f.schema_cache[], _PREDICTOR_DIGEST_KEY, nothing)
+    d === nothing && return nothing
+    return _partly_observed_fit(fit) ? d.partial : d.complete
+end
+
+# A bivariate fit that kept rows with one of the two responses missing.
+_partly_observed_fit(fit::DrmFit) =
+    fit.formula isa BivariateDrmFormula && any(y -> any(isnan, y), values(fit.obs))
+
 # `relmat`, `animal` and `spatial` line their matrix (or coordinates) up with
 # the grouping levels in order of first appearance. Dropping rows is safe only
 # when that level sequence survives; otherwise the matrix would silently pair
@@ -99,10 +148,16 @@ end
 # Prior `weights` (#931) give one value per row of `data`, so the rows dropped
 # here take their weights with them (as in R, where `na.omit` subsets the
 # model frame, weights included). A wrong-length vector is left for
-# `_ctl_weights` to refuse.
+# `_ctl_weights` or `_ctl_refuse_cut_weights` to refuse.
 function _drop_scope_weight_rows!(keep)
     s = _active_control_scope()
-    (s === nothing || s.weights === nothing || length(s.weights) != length(keep)) && return nothing
+    (s === nothing || s.weights === nothing) && return nothing
+    if length(s.weights) != length(keep)
+        # Remember the row count of `data` for `_ctl_refuse_cut_weights`. The first value is kept: a
+        # later drop sees a table that is already shorter.
+        s.weights_rows == 0 && (s.weights_rows = length(keep))
+        return nothing
+    end
     s.weights = s.weights[keep]
     return nothing
 end
@@ -187,9 +242,11 @@ end
 function _refuse_missing_predictor_rows(f::DrmFormula, data)
     Tables.istable(data) || return nothing
     cols = Tables.columntable(data)
-    bad = filter(c -> haskey(cols, c) && any(ismissing, cols[c]), _predictor_columns(f))
+    # R's complete.cases counts NA and NaN, including on unobserved response rows.
+    incomplete(v) = ismissing(v) || (v isa AbstractFloat && isnan(v))
+    bad = filter(c -> haskey(cols, c) && any(incomplete, cols[c]), _predictor_columns(f))
     isempty(bad) && return nothing
-    nbad = count(i -> any(c -> ismissing(cols[c][i]), bad), eachindex(cols[bad[1]]))
+    nbad = count(i -> any(c -> incomplete(cols[c][i]), bad), eachindex(cols[bad[1]]))
     throw(ArgumentError("drm: $nbad rows have a missing predictor value ($(join(bad, ", "))), which " *
         "`miss_control(response = \"include\")` does not accept. Keep the predictors complete, use " *
         "`miss_control(response = \"drop\")` to drop those rows, or model one missing predictor with `mi(x)`."))

@@ -1,0 +1,16 @@
+# Generated outputs of drmTMB, not source.
+# Command: library(drmTMB); TMB::openmp(1);
+#   drmTMB(bf(y ~ x + z - z, sigma ~ 1), family = gaussian(), data = data.csv)
+# then exceedance(fit, threshold = 1) and exceedance(fit, threshold = 1, lower.tail = TRUE).
+package = "drmTMB"
+package_version = "0.9.0"
+openmp = 1
+n = 150
+threshold = 1.0
+loglik = -44.114864983550234
+mu_intercept = 1.2360277660951822
+mu_x = 0.46447548853419995
+sigma_intercept = -1.1248394333143368
+# The committed 0.7.0 expected.toml records logLik -44.114864983550611 and
+# sigma_(Intercept) -1.1248394705581199. The two fits agree inside 4e-8 on
+# the coefficients.

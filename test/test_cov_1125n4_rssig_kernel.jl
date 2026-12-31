@@ -8,21 +8,22 @@ using Test, LinearAlgebra, ForwardDiff, Random
     r = randn(m)
     x = randn(m)
     η = fill(-0.2, m)
-    u0, u1, δ = 0.1, -0.05, 0.02
-    Si11, Si12, Si22, invτ2 = 0.5, 0.1, 0.8, 4.0
-    h, g, H = DRModels._rssig_terms(r, x, η, u0, u1, δ, Si11, Si12, Si22, invτ2)
+    # whitened effect v and the scale T = [l11 0 0; c l22 0; 0 0 τ] (#1845)
+    v1, v2, v3 = 0.1, -0.05, 0.02
+    l11, c, l22, τ = 1.5, -0.2, 1.1, 0.5
+    h, g, H = DRModels._rssig_terms(r, x, η, v1, v2, v3, l11, c, l22, τ)
     @test isfinite(h) && all(isfinite, g) && all(isfinite, H)
     @test issymmetric(H)
     @test all(eigvals(Symmetric(H)) .> 0)
-    # central FD on u0
-    h0, g0, _ = DRModels._rssig_terms(r, x, η, u0, u1, δ, Si11, Si12, Si22, invτ2)
+    # central FD on v1
+    h0, g0, _ = DRModels._rssig_terms(r, x, η, v1, v2, v3, l11, c, l22, τ)
     eps = 1e-6
-    hp, _, _ = DRModels._rssig_terms(r, x, η, u0 + eps, u1, δ, Si11, Si12, Si22, invτ2)
-    hm, _, _ = DRModels._rssig_terms(r, x, η, u0 - eps, u1, δ, Si11, Si12, Si22, invτ2)
+    hp, _, _ = DRModels._rssig_terms(r, x, η, v1 + eps, v2, v3, l11, c, l22, τ)
+    hm, _, _ = DRModels._rssig_terms(r, x, η, v1 - eps, v2, v3, l11, c, l22, τ)
     @test g[1] ≈ (hp - hm) / (2eps) rtol = 1e-4
     # ForwardDiff through mode objective slice
-    f(θ) = first(DRModels._rssig_terms(r, x, η, θ[1], θ[2], θ[3], Si11, Si12, Si22, invτ2))
-    gfd = ForwardDiff.gradient(f, [u0, u1, δ])
+    f(θ) = first(DRModels._rssig_terms(r, x, η, θ[1], θ[2], θ[3], l11, c, l22, τ))
+    gfd = ForwardDiff.gradient(f, [v1, v2, v3])
     @test g ≈ gfd rtol = 1e-6 atol = 1e-8
 end
 
@@ -30,23 +31,20 @@ end
     Random.seed!(7)
     m = 12
     r, x, η = randn(m), randn(m), fill(0.0, m)
-    Si11, Si12, Si22, invτ2 = 1.0, 0.0, 1.0, 2.0
-    v0 = DRModels._rssig_mode_primal(r, x, η, Si11, Si12, Si22, invτ2, zeros(3))
+    l11, c, l22, τ = 1.0, 0.0, 1.0, sqrt(0.5)
+    v0 = DRModels._rssig_mode_primal(r, x, η, l11, c, l22, τ, zeros(3))
     @test length(v0) == 3 && all(isfinite, v0)
-    h0, g0, _ = DRModels._rssig_terms(r, x, η, v0[1], v0[2], v0[3], Si11, Si12, Si22, invτ2)
+    h0, g0, _ = DRModels._rssig_terms(r, x, η, v0[1], v0[2], v0[3], l11, c, l22, τ)
     @test norm(g0, Inf) < 1e-8 * (1 + abs(h0)) + 1e-10
     # second start should not increase penalised objective at convergence
-    v1 = DRModels._rssig_mode_primal(r, x, η, Si11, Si12, Si22, invτ2, [0.5, -0.2, 0.1])
-    h1, _, _ = DRModels._rssig_terms(r, x, η, v1[1], v1[2], v1[3], Si11, Si12, Si22, invτ2)
+    v1 = DRModels._rssig_mode_primal(r, x, η, l11, c, l22, τ, [0.5, -0.2, 0.1])
+    h1, _, _ = DRModels._rssig_terms(r, x, η, v1[1], v1[2], v1[3], l11, c, l22, τ)
     @test h1 ≤ h0 + 1e-10
 end
 
 @testset "cov 1125n4: Gaussian (1+x|g) + sigma (1|g) fit" begin
     # The data carry a real sigma random intercept (SD 0.4), so the optimum is interior.
-    # With no sigma signal and only 8 groups of 6, the fit can sit on the boundary
-    # (sigma SD -> 0, |rho| -> 1), where this route has a known numerical fault:
-    # `converged` can be false, and near log L22 = -20 the Float64 objective (and so
-    # `loglik`) can be wrong by several units. This test does not cover that case.
+    # The boundary case (|rho| -> 1) is covered by test_issue_1845_rssig_near_boundary.jl.
     Random.seed!(12602)
     G, m = 30, 20
     n = G * m

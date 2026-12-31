@@ -204,16 +204,21 @@ _srl_design(d, sigx) = (hcat(ones(length(d.y)), d.x),
     end
 
     @testset "bootstrap refits with the seed fit's integrator" begin
-        # Rebuild replicate 1 exactly as `_bootstrap_result` does, then refit it
-        # both ways: the bootstrap draw must be the `:Laplace` refit, not GHQ-32.
-        r = bootstrap_result(fitL; data = d, B = 1, rng = MersenneTwister(3))
+        # Rebuild both replicates exactly as `_bootstrap_result` does, then refit them
+        # both ways: `std_error` must be that of the `:Laplace` refits, not GHQ-32.
+        r = bootstrap_result(fitL; data = d, B = 2, rng = MersenneTwister(3))
         sim = _SRL._marginal_simulator(fitL, d)
-        rr = MersenneTwister(r.seeds[1])
-        ys = sim === nothing ? simulate(fitL; rng = rr) : sim(rr)
-        db = _SRL._bootstrap_data(fitL.formula, d, ys)
-        draw = [row.lower for row in r.summary]
-        @test draw == coef(drm(f, Gaussian(); data = db, marginal = :Laplace))
-        @test maximum(abs.(draw .- coef(drm(f, Gaussian(); data = db)))) > 1e-4
+        function refit_se(; kw...)
+            draws = map(r.seeds) do seed
+                rr = MersenneTwister(seed)
+                ys = sim === nothing ? simulate(fitL; rng = rr) : sim(rr)
+                coef(drm(f, Gaussian(); data = _SRL._bootstrap_data(fitL.formula, d, ys), kw...))
+            end
+            return abs.(draws[1] .- draws[2]) ./ sqrt(2)
+        end
+        se = [row.std_error for row in r.summary]
+        @test se ≈ refit_se(marginal = :Laplace) rtol = 1e-10
+        @test maximum(abs.(se .- refit_se())) > 1e-4
     end
 
     @testset "through drm_bridge" begin
@@ -261,7 +266,7 @@ _srl_design(d, sigx) = (hcat(ones(length(d.y)), d.x),
                                  data = dm, method = "profile",
                                  options = Dict{String,Any}("marginal" => "Laplace"))
         row = _SRL._bridge_pick_sd_row(
-            profile_result(fitP; parm = [:resd_sigma, :resd, :resd_mu]).ci)
+            profile_result(fitP; parm = DRModels._present_blocks(fitP, [:resd_sigma, :resd, :resd_mu])).ci)
         @test r["status"] == "profile"
         @test (r["estimate"], r["lower"], r["upper"]) == (row.estimate, row.lower, row.upper)
         rD = drm_bridge_inference(formula = "y ~ x; sigma ~ 1 + (1 | g)", family = "gaussian",

@@ -772,26 +772,23 @@ end
 
 # Laplace marginal log-likelihood. Prior precision P = kron(Q_cond, Λ⁻¹) is
 # positive DEFINITE by construction (make_problem drops the root row/col so Q_cond
-# is PD and Λ⁻¹ is PD). The additive 1e-10 ridge is retained: it is load-bearing
-# for optimiser stability — laplace_ll is evaluated at TRIAL Λ during the q=4 fit,
-# some barely PD, and the ridge keeps logdetP finite there so the unguarded
-# inv(Λ) in marginal_and_exact_grad (fit_q4_sparse_tmb.jl) never sees a poisoned
-# step. Removing the ridge (issue #324.6) perturbs the optimiser trajectory enough
-# to trip that pre-existing instability on tiny/ill-conditioned data; the bias it
-# introduces is ~q·log(1+1e-10/λ_min) ≈ 1e-8, negligible. Left as-is; see PR note.
+# is PD and Λ⁻¹ is PD). The normaliser uses logdet(P) of the same P as the quadratic
+# part, as drmTMB does; it used to be logdet(P + 1e-10I), which made the value too
+# high when Λ was very large (#1790). laplace_ll is also evaluated at TRIAL Λ during
+# a fit, so a trial whose P is not finite or not positive definite is rejected with
+# -Inf instead of being repaired by a ridge.
 function laplace_ll(prob::AugProblem, P::SparseMatrixCSC, β, u, ch_H)
-    nu = 4 * prob.n_total
     jn = joint_nll(prob, P, u, β)
     # Non-finite guard: at an extreme trial θ (huge/near-singular Λ ⇒ non-finite
     # prior precision, or an overflowing mode) `jn` is non-finite and the
-    # `cholesky(Symmetric(P) + 1e-10I; check=false)` below would THROW
+    # `cholesky(Symmetric(P); check=false)` below would THROW
     # `ArgumentError("matrix contains Infs or NaNs")` (check=false suppresses only
     # the not-PD path). Return -Inf so the caller's `nll = -laplace_ll` is +Inf and
     # the optimiser rejects the step, instead of crashing the fit.
     (isfinite(jn) && all(isfinite, nonzeros(P))) || return -Inf
     logdetH = logdet(ch_H)
-    # logdet of prior precision (ridge keeps the trial-Λ path finite; see above)
-    chP = cholesky(Symmetric(P) + 1e-10I; check=false)
+    chP = cholesky(Symmetric(P); check=false)
+    issuccess(chP) || return -Inf
     logdetP = logdet(chP)
     # Laplace: ll = -jn - 0.5 logdetH + 0.5 logdetP + 0.5*nu*log(2π) - 0.5*nu*log(2π)
     #            = -jn - 0.5 logdetH + 0.5 logdetP
@@ -799,24 +796,23 @@ function laplace_ll(prob::AugProblem, P::SparseMatrixCSC, β, u, ch_H)
 end
 
 # Whitened Laplace marginal at the whitened mode v̂ with ch_H = factor of H̃:
-#   ll = −J̃(v̂) − ½ logdet H̃ + ½ logdet(Q ⊗ I + ε I ⊗ LᵀL)
-# which equals the unwhitened −jn − ½ logdet H_uu + ½ logdet(P + εI) exactly
-# (P + εI = (I⊗L⁻ᵀ)(Q⊗I + ε I⊗LᵀL)(I⊗L⁻¹)), the historical ε = 1e-10 ridge
-# included. With LᵀL = U diag(σ) Uᵀ the ridge logdet splits into four N×N
-# factorisations: logdet(Q⊗I + ε I⊗LᵀL) = Σₐ logdet(Q + ε σₐ I).
+#   ll = −J̃(v̂) − ½ logdet H̃ + ½ logdet(Q ⊗ I)
+# which equals the unwhitened −jn − ½ logdet H_uu + ½ logdet P exactly
+# (P = (I⊗L⁻ᵀ)(Q⊗I)(I⊗L⁻¹)): the Σ log Lᵢᵢ terms cancel. An invalid trial
+# step is rejected with -Inf: L must have a positive diagonal, and Λ = LLᵀ must be
+# finite with room to spare. At an overflowing Λ, H̃ is not finite and
+# `sparse_pd_chol` returns the factor of the identity, so logdet H̃ would read as 0,
+# a false gain (the NaN of the former ridge used to hide this case).
 function laplace_ll(prob::AugProblem, W::WhitenedPrior, β, v, ch_H)
     jn = joint_nll(prob, W, v, β)
-    (isfinite(jn) && all(isfinite, W.L)) || return -Inf
+    (isfinite(jn) && all(>(0), diag(W.L)) &&
+     all(x -> abs(x) < sqrt(floatmax(Float64)), W.L * W.L')) || return -Inf
     logdetH = logdet(ch_H)
-    return -jn - 0.5 * logdetH + 0.5 * _whitened_ridge_logdet(W)
+    return -jn - 0.5 * logdetH + 0.5 * _whitened_logdet_P(W)
 end
 
-function _whitened_ridge_logdet(W::WhitenedPrior)
-    σ = svdvals(W.L) .^ 2                    # eigenvalues of Λ = LLᵀ (and of LᵀL)
-    Qs = Symmetric(W.Q)
-    acc = 0.0
-    for σa in σ
-        acc += logdet(cholesky(Qs + (1e-10 * σa) * I; check = false))
-    end
-    return acc
+# logdet(Q ⊗ I₄) = 4 logdet Q; -Inf (a rejected evaluation) when Q is not PD.
+function _whitened_logdet_P(W::WhitenedPrior)
+    ch = cholesky(Symmetric(W.Q); check = false)
+    return issuccess(ch) ? 4 * logdet(ch) : -Inf
 end
