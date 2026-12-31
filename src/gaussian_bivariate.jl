@@ -1847,17 +1847,40 @@ function _q4_fd_vcov(prob::AugProblem, Q_cond::SparseMatrixCSC, θ::Vector{Float
     isempty(pinned) && return _q4_fd_vcov_from_grad(grad_at, θ; h = h)
     n = length(θ)
     free = setdiff(1:n, pinned)
+    # The Hessian is taken in unit-free coordinates `θ ./ u`: a mean coefficient is in units of
+    # its response over its design column, and the covariance-factor entry between the two mean
+    # effects is in units of the second response. An absolute step, and the inner-mode tolerance
+    # of a warm start (looser than a cold one), gave Wald intervals several times too narrow for
+    # responses in large units (#2024).
+    u = _q4_coord_units(prob, n)[free]
     function grad_free(t)
         full = copy(θ)
-        full[free] = t
-        g = grad_at(full)
-        return isempty(g) ? g : g[free]
+        full[free] = t .* u
+        g = marginal_and_exact_grad(prob, Q_cond, full; u0 = nothing, n_newton = n_newton)[2]
+        return all(isfinite, g) ? g[free] .* u : Float64[]
     end
-    return _derived_vcov(_q4_fd_vcov_from_grad(grad_free, θ[free]; h = h), free) do v
+    return _derived_vcov(_q4_fd_vcov_from_grad(grad_free, θ[free] ./ u; h = h), free) do v
         out = fill(NaN, n, n)
-        out[free, free] .= v
+        out[free, free] .= v .* u .* u'
         out
     end
+end
+
+# The unit of each coordinate of a q = 4 `θ` = (β_mu1, β_mu2, β_s1, β_s2, β_rho, 10 log-Cholesky).
+function _q4_coord_units(prob::AugProblem, n::Int)
+    spread(y) = (v = filter(isfinite, y); s = length(v) > 1 ? std(v) : 0.0; s > 0 ? s : 1.0)
+    rms(x) = (s = sqrt(sum(abs2, x) / length(x)); s > 0 ? s : 1.0)
+    s1, s2 = spread(prob.y1[prob.obs1]), spread(prob.y2[prob.obs2])
+    u = ones(n)
+    k1, k2 = size(prob.X1, 2), size(prob.X2, 2)
+    for j in 1:k1
+        u[j] = s1 / rms(view(prob.X1, :, j))
+    end
+    for j in 1:k2
+        u[k1 + j] = s2 / rms(view(prob.X2, :, j))
+    end
+    u[n - 8] = s2            # L21
+    return u
 end
 
 # Guarded FD Hessian -> vcov. A failed / empty / non-finite gradient probe gives the

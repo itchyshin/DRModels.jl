@@ -140,6 +140,22 @@ end
     @test convergence_status(fit) === :converged
 end
 
+# Standard errors must scale with the response. With an absolute finite-difference step they were
+# about five times too narrow for the mean coefficients at y * 1e4.
+@testset "standard errors of a split fit follow the units of y" begin
+    scaled(s) = drm(SPLIT, Gaussian(); data = merge(DAT, (; y1 = s .* DAT.y1, y2 = s .* DAT.y2)),
+                    tree = TREE, TOL...)
+    one = stderror(scaled(1.0))
+    for s in (1e-2, 1e3, 1e4, 1e5)
+        se = stderror(scaled(s))
+        @test se[1:4] ./ s ≈ one[1:4] rtol = 0.01
+        @test se[9] / s ≈ one[9] rtol = 0.01          # the mean-mean covariance-factor entry
+        @test se[[5, 6, 7, 8, 12, 15, 16, 17]] ≈ one[[5, 6, 7, 8, 12, 15, 16, 17]] rtol = 0.01
+    end
+    # At y * 1e6 the optimiser stops far below the maximum: no finite standard error.
+    @test !any(isfinite, stderror(scaled(1e6)))
+end
+
 @testset "a full-block fit keeps all 17 coordinates" begin
     fit = drm(FULL, Gaussian(); data = simulate(10, K_PHY), tree = TREE, TOL...)
     @test isempty(DRModels._q4_block_lc_zero([nothing, nothing, nothing, nothing]))
