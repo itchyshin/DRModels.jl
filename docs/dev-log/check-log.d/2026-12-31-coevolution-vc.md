@@ -1,0 +1,1 @@
+| 2026-12-31 | **Coevolution variance components** (Refs #2138) | Julia 1.13.5, one thread, three test files | 566/566 passed against drmTMB fe68249fe and existing accessor contracts. Point estimates only. | Codex |
