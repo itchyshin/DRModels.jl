@@ -99,3 +99,32 @@ using Test, DRModels, LinearAlgebra, Random
     @test_throws ArgumentError calibrated_confset(y,X,K; target=:correlation, grid=test_grid)
     @test_throws ArgumentError calibrated_confset(y,X,K; grid=test_grid, nsim, draws=[panels[1]])
 end
+
+@testset "Calibrated correlation on four pairs with a known REML solution" begin
+    # On the space orthogonal to the intercept, K has three eigenvalues
+    # of 2 for pair means and four of 0 for pair differences.
+    a = repeat([-1., -1., 1., 1.], inner=2)
+    b = repeat([-1., 1., -1., 1.], inner=2)
+    e = repeat([-.5, .5], 4)
+    Y = hcat(a + e, .5 .* a + b + a .* e)
+    X = ones(8, 1)
+    K = kron(Matrix{Float64}(I, 4, 4), ones(2, 2))
+    # Half the difference of the two empirical contrast covariances.
+    P = [13. 8.; 8. 17.] / 12
+    rho = P[1, 2] / sqrt(P[1, 1] * P[2, 2])
+    grid = [-1., rho, 1.]
+    draws = [hcat(vec(Y), vec(Y)) for _ in grid]
+    result = calibrated_correlation_set(Y, X, K; grid, nsim=2, draws)
+    @test result.experimental
+    @test result.fit_status == :ok
+    @test result.estimate ≈ rho atol=1e-6
+    @test abs(result.tests[2].lr) < 1e-7
+    @test result.tests[2].status == :retain
+    @test result.tests[2].failed == 0
+
+    # Zero structured variance in the first trait leaves no correlation.
+    zero_fit = calibrated_correlation_set(hcat(e, b + a .* e), X, K; grid, nsim=2)
+    @test zero_fit.fit_status == :undefined_target
+    @test isnan(zero_fit.estimate)
+    @test all(t -> t.skipped == 2, zero_fit.tests)
+end
