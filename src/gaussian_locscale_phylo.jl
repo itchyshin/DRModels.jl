@@ -979,6 +979,11 @@ function _glsp_joint_reml_fit(kind, y, Xμ, Xψ, gidx, G, Q, Zη, Zψ, Λfun, st
             err isa InterruptException && rethrow(err)
             V = fill(NaN, np, np)
         end
+    elseif se && k == 1 && logsd_idx == (1,) && best_v[1] < _TWIN_LOG_RE_SD_BOUNDARY
+        # #2168: one SD, collapsed to zero. There is no variance left to integrate over, so the
+        # coefficient block is the inverse restricted information at SD = 0.
+        chS = cholesky(Symmetric(S); check = false)
+        issuccess(chS) && (V[1:p, 1:p] .= Matrix(inv(chS)))
     end
     # Restricted-likelihood profile intervals. Every evaluation starts from the joint
     # mode at the REML optimum (update = false), so the bisection's excursions to
@@ -1616,6 +1621,9 @@ function _glsp_fit(fam::Gaussian, y, Xμ, Xψ, gidx, G, Q,
         # Wald covariance via FD of the gradient. Under REML the reported vcov is the
         # inverse Hessian of the RESTRICTED objective (ML info + restricted-penalty
         # curvature, issue #310); under ML it is the ML observed information.
+        # #2168: an SD that collapsed to zero is a boundary, not a failed fit. Its row of the
+        # covariance stays NaN and the fixed effects keep their curvature, as in drmTMB.
+        collapsed = penalty === nothing && logL22 < _TWIN_LOG_RE_SD_BOUNDARY
         V = if se
             try
                 if reml
@@ -1635,8 +1643,11 @@ function _glsp_fit(fam::Gaussian, y, Xμ, Xψ, gidx, G, Q,
                     end
                     # PD-guard: at the variance boundary H is singular and `inv` returns GARBAGE
                     # (huge finite values), not an error — so report NaN SEs (use profile_ci there).
-                    chH = cholesky(Symmetric(H); check = false)
-                    issuccess(chH) ? Matrix(inv(chH)) : fill(NaN, size(H))
+                    keep = collapsed ? (1:(pμ+pψ)) : (1:np)
+                    chH = cholesky(Symmetric(H[keep, keep]); check = false)
+                    Vw = fill(NaN, np, np)
+                    issuccess(chH) && (Vw[keep, keep] = Matrix(inv(chH)))
+                    Vw
                 end
             catch _e
                 _e isa InterruptException && rethrow()
@@ -1658,6 +1669,7 @@ function _glsp_fit(fam::Gaussian, y, Xμ, Xψ, gidx, G, Q,
         means  = Dict(:mu => Xμ * βμ̂)
         obs    = Dict(:mu => Float64.(y))
         scales = Dict(:sigma => exp.(Xψ * βψ̂))
+        collapsed && (scales[:sigma_phylo_collapsed] = [logL22])   # read by `convergence_status`
         # B2 — boundary-aware profile CI for the σ-phylo SD (the most boundary-prone
         # cell: Ayumi's collapsing σ-SDs). Reports `[0, x]` honestly when the scale
         # signal is absent. Opt-in (profile_ci) — the root-find re-fits the route NLL.

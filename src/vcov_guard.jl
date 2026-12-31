@@ -901,6 +901,15 @@ function _vcov_units_free(H::AbstractMatrix, flat::AbstractVector{<:Integer})
     return Matrix(Symmetric(_sym_mid.(V, V')))
 end
 
+# The model named in a deferred warning when the route that built the covariance passed none
+# (#2157): the family and the grouping factors of its random-effect SD blocks.
+function _guard_context(fit, context::AbstractString)
+    (isempty(context) && fit isa DrmFit) || return context
+    groups = String[String(nm) for (p, nms) in fit.coefnames if p in (:resd, :recov) for nm in nms]
+    family = string(nameof(typeof(fit.family)))
+    return isempty(groups) ? "$family fit" : "$family fit, random effects $(join(groups, ", "))"
+end
+
 # Finish the flag of a finished fit (see the comment above). `recs` holds what the
 # guard flagged while the fit was being built. The covariance of a fit with an aliased
 # design column was rewritten after the guard (`_apply_design_rank` sets the aliased
@@ -915,7 +924,7 @@ function _reconcile_guard_flags(fit, recs::_GuardRecords)
         lock(() -> _find_guard_record(recs, fit.vcov, alias), recs.lock) : (nothing, Int[], Function[])
     # Warnings the guard deferred: the ones of covariances that were not kept as they are.
     for r in recs.items
-        (r.warn && r !== rec) && _warn_singular_hessian(r.context, r.flat, r.rcond)
+        (r.warn && r !== rec) && _warn_singular_hessian(_guard_context(fit, r.context), r.flat, r.rcond)
     end
     rec === nothing && return fit
     # The units-free flag can only remove flags the matrix alone set.
@@ -938,7 +947,8 @@ function _reconcile_guard_flags(fit, recs::_GuardRecords)
         A = _centring_map(fit, idx, recs)
         A === nothing || (Vreg = _inverse_if_centred_regular(rec.H, A))
     end
-    rec.warn && Vreg === nothing && _warn_singular_hessian(rec.context, idx[flat], rec.rcond)
+    rec.warn && Vreg === nothing &&
+        _warn_singular_hessian(_guard_context(fit, rec.context), idx[flat], rec.rcond)
     # The stored covariance is replaced when a flag was removed, and when the guard used a
     # pseudo-inverse for a Hessian that is regular once the origin is removed.
     rebuilt = flat != rec.flat || (Vreg !== nothing && Vplain === nothing)

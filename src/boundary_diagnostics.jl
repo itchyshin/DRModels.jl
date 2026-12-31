@@ -233,6 +233,32 @@ function _warn_nb2_poisson_limit(fit; logsigma = nothing, clamp::Union{Nothing,R
     return fit
 end
 
+# #959: the NB2 routes for correlated or independent slopes and for `sd(...)` formulas hold
+# log sigma inside [-hi, hi] in the likelihood. A fit that ran far out is reported: the lower
+# side is the Poisson limit, the upper side an overdispersion at the guard. Counts cannot be
+# rescaled, so the advice differs from `_warn_at_clamp`.
+function _warn_nb2_dispersion_limit(fit::DrmFit, logsigma; hi::Real)
+    v = collect(Float64, logsigma)
+    hurdle = haskey(fit.scales, :hu)
+    hurdle || _warn_nb2_poisson_limit(fit; logsigma = v)
+    get(task_local_storage(), :drm_quiet_boundary, false) === true && return fit
+    finite = filter(isfinite, v)
+    isempty(finite) && return fit
+    if maximum(finite) >= hi - _CLAMP_ACTIVE_TOL
+        @warn "drm (NegBinomial2): the dispersion log sigma ended at or past $(hi), the upper limit " *
+              "inside this likelihood (largest fitted value $(round(maximum(finite); sigdigits = 4))). " *
+              "The reported value is not an estimate and its standard error is not meaningful. " *
+              "Consider a simpler dispersion model and check the counts for extreme values " *
+              "(DRModels.jl #959)."
+    elseif hurdle && maximum(finite) < _NB2_POISSON_LIMIT_LOGSIGMA
+        @warn "drm (hurdle NegBinomial2): the positive counts show no overdispersion (fitted log " *
+              "sigma at most $(round(maximum(finite); sigdigits = 4))). The reported sigma is where " *
+              "the optimiser stopped, not an estimate, and its standard error is not meaningful " *
+              "(DRModels.jl #959)."
+    end
+    return fit
+end
+
 # The sparse-Laplace (`marginal = :LA`) structured / crossed routes clamp every
 # random-effect log-SD (`:resd`) to [-8, 3] and the dispersion through
 # `clamp(-2 log σ, -8, 8)`, i.e. log σ in [-4, 4]. `logsigma` is the fitted
