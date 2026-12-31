@@ -342,7 +342,9 @@ function _q4_bootstrap_align_data(fit::DrmFit, form::BivariateDrmFormula, data,
     check_cols = Symbol[]
     append!(check_cols, preds)
     grp !== nothing && push!(check_cols, grp)
-    if !fit_has_partial
+    # A table with exactly `n` rows needs no row drop on the responses: every
+    # replicate overwrites both, so holes in them are harmless.
+    if !fit_has_partial && n_data > n
         push!(check_cols, form.response1, form.response2)
     end
     unique!(check_cols)
