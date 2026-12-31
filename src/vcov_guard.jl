@@ -963,14 +963,18 @@ end
 
 # The record behind the stored covariance `V`: `(record, idx, builds)`, where `idx` are the
 # coordinates of the record in `V` and `builds` the steps from its covariance to `V`.
-# `record` is `nothing` when there is none.
+# `record` is `nothing` when there is none. A step that left the covariance unchanged, because
+# the guard had already set `NaN` where the step sets it (#1225), is kept among `builds`: the
+# re-judged covariance may lose those `NaN`s, and the step has to set them again.
 function _find_guard_record(recs::_GuardRecords, V::AbstractMatrix, alias::AbstractVector{<:Integer})
     idx = collect(axes(V, 1))
     builds = Function[]
     for _ in 0:length(recs.links)
+        prepend!(builds, Function[r.build for r in recs.links
+                                  if isequal(r.from, r.to) && _same_except(r.to, V, alias)])
         k = findlast(r -> _same_except(r.V, V, alias), recs.items)
         k === nothing || return recs.items[k], idx, builds
-        l = findlast(r -> _same_except(r.to, V, alias), recs.links)
+        l = findlast(r -> !isequal(r.from, r.to) && _same_except(r.to, V, alias), recs.links)
         l === nothing && break
         link = recs.links[l]
         V = link.from
