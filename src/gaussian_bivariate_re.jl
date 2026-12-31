@@ -579,10 +579,8 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     re = (; effects = Dict(Symbol(grp) => U), Sigma_g = L * L', axes = (:mu1, :mu2),
           kind = :ordinary, tag = tag, group = grp, group_index = gidx,
           internal = (shift = t0, scale = dT, constant = method === :REML ? jac_reml : jac_ml))
-    # `fit.nll(theta)` is the ML objective on the full theta (profile and inference code call it). A REML fit
-    # minimised the restricted objective over the variance parameters, so the convergence status must read
-    # that objective and its score: the ML score is not zero at a REML optimum (its derivative along a
-    # common rescaling of all SDs is the number of mean coefficients). The profiled mean slots have score 0.
+    # `fit.nll(theta)` of a REML fit is the restricted objective at the mean coefficients in theta. The
+    # convergence status reads it with the mean profiled out, whose mean slots have score 0.
     stored = nll_full
     if method === :REML
         reml_full_nll(θ) = reml_theta(θ[(pβ+1):end])
@@ -591,7 +589,15 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
             g[(pβ+1):end] .= ForwardDiff.gradient(reml_theta, θ[(pβ+1):end])
             g
         end
-        stored = _FitObjectiveGradient(reml_full_nll, reml_full_grad!, nll_full)
+        function reml_joint(θ)
+            local z, v, F
+            z = to_internal(θ)
+            v = nll_centred(z)
+            v < _BIV_RE_REJECT || return v
+            F = cholesky(pieces(z[(pβ+1):end])[4]; check = false)
+            return issuccess(F) ? v + logdet(F) / 2 - 0.5 * pβ * log(2π) + jac_reml : oftype(v, 1e18)
+        end
+        stored = _FitObjectiveGradient(reml_full_nll, reml_full_grad!, reml_joint)
     end
     return _withiterations(_withranef(_withformula(_withnll(fit, stored), f), re), Optim.iterations(res))
 end
@@ -614,17 +620,6 @@ end
 _is_biv_ordinary_re_fit(fit) =
     fit.formula isa BivariateDrmFormula && fit.ranef isa NamedTuple &&
     get(fit.ranef, :kind, nothing) === :ordinary && haskey(fit.ranef, :Sigma_g)
-
-# A likelihood profile on a REML fit of this route would profile the stored ML likelihood from the REML
-# estimate, an interval of neither estimator. Refused by name.
-function _refuse_reml_profile_biv_re(fit, entrypoint::AbstractString)
-    fit isa DrmFit && _is_biv_ordinary_re_fit(fit) && estimation_method(fit) === :REML && throw(ArgumentError(
-        "$entrypoint: likelihood profiles are not available for a REML fit of the bivariate " *
-        "`(1 | p | g)` route. The stored objective is the ML likelihood, so the profile would be an ML " *
-        "profile centred on the REML estimate. Use `method = :wald`, `bootstrap_ci` / " *
-        "`bootstrap_result`, or refit with `method = :ML` and profile that."))
-    return nothing
-end
 
 function _biv_ordinary_re_simulator(fit::DrmFit, data)
     gidx, G, Lg = _biv_re_redraw(fit, data)
