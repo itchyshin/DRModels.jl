@@ -64,18 +64,39 @@ function drm_prior_residual_sd_gamma(; dpar=:sigma, coef="(Intercept)", shape, r
     return ResidualSDGammaPrior(mean, a, b)
 end
 
-"""`drm_prior_sd_gamma(; dpar=:mu, group, coef="(Intercept)", shape, rate)` specifies a Gamma density on the natural random-intercept SD (shape > 1, rate > 0)."""
+"""
+    drm_prior_sd_gamma(; dpar=:mu, group, coef="(Intercept)", shape, rate)
+    drm_prior_sd_gamma(dpar, group, coef, shape, rate)
+
+Specify a Gamma density on the natural random-intercept SD (shape > 1, rate > 0).
+Trailing arguments can be named, as in `drm_prior_sd_gamma("mu", "site"; shape=2.5, rate=1.7)`.
+"""
 function drm_prior_sd_gamma(; dpar=:mu, group, coef="(Intercept)", shape, rate)
+    all(x -> x isa Union{Symbol,AbstractString}, (dpar, group, coef)) ||
+        throw(ArgumentError("SD Gamma prior requires names for dpar, group and coef"))
     d = Symbol(dpar); g = String(group); c = String(coef)
     d === :mu || throw(ArgumentError("SD Gamma prior requires dpar=mu"))
     isempty(g) && throw(ArgumentError("SD Gamma prior requires an exact group name"))
     c == "(Intercept)" || throw(ArgumentError("SD Gamma prior supports only coefficient (Intercept)"))
-    shape isa Real && isfinite(shape) && shape > 1 || throw(ArgumentError("SD Gamma prior shape must be finite and greater than 1"))
-    rate isa Real && isfinite(rate) && rate > 0 || throw(ArgumentError("SD Gamma prior rate must be finite and positive"))
+    shape isa Real && isfinite(shape) && shape > 1 ||
+        throw(ArgumentError("SD Gamma prior shape must be finite and greater than 1"))
+    rate isa Real && !(rate isa Bool) && isfinite(rate) && rate > 0 ||
+        throw(ArgumentError("SD Gamma prior rate must be finite and positive"))
     a = Float64(shape); b = Float64(rate)
     isfinite(a) && isfinite(b) && a > 1 && b > 0 || throw(ArgumentError("SD Gamma prior parameters are outside the representable range"))
     return SDGammaPrior(d, g, c, a, b)
 end
+
+drm_prior_sd_gamma(dpar; group, coef="(Intercept)", shape, rate) =
+    drm_prior_sd_gamma(; dpar, group, coef, shape, rate)
+drm_prior_sd_gamma(dpar, group; coef="(Intercept)", shape, rate) =
+    drm_prior_sd_gamma(; dpar, group, coef, shape, rate)
+drm_prior_sd_gamma(dpar, group, coef; shape, rate) =
+    drm_prior_sd_gamma(; dpar, group, coef, shape, rate)
+drm_prior_sd_gamma(dpar, group, coef, shape; rate) =
+    drm_prior_sd_gamma(; dpar, group, coef, shape, rate)
+drm_prior_sd_gamma(dpar, group, coef, shape, rate) =
+    drm_prior_sd_gamma(; dpar, group, coef, shape, rate)
 
 function _resolve_sd_prior(priors, grp, index)
     sds = filter(p -> p isa SDGammaPrior, priors)
