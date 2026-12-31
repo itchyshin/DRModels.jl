@@ -1824,6 +1824,8 @@ function drm(f::BivariateDrmFormula; family, kwargs...)
     return _drm_biv_gaussian_entry(f, family; kw...)
 end
 
-@drm_entry function drm(f::BivariateDrmFormula, fam::BivGaussian; kwargs...)
+# No `@drm_entry` here: the `Gaussian()` method it forwards to is the entry. A second wrapper
+# would take `control` / `weights` itself and refuse `weights` for a `BivGaussian` family.
+function drm(f::BivariateDrmFormula, fam::BivGaussian; kwargs...)
     return _drm_biv_gaussian_entry(f, fam; kwargs...)
 end
