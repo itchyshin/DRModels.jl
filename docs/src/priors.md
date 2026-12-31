@@ -141,10 +141,12 @@ mean random-intercept groups; random slopes, more than two or structured blocks 
 are outside this slice. Write the random intercept only once in the formula.
 Two grouping columns that encode the same partition are refused because their
 separate SDs cannot be identified from the likelihood.
-Currently, Julia's `@formula` collapses repeated identical terms such as
-`(1 | site) + (1 | site)` before the prior target is checked. The resolver
-therefore cannot reject that spelling as a duplicate; drmTMB in R rejects it.
-This difference remains unresolved.
+A term typed twice, such as `(1 | site) + (1 | site)`, is a known difference
+from drmTMB. Julia's `@formula` merges the two identical terms before
+DRModels.jl sees the formula, so `resolve_priors` and `drm_resolve_priors`
+show the single `site` target, and the fit is the same as with one term. No
+error or warning is given. drmTMB's `drm_resolve_priors()` refuses the
+repeated term. Check the formula as you typed it, not only the preview.
 
 Confidence intervals, likelihood comparisons, AIC, BIC and
 uncertainty-dependent prediction or simulation are refused for active priors.
