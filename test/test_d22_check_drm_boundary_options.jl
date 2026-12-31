@@ -125,6 +125,35 @@ using StatsModels: @formula
         @test checks[2].at_boundary === checks[1].at_boundary
     end
 
+    @testset "rho check reads a fitted :cor block (mu and sigma, and intercept with slope)" begin
+        rng_c = MersenneTwister(1866)
+        G, m = 60, 12
+        g = repeat(1:G, inner=m)
+        x = randn(rng_c, G * m)
+        u = randn(rng_c, G)
+        # one shared group effect in the mean and in log sigma: the group correlation runs to 1
+        y1 = 0.5 .+ 0.4 .* x .+ 0.8 .* u[g] .+ exp.(-0.5 .+ 0.5 .* u[g]) .* randn(rng_c, G * m)
+        # two separate effects: an interior correlation
+        v = 0.5 .* u .+ sqrt(0.75) .* randn(rng_c, G)
+        y2 = 0.5 .+ 0.4 .* x .+ 0.8 .* u[g] .+ exp.(-0.5 .+ 0.4 .* v[g]) .* randn(rng_c, G * m)
+        musig = bf(@formula(y ~ 1 + x + (1 | p | g)), @formula(sigma ~ 1 + (1 | p | g)))
+        slope = bf(@formula(y ~ 1 + x), @formula(sigma ~ 1 + (1 + x | g)))
+        ys = 0.5 .+ 0.4 .* x .+ exp.(-0.5 .+ 0.4 .* u[g] .+ 0.3 .* v[g] .* x) .* randn(rng_c, G * m)
+        for (f, y, method) in ((musig, y1, :ML), (musig, y2, :ML), (musig, y2, :REML), (slope, ys, :ML))
+            fit = drm(f, Gaussian(); data=(; y, x, g), method)
+            rho = abs(tanh(only(coef(fit, :cor))))
+            baseline = check_drm(fit)
+            report = check_drm(fit; rho_boundary=0.9)
+            test_report_only(report, baseline, (:rho_boundary_check,))
+            check = report.rho_boundary_check
+            @test check.checked
+            @test check.max_abs_rho ≈ rho
+            @test check.at_boundary === (rho > 0.9)
+        end
+        fit = drm(musig, Gaussian(); data=(; y=y1, x, g))
+        @test check_drm(fit; rho_boundary=0.9).rho_boundary_check.at_boundary
+    end
+
     @testset "rho check reads a recov correlation that vc refuses" begin
         rho = 0.99
         theta = [0.1, 0.2, -0.5, 0.3, -0.7, atanh(rho / DRModels._Q2_RHO_BOUND)]

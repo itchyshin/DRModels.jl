@@ -5566,6 +5566,12 @@ function _legacy_phylo_prior_rows(fit::DrmFit)
     return rows
 end
 
+# The correlations of a `:cor` block (a labelled mean and scale pair, or a correlated intercept
+# and slope on `sigma`): each coefficient is `eta`, with `rho = tanh(eta)`. `vc` holds only the
+# variances of these routes.
+_cor_block_correlations(fit) =
+    Float64[tanh(fit.theta[i]) for (p, r) in fit.blocks if p === :cor for i in r]
+
 """
     check_drm(fit) -> NamedTuple
 
@@ -5770,7 +5776,8 @@ function check_drm(fit::DrmFit; grad_tol::Real=1e-3,
         "unpenalized refits."
     if rho_boundary !== nothing
         vals = vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit),
-                    Float64[last(pair) for pair in _twin_recov_correlations(fit)])
+                    Float64[last(pair) for pair in _twin_recov_correlations(fit)],
+                    _cor_block_correlations(fit))
         checked = !isempty(vals)
         finite = all(isfinite, vals)
         max_abs_rho = checked && finite ? maximum(abs, vals) : NaN
