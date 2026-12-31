@@ -1232,6 +1232,7 @@ function _record_factor_levels!(f, data)
     _record_poly_bases!(f, data)
     _record_predictor_digest!(f, data)   # #1562
     _record_group_levels!(f, data)       # #1564
+    _record_simulation_groups!(f, data)
     return nothing
 end
 
@@ -3499,11 +3500,21 @@ function _fitted_mean(fit::DrmFit, mu = fit.means[:mu]; sigma = nothing)
                                  get(sc, :zi, nothing), get(sc, :hu, nothing))
 end
 
-"""
-    residuals(fit; type = :response, rng = Random.default_rng(),
-              re = :conditional, quantile_reference = :marginal)
+include("drmtmb_draws.jl")
 
-Model residuals. `type` selects the kind:
+"""
+    residuals(fit; type = :response, rule = :native, rng = Random.default_rng(),
+              re = :conditional, quantile_reference = :marginal)
+    residuals(fit; rule = :drmtmb, type = :quantile, seed = nothing, nsim = 1)
+
+With `rule = :drmtmb`, quantile residuals condition on fitted group effects.
+For discrete outcomes, `residuals(fit; type=:quantile, rule=:drmtmb, seed=42, nsim=2)`
+uses R seeds 42 and 43. One draw returns a vector and multiple draws return
+one column per draw. Continuous residuals repeat across columns. Pearson and
+quantile residuals mask zero-weight rows. See [`simulate`](@ref) for supported
+fits and the seed range. Use `rng` only with the native rule.
+
+With the default `rule = :native`, `type` selects the kind:
 
 - `:response` (default): raw response residuals, `y − fitted(fit; re)` on the used
   rows, so `residuals(fit)` has the length and the random-effect level of
@@ -3660,7 +3671,18 @@ the mean the two agree. `:plugin` throws where the modes are not kept per row (a
 does), for a random effect on `sigma`, and for `ZeroOneBeta` / `CumulativeLogit` with a random effect.
 AR1 / OU fits are already plug-in under both settings.
 """
-function residuals(fit::DrmFit; type::Symbol = :response, rng = Random.default_rng(),
+function residuals(fit::DrmFit; type::Symbol = :response, rule=:native, seed=nothing, nsim=1, kwargs...)
+    if rule === :drmtmb
+        isempty(kwargs) || throw(ArgumentError("drmTMB residuals take only `type`, `seed` and `nsim`"))
+        return _drmtmb_residuals(fit, type, seed, nsim)
+    end
+    rule === :native || throw(ArgumentError("`rule` must be :native or :drmtmb"))
+    seed === nothing && nsim === 1 || throw(ArgumentError(
+        "`seed` and `nsim` require `rule=:drmtmb`. Use `rng` for native residuals."))
+    return _residuals_native(fit; type, kwargs...)
+end
+
+function _residuals_native(fit::DrmFit; type::Symbol = :response, rng = Random.default_rng(),
                    re::Symbol = :conditional, quantile_reference::Symbol = :marginal)
     if type === :response
         _check_fitted_re(re, :residuals)
@@ -4886,11 +4908,25 @@ function marginal_parameters(fit::DrmFit)
 end
 
 """
-    simulate(fit; nsim = 1, rng = default_rng(), newdata = nothing,
+    simulate(fit; nsim = 1, rule = :native, rng = default_rng(), newdata = nothing,
              re = :marginal, data = nothing, K = nothing, A = nothing,
              tree = nothing, coords = nothing)
+    simulate(fit; rule = :drmtmb, seed = nothing, nsim = 1)
 
-Draw parametric replicate response(s) from the fitted model, the building
+`simulate(fit; rule=:drmtmb, seed=42, nsim=2)` returns a named tuple with
+columns `sim_1` and `sim_2`. Each replicate draws fresh group effects before
+responses on the fitted rows. Zero-weight rows consume a draw and return
+`missing`. All replicates share one local R-compatible random stream. Supply
+a finite numeric seed that truncates to an integer from -2147483647 to
+2147483647. Omitting it uses Julia's current random stream.
+
+The drmTMB rule covers ordinary univariate Gaussian, LogNormal, Poisson,
+Binomial, Gamma and negative binomial (NB2) ML fits with fixed effects or
+one mean random intercept. It excludes sampling covariance, mixtures,
+random scales and structured effects. Use the native rule for `rng`,
+`newdata` and other simulation controls.
+
+The default `rule = :native` draws parametric responses from the fitted model, the building
 block of a parametric bootstrap and posterior-predictive checks. Each draw uses
 the fitted fixed-effect mean and the fitted dispersion / scale parameters for
 the family.
@@ -4970,9 +5006,15 @@ accept `data`, `newdata`, or `nsim` as positional arguments; pass them by
 keyword so a random-effects fit cannot confuse marginal training-row draws
 (`data =`) with population-level draws (`newdata =`).
 """
-function simulate(fit::DrmFit; nsim::Integer = 1, rng = default_rng(), newdata = nothing,
-                  kwargs...)
-    out = _simulate_all_rows(fit; nsim, rng, newdata, kwargs...)
+function simulate(fit::DrmFit; nsim=1, newdata=nothing, rule=:native, seed=nothing, kwargs...)
+    if rule === :drmtmb
+        newdata === nothing && isempty(kwargs) || throw(ArgumentError(
+            "drmTMB simulation uses fitted rows and takes only `seed` and `nsim`"))
+        return _simulate_drmtmb(fit, nsim, seed)
+    end
+    rule === :native || throw(ArgumentError("`rule` must be :native or :drmtmb"))
+    seed === nothing || throw(ArgumentError("`seed` requires `rule=:drmtmb`. Use `rng` for native simulation."))
+    out = _simulate_all_rows(fit; nsim, newdata, kwargs...)
     newdata === nothing || return out
     return _simulate_on_used_rows(fit, out)
 end
