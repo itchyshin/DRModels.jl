@@ -188,6 +188,18 @@ function _indep_laplace_diagnostics(nll, res)
     return nllhat, H, converged
 end
 
+# The value of `nll` at `θ` once two successive calls below the failure marker
+# agree, or NaN.
+function _indep_settled_nll(nll, θ)
+    value = nll(θ)
+    for _ in 1:50
+        again = nll(θ)
+        again < 1e17 && isapprox(again, value; rtol = 1e-10) && return again
+        value = again
+    end
+    return NaN
+end
+
 function _indep_laplace_restarts(restart, nll, res, last_b)
     nllhat, Hfinal, converged = _indep_laplace_diagnostics(nll, res)
     for k in 1:8                                       # bounded restarts (see student.jl #827)
@@ -203,14 +215,18 @@ function _indep_laplace_restarts(restart, nll, res, last_b)
         res, nllhat, Hfinal, converged = res2, nll2, H2, converged2
     end
     # The inner mode is warm-started and a Student inner objective can have several
-    # modes, so report only a value that a further call to `nll` repeats. Otherwise
-    # the fit keeps no likelihood, curvature or convergence claim.
-    θ̂ = Optim.minimizer(res)
+    # modes, so report only a value that further calls to `nll` repeat. If the value
+    # moved, judge the returned point again from the settled mode.
     if isfinite(nllhat) && nllhat < 1e17
+        θ̂ = Optim.minimizer(res)
         bprev = copy(last_b)
-        again = nll(θ̂)
-        last_b .= bprev
-        if !isapprox(again, nllhat; rtol = 1e-10)
+        settled = _indep_settled_nll(nll, θ̂)
+        if isapprox(settled, nllhat; rtol = 1e-10)
+            last_b .= bprev
+        elseif isfinite(settled)
+            nllhat, Hfinal, converged = _indep_laplace_diagnostics(nll, res)
+            isapprox(nllhat, settled; rtol = 1e-10) || ((nllhat, converged) = (NaN, false))
+        else
             nllhat, converged = NaN, false
             Hfinal = fill(NaN, length(θ̂), length(θ̂))
         end
