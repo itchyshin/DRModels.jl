@@ -478,9 +478,12 @@ function _optimize_corr_ranef(nll, θ0, g_tol, bcache)
         r1 = Optim.optimize(_safe_objective(nll), θ0,
             Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()),
             Optim.Options(g_tol = g_tol); autodiff = :forward)
-        v1, stationary = _corr_ranef_retry_status(nll, r1)
-        stationary && return r1
+        # The checks below evaluate `nll`, which moves the cached modes. Put them back so
+        # that the polish and the returned fit start from what the retry left.
         modes1 = copy(bcache)
+        v1, stationary = _corr_ranef_retry_status(nll, r1)
+        bcache .= modes1
+        stationary && return r1
         r2 = try
             Optim.optimize(nll, Optim.minimizer(r1), Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
         catch e2
@@ -490,13 +493,16 @@ function _optimize_corr_ranef(nll, θ0, g_tol, bcache)
         modes2 = copy(bcache)
         v2 = _corr_ranef_value(nll, r2)
         take2 = isfinite(v2) && v2 <= v1
-        bcache .= take2 ? modes2 : modes1
-        chosen, other = take2 ? (r2, r1) : (r1, r2)
-        _corr_ranef_usable(nll, chosen, bcache) && return chosen
-        bcache .= take2 ? modes1 : modes2
-        _corr_ranef_usable(nll, other, bcache) && return other
-        bcache .= take2 ? modes2 : modes1
-        return chosen
+        first, second = take2 ? ((r2, modes2), (r1, modes1)) : ((r1, modes1), (r2, modes2))
+        for (res, modes) in (first, second)
+            bcache .= modes
+            _corr_ranef_usable(nll, res, bcache) && return res
+        end
+        # Neither passes: hand back the point chosen by Optim's own values, as before
+        # the gate, so that no fit that used to be returned is now lost.
+        older = !drm_optim_converged(r1) && Optim.minimum(r2) <= Optim.minimum(r1)
+        bcache .= older ? modes2 : modes1
+        return older ? r2 : r1
     end
 end
 
