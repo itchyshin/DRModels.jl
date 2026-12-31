@@ -716,6 +716,37 @@ function _beta_newton_polish(res, nll, g_tol)
             Optim.g_residual(pol) <= g_tol) ? pol : res
 end
 
+# #1225: when the mean fits a set of rows exactly, their sigma runs to zero and the
+# log-likelihood has no maximum. Such rows are read as a fitted sigma below the public
+# boundary cut in a fit that did not converge (a converged fit with a small sigma is left
+# alone). Only the coefficients those rows decide get `NaN` rows and columns: a mean
+# coefficient that the runaway rows determine exactly, and a sigma coefficient that the
+# other rows do not determine.
+function _beta_runaway_vcov(V, Xμ, Xσ, βσ, w, converged)
+    converged && return V
+    low = Xσ * βσ .< log(_TWIN_RE_SD_BOUNDARY)
+    used = .!iszero.(w)
+    run = low .& used
+    any(run) || return V
+    # Is coefficient `j` fixed by these rows, i.e. is `e_j` in their row space? Columns
+    # are scaled to unit length first, so the units of a predictor do not matter.
+    function determined(X)
+        size(X, 1) == 0 && return falses(size(X, 2))
+        len = [norm(view(X, :, j)) for j in axes(X, 2)]
+        N = nullspace(X ./ map(l -> l > 0 ? l : 1.0, len)')
+        return [len[j] > 0 && norm(view(N, j, :)) < 1e-8 for j in axes(X, 2)]
+    end
+    flag = vcat(determined(Xμ[run, :]), .!determined(Xσ[used .& .!low, :]))
+    any(flag) || return V
+    idx = findall(flag)
+    return _derived_vcov(V, collect(1:length(flag))) do U
+        out = copy(U)
+        out[idx, :] .= NaN
+        out[:, idx] .= NaN
+        out
+    end
+end
+
 function _fit_beta(fam::Beta, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset = nothing)
     n = length(y); pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
@@ -749,6 +780,8 @@ function _fit_beta(fam::Beta, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset = nothing)
     # A fit that meets Optim's criterion on its last allowed iteration is not cut off.
     converged = (!Optim.iteration_limit_reached(res) || Optim.converged(res)) &&
                 _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    # #1225: withhold the standard errors that a sigma running to zero decides.
+    V = _beta_runaway_vcov(V, Xμ, Xσ, θ̂[(pμ+1):(pμ+pσ)], w, converged)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     names = [:mu => nmμ, :sigma => nmσ]
     means = Dict(:mu => _logistic.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))  # response-scale μ̂

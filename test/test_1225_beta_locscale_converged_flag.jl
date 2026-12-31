@@ -1,7 +1,7 @@
 # #1225 / #1050: the fixed-effect Beta location-scale route must not report
 # `converged = true` when the fit stopped far from stationary. Data: agridat
-# wedderburn.barley, frozen in test/fixtures/beta_locscale_1225. The optimum
-# quality itself is pinned separately in test_1225_beta_locscale_barley_broken.jl.
+# wedderburn.barley, frozen in test/fixtures/beta_locscale_1225. The likelihood has
+# no maximum (test_1225_beta_locscale_clamp_warning.jl).
 using DRModels
 using Test
 using DelimitedFiles
@@ -30,6 +30,8 @@ end
     fit5 = quiet(() -> drm(fm, Beta(); data = d, control = DRMControl(multi_start = 5)))
     @test maximum(abs, gradient(fit5)) > 1.0
     @test !fit5.converged
+    # The multi-start search still reaches the higher point the default start misses.
+    @test loglik(fit5) > 241.5
 
     # Control: sigma ~ 1 is a clean stationary fit and stays converged.
     fm0 = bf(@formula(y ~ site + gen), @formula(sigma ~ 1))

@@ -133,3 +133,52 @@ end
         @test drm(f, Gaussian(); data = dk, weights = fill(1.0, length(dk.y))) isa DRModels.DrmFit
     end
 end
+
+# #1225: a predictor in tiny units with no intercept makes the guard set the whole mean
+# block to `NaN` and then lift it when the fit is re-judged. The response rescale left
+# that block unchanged while it was `NaN`, so it was not replayed and the standard error
+# came out in the units of y / sd(y).
+@testset "#1225 rescaled response keeps the units of the mean standard error" begin
+    for (fam, d) in ((Gaussian(), _data_936(1)), (Student(), _data_936(2; nu = 4))),
+        f in (bf(@formula(y ~ 0 + x), @formula(sigma ~ 1)),
+              bf(@formula(y ~ 0 + x + (1 | g)), @formula(sigma ~ 1)))
+
+        y = d.y .- 2.0
+        base = drm(f, fam; data = (; y, d.x, d.g))
+        se0 = sqrt.(diag(vcov(base)))
+        for c in (1e-8, 1e-5)
+            unit = drm(f, fam; data = (; y, x = c .* d.x, d.g))    # not rescaled
+            for k in (1e-6, 1e6)
+                fk = drm(f, fam; data = (; y = k .* y, x = c .* d.x, d.g))
+                want = copy(se0)
+                want[Dict(fk.blocks)[:mu]] .*= k / c
+                @test isapprox(sqrt.(diag(vcov(fk))) ./ want, ones(length(want)); rtol = 1e-3)
+                # The status is read from the corrected SE, as for a y that is not rescaled.
+                @test convergence_status(fk) == convergence_status(unit)
+            end
+        end
+    end
+end
+
+# #1225: an intercept and a mean predictor in ordinary units are enough when a `sigma`
+# predictor is in large units (a mass near 3e4): its curvature makes the guard flag every
+# mean coefficient, so the standard errors again came out in the units of y / sd(y), and a
+# Gaussian fit with a small y was read as `:degenerate` from them.
+@testset "#1225 rescaled response with a large-unit sigma predictor" begin
+    mass = 30_000 .+ 5_000 .* randn(StableRNG(936_100), 240)
+    for (fam, d) in ((Gaussian(), _data_936(3)), (Student(), _data_936(2; nu = 4))),
+        f in (bf(@formula(y ~ x), @formula(sigma ~ mass)),
+              bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ mass)))
+
+        base = drm(f, fam; data = (; d.y, d.x, d.g, mass))    # not rescaled
+        se0 = sqrt.(diag(vcov(base)))
+        for k in (1e-3, 1e3)
+            fk = drm(f, fam; data = (; y = k .* d.y, d.x, d.g, mass))
+            want = copy(se0)
+            want[Dict(fk.blocks)[:mu]] .*= k
+            @test isapprox(sqrt.(diag(vcov(fk))) ./ want, ones(length(want)); rtol = 1e-3)
+            @test convergence_status(fk) == convergence_status(base)
+            @test check_drm(fk).ok == check_drm(base).ok
+        end
+    end
+end
