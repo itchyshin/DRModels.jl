@@ -14,7 +14,10 @@ for (s in c(505, 526)) {
 d <- read.csv("o302.csv")
 f <- drmTMB(bf(y ~ x + (0 + x | g), sigma ~ 1, nu ~ 1), family = student(), data = d)
 cat("o302", sprintf("%.6f", as.numeric(logLik(f))), signif(f$opt$par, 6), "\n")
-# d155.csv (from gen_d155.jl): the second start reaches a higher Laplace value at a degenerate fit.
-d <- read.csv("d155.csv")
-f <- drmTMB(bf(y ~ x + (0 + x | g), sigma ~ w, nu ~ w), family = student(), data = d)
-cat("d155", sprintf("%.6f", as.numeric(logLik(f))), signif(f$opt$par, 6), isTRUE(f$sdr$pdHess), "\n")
+# d155.csv, bad112.csv (from gen_d155.jl): the second start reaches a higher Laplace value at a
+# degenerate fit.
+for (tag in c("d155", "bad112")) {
+  d <- read.csv(paste0(tag, ".csv"))
+  f <- drmTMB(bf(y ~ x + (0 + x | g), sigma ~ w, nu ~ w), family = student(), data = d)
+  cat(tag, sprintf("%.6f", as.numeric(logLik(f))), signif(f$opt$par, 6), isTRUE(f$sdr$pdHess), "\n")
+}

@@ -423,26 +423,26 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     end
     res = optimise_from(θ0)
     # Student second start (#2159): on near-Gaussian data the start above can run to a zero SD,
-    # below the maximum. Try again from a near-Gaussian point (sigma at the full residual spread,
-    # nu = 102, same SDs) and keep the higher likelihood; a tie keeps the first fit, and a first
-    # fit that `convergence_status` accepts as `:converged` is not replaced by one it does not.
+    # below the maximum. Only when that first fit is not `:converged` under `convergence_status`,
+    # try again from a near-Gaussian point (sigma at the full residual spread, nu = 102, same SDs)
+    # and keep the higher likelihood; a tie keeps the first fit. A `:converged` first fit is kept
+    # without a second run: on near-flat `nu` the second can run to a degenerate point whose
+    # pseudo-inverse covariance also reads as `:converged`.
     if kind isa Val{:student} && start === nothing
-        θ1 = copy(θ0)
-        θ1[pμ+1] += log(2.0)
-        θ1[pμ+pσ+1] = log(100.0)
         b_first = copy(last_b)
-        nll_first = nll(Optim.minimizer(res))
-        fill!(last_b, 0.0)                             # independent of the first run's modes
-        res1 = optimise_from(θ1)
-        second = nll(Optim.minimizer(res1)) < nll_first - 1e-6
-        b_second = copy(last_b)
-        if second
-            first_status = _unreported_status(() -> (last_b .= b_first; assemble(res)))
-            second = first_status !== :converged ||
-                     _unreported_status(() -> (last_b .= b_second; assemble(res1))) === :converged
+        if _unreported_status(() -> assemble(res)) !== :converged
+            θ1 = copy(θ0)
+            θ1[pμ+1] += log(2.0)
+            θ1[pμ+pσ+1] = log(100.0)
+            nll_first = nll(Optim.minimizer(res))
+            fill!(last_b, 0.0)                         # independent of the first run's modes
+            res1 = optimise_from(θ1)
+            if nll(Optim.minimizer(res1)) < nll_first - 1e-6
+                res = res1
+                b_first = copy(last_b)
+            end
         end
-        second && (res = res1)
-        last_b .= second ? b_second : b_first          # the kept run's warm start
+        last_b .= b_first                              # the kept run's warm start
     end
     return assemble(res)
 end
