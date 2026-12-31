@@ -183,6 +183,7 @@ include("joint_missing_predictor.jl") # #563: prepared exact joint-model prototy
 include("joint_missing_uncertainty.jl") # #563: native-shaped imputation summaries
 include("joint_missing_two_predictor.jl") # #563: exact two-Gaussian prepared kernel
 include("joint_missing_finite.jl") # #563: exact ordinal/categorical finite sums
+include("joint_missing_betabinomial.jl") # impute_model: exact beta-binomial success/trials predictor
 include("joint_missing_frontend.jl") # #563: two fixed-effect joint formula routes
 include("joint_missing_bridge.jl") # #563: primitive prepared-array transport
 include("joint_missing_finite_bridge.jl") # #563: ordinal/categorical state transport

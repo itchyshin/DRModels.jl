@@ -58,40 +58,75 @@ end
 """Predictor-only multinomial-logit marker for finite categorical imputation."""
 struct CategoricalLogit end
 
-"""Formula and family for the one predictor distribution in a joint fit."""
+"""
+Formula and family for the one predictor distribution in a joint fit.
+
+`trials` is the name (a `Symbol`) of the known trial-count column of a
+`BetaBinomial()` predictor model, whose formula left-hand side is then the
+success-count column; it is `nothing` for every other family.
+"""
 struct JointImputeModel{F,L}
     formula::FormulaTerm
     family::F
     levels::L
+    trials::Union{Nothing,Symbol}
     # A predictor formula never passes through `bf`, so its `I(expr)` terms are
     # tagged here (i_term.jl); a formula without `I(...)` is stored as given.
-    function JointImputeModel(formula::FormulaTerm, family::F, levels::L) where {F,L}
+    function JointImputeModel(formula::FormulaTerm, family::F, levels::L,
+                              trials::Union{Nothing,Symbol}) where {F,L}
         family isa Binomial && family.link !== :logit && throw(ArgumentError(
             "JointImputeModel: Binomial predictor models support only the :logit link; got :$(family.link)"))
-        return new{F,L}(_i_mark(formula), family, levels)
+        trials === nothing || family isa BetaBinomial || throw(ArgumentError(
+            "JointImputeModel: `trials` is only used for BetaBinomial() predictor models"))
+        return new{F,L}(_i_mark(formula), family, levels, trials)
     end
 end
 
-# Source compatibility for callers that constructed the original two-field
-# wrapper directly before finite-state predictor families were admitted.
-JointImputeModel(formula::FormulaTerm, family) = JointImputeModel(formula, family, nothing)
+# Source compatibility for callers that constructed the original two- and
+# three-field wrappers before the beta-binomial `trials` column was admitted.
+JointImputeModel(formula::FormulaTerm, family, levels) = JointImputeModel(formula, family, levels, nothing)
+JointImputeModel(formula::FormulaTerm, family) = JointImputeModel(formula, family, nothing, nothing)
 
 """
-    impute_model(formula; family = Gaussian(), levels = nothing)
+    impute_model(formula; family = Gaussian(), levels = nothing, trials = nothing)
 
 Wrap a predictor model when its distribution is not the default Gaussian.
 The bounded frontend admits Gaussian, Bernoulli (`Binomial()`, logit link only),
-ordinal (`CumulativeLogit()`), and categorical (`CategoricalLogit()`) predictors.
+beta-binomial (`BetaBinomial()`), ordinal (`CumulativeLogit()`), and categorical
+(`CategoricalLogit()`) predictors.
 `levels` is required for textual ordinal data, recommended for categorical
-data, and rejected for Gaussian/Bernoulli predictors.
+data, and rejected for every other predictor family.
+
+For `BetaBinomial()`, as in drmTMB's `impute_model(success ~ z, family =
+beta_binomial(), trials = trials)`, the formula left-hand side is the
+**success-count column** and `trials` names the known trial-count column
+(a `Symbol` or `String`, one bare column, not an expression). The variable
+marked `mi(cover)` in the response mean formula is the success *proportion*
+`success / trials`, and the beta-binomial predictor model has a logit mean
+`logistic(X * alpha)` and one overdispersion `sigma` (`phi = 1 / sigma^2`).
+`trials` is rejected for every other family. The `trials` column is checked
+when the model is fitted, where a `BetaBinomial()` model without it is refused.
+
+```julia
+impute = (cover = impute_model(@formula(success ~ z); family = BetaBinomial(), trials = :trials),)
+```
 """
-function impute_model(formula::FormulaTerm; family = Gaussian(), levels = nothing)
-    family isa Gaussian || family isa Binomial || family isa CumulativeLogit || family isa CategoricalLogit ||
-        throw(ArgumentError("impute_model: `family` must be Gaussian(), Binomial(), CumulativeLogit(), or CategoricalLogit()"))
+function impute_model(formula::FormulaTerm; family = Gaussian(), levels = nothing, trials = nothing)
+    family isa Gaussian || family isa Binomial || family isa BetaBinomial ||
+        family isa CumulativeLogit || family isa CategoricalLogit ||
+        throw(ArgumentError("impute_model: `family` must be Gaussian(), Binomial(), BetaBinomial(), CumulativeLogit(), or CategoricalLogit()"))
     family isa Binomial && family.link !== :logit &&
         throw(ArgumentError("impute_model: Binomial predictor models support only the :logit link; got :$(family.link)"))
-    (family isa Gaussian || family isa Binomial) && levels !== nothing &&
+    (family isa Gaussian || family isa Binomial || family isa BetaBinomial) && levels !== nothing &&
         throw(ArgumentError("impute_model: `levels` applies only to CumulativeLogit() or CategoricalLogit() predictor models"))
+    trials_column = nothing
+    if trials !== nothing
+        family isa BetaBinomial ||
+            throw(ArgumentError("impute_model: `trials` is only used for BetaBinomial() predictor models"))
+        (trials isa Symbol || trials isa AbstractString) && !isempty(String(trials)) ||
+            throw(ArgumentError("impute_model: `trials` must name one trial-count column, e.g. `trials = :trials`"))
+        trials_column = Symbol(trials)
+    end
     if levels !== nothing
         labels = string.(collect(levels))
         length(labels) >= 3 || throw(ArgumentError("impute_model: finite-state predictors require at least three declared levels"))
@@ -99,7 +134,7 @@ function impute_model(formula::FormulaTerm; family = Gaussian(), levels = nothin
             throw(ArgumentError("impute_model: `levels` must be distinct nonempty labels"))
         return JointImputeModel(formula, family, labels)
     end
-    return JointImputeModel(formula, family, nothing)
+    return JointImputeModel(formula, family, nothing, trials_column)
 end
 
 """User-facing wrapper around the prepared exact joint fit."""
@@ -309,6 +344,13 @@ function _joint_impute_spec(impute, variable::Symbol)
     spec = spec isa FormulaTerm ? impute_model(spec) : spec
     spec isa JointImputeModel ||
         throw(ArgumentError("joint missing-predictor frontend: `$variable` must map to `@formula($variable ~ ...)` or `impute_model(...)`"))
+    if spec.family isa BetaBinomial
+        # The lhs is the success-count column; `variable` is the proportion
+        # column named in `mi(...)`, so the two must be different columns.
+        spec.formula.lhs isa Term && spec.formula.lhs.sym !== variable ||
+            throw(ArgumentError("joint missing-predictor frontend: a BetaBinomial() imputation formula lhs must be the success-count column, not `$variable` (the success proportion named in `mi($variable)`)"))
+        return spec
+    end
     spec.formula.lhs isa Term && spec.formula.lhs.sym === variable ||
         throw(ArgumentError("joint missing-predictor frontend: imputation formula lhs must be `$variable`"))
     return spec
@@ -834,7 +876,8 @@ end
 Build a prepared exact joint model from one Gaussian response formula containing
 one or two bare additive `mi(x)` mean terms. This deliberately partial frontend
 admits fixed Gaussian ML responses with complete remaining covariates. The
-one-predictor route permits Gaussian or Bernoulli predictor models; the
+one-predictor route permits Gaussian, Bernoulli, beta-binomial, ordinal or
+categorical predictor models; the
 two-predictor route requires two independent Gaussian predictor models. It
 neither drops rows nor fills modelled predictors before fitting.
 """
@@ -889,6 +932,10 @@ function _fit_joint_formula(f::DrmFormula, data;
     _joint_require_complete_rhs(spec.formula.rhs, data, "the predictor design")
     if _joint_finite_family(spec.family)
         return _fit_finite_joint_formula(f, data, variable, fixed_mu, rhs[:sigma], spec;
+            missing = missing, g_tol = g_tol)
+    end
+    if spec.family isa BetaBinomial
+        return _fit_betabinomial_joint_formula(f, data, variable, fixed_mu, rhs[:sigma], spec;
             missing = missing, g_tol = g_tol)
     end
     if spec.family isa Binomial && spec.family.link !== :logit
@@ -1220,16 +1267,16 @@ function predict(fit::JointFiniteDrmFit; dpar = :mu, type = :response, se = fals
 end
 
 """
-    predict(fit::Union{JointDrmFit,JointTwoDrmFit}; dpar = :mu, type = :response, se = false)
+    predict(fit::Union{JointDrmFit,JointTwoDrmFit,JointBetaBinomialDrmFit}; dpar = :mu, type = :response, se = false)
 
-Fitted values for the rows of a continuous-`mi()` fit, as drmTMB's `predict(fit)`. A missing
+Fitted values for the rows of a continuous-`mi()` (or beta-binomial `mi()`) fit, as drmTMB's `predict(fit)`. A missing
 predictor value is at its conditional mean given the data in that row. Every row is returned,
 including one whose response is missing under `miss_control(response = "include")`, so the
 length can exceed `nobs(fit)`. `dpar` is `:mu` or `:sigma`; `type = :link` is the linear
 predictor (`log` for `sigma`). `fitted(fit)` is `predict(fit)`. Prediction for new data is
 not implemented for these fits.
 """
-function predict(fit::Union{JointDrmFit,JointTwoDrmFit}; dpar = :mu, type = :response, se = false)
+function predict(fit::Union{JointDrmFit,JointTwoDrmFit,JointBetaBinomialDrmFit}; dpar = :mu, type = :response, se = false)
     dpar isa Symbol && dpar in (:mu, :sigma) || throw(ArgumentError(
         "joint missing-predictor frontend: `dpar` must be :mu or :sigma"))
     type isa Symbol && type in (:response, :link) || throw(ArgumentError(
@@ -1242,12 +1289,12 @@ function predict(fit::Union{JointDrmFit,JointTwoDrmFit}; dpar = :mu, type = :res
     return type === :response ? copy(s) : log.(s)
 end
 
-predict(::Union{JointDrmFit,JointTwoDrmFit}, newdata; kwargs...) = throw(ArgumentError(
+predict(::Union{JointDrmFit,JointTwoDrmFit,JointBetaBinomialDrmFit}, newdata; kwargs...) = throw(ArgumentError(
     "joint missing-predictor frontend: prediction for new data is not implemented for " *
     "continuous `mi()` fits; call `predict(fit)` for the fitted rows, or multiply your design " *
     "matrix by `coef(fit, :mu)`"))
 
-fitted(fit::Union{JointDrmFit,JointTwoDrmFit}) = predict(fit)
+fitted(fit::Union{JointDrmFit,JointTwoDrmFit,JointBetaBinomialDrmFit}) = predict(fit)
 
 """
     predict(fit::JointFiniteDrmFit, newdata; dpar = :mu, type = :response, se = false)
