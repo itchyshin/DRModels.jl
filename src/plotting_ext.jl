@@ -204,10 +204,12 @@ end
     plot_corpairs(; data, colour = :level, facet = nothing, label = nothing,
                   interval = true, interval_style = :eye) -> NamedTuple
 
-D21 prototype, table route. Validate a `corpairs()`-compatible table (`data`, a
-Tables.jl table or column `NamedTuple` with columns `level`, `class`,
-`parameter`, `estimate`, `modelled`) and return prepared plot data, following
-drmTMB's `plot_corpairs(data, ...)`. Nothing is fitted, computed, or drawn.
+D21 prototype, table route. Validate a table laid out like the output of
+drmTMB's `corpairs()` (`data`, a Tables.jl table or column `NamedTuple` with
+columns `level`, `class`, `parameter`, `estimate`, `modelled`) and return
+prepared plot data, following drmTMB's `plot_corpairs(data, ...)`. Nothing is
+fitted, computed, or drawn. DRModels.jl's [`corpairs`](@ref) does not return this
+layout, so you supply the table.
 
 Returns `(; kind = :corpairs_table, data, row, y, label, colour, colour_by,
 facet, facet_by, interval, interval_style, draw_interval, xlim)`, where `data`
@@ -258,9 +260,9 @@ end
                            dpar = nothing, type = nothing, line = true, point = true,
                            interval = true) -> NamedTuple
 
-D21 prototype, table route. Validate a long prediction table (`dpar`, `type`,
-`estimate`, `conf_status`, `interval_source`; as returned by
-`predict_parameters(...; format = :table)`), keep the rows selected by `dpar`
+D21 prototype, table route. Validate a long prediction table (columns `dpar`,
+`type`, `estimate`, `conf_status`, `interval_source` and `x`; you build it, as
+[`predict_parameters`](@ref) does not return this layout), keep the rows selected by `dpar`
 and `type`, and return prepared plot data for `estimate` against column `x`,
 following drmTMB's `plot_parameter_surface(data, x, ...)`. Nothing is fitted,
 predicted, or drawn. This is a different object from the existing

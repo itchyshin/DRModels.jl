@@ -37,7 +37,8 @@ Tables.jl table) instead of a fit:
 These forms **return the prepared plot data as a `NamedTuple` and draw nothing**,
 with or without a Makie backend loaded. The drmTMB functions of the same names
 draw a figure from such a table; pass the returned columns to a plotting package
-of your choice to draw one. The fit-based forms, `plot_corpairs(fit)` and
+of your choice to draw one. No DRModels function builds either table yet, so you
+supply it with the columns listed in the docstrings below. The fit-based forms, `plot_corpairs(fit)` and
 `plot_parameter_surface(fit, k1, k2)`, are unchanged and draw through the Makie
 extension.
 
