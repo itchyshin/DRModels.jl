@@ -23,6 +23,13 @@ one when `weights` were given; the negative REML criterion on REML fits; the
 penalised objective on MAP fits. On random-effect routes it is the route's
 marginal approximation (Laplace, adaptive quadrature or the negative ELBO).
 
+On an exact Gaussian REML fit, `fit.nll(θ)` is the ML negative log-likelihood at `θ`
+plus `½ log|X'V⁻¹X| - ½ p log 2π`, with `p` mean coefficients. It equals
+`-reml_loglik(fit)` at the estimate. Two kinds of REML fit use a Laplace approximation:
+q = 4 fits, and fits with a phylogenetic effect on `sigma`. There `gradient` gives the
+gradient of the REML criterion, but calling `fit.nll`, and so `hessian`, still gives the
+ML value. Do not combine the two in the check below on those fits.
+
 At a stationary optimum, every entry is close to zero. Together with
 [`hessian`](@ref) it gives the scaled Newton decrement `g' H⁻¹ g`, a stationarity
 check that does not rely on the optimiser's own `converged` flag.
@@ -43,6 +50,11 @@ g' * (H \\ g)                      # scaled Newton decrement
 function gradient(fit::DrmFit)
     nll = _fit_objective(fit, "gradient")
     θ = Vector{Float64}(fit.theta)
+    if fit.nll isa _FitObjectiveGradient
+        g = _fit_objective_gradient(fit)
+        # `fit.nll` may be another objective (the ML one on a q = 4 REML fit): do not differentiate that
+        return g === nothing ? _fd_gradient(fit.nll.objective, θ) : g
+    end
     if fit.nllgrad !== nothing
         g = zeros(length(θ))
         out = fit.nllgrad(g, θ)

@@ -81,6 +81,12 @@ function _ls_coupled_re(rhs_mu, rhs_sigma)
     return (group = cμ[2], structkind = cμ[3], fixed_mu = fμ, fixed_sigma = fσ)
 end
 
+# Band of the `:sigma` predictor ψ in the kernels (`_ls_nll`, #1796): `-2ψ` is clamped to
+# ±LS_CLAMP for NB2, ψ itself to ±LS_CLAMP for Gamma and to ±LS_PSI_CLAMP for Beta / BetaBinomial.
+_ls_sigma_clamp(::Val{:nb2}) = (-LS_CLAMP / 2, LS_CLAMP / 2)
+_ls_sigma_clamp(::Val{:gamma}) = (-LS_CLAMP, LS_CLAMP)
+_ls_sigma_clamp(::Union{Val{:beta},Val{:betabinomial}}) = (-LS_PSI_CLAMP, LS_PSI_CLAMP)
+
 # Build a `DrmFit` from a `_fit_locscale` result. The engine packs
 # λ = [log L11, L21, log L22]; the package's `:recov` block (reused for summary /
 # `vc`) expects [log L11, log L22, L21], so we permute the last three entries of
@@ -105,6 +111,7 @@ function _build_locscale_drmfit(kind, fam, fitres, y, Xμ, Xψ, nmμ, nmσ, grp:
     means = Dict(:mu => logit_link ? _logistic.(Xμ * βμ) : exp.(Xμ * βμ))
     obs = Dict(:mu => obs_prop === nothing ? Float64.(y) : Float64.(obs_prop))
     scales = Dict(:sigma => exp.(Xψ * βψ))
+    _record_clamps!(scales; sigma = _ls_sigma_clamp(kind))
     trials === nothing || (scales[:trials] = Float64.(trials))
     return DrmFit(fam, blocks, names, theta, V, -fitres.nll, n, fitres.converged,
                   means, obs, scales)
