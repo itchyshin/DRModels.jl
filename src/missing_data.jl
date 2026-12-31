@@ -242,9 +242,11 @@ end
 function _refuse_missing_predictor_rows(f::DrmFormula, data)
     Tables.istable(data) || return nothing
     cols = Tables.columntable(data)
-    bad = filter(c -> haskey(cols, c) && any(ismissing, cols[c]), _predictor_columns(f))
+    # R's complete.cases counts NA and NaN, including on unobserved response rows.
+    incomplete(v) = ismissing(v) || (v isa AbstractFloat && isnan(v))
+    bad = filter(c -> haskey(cols, c) && any(incomplete, cols[c]), _predictor_columns(f))
     isempty(bad) && return nothing
-    nbad = count(i -> any(c -> ismissing(cols[c][i]), bad), eachindex(cols[bad[1]]))
+    nbad = count(i -> any(c -> incomplete(cols[c][i]), bad), eachindex(cols[bad[1]]))
     throw(ArgumentError("drm: $nbad rows have a missing predictor value ($(join(bad, ", "))), which " *
         "`miss_control(response = \"include\")` does not accept. Keep the predictors complete, use " *
         "`miss_control(response = \"drop\")` to drop those rows, or model one missing predictor with `mi(x)`."))
