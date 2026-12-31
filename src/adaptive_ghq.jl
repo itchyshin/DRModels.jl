@@ -465,8 +465,9 @@ end
 # L-BFGS for the `(1 + x | g)` routes. The first attempt is the plain default call, so every fit
 # that worked before is bit-for-bit unchanged. Only a fit that threw an AssertionError (the default
 # HagerZhang line search met a non-finite objective) is retried from the start with a finite
-# sentinel and BackTracking. Unless that retry is stationary in SE units, polish it with the
-# default line search and keep the polish only if its fresh objective is finite and no higher.
+# sentinel and BackTracking. Unless that retry both met Optim's test and is stationary in SE
+# units, polish it with the default line search and keep the polish only if its fresh
+# objective is finite and no higher.
 # An end point without a finite gradient and Hessian gives way to the other one.
 # `bcache` holds the per-group modes; it is reset so modes cached at the extreme probe are dropped.
 function _optimize_corr_ranef(nll, θ0, g_tol, bcache)
@@ -483,7 +484,7 @@ function _optimize_corr_ranef(nll, θ0, g_tol, bcache)
         modes1 = copy(bcache)
         v1, stationary = _corr_ranef_retry_status(nll, r1)
         bcache .= modes1
-        stationary && return r1
+        stationary && drm_optim_converged(r1) && return r1
         r2 = try
             Optim.optimize(nll, Optim.minimizer(r1), Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
         catch e2
@@ -492,17 +493,20 @@ function _optimize_corr_ranef(nll, θ0, g_tol, bcache)
         r2 === nothing && (bcache .= modes1; return r1)
         modes2 = copy(bcache)
         v2 = _corr_ranef_value(nll, r2)
-        take2 = isfinite(v2) && v2 <= v1
+        # A polish never costs a fit the optimiser flag the retry already had. The slack
+        # is rounding noise in two evaluations of the same minimum.
+        take2 = isfinite(v2) && v2 <= v1 + 1e-10 * max(1.0, abs(v1)) &&
+                (drm_optim_converged(r2) || !drm_optim_converged(r1))
         first, second = take2 ? ((r2, modes2), (r1, modes1)) : ((r1, modes1), (r2, modes2))
         for (res, modes) in (first, second)
             bcache .= modes
             _corr_ranef_usable(nll, res, bcache) && return res
         end
-        # Neither passes: hand back the point chosen by Optim's own values, as before
-        # the gate, so that no fit that used to be returned is now lost.
-        older = !drm_optim_converged(r1) && Optim.minimum(r2) <= Optim.minimum(r1)
-        bcache .= older ? modes2 : modes1
-        return older ? r2 : r1
+        # Neither passes: hand back the point and cached modes of the rule used before
+        # the gate (polish only an unfinished retry), so that no fit is now lost.
+        polished = !drm_optim_converged(r1)
+        bcache .= polished ? modes2 : modes1
+        return polished && Optim.minimum(r2) <= Optim.minimum(r1) ? r2 : r1
     end
 end
 
