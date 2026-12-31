@@ -206,10 +206,24 @@ end
                      x = fx.x[1:end-2], species = fx.species[1:end-2])
         @test_throws ArgumentError bootstrap_sigma_a(fit; data = short_dat, B = 2)
 
-        # Extra missing row so complete-row count no longer matches fit
-        y1_extra_miss = Vector{Union{Missing,Float64}}(fx.y1)
-        y1_extra_miss[1] = missing
-        bad_miss = (; y1 = y1_extra_miss, y2 = fx.y2, x = fx.x, species = fx.species)
+        # A complete-data fit takes a same-length table whose response columns hold
+        # missing values: every replicate overwrites both responses.
+        y1_holes = Vector{Union{Missing,Float64}}(fx.y1)
+        y1_holes[1] = missing
+        y2_holes = copy(fx.y2)
+        y2_holes[3] = NaN
+        holes = (; y1 = y1_holes, y2 = y2_holes, x = fx.x, species = fx.species)
+        br_holes = bootstrap_sigma_a(fit; data = holes, B = 2,
+                                     rng = MersenneTwister(1936), failures = :error)
+        br_full = bootstrap_sigma_a(fit; data = dat, B = 2,
+                                    rng = MersenneTwister(1936), failures = :error)
+        @test br_holes.used == 2
+        @test br_holes.draws == br_full.draws
+
+        # A missing predictor leaves fewer usable rows than the fit has
+        x_hole = Vector{Union{Missing,Float64}}(fx.x)
+        x_hole[1] = missing
+        bad_miss = (; y1 = fx.y1, y2 = fx.y2, x = x_hole, species = fx.species)
         @test_throws ArgumentError bootstrap_sigma_a(fit; data = bad_miss, B = 2)
 
         # Same length, wrong species order
