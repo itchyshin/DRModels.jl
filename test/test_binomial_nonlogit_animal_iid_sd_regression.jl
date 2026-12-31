@@ -1,9 +1,10 @@
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 @testset "Non-logit Binomial animal plus IID SD regression" begin
     for link in (:probit, :cloglog)
-        rng = MersenneTwister(link === :probit ? 20261027 : 20261028)
+        rng = StableRNG(link === :probit ? 20261027 : 20261028)
         G, H, m = 96, 48, 4
         animal_index = repeat(1:G, inner = H * m)
         site_index = repeat(repeat(1:H, inner = m), outer = G)
@@ -55,7 +56,7 @@ import Distributions
             @test all(isfinite, predicted[iid_block])
             @test length(predicted[animal_block]) == length(y)
             @test length(predicted[iid_block]) == length(y)
-            simulated = simulate(fit; re = :zero, rng = MersenneTwister(20261029))
+            simulated = simulate(fit; re = :zero, rng = StableRNG(20261029))
             @test length(simulated) == length(y)
             @test all(in((0.0, 1.0)), simulated)
         end
@@ -63,7 +64,7 @@ import Distributions
 end
 
 function _binomial_nonlogit_animal_slope_iid_fixture(link; seed)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     G, H, m = 192, 96, 24
     animal_index = repeat(1:G, inner = m)
     sites_by_animal = shuffle!(rng, repeat(1:H, inner = G ÷ H))
@@ -119,7 +120,7 @@ end
             @test all(isfinite, predicted[iid_block])
             @test predicted[animal_block] ≈ fit.scales[animal_block]
             @test predicted[iid_block] ≈ fit.scales[iid_block]
-            simulated = simulate(fit; re = :zero, rng = MersenneTwister(20261103))
+            simulated = simulate(fit; re = :zero, rng = StableRNG(20261103))
             @test length(simulated) == length(fixture.data.y)
             @test all(in((0.0, 1.0)), simulated)
         end

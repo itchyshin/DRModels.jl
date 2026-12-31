@@ -132,7 +132,7 @@ end
     end
 
     @testset "#962 check_converged defaults to true; dropped replicates warn" begin
-        clean = bootstrap_result(fit; data = data, B = 2, rng = MersenneTwister(6),
+        clean = bootstrap_result(fit; data = data, B = 20, rng = MersenneTwister(6),
                                  failures = :skip)
         @test clean.check_converged == true
         @test clean.failed == 0
@@ -147,13 +147,13 @@ end
         end
         logs, dropped = Test.collect_test_logs() do
             DRModels._bootstrap_result(
-                fit, form, data, 4, 0.95, MersenneTwister(7), false, drop_second;
+                fit, form, data, 20, 0.95, MersenneTwister(7), false, drop_second;
                 failures = :skip,
             )
         end
         @test dropped.check_converged == true
         @test dropped.failed == 1
-        @test dropped.used == 3
+        @test dropped.used == 19
         @test dropped.status == "bootstrap_incomplete"
         @test any(l -> occursin("bootstrap_incomplete", string(l.message)), logs)
         @test any(l -> occursin("dropping", string(l.message)), logs)
@@ -165,10 +165,10 @@ end
         calls[] = 0
         elogs, edrop = Test.collect_test_logs() do
             DRModels._bootstrap_result(
-                fit, form, data, 3, 0.95, MersenneTwister(8), false, drop_second)
+                fit, form, data, 20, 0.95, MersenneTwister(8), false, drop_second)
         end
         @test edrop.failed == 1
-        @test edrop.used == 2
+        @test edrop.used == 19
         @test edrop.status == "bootstrap_incomplete"
         @test any(l -> occursin("dropping", string(l.message)), elogs)
         @test_throws ErrorException DRModels._bootstrap_result(

@@ -123,7 +123,7 @@ function make_case(p::Integer; seed::Integer, nrep::Integer = 4)
 end
 
 function fit_case(prob, Q, β0; iterations = 400, g_tol = 1e-3, n_newton = 40)
-    return fit_q4_sparse_tmb(prob, Q; β0 = β0, Λ0 = Λ0FIT, g_tol = g_tol, iterations = iterations, n_newton = n_newton)
+    return fit_q4_sparse_tmb(prob, Q; β0 = β0, Λ0 = Λ0FIT, g_tol = g_tol, iterations = iterations, n_newton = n_newton, check_status = false)
 end
 
 _seed_for(p::Integer) = 71000 + p + 1000   # matches run_scaling.jl's :balanced seed formula
@@ -362,8 +362,8 @@ function _headtohead_loglik_p100()
         rho = [0.0],
     )
     Λ0 = Matrix(Symmetric([0.30 0.05 0.03 0.03; 0.05 0.30 0.03 0.03; 0.03 0.03 0.30 0.03; 0.03 0.03 0.03 0.30]))
-    fit_q4_sparse_tmb(prob, Q_cond; β0 = β0, Λ0 = Λ0, g_tol = 1e-3, iterations = 300, n_newton = 40)  # warmup
-    r = fit_q4_sparse_tmb(prob, Q_cond; β0 = β0, Λ0 = Λ0, g_tol = 1e-3, iterations = 300, n_newton = 40)
+    fit_q4_sparse_tmb(prob, Q_cond; β0 = β0, Λ0 = Λ0, g_tol = 1e-3, iterations = 300, n_newton = 40, check_status = false)  # warmup
+    r = fit_q4_sparse_tmb(prob, Q_cond; β0 = β0, Λ0 = Λ0, g_tol = 1e-3, iterations = 300, n_newton = 40, check_status = false)
     return r.loglik
 end
 
@@ -468,8 +468,8 @@ function gate_loglik(p::Int)
         rho = [0.0],
     )
     Λ0 = Matrix(Symmetric([0.30 0.05 0.03 0.03; 0.05 0.30 0.03 0.03; 0.03 0.03 0.30 0.03; 0.03 0.03 0.03 0.30]))
-    fit_q4_sparse_tmb(prob, Q_cond; β0 = β0, Λ0 = Λ0, g_tol = 1e-3, iterations = 300, n_newton = 40)  # warmup
-    r = fit_q4_sparse_tmb(prob, Q_cond; β0 = β0, Λ0 = Λ0, g_tol = 1e-3, iterations = 300, n_newton = 40)
+    fit_q4_sparse_tmb(prob, Q_cond; β0 = β0, Λ0 = Λ0, g_tol = 1e-3, iterations = 300, n_newton = 40, check_status = false)  # warmup
+    r = fit_q4_sparse_tmb(prob, Q_cond; β0 = β0, Λ0 = Λ0, g_tol = 1e-3, iterations = 300, n_newton = 40, check_status = false)
     target = -256.51
     diff = abs(r.loglik - target)
     ok = diff <= 0.05

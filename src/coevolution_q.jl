@@ -301,7 +301,8 @@ length-q vector of residual SDs. Rejected q2 covariance states return `-Inf` and
 Numerics (#857 site K). `Λ⁻¹` is never formed. With `L L' = Λ` and whitened
 effects `v = (I ⊗ L⁻¹) u`, the prior is `v'(Q ⊗ I)v`, the Hessian is
 `H̃ = Q ⊗ I + Σₜ cₜ eₜeₜ' ⊗ L'D⁻¹L`, and the `Σ log Lᵢᵢ` terms of `logdet H_uu`
-and `logdet P` cancel analytically, so
+and `logdet P` cancel analytically (for two traits, `L` is first rotated to the upper
+triangular root when trait 2 has the larger variance relative to its residual), so
 `ℓ = −jn − ½ logdet H̃ + ½ q logdet(Q_cond)`. The last term is exact and fixed by
 the tree, so it is factored once per problem (cached on `prob`, checked against
 `Q_cond` element by element). It replaced `½ logdet(Q ⊗ I + ε I ⊗ L'L)`, the
@@ -322,7 +323,7 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     # here, with the same boundary as q2 REML, instead of factorising a Λ that
     # rounding may have made non-PD. Final ML evaluations and the packed-Λ paths
     # use this method. The Cholesky method below stays accurate on purpose.
-    if q == 2 && !(_q2_lambda_admissible(Λ) && isposdef(Symmetric(Matrix{Float64}(Λ))))
+    if q == 2 && !(_q2_lambda_admissible(Λ, D) && isposdef(Symmetric(Matrix{Float64}(Λ))))
         return (-Inf, zeros(q * prob.N), nothing, nothing)
     end
     chΛ = cholesky(Symmetric(Matrix{Float64}(Λ)); check = false)
@@ -346,6 +347,18 @@ function _coevo_logdet_Q(prob::CoevoProblem, Q_cond::SparseMatrixCSC)
     return ld
 end
 
+# A square root `W` of Λ (`W W' = L L' = Λ`) for whitening the two-trait model. With the
+# lower factor `L`, `W'D⁻¹W` is graded when trait 1 has the larger Λₐₐ/Dₐₐ. When trait 2
+# has it and the traits are correlated, both columns of `L` are large in row 2, `L'D⁻¹L`
+# is almost rank 1, and rounding loses its small eigenvalue (5e-3 log-likelihood units at
+# a ratio of 1e14). Then rotate `L` to the upper triangular root, which is what the lower
+# factor would be with the traits in the other order (#1785). No step subtracts.
+function _q2_whitening_root(L::Matrix{Float64}, D::AbstractMatrix)
+    h = hypot(L[2, 1], L[2, 2])
+    h * sqrt(D[1, 1]) > L[1, 1] * sqrt(D[2, 2]) || return L
+    return [L[1, 1] * (L[2, 2] / h) L[1, 1] * (L[2, 1] / h); 0.0 h]
+end
+
 function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
                             β::AbstractMatrix, chΛ::Cholesky, D::AbstractMatrix)
     q = prob.q
@@ -366,7 +379,8 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     Pw = prior_precision(Q_cond, Iq)              # Q ⊗ I (full axis blocks)
     Li = inv(LowerTriangular(L))
     P = prior_precision(Q_cond, Matrix(Li' * Li)) # Q ⊗ Λ⁻¹, returned only (API)
-    H = coevo_Huu(prob, Pw, L' * Dinv * L)        # whitened H̃
+    W = q == 2 ? _q2_whitening_root(L, D) : L     # W W' = Λ
+    H = coevo_Huu(prob, Pw, W' * Dinv * W)        # whitened H̃
     # #503 (follow-up): this was `cholesky(Symmetric(H))`, unguarded, behind the
     # comment "PD: P + PSD data term, root-conditioned". PD by construction in
     # exact arithmetic -- but H inherits inv(Λ), and at extreme Λ it lands on the
@@ -382,23 +396,22 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     chH = cholesky(Symmetric(H); check = false)
     issuccess(chH) || return (-Inf, zeros(size(H, 1)), chH, P)
     rhs = coevo_rhs(prob, β, Dinv)
-    Lt = L'
     rhsw = similar(rhs)
-    @inbounds for t in 1:prob.N, a in 1:q         # rhs̃ = (I ⊗ L') rhs  (L' upper)
+    @inbounds for t in 1:prob.N, a in 1:q         # rhs̃ = (I ⊗ W') rhs
         base = q * (t - 1)
         s = 0.0
-        for b in a:q
-            s += L[b, a] * rhs[base + b]
+        for b in 1:q
+            s += W[b, a] * rhs[base + b]
         end
         rhsw[base + a] = s
     end
     v̂ = chH \ rhsw                                # whitened conjugate mode
     û = similar(v̂)
-    @inbounds for t in 1:prob.N, a in 1:q         # û = (I ⊗ L) v̂  (L lower)
+    @inbounds for t in 1:prob.N, a in 1:q         # û = (I ⊗ W) v̂
         base = q * (t - 1)
         s = 0.0
-        for b in 1:a
-            s += L[a, b] * v̂[base + b]
+        for b in 1:q
+            s += W[a, b] * v̂[base + b]
         end
         û[base + a] = s
     end
@@ -420,11 +433,11 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     logdetD = logdet(Symmetric(D))
     jn = quad_prior + quad_data + 0.5 * n * (q * log(2π) + logdetD)
 
-    logdetH = logdet(chH)                         # logdet H̃ (Σ log Lᵢᵢ cancels)
+    logdetH = logdet(chH)                         # logdet H̃ (log det W cancels)
     # logdet P = logdet(Q ⊗ Λ⁻¹) = q logdet Q + N logdet Λ⁻¹, and the whitened form
     # drops the Λ part (it cancels against logdet H_uu's), leaving q logdet(Q_cond):
     # exact, and fixed by the tree, so it is factored once per problem. This replaces a
-    # per-call factorisation of Q ⊗ I + 1e-10 I ⊗ L'L, which carried the ridge's bias
+    # per-call factorisation of Q ⊗ I + 1e-10 I ⊗ W'W, which carried the ridge's bias
     # (about 1e-10 relative in ℓ) and rounding noise into the finite-difference gradient.
     ldQ = _coevo_logdet_Q(prob, Q_cond)
     local logdetP
@@ -433,11 +446,11 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     else
         # Q_cond is not positive definite: keep the historical ridged per-call
         # factorisation, and the explicit -Inf barrier when it fails.
-        # (I⊗L')(P + εI)(I⊗L) = Q ⊗ I + ε I ⊗ L'L: the historical ridge, whitened.
+        # (I⊗W')(P + εI)(I⊗W) = Q ⊗ I + ε I ⊗ W'W: the historical ridge, whitened.
         # Pw stores every q×q diagonal block in full (prior_precision), so add the
         # ridge straight into its nonzeros: the block's q rows are contiguous.
         Pr = copy(Pw)
-        ridge = 1e-10 * (Lt * L)
+        ridge = 1e-10 * (W' * W)
         rv = rowvals(Pr); nz = nonzeros(Pr)
         @inbounds for t in 1:prob.N, b in 1:q
             r = nzrange(Pr, q * (t - 1) + b)
@@ -498,7 +511,7 @@ coevo_pack(β::AbstractMatrix, Λ::AbstractMatrix, σ_res::AbstractVector) =
     vcat(vec(Float64.(β)), cov_to_lc(Λ), log.(Float64.(σ_res)))
 
 """
-    fit_coevolution(prob, Q_cond; β0, Λ0, σ0, g_tol, iterations) -> NamedTuple
+    fit_coevolution(prob, Q_cond; β0, Λ0, σ0, g_tol, iterations, check_status = true) -> NamedTuple
 
 Fit the general-q coevolution model by maximising the EXACT (conjugate-Gaussian)
 Laplace marginal over (β, log-Cholesky Λ, log σ_res). Uses `LBFGS` with a
@@ -506,12 +519,23 @@ central finite-difference gradient: the marginal is a single sparse solve, so FD
 is cheap, and a quasi-Newton method converges far faster than a simplex on the
 `k·q + q(q+1)/2 + q`-dimensional θ. ForwardDiff cannot flow through the CHOLMOD
 factor (the same constraint the q=4 engine hits), hence FD rather than AD here.
-Returns `(; β, Λ, σ_res, loglik, converged, iterations, θ)`.
+Returns `(; β, Λ, σ_res, loglik, converged, status, iterations, θ)`.
+
+The field `status` applies the rules of `convergence_status(fit)` for a
+[`drm`](@ref) fit: `:converged`, `:not_converged`, `:boundary` or `:degenerate`. The field
+`converged` is the raw optimiser flag, which says only that a stopping rule was met; use
+`fit.status === :converged` where you would use [`is_converged`](@ref) on a
+`drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
+returns `:not_assessed`.
+`status === :converged` goes with `is_converged(fit)` of the `drm` fit of the same model
+at the same tolerances. A fit that is not converged can be named differently by the two,
+`:boundary` by one and `:degenerate` by the other, for example when a random-effect SD is
+near zero.
 """
 function fit_coevolution(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
                          β0 = nothing, Λ0 = nothing, σ0 = nothing,
                          g_tol::Float64 = 1e-6, iterations::Int = 1000,
-                         fd_h::Float64 = 1e-6)
+                         fd_h::Float64 = 1e-6, check_status::Bool = true)
     q = prob.q
     if β0 === nothing
         β0 = prob.X \ prob.Y                      # k × q OLS
@@ -551,16 +575,36 @@ function fit_coevolution(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
     end
 
     res = Optim.optimize(negℓ, g!, θ0,
-                         Optim.LBFGS(linesearch = Optim.LineSearches.MoreThuente()),
+                         Optim.LBFGS(linesearch = _GuardedMoreThuente()),
                          Optim.Options(g_tol = g_tol, iterations = iterations,
                                        f_reltol = 1e-10, successive_f_tol = 2))
     θ̂ = Optim.minimizer(res)
     β̂, Λ̂, σ̂ = coevo_unpack(prob, θ̂)
+    loglik = -_objective_at_minimizer(negℓ, res) * n
     return (; β = β̂, Λ = Λ̂, σ_res = σ̂,
-            loglik = -_objective_at_minimizer(negℓ, res) * n,
+            loglik = loglik,
             converged = Optim.converged(res),
+            status = check_status ?
+                _coevo_fit_status(prob, θ -> negℓ(θ) * n, θ̂, Λ̂, Diagonal(σ̂ .^ 2), loglik,
+                                  Optim.converged(res)) :
+                :not_assessed,
             iterations = Optim.iterations(res),
             θ = θ̂)
+end
+
+# `_engine_fit_status` for the two fitters of this file. `nll` is the summed negative
+# log-likelihood. Its derivatives are finite differences, with the steps the `drm` q=2
+# route uses, because ForwardDiff cannot pass the CHOLMOD factor. `D` is the residual
+# covariance, which the two-trait check on `Λ` needs (#1785).
+function _coevo_fit_status(prob::CoevoProblem, nll, θ, Λ, D, loglik, optimizer_ok; rho12 = Float64[])
+    h = _fd_hessian_step(length(prob.Y))
+    hessian(t) = Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+        _finite_hessian(nll, t; h = h)
+    end
+    return _engine_fit_status(t -> _central_difference_gradient(nll, t), hessian,
+                              Vector{Float64}(θ); optimizer_ok, loglik, Λ, rho12,
+                              Λ_admissible = prob.q == 2 ? _q2_lambda_admissible(Λ, D) :
+                                                           _q2_lambda_admissible(Λ))
 end
 
 coevo_q2_residual_theta_len(prob::CoevoProblem) =
@@ -600,13 +644,24 @@ Fit the q=2 phylogenetic coevolution model with a bivariate residual covariance.
 This is the same target as drmTMB's bivariate Gaussian q2 location route:
 two phylogenetic random-effect axes (`mu1`, `mu2`) plus residual `rho12`.
 It is ML-only and complete-response only at the caller level.
+
+The field `status` applies the rules of `convergence_status(fit)` for a
+[`drm`](@ref) fit: `:converged`, `:not_converged`, `:boundary` or `:degenerate`. The field
+`converged` is the raw optimiser flag, which says only that a stopping rule was met; use
+`fit.status === :converged` where you would use [`is_converged`](@ref) on a
+`drm` fit. The check needs a finite-difference Hessian; `check_status = false` skips it and
+returns `:not_assessed`.
+`status === :converged` goes with `is_converged(fit)` of the `drm` fit of the same model
+at the same tolerances. A fit that is not converged can be named differently by the two,
+`:boundary` by one and `:degenerate` by the other, for example when a random-effect SD is
+near zero.
 """
 function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC;
                                      β0 = nothing, Λ0 = nothing,
                                      σ0 = nothing, rho0 = 0.0,
                                      g_tol::Float64 = 1e-6,
                                      iterations::Int = 1000,
-                                     fd_h::Float64 = 1e-6)
+                                     fd_h::Float64 = 1e-6, check_status::Bool = true)
     prob.q == 2 || throw(ArgumentError("fit_coevolution_q2_residual requires q = 2"))
     if β0 === nothing
         β0 = prob.X \ prob.Y
@@ -655,7 +710,7 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
                          f_reltol = 1e-10, successive_f_tol = 2,
                          extended_trace = true, callback = track)
     res = Optim.optimize(negℓ, g!, θ0,
-                         Optim.LBFGS(linesearch = Optim.LineSearches.MoreThuente()), opts)
+                         Optim.LBFGS(linesearch = _GuardedMoreThuente()), opts)
     restarted = !isfinite(Optim.minimum(res))
     first_pass_iterations = restarted ? Optim.iterations(res) : 0
     if restarted
@@ -665,13 +720,38 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
         safe(θ) = (v = negℓ(θ); isfinite(v) ? v : 1e18)
         res = Optim.optimize(safe, g!, copy(last_iterate[]),
                              Optim.LBFGS(alphaguess = Optim.LineSearches.InitialStatic(alpha = 0.1),
-                                         linesearch = Optim.LineSearches.MoreThuente()), opts)
+                                         linesearch = _GuardedMoreThuente()), opts)
+    end
+    # Near a rank-1 boundary (structured correlation approaching +-1), L-BFGS can
+    # trigger `f_reltol = 1e-10` along a shallow curved valley while the gradient
+    # is still above `g_tol`. Polish with BFGS (`f_reltol = 0.0`) within the
+    # remaining iteration budget so fixed effects reach the true MLE instead of
+    # stopping early.
+    total_iters = first_pass_iterations + Optim.iterations(res)
+    rem_iters = iterations - total_iters
+    g1 = Optim.g_residual(res)
+    if !restarted && Optim.f_converged(res) && isfinite(Optim.minimum(res)) &&
+       isfinite(g1) && g1 > g_tol && rem_iters > 0
+        θ_pol = Optim.minimizer(res)
+        res2 = Optim.optimize(negℓ, g!, θ_pol,
+                              Optim.BFGS(linesearch = _GuardedMoreThuente()),
+                              Optim.Options(g_tol = g_tol,
+                                            iterations = rem_iters,
+                                            f_reltol = 0.0))
+        total_iters += Optim.iterations(res2)
+        g2 = Optim.g_residual(res2)
+        if isfinite(Optim.minimum(res2)) && isfinite(g2) &&
+           (Optim.converged(res2) || !Optim.converged(res)) &&
+           (Optim.minimum(res2) < Optim.minimum(res) ||
+            (Optim.minimum(res2) == Optim.minimum(res) && g2 < g1))
+            res = res2
+        end
     end
     θ̂ = Optim.minimizer(res)
     β̂, Λ̂, D̂, σ̂, ρ̂ = coevo_q2_residual_unpack(prob, θ̂)
     # The optimiser maximised the factored (`lc_to_chol`) form of the marginal, which stays
     # finite as Λ approaches singularity; evaluate the reported point with that same form.
-    # The matrix form below rejects cond(Λ̂) > 1e12 and returned -Inf at a boundary optimum
+    # The matrix form rejects a Λ̂ outside `_q2_lambda_admissible` and returned -Inf at a boundary optimum
     # where the objective itself was finite.
     chΛ̂ = lc_to_chol(θ̂[(2prob.k + 1):(2prob.k + lc_len(2))], 2)
     # #503 (follow-up): `negℓ` above already catches a throw from
@@ -690,15 +770,19 @@ function fit_coevolution_q2_residual(prob::CoevoProblem, Q_cond::SparseMatrixCSC
          e isa LinearAlgebra.SingularException) || rethrow(e)
         ℓ = NaN; û = zeros(prob.q * prob.N); cholesky_ok = false
     end
+    # A boundary optimum can leave Λ̂ outside `_q2_lambda_admissible`
+    # with a finite factored loglik; report the loglik but not convergence there,
+    # as the q4 route does (#509).
+    converged = cholesky_ok && Optim.converged(res) &&
+                _q2_lambda_admissible(Λ̂, D̂)
     return (; β = β̂, Λ = Λ̂, residual_cov = D̂, σ_res = σ̂, rho12 = ρ̂,
             loglik = ℓ,
-            # A boundary optimum can leave Λ̂ outside `_q2_lambda_admissible` (cond > 1e12)
-            # with a finite factored loglik; report the loglik but not convergence there,
-            # as the q4 route does (#509).
-            converged = cholesky_ok && Optim.converged(res) &&
-                        _q2_lambda_admissible(Matrix{Float64}(Λ̂)),
+            converged = converged,
+            status = check_status ?
+                _coevo_fit_status(prob, θ -> negℓ(θ) * n, θ̂, Λ̂, D̂, ℓ, converged; rho12 = ρ̂) :
+                :not_assessed,
             restarted = restarted,
-            iterations = first_pass_iterations + Optim.iterations(res),
+            iterations = total_iters,
             θ = θ̂,
             u_hat = û)
 end

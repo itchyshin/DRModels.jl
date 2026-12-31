@@ -248,7 +248,7 @@ end
     # simulator and brackets the estimate.
     ds = _mre_phylo_data(phy, shapes.subset)
     fs = drm(fmeta, Gaussian(); data = ds, tree = phy)
-    res = bootstrap_result(fs; data = ds, tree = phy, B = 8, rng = StableRNG(11),
+    res = bootstrap_result(fs; data = ds, tree = phy, B = 10, rng = StableRNG(11),
                            failures = :skip, check_converged = false)
     @test all(r -> isfinite(r.lower) && isfinite(r.upper), res.summary)
 end

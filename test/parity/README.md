@@ -183,3 +183,7 @@ discipline). The default PR test run stays fast and R-free.
   four FE + `nbinom2-dispersion`). License-clean by construction.
 - **Deferred:** opt-in CI scheduling for the parity gate and further fixture
   cells beyond the admitted cohort.
+
+## Multi-start comparisons
+
+DRModels.jl's `multi_start` restart jitter is coefficient-relative (`jitter * max(|x0|, 1)`), while drmTMB's default restart perturbation is absolute (SD 0.5). A parity test that compares multi-start fits must therefore not rely on either package's random draws: give both packages the same explicit restart vectors (`DRMControl(start = v)` per vector in Julia, the matching explicit start in R) and compare the lowest-objective fit. `test/test_w16_restart_jitter.jl` shows the pattern.

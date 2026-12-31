@@ -27,7 +27,7 @@ end
 
 function trial(label, seedk, Λ0naive)
     seed()= seedk==0 ? (β0, Λ0naive) : em_seed(β0, Matrix(0.3*I(4)), seedk)
-    fit(βs,Λs)=fit_q4_sparse_tmb(prob,Q_cond;β0=βs,Λ0=Λs,g_tol=1e-3,iterations=400,n_newton=40)
+    fit(βs,Λs)=fit_q4_sparse_tmb(prob,Q_cond;β0=βs,Λ0=Λs,g_tol=1e-3,iterations=400,n_newton=40, check_status = false)
     βs,Λs=seed(); fit(βs,Λs)                       # warmup (compile)
     t=@elapsed begin βs,Λs=seed(); r=fit(βs,Λs) end
     @printf "%-18s total=%6.3fs  iters=%3d  LL=%.4f |Δ|=%.4f  conv=%s  off-diag(seed)=%.3f\n" label t r.iterations r.loglik abs(r.loglik-DRMTMB_LL) r.converged maximum(abs.(Λs-Diagonal(Λs)))

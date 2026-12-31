@@ -42,9 +42,9 @@ end
 
 @testset "cov 1125n8: _bootstrap_status and _finish_bootstrap_status" begin
     @test DRModels._bootstrap_status(0, 0, false) == "bootstrap_unavailable"
-    @test DRModels._bootstrap_status(5, 2, false) == "bootstrap_incomplete"
-    @test DRModels._bootstrap_status(5, 0, true) == "bootstrap_at_boundary"
-    @test DRModels._bootstrap_status(5, 0, false) == "bootstrap"
+    @test DRModels._bootstrap_status(20, 2, false) == "bootstrap_incomplete"
+    @test DRModels._bootstrap_status(20, 0, true) == "bootstrap_at_boundary"
+    @test DRModels._bootstrap_status(20, 0, false) == "bootstrap"
     st = @test_logs (:warn,) match_mode = :any begin
         DRModels._finish_bootstrap_status(25, 5, [:sd_mu1])
     end
@@ -52,7 +52,7 @@ end
 end
 
 @testset "cov 1125n8: _bridge_bootstrap_status" begin
-    res = (used = 4, failed = 0, boundary_params = ["sd_mu1:phylo"])
+    res = (used = 20, failed = 0, boundary_params = ["sd_mu1:phylo"])
     @test DRModels._bridge_bootstrap_status(res) in ("bootstrap", "bootstrap_at_boundary")
     @test DRModels._bridge_bootstrap_status(res, :sd_mu1, "phylo") in
           ("bootstrap", "bootstrap_at_boundary")

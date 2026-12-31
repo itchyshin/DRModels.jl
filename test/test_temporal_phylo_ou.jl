@@ -282,7 +282,7 @@ using Distributions: MvNormal, logpdf
         wt = [(i, j) for i in 1:n, j in 1:n if i < j && d.species[i] == d.species[j]]
         @test mean(Ve[i, j] for (i, j) in wt) ≈ mean(Vm[i, j] for (i, j) in wt) atol = 0.03
         # the parametric bootstrap uses the same draws and refits with the tree
-        bc = quiet(() -> bootstrap_ci(fit; data = d, tree = nwk, B = 6, rng = StableRNG(317)))
+        bc = quiet(() -> bootstrap_ci(fit; data = d, tree = nwk, B = 10, rng = StableRNG(317)))
         @test length(bc) == 6 && all(r -> isfinite(r.lower) && isfinite(r.upper), bc)
     end
 
