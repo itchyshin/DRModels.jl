@@ -30,10 +30,10 @@ const _LS_PROFILE_INFEASIBLE = 1e18
 # Boundary-identified log-Cholesky diagonals (owner decision 15 (a), 2026-09-30).
 # The packed vector ends with `(log L11, L21, log L22)`. When a log-diagonal has
 # slid below this value the marginal NLL is flat along it (the variance is
-# numerically zero; gradient decays only like exp(2 * coordinate)). Exclude that
-# coordinate when necessary from the scale-relative stationarity certificate.
-# Every retained coordinate must still pass, and a necessary exemption is
-# reported as reason `:accepted_boundary_exempt`.
+# numerically zero; gradient decays only like exp(2 * coordinate)), so the strict
+# 1e-7 stationarity test cannot be met by L-BFGS there. That coordinate alone is
+# exempted from the free-gradient check; every other coordinate keeps the
+# gate, and the exemption is reported as reason `:accepted_boundary_exempt`.
 # The off-diagonal L21 of the SAME row is exempted too when log L22 is below the
 # cutoff: with L22 ~ 0 the second variance is L21^2 + L22^2 ~ L21^2, so L21 is the
 # same flat boundary direction (measured on the location-scale test fixture: the
@@ -64,8 +64,7 @@ _ls_profile_nuisance_result(value, minimizer, accepted, reason;
 function _ls_profile_candidate_status(f, g!, xmin, converged::Bool; fallback=false,
                                       logchol_diag::AbstractVector{<:Integer} = Int[],
                                       l21_pos::Int = 0, l22_pos::Int = 0,
-                                      l22_fixed::Float64 = NaN,
-                                      exact_gradient::Bool = false)
+                                      l22_fixed::Float64 = NaN)
     all(isfinite, xmin) ||
         return _ls_profile_nuisance_result(Inf, xmin, false, :nonfinite_minimizer;
                                            converged=converged, fallback=fallback)
@@ -96,62 +95,56 @@ function _ls_profile_candidate_status(f, g!, xmin, converged::Bool; fallback=fal
     exempt = [k for k in logchol_diag if xmin[k] < _LS_PROFILE_BOUNDARY_LOGCHOL]
     l22 = l22_pos > 0 ? xmin[l22_pos] : l22_fixed
     l21_pos > 0 && l22 < _LS_PROFILE_BOUNDARY_LOGCHOL && push!(exempt, l21_pos)
-
-    # The engine supplies its exact marginal score. Standalone callers can
-    # supply unrelated objective and gradient callbacks; do not use the scale
-    # of a demonstrably inconsistent objective to relax their legacy check.
-    compatible = true
-    if !exact_gradient && gradient_maxabs > 1e-7
-        for k in eachindex(gradient)
-            h = cbrt(eps(Float64)) * max(1.0, abs(xmin[k]))
-            numerical = try
-                xp = collect(Float64, xmin); xm = copy(xp)
-                xp[k] += h; xm[k] -= h
-                (f(xp) - f(xm)) / (2h)
-            catch err
-                err isa InterruptException && rethrow()
-                NaN
-            end
-            if !isfinite(numerical) ||
-               abs(numerical - gradient[k]) > sqrt(eps(Float64)) * max(1.0, abs(value)) / h
-                compatible = false
-                break
-            end
-        end
-    end
-    function stationary(gr, x)
-        isempty(gr) && return true
-        _scale_relative_stationary(gr, x, value) || return false
-        # Inconsistent standalone callbacks retain the legacy rejection gate,
-        # but it must never override a failed relative certificate.
-        return compatible || maximum(abs, gr) <= 1e-7
-    end
-    if stationary(gradient, xmin)
+    stationary(idx) = maximum(abs, gradient[idx]; init=0.0) <= 1e-7 ||
+                      _ls_profile_newton_stationary(g!, xmin, gradient, idx)
+    if stationary(collect(eachindex(gradient)))
         return _ls_profile_nuisance_result(value, xmin, true, :accepted;
                                            converged=true, gradient_maxabs=gradient_maxabs,
                                            fallback=fallback)
     end
     if !isempty(exempt)
-        kept_idx = [k for k in eachindex(gradient) if !(k in exempt)]
-        kept_gradient = gradient[kept_idx]
-        if stationary(kept_gradient, xmin[kept_idx])
-            kept_maxabs = isempty(kept_gradient) ? 0.0 : maximum(abs, kept_gradient)
+        kept = [k for k in eachindex(gradient) if !(k in exempt)]
+        stationary(kept) &&
             return _ls_profile_nuisance_result(value, xmin, true, :accepted_boundary_exempt;
-                                               converged=true, gradient_maxabs=kept_maxabs,
+                                               converged=true,
+                                               gradient_maxabs=maximum(abs, gradient[kept]; init=0.0),
                                                fallback=fallback)
-        end
     end
     return _ls_profile_nuisance_result(value, xmin, false, :not_stationary;
                                        converged=true, gradient_maxabs=gradient_maxabs,
                                        fallback=fallback)
 end
 
+# The shared rule (#1430) on the coordinates `idx`: central differences of the
+# score give the Hessian. Only a positive definite one has standard errors;
+# without them the absolute 1e-7 test is the only certificate.
+function _ls_profile_newton_stationary(g!, x, gradient, idx::Vector{Int})
+    H = zeros(length(idx), length(idx))
+    gp = similar(x); gm = similar(x)
+    try
+        for (j, k) in enumerate(idx)
+            h = 1e-5 * max(1.0, abs(x[k]))
+            xp = copy(x); xp[k] += h
+            xm = copy(x); xm[k] -= h
+            g!(gp, xp); g!(gm, xm)
+            H[:, j] .= (gp[idx] .- gm[idx]) ./ (2h)
+        end
+    catch err
+        err isa InterruptException && rethrow()
+        return false
+    end
+    all(isfinite, H) || return false
+    H = (H .+ H') ./ 2
+    return LinearAlgebra.isposdef(LinearAlgebra.Symmetric(H)) &&
+           _unitfree_converged(H, gradient[idx])
+end
+
 # Profile NLL at θ[idx] = val: minimise the marginal over the other packed params.
 # `x0` seeds the free-parameter optimisation (warm-start across profile points);
 # `mwarm` is the shared inner-mode warm-start Ref. A finite optimizer-reported
 # minimum is not sufficient: acceptance requires successful termination, a
-# fresh finite objective evaluation, and a scale-relative certificate on the
-# exact free gradient. L-BFGS `g_tol` remains an optimizer stopping target.
+# fresh finite objective evaluation, and a fresh free gradient that is either
+# below the L-BFGS `g_tol` or within 0.001 standard errors of the minimum.
 function _ls_profile_nll_result(kind, y, Xμ, Xψ, gidx, G, Q, θ̂, idx::Int, val::Real;
                                 Zη = _ls_canonical_Zeta(length(y)),
                                 Zψ = _ls_canonical_Zpsi(length(y)),
@@ -239,17 +232,16 @@ function _ls_profile_nll_result(kind, y, Xμ, Xψ, gidx, G, Q, θ̂, idx::Int, v
         # Re-evaluate the objective and gradient even after `Optim.converged`: its
         # status can be driven by a non-gradient stopping condition.
         candidate = _ls_profile_candidate_status(
-            f, g!, xmin, Optim.converged(res) && !_optim_capped(res); fallback=fallback,
+            f, g!, xmin, Optim.converged(res); fallback=fallback,
             logchol_diag=logchol_diag, l21_pos=l21_pos, l22_pos=l22_pos,
-            l22_fixed=l22_fixed, exact_gradient=true,
+            l22_fixed=l22_fixed,
         )
         if !candidate.accepted && candidate.reason === :not_converged
             candidate = _ls_profile_nuisance_result(reported, xmin, false, :not_converged;
                                                     fallback=fallback)
         end
-        # A relative certificate is sufficient for acceptance. Still polish a
-        # near-stalled interior solve when possible for accurate profile slopes;
-        # failure to polish must not invalidate an already certified solution.
+        # A certified but loosely stalled solve is still polished below, so that
+        # profile limits keep their accuracy; a failed polish keeps it.
         polish = candidate.accepted && candidate.reason === :accepted &&
                  1e-7 < candidate.gradient_maxabs <= 1e-3
         candidate.accepted && !polish && return candidate
@@ -281,9 +273,9 @@ function _ls_profile_nll_result(kind, y, Xμ, Xψ, gidx, G, Q, θ̂, idx::Int, v
             if retry !== nothing
                 x2 = Optim.minimizer(retry)
                 second = _ls_profile_candidate_status(
-                    f, g!, x2, Optim.converged(retry) && !_optim_capped(retry); fallback=true,
+                    f, g!, x2, Optim.converged(retry); fallback=true,
                     logchol_diag=logchol_diag, l21_pos=l21_pos, l22_pos=l22_pos,
-                    l22_fixed=l22_fixed, exact_gradient=true,
+                    l22_fixed=l22_fixed,
                 )
                 if second.accepted && (!polish ||
                    (second.gradient_maxabs < candidate.gradient_maxabs &&

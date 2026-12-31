@@ -303,10 +303,7 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
     # routes relaxes convergence: a candidate replaces the failed result only
     # after a fresh exact gradient and no-worse-objective certificate.
     # Successful fits and the legacy raw route bypass the entire ladder.
-    nll_val = nll(θ̂)
-    converged = _ls_converged_flag(optimizer, Optim.converged(res), g!, θ̂,
-                                   g_tol, nll_val, _optim_capped(res))
-    if whitened && !converged
+    if whitened && !Optim.converged(res)
         warm[] = nothing
         try
             baseline = _ls_whitened_eval(kind, y, Xμ, Xψ, gidx, G, Q, θ̂, Zη, Zψ;
@@ -319,8 +316,7 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
                                                      copy(start), method,
                                                      _ls_refine_options(g_tol, iterations))
                         θc = Optim.minimizer(candidate)
-                        if Optim.converged(candidate) && !_optim_capped(candidate) &&
-                           all(isfinite, θc)
+                        if Optim.converged(candidate) && all(isfinite, θc)
                             checked = _ls_whitened_eval(kind, y, Xμ, Xψ, gidx, G, Q,
                                                         θc, Zη, Zψ)
                             # Eight ULPs of the baseline objective permit only
@@ -328,8 +324,8 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
                             # likelihood tolerance.
                             allowance = 8 * eps(max(abs(baseline.value), 1.0))
                             if checked.status.ok && isfinite(checked.value) &&
-                               checked.value < 1e17 &&
-                               _scale_relative_stationary(checked.gradient, θc, checked.value) &&
+                               all(isfinite, checked.gradient) &&
+                               maximum(abs, checked.gradient) <= g_tol &&
                                checked.value <= baseline.value + allowance
                                 return candidate, θc
                             end
@@ -358,8 +354,6 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
                 if refined !== nothing
                     res, θ̂ = refined
                     optimizer = :certified_refinement
-                    # The cold evaluation above certified this exact endpoint.
-                    converged = true
                 end
             end
         catch err
@@ -370,10 +364,11 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
         end
     end
     Λ̂ = _ls_lc_to_Λ(θ̂[pμ+pψ+1:pμ+pψ+3])
-    # Restore the mode after gradient certification or a cold refinement, and
-    # report the objective at the actual endpoint, not a rejected Optim trial.
+    # The shared rule (#1430): the Newton step at θ̂ in standard-error units,
+    # whatever the optimiser said about its own stopping.
     nll_val = nll(θ̂)
-    converged = converged && isfinite(nll_val) && nll_val < 1e17
+    converged = _ls_converged_flag(g!, h!, θ̂, nll_val, _optim_capped(res))
+    nll(θ̂)                       # leave warm[] at θ̂ for the SE solve
     # Wald inference (opt-in): observed information = Hessian of the exact gradient.
     V = !se ? nothing : whitened ?
         _ls_whitened_vcov(kind, y, Xμ, Xψ, gidx, G, Q, θ̂, Zη, Zψ; seed=warm[]) :
@@ -390,34 +385,21 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
             optimizer = optimizer)
 end
 
-# The historical five-argument interface has no objective scale or iteration
-# status. Preserve its original semantics for callers without that information.
-function _ls_converged_flag(optimizer::Symbol, optim_converged::Bool, g!, θ̂, g_tol)
-    optimizer === :nelder_mead || return optim_converged
-    return optim_converged && _ls_gradient_certified(g!, θ̂, g_tol)
-end
-
-# All fitting routes supply an evaluated objective and the iteration-limit
-# status. Optim termination alone (including simplex spread) is insufficient.
-function _ls_converged_flag(optimizer::Symbol, optim_converged::Bool, g!, θ̂, g_tol,
-                            nll_val::Real, capped::Bool=false)
-    return optim_converged && !capped && isfinite(nll_val) && nll_val < 1e17 &&
-           _ls_gradient_certified(g!, θ̂, g_tol, nll_val)
-end
-
-function _ls_gradient_certified(g!, θ̂, g_tol, nll_val=nothing)
-    all(isfinite, θ̂) && !isempty(θ̂) || return false
-    gr = fill!(similar(θ̂, Float64), NaN)
+# The `converged` decision of `_fit_locscale` (#1005, #1430): a finite objective,
+# no iteration limit, and `_unitfree_converged` on the exact gradient and the
+# observed information at θ̂.
+function _ls_converged_flag(g!, h!, θ̂, nll_val::Real, capped::Bool)
+    (!capped && isfinite(nll_val) && nll_val < 1e17 && all(isfinite, θ̂)) || return false
+    n = length(θ̂)
+    g = fill(NaN, n); H = fill(NaN, n, n)
     try
-        g!(gr, θ̂)
+        g!(g, θ̂)
+        h!(H, θ̂)
     catch err
-        err isa InterruptException && rethrow()
+        err isa InterruptException && rethrow(err)
         return false
     end
-    all(isfinite, gr) || return false
-    # Only the legacy interface lacks the objective needed for relative scaling.
-    nll_val === nothing && return maximum(abs, gr) <= g_tol
-    return _scale_relative_stationary(gr, θ̂, nll_val)
+    return _unitfree_converged(H, g)
 end
 
 # Convenience: derive (Q, gidx, G) for the PHYLOGENETIC case from a tree and the
