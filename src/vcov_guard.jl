@@ -913,11 +913,9 @@ function _reconcile_guard_flags(fit, recs::_GuardRecords)
     alias = fit isa DrmFit ? _aliased_coords(fit) : Int[]
     rec, idx, builds = fit isa DrmFit ?
         lock(() -> _find_guard_record(recs, fit.vcov, alias), recs.lock) : (nothing, Int[], Function[])
-    # A route that gave the guard no context is named by its family (#2157).
-    label(r) = (isempty(r.context) && fit isa DrmFit) ? "$(nameof(typeof(fit.family))) fit" : r.context
     # Warnings the guard deferred: the ones of covariances that were not kept as they are.
     for r in recs.items
-        (r.warn && r !== rec) && _warn_singular_hessian(label(r), r.flat, r.rcond)
+        (r.warn && r !== rec) && _warn_singular_hessian(r.context, r.flat, r.rcond)
     end
     rec === nothing && return fit
     # The units-free flag can only remove flags the matrix alone set.
@@ -940,7 +938,7 @@ function _reconcile_guard_flags(fit, recs::_GuardRecords)
         A = _centring_map(fit, idx, recs)
         A === nothing || (Vreg = _inverse_if_centred_regular(rec.H, A))
     end
-    rec.warn && Vreg === nothing && _warn_singular_hessian(label(rec), idx[flat], rec.rcond)
+    rec.warn && Vreg === nothing && _warn_singular_hessian(rec.context, idx[flat], rec.rcond)
     # The stored covariance is replaced when a flag was removed, and when the guard used a
     # pseudo-inverse for a Hessian that is regular once the origin is removed.
     rebuilt = flat != rec.flat || (Vreg !== nothing && Vplain === nothing)

@@ -141,8 +141,8 @@ mean random-intercept groups; random slopes, more than two or structured blocks 
 are outside this slice. Write the random intercept only once in the formula.
 Two grouping columns that encode the same partition are refused because their
 separate SDs cannot be identified from the likelihood.
-A term typed twice, such as `(1 | site) + (1 | site)`, is a known difference
-from drmTMB. Julia's `@formula` merges the two identical terms before
+A term typed twice in the same way, such as `(1 | site) + (1 | site)`, is a
+known difference from drmTMB. Julia's `@formula` merges the two identical terms before
 DRModels.jl sees the formula, so `resolve_priors` and `drm_resolve_priors`
 show the single `site` target, and the fit is the same as with one term. No
 error or warning is given. drmTMB's `drm_resolve_priors()` refuses the
