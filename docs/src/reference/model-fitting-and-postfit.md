@@ -248,6 +248,36 @@ bootstrap_summary
 bootstrap_result
 ```
 
+### Experimental calibrated likelihood
+
+How much of the variance do observations in the same group share?
+Here four groups have four records each. The kernel is one for observations
+in the same group and zero otherwise. The estimated repeatability is
+about 0.146. At a repeatability of one, all independent variance disappears.
+The covariance becomes singular, so that candidate is unavailable.
+
+```julia
+using DRModels
+n = 16
+X = ones(n, 1)
+K = [Float64(cld(i, 4) == cld(j, 4)) for i in 1:n, j in 1:n]
+y = [2.0, 2.5, 1.8, 2.1, 2.1, 1.6, 2.2, 2.0,
+     2.7, 2.2, 2.4, 1.9, 1.8, 2.0, 1.6, 2.1]
+fit = calibrated_confset(y, X, K; target=:repeatability,
+    grid=collect(0.0:0.1:1.0), level=0.95, nsim=99, seed=7)
+(fit.estimate, fit.status, last(fit.tests).fit_status)
+```
+
+The small simulation budget illustrates the interface. Inspect the
+candidate table in `fit.tests` before interpreting any retained values.
+Use a finer grid and more draws near a change in the decision. These
+matrix functions leave the default interval methods unchanged.
+
+```@docs
+calibrated_confset
+calibrated_correlation_set
+```
+
 ## Information criteria
 
 ```@docs
