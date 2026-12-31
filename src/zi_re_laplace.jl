@@ -209,9 +209,12 @@ function _drm_zi_re_laplace(f::DrmFormula, fam; data, g_tol::Real = 1e-8, start 
     # The truncated-NB2 + hu spelling is the NegBinomial2 hurdle (see the fixed-effects entry).
     fitfam = (fam isa TruncatedNegBinomial2 && haskey(rhs, :hu)) ? NegBinomial2() : fam
     pν = Xν === nothing ? 0 : size(Xν, 2)
-    run = st -> _fit_indep_re_laplace(fitfam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol; start = st, offset = off)
+    # Prior `weights` (#2169): admitted for Poisson + `zi` only (`_ctl_weights_latent_ok`); every
+    # fit and restart below minimises the same weighted objective.
+    pw = fam isa Poisson ? _ctl_weights_or_nothing(n) : nothing
+    run = st -> _fit_indep_re_laplace(fitfam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol; start = st, offset = off, prior_w = pw)
     run_sharp = kind isa Val{:zip} && pν >= 2 ?
-        (st -> _fit_indep_re_laplace(fitfam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, min(g_tol, 1e-10); start = st, offset = off)) :
+        (st -> _fit_indep_re_laplace(fitfam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, min(g_tol, 1e-10); start = st, offset = off, prior_w = pw)) :
         run
     fit = run(start)
     start === nothing && kind isa Union{Val{:zip},Val{:zinb},Val{:tnb},Val{:hnb}} &&
