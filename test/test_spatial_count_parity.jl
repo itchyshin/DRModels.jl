@@ -8,7 +8,18 @@
 #      favor of an uphill FD fallback).
 #   3. `sp_nbinom2`: interior spatial NB2 parity & gradient optimality, flat-
 #      intercept NB2 spatial polish, and honest zero-SD boundary behavior.
-using DRModels, Test, DelimitedFiles, LinearAlgebra, Random, Statistics, Distributions
+using DRModels, Test, DelimitedFiles, LinearAlgebra
+
+# Read a committed data set and its site coordinates.
+function _fixture_2142(name)
+    dir = joinpath(@__DIR__, "fixtures", "spatial_count_polish_2142")
+    m, h = readdlm(joinpath(dir, "$name-data.csv"), ',', Any; header = true)
+    keys_ = Tuple(Symbol.(vec(h)))
+    cols = map(k -> k === :site ? String.(m[:, findfirst(==(k), collect(keys_))]) :
+                                  Float64.(m[:, findfirst(==(k), collect(keys_))]), keys_)
+    c = readdlm(joinpath(dir, "$name-coords.csv"), ',', Any; skipstart = 1)
+    return NamedTuple{keys_}(cols), Float64.(c[:, 2:3]), String.(c[:, 1])
+end
 
 @testset "sp_poisson_s2: full parity, gradient optimality, and high-precision SEs" begin
     dir = joinpath(@__DIR__, "parity", "fixtures", "spatial-poisson-polish")
@@ -92,26 +103,12 @@ end
 end
 
 @testset "Poisson & NB2 spatial flat-intercept optimality (regression pin)" begin
-    function make_flat_spatial(seed; sd_true = 1.5, r_true = 5.0)
-        rng = MersenneTwister(seed)
-        G = 50; m = 4
-        pos = hcat(rand(rng, G) .* 20.0, rand(rng, G) .* 15.0)
-        Ds = [hypot(pos[i, 1] - pos[j, 1], pos[i, 2] - pos[j, 2]) for i in 1:G, j in 1:G]
-        med = median([Ds[i, j] for i in 1:G for j in (i + 1):G if Ds[i, j] > 0])
-        Ks = exp.(-Ds ./ (1.5 * med)) + 1e-6 * I
-        u = sd_true .* (cholesky(Symmetric(Ks)).L * randn(rng, G))
-        sites = ["s$(lpad(i, 2, '0'))" for i in 1:G]
-        site = repeat(sites, inner = m); gidx = repeat(1:G, inner = m); n = length(site)
-        x = randn(rng, n) .* 1.1
-        μ = exp.(0.2 .+ 0.3 .* x .+ u[gidx])
-        ypo = Float64.([rand(rng, Distributions.Poisson(μi)) for μi in μ])
-        ynb = Float64.([rand(rng, Distributions.NegativeBinomial(r_true, r_true / (r_true + μi))) for μi in μ])
-        return (; ypo, ynb, x, site), pos, sites
-    end
+    # The data are committed, not drawn here: `MersenneTwister` gives other data on Julia 1.10.
+    # Drawn on Julia 1.13 with seeds 20270026 (Poisson) and 20270034 (NB2, size 5).
 
     # Poisson flat-intercept seed where unguarded FD fallback previously walked uphill to
     # ‖g‖∞ = 6.5e-5 and shifted coef by 7.3e-4.
-    d_p, pos_p, sites_p = make_flat_spatial(20270026)
+    d_p, pos_p, sites_p = _fixture_2142("flat_poisson")
     fit_p = drm(bf(@formula(ypo ~ x + spatial(1 | site))), Poisson();
                 data = d_p, coords = pos_p, ids = sites_p, se = false)
     gp = zeros(length(fit_p.theta))
@@ -120,7 +117,7 @@ end
     @test norm(gp, Inf) < 1e-6
 
     # NB2 flat-intercept seed where polish_iterations = 0 previously stopped at ‖g‖∞ = 4.0e-5.
-    d_n, pos_n, sites_n = make_flat_spatial(20270034; r_true = 5.0)
+    d_n, pos_n, sites_n = _fixture_2142("flat_nb2")
     fit_n = drm(bf(@formula(ynb ~ x + spatial(1 | site)), @formula(sigma ~ 1)), NegBinomial2();
                 data = d_n, coords = pos_n, ids = sites_n, se = false)
     gn = zeros(length(fit_n.theta))
@@ -152,16 +149,9 @@ end
 
     # Zero-SD boundary fixture (mirrors spatial.csv: 40 sites x 3 rows, size = 2, true SD = 0):
     # must stay honest at the clamp boundary (never report fake convergence).
-    rng = MersenneTwister(20260021)
-    G = 40; m_rep = 3
-    pos = hcat(rand(rng, G) .* 20.0, rand(rng, G) .* 15.0)
-    sites = ["p$(lpad(i, 2, '0'))" for i in 1:G]
-    site = repeat(sites, inner = m_rep); n = length(site)
-    x = randn(rng, n) .* 1.1 .+ 0.2
-    μ = exp.(0.4 .+ 0.3 .* x)
-    ynb = Float64.([rand(rng, Distributions.NegativeBinomial(2.0, 2.0 / (2.0 + μi))) for μi in μ])
+    d_b, pos_b, sites_b = _fixture_2142("zero_sd_nb2")
     fit_bdry = drm(bf(@formula(ynb ~ x + spatial(1 | site)), @formula(sigma ~ 1)), NegBinomial2();
-                   data = (; ynb, x, site), coords = pos, ids = sites, se = false)
+                   data = d_b, coords = pos_b, ids = sites_b, se = false)
     @test !is_converged(fit_bdry)
     @test coef(fit_bdry)[4] <= -8.0
     @test isfinite(loglik(fit_bdry))
