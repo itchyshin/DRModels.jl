@@ -140,6 +140,7 @@ end
                 DRModels.bf(DRModels.@formula(y ~ x1 + (1 + x1 | g)), DRModels.@formula(sigma ~ 1)),
                 DRModels.Gamma(); data = (; y, x1 = x .* scale, g = string.(g)))
             @test isfinite(fit.loglik)
+            @test fit.converged
         end
     end
 
