@@ -347,13 +347,59 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     # BFGS first: on the near-flat slope-variance ridge L-BFGS stalled at a 1e18 line-search
     # probe (simulated growth data) while BFGS reaches drmTMB's optimum in 5–25 iterations.
     opts = Optim.Options(g_tol = g_tol, iterations = 1000, f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
+    function polish(res)
+        for k in 1:8                                   # bounded restarts (see student.jl #827)
+            (Optim.converged(res) && nll(Optim.minimizer(res)) < 1e17) && break
+            res2 = Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
+                                  opts; autodiff = :forward)
+            nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
+            res = res2
+        end
+        return res
+    end
     res = Optim.optimize(nll, θ0, Optim.BFGS(), opts; autodiff = :forward)
-    for k in 1:8                                       # bounded restarts (see student.jl #827)
-        (Optim.converged(res) && nll(Optim.minimizer(res)) < 1e17) && break
-        res2 = Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
-                              opts; autodiff = :forward)
-        nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
-        res = res2
+    res = polish(res)
+    # #2159: Student's observed information is not log-concave, so a random-effect SD that starts
+    # on the data scale can slide to SD = 0 and stop there with "converged" (the objective is flat
+    # in log SD as SD → 0, |g| ~ SD²) while an interior optimum sits lower (near-Gaussian data,
+    # `(0 + x | g)`: drmTMB's estimate had the higher log-likelihood). When the first run ends with
+    # an SD below 1e-3 σ, or unconverged, restart from interior SDs (0.3σ and 0.1σ) with ν at the
+    # fitted value and at ν = 4, and keep a candidate only if its FRESH objective is strictly
+    # lower (`_better_restart`). A genuine boundary fit stays where it was. Not run when the
+    # caller supplied `start`.
+    if kind isa Val{:student} && start === nothing && has_sigma && has_nu
+        lsg_of(θ) = vcat([Zs[k] * θ[sdoffs[k]+1:sdoffs[k+1]] for k in 1:K]...)
+        stuck = let θr = Optim.minimizer(res)
+            !(Optim.converged(res) && nll(θr) < 1e17) ||
+                minimum(lsg_of(θr)) < median(Xσ * θr[(pμ+1):(pμ+pσ)]) + log(1e-3)
+        end
+        if stuck
+            θr = copy(Optim.minimizer(res))
+            ησm = median(Xσ * θr[(pμ+1):(pμ+pσ)])
+            νstart = _student_nu_second_start(Xν)
+            function interior_start(frac, νblock)
+                θ = copy(θr)
+                for k in 1:K
+                    sw = all(==(1.0), W[k]) ? 1.0 : max(std(W[k]), 1e-8)
+                    θ[sdoffs[k]+1:sdoffs[k+1]] .= Zs[k] \ fill(ησm + log(frac) - log(sw), size(Zs[k], 1))
+                end
+                νblock === nothing || (θ[(pμ+pσ+1):k0] .= νblock)
+                return θ
+            end
+            nll_fresh(θ) = (last_b .= 0.0; nll(θ))
+            for (frac, νblock) in ((0.3, nothing), (0.3, νstart), (0.1, νstart))
+                last_b .= 0.0
+                cand = try
+                    polish(Optim.optimize(nll, interior_start(frac, νblock), Optim.BFGS(), opts;
+                                          autodiff = :forward))
+                catch err
+                    err isa Union{ErrorException,AssertionError,LinearAlgebra.PosDefException} || rethrow()
+                    nothing
+                end
+                cand === nothing || (res = _better_restart(nll_fresh, res, cand))
+            end
+            last_b .= 0.0
+        end
     end
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)
