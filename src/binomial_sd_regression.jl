@@ -2599,7 +2599,8 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
     end
     ri = restart_info[]
     thetahat = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll, thetahat); V = _vcov_or_nan(H)
+    H = ForwardDiff.hessian(nll, thetahat)
+    V = _vcov_or_nan(H; context = "Binomial SD regression")   # #2157
     converged = fit_ok(res, H)
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pmu]
     names = Pair{Symbol,Vector{String}}[:mu => nmmu]
