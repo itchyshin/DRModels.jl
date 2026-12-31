@@ -131,10 +131,16 @@ const _BBMI_R_READY = !any(isnan, vcat(R_REF_NOBS, R_REF_SUM_SUCCESS, R_REF_SUM_
     @test spec.levels === nothing
     @test DRModels.impute_model(f; family = DRModels.BetaBinomial(), trials = "trials").trials === :trials
 
-    # The bare call from the ledger is accepted at construction; the fit refuses it (below).
-    bare = DRModels.impute_model(f; family = DRModels.BetaBinomial())
-    @test bare.family isa DRModels.BetaBinomial
-    @test bare.trials === nothing
+    # As drmTMB, a BetaBinomial() model without `trials` is refused at construction,
+    # through impute_model() and through every JointImputeModel constructor.
+    @test_throws ArgumentError DRModels.impute_model(f; family = DRModels.BetaBinomial())
+    @test occursin("require a trials column", _bbmi_argmsg(() -> DRModels.impute_model(f; family = DRModels.BetaBinomial())))
+    @test occursin("trials", _bbmi_argmsg(() -> DRModels.impute_model(f; family = DRModels.BetaBinomial(), trials = nothing)))
+    @test occursin("trials", _bbmi_argmsg(() -> JointImputeModel(f, DRModels.BetaBinomial())))
+    @test occursin("trials", _bbmi_argmsg(() -> JointImputeModel(f, DRModels.BetaBinomial(), nothing)))
+    @test occursin("trials", _bbmi_argmsg(() -> JointImputeModel(f, DRModels.BetaBinomial(), nothing, nothing)))
+    # The family itself stays valid without trials.
+    @test DRModels.BetaBinomial() isa DRModels.BetaBinomial
 
     # Argument guards.
     @test occursin("trials", _bbmi_argmsg(() -> DRModels.impute_model(f; trials = :trials)))
@@ -170,9 +176,7 @@ end
 
 @testset "impute_model BetaBinomial: formula-route admission errors" begin
     d = _bbmi_data()
-    # No `trials` column named.
-    msg = _bbmi_argmsg(() -> _bbmi_fit(d; spec = DRModels.impute_model(@formula(success ~ z); family = DRModels.BetaBinomial())))
-    @test occursin("trials", msg)
+    # (A BetaBinomial() model with no `trials` column never reaches the fit; see the constructor tests.)
     # Named column absent.
     msg = _bbmi_argmsg(() -> _bbmi_fit(d; spec = DRModels.impute_model(@formula(success ~ z);
         family = DRModels.BetaBinomial(), trials = :nope)))

@@ -78,6 +78,11 @@ struct JointImputeModel{F,L}
             "JointImputeModel: Binomial predictor models support only the :logit link; got :$(family.link)"))
         trials === nothing || family isa BetaBinomial || throw(ArgumentError(
             "JointImputeModel: `trials` is only used for BetaBinomial() predictor models"))
+        # As drmTMB's impute_model() (R/missing-data.R), a beta-binomial predictor
+        # model without a trial-count column is refused when it is built.
+        family isa BetaBinomial && trials === nothing && throw(ArgumentError(
+            "impute_model: BetaBinomial() missing-predictor models require a trials column. " *
+            "Use syntax such as `impute_model(@formula(success ~ z); family = BetaBinomial(), trials = :trials)`."))
         return new{F,L}(_i_mark(formula), family, levels, trials)
     end
 end
@@ -104,8 +109,9 @@ beta_binomial(), trials = trials)`, the formula left-hand side is the
 marked `mi(cover)` in the response mean formula is the success *proportion*
 `success / trials`, and the beta-binomial predictor model has a logit mean
 `logistic(X * alpha)` and one overdispersion `sigma` (`phi = 1 / sigma^2`).
-`trials` is rejected for every other family. The `trials` column is checked
-when the model is fitted, where a `BetaBinomial()` model without it is refused.
+`trials` is rejected for every other family. A `BetaBinomial()` model without
+`trials` is refused when it is built, as in drmTMB; the named column itself is
+checked against the data when the model is fitted.
 
 ```julia
 impute = (cover = impute_model(@formula(success ~ z); family = BetaBinomial(), trials = :trials),)
