@@ -146,7 +146,8 @@ function _fit_student_structured_laplace(fam::Student, y, Xμ, Xσ, Xν, C, labe
         θ0[k0+k] = θ0[pμ+1] - log(sw)
     end
     opts = Optim.Options(g_tol = g_tol, iterations = 1000, f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
-    res, nllhat, converged, V = _student_structured_optimize(nll, θ0, opts; se = se)
+    res, nllhat, converged, V = _student_structured_optimize(nll, θ0, opts; se = se,
+                                                             warm = last_b)
     # Never expose a non-finite objective as a competitive log-likelihood.
     nllhat = isfinite(nllhat) ? nllhat : 1e18
     θ̂ = Optim.minimizer(res)
@@ -163,12 +164,16 @@ end
 
 # Judge every accepted minimizer by the same stationarity rule, including the
 # last allowed restart. Keep its Hessian for covariance rather than recomputing it.
-function _student_structured_optimize(nll, θ0, opts; se::Bool)
+# `warm` is the inner-mode start that `nll` reads and writes. The Student inner
+# objective can have several modes, so a rejected restart must give it back, or
+# `nll` would no longer reproduce the reported value at the returned point.
+function _student_structured_optimize(nll, θ0, opts; se::Bool, warm = Float64[])
     res = Optim.optimize(nll, θ0, Optim.BFGS(), opts; autodiff = :forward)
     nllhat = 1e18
     converged = false
     H = nothing
     for k in 0:8                                       # initial fit plus bounded restarts (#827)
+        incumbent_warm = copy(warm)
         trial = if k == 0
             res
         else
@@ -176,11 +181,15 @@ function _student_structured_optimize(nll, θ0, opts; se::Bool)
                            opts; autodiff = :forward)
         end
         θ̂ = Optim.minimizer(trial)
-        all(isfinite, θ̂) || break
+        if !all(isfinite, θ̂)
+            warm .= incumbent_warm
+            break
+        end
         # A failed line search can leave Optim's cached minimum stale (#827).
         value = nll(θ̂)
         valid = isfinite(value) && value < 1e17
         if k > 0 && (!valid || (isfinite(nllhat) && value >= nllhat))
+            warm .= incumbent_warm
             break
         end
         res, nllhat = trial, value
@@ -201,6 +210,8 @@ function _student_structured_optimize(nll, θ0, opts; se::Bool)
             end
         end
     end
+    # Report the value at the returned point from the inner mode kept for it.
+    all(isfinite, Optim.minimizer(res)) && (nllhat = nll(Optim.minimizer(res)))
     V = se && H !== nothing ?
         _vcov_from_hessian(H; context = "Laplace Student (coordinate spatial effect)") :
         fill(NaN, length(θ0), length(θ0))
