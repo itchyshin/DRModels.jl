@@ -74,12 +74,13 @@ r1091_profiled(v, y, X, C) = r1091_full(vcat(r1091_gls(v, y, X, C), v), y, X, C)
 
 relcov(A, B) = maximum(abs.(A .- B) ./ sqrt.(diag(B) * diag(B)'))
 
-# `tol`: DRModels' covariance against drmTMB's and against the dense reference. Four
-# cases agree to 1e-4 or better. On carnivora (a taxonomic tree with near-zero branches)
-# the variance block, a second difference of the sparse restricted objective, is itself
-# 0.4% from drmTMB; that part is older than this change and is not what is tested here.
+# `tol`: DRModels' covariance against drmTMB's and against the dense reference. The variance
+# block comes from the exact gradient of the restricted objective. On carnivora (a taxonomic
+# tree with near-zero branches) that agrees to about 2e-5, the other cases to 1e-6. Second
+# differences of the objective were 0.6% to 1.8% off on carnivora, depending on the machine,
+# so its limit of 1e-3 fails if they come back.
 const R1091_CASES = [("rep3", 1e-4), ("single2x", 1e-4), ("unbalanced", 5e-4),
-                     ("missing", 1e-4), ("carnivora", 1e-2)]
+                     ("missing", 1e-4), ("carnivora", 1e-3)]
 
 @testset "#1091 REML phylo-mean: joint mean-coefficient SEs" begin
     for (case, tol) in R1091_CASES

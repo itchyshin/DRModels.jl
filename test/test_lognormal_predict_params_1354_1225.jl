@@ -33,4 +33,22 @@ using Test, DRModels, StatsModels
     σ = pp_resp[:sigma]
     @test predict(fit, nd; type = :median) ≈ exp.(pp_resp[:mu]) atol = 1e-12
     @test predict(fit, nd; type = :mean) ≈ exp.(pp_resp[:mu] .+ σ .^ 2 ./ 2) atol = 1e-12
+
+    # The R bridge's new-row payload goes through predict_parameters.
+    bridged = drm_bridge(; formula = "y ~ x; sigma ~ 1", family = "lognormal",
+                         data = data, newdata = nd)
+    @test bridged["dpars_newdata"]["mu"] ≈ p_resp atol = 1e-6
+    @test bridged["dpars_newdata"]["sigma"] ≈ σ atol = 1e-6
+end
+
+@testset "Issue #1354: LogNormal mu is not capped at 30 on the response scale" begin
+    x = [sin(i) for i in 1:80]
+    y = [exp(32.0 + 0.5 * x[i] + 0.4 * cos(7 * i)) for i in 1:80]
+    fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), LogNormal(); data = (; y, x))
+    nd = (; x = [0.0, 1.0])
+    pp = @test_nowarn predict_parameters(fit, nd; se = true)
+    pr = predict(fit, nd; se = true)
+    @test all(>(30.0), pp[:mu].value)
+    @test pp[:mu].value ≈ pr.prediction
+    @test pp[:mu].se ≈ pr.se
 end
