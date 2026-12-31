@@ -1,0 +1,1 @@
+- **A slope column named `intercept` is no longer bound silently to both `sd()` targets (refs #1931).** In a correlated block such as `(1 + intercept | g)`, `sd(g, coef(intercept))` matched both the random intercept and the slope, and the one formula was applied to both SDs. This now throws an `ArgumentError`. Rename the slope column to fit the model.
