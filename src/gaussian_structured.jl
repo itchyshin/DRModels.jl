@@ -129,10 +129,17 @@ function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, 
     # value was −1873.48 (drmTMB: −70.38). Route that case through the stable
     # dense assembly added for #545, which reproduces drmTMB to 7 s.f. The
     # homoscedastic path (pσ == 1) is the verified one and is left untouched.
+    # #2121: `reml` must travel with the call. The dense assembly carries the exact restricted
+    # objective (ML + ½ logdet(Xμ′V⁻¹Xμ) − ½ pμ log 2π, β_μ integrated out); dropping the flag here
+    # would return an ML fit labelled as the caller's request. Admission is decided in `drm`.
     if pσ > 1
-        return _fit_structured_gaussian_lss(fam, y, Xμ, Xσ, ones(G, 1), gidx, G, K,
-                                            nmμ, nmσ, [String(grp)], grp, g_tol;
-                                            block = :resd)
+        fit_lss = _fit_structured_gaussian_lss(fam, y, Xμ, Xσ, ones(G, 1), gidx, G, K,
+                                               nmμ, nmσ, [String(grp)], grp, g_tol;
+                                               block = :resd, reml = reml)
+        # A REML fit carries the restricted objective as `fit.nll` with its exact AD gradient, like
+        # every other exact Gaussian REML route (`_reml_fit_nll`, D-342): status, `objective_at`
+        # and profiles read `fit.nll.objective`. The ML branch is returned as it was.
+        return reml ? _withnll(fit_lss, _reml_fit_nll(fit_lss.nll)) : fit_lss
     end
     # #2065: REML with a constant sigma decomposes K once (src/aireml.jl); the L-BFGS search below is its
     # fallback, and `algorithm = :lbfgs` asks for it. `sigma ~ 0 + x` also has one column, so the

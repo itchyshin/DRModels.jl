@@ -172,15 +172,15 @@ end
     @test vcov(fit_na) ≈ vcov(fit_drop) rtol = 1e-6
 end
 
-@testset "#1091 REML phylo-mean: weights and sigma predictors are still refused" begin
+@testset "#1091 REML phylo-mean: weights and the conjugate-EM variant are still refused" begin
     # No restricted objective exists for these, so there is no REML covariance to report.
+    # (A `sigma` predictor beside `phylo(1 | species)` is no longer refused: #2121,
+    # test/test_2121_reml_phylo_varying_scale.jl.)
     data, newick, _ = r1091_case("rep3")
     tree = DRModels._bridge_tree(newick)
     n = length(data.y)
     @test_throws ArgumentError drm(r1091_formula(data), Gaussian(); data = data, tree = tree,
                                    method = :REML, weights = fill(2.0, n))
-    @test_throws ArgumentError drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ x)),
-                                   Gaussian(); data = data, tree = tree, method = :REML)
     @test_throws ArgumentError drm(r1091_formula(data), Gaussian(); data = data, tree = tree,
                                    method = :REML, algorithm = :em)
 end

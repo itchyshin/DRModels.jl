@@ -1395,7 +1395,9 @@ implemented for:
     coef(...))` formula per coefficient: `phylo` (labelled or not, fixed-effect `sigma`
     of any shape) and unlabelled `animal` / `relmat` / `spatial` with `sigma ~ 1` — exactly
     the cells native drmTMB admits. `β_μ` is integrated out exactly (GLS profile plus
-    `0.5·logdet(Xμ′V⁻¹Xμ) − 0.5·pμ·log 2π`).
+    `0.5·logdet(Xμ′V⁻¹Xμ) − 0.5·pμ·log 2π`), and
+(g) the Gaussian mean-only `phylo(1 | g)` with a fixed-effect `sigma` predictor
+    (`sigma ~ z`; dense assembly, the same restriction on the joint vector).
 
 Ordinary σ-RE, random slopes, and non-Gaussian REML stay rejected. REML likelihoods are
 not comparable across fixed-effect structures.
@@ -2143,6 +2145,20 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             isempty(re) && isempty(sigma_re) && metav === nothing &&
             _is_intercept_design(Xσ) && (!has_missing_response || miss_obs) &&
             algorithm in (:auto, :sparse_lbfgs)
+        # (c2) #2121: the same mean-only `phylo(1 | g)` with a fixed-effect PREDICTOR in `sigma`
+        # (`sigma ~ z`). A non-constant scale leaves the sparse spine, so the fit is the dense
+        # location-scale assembly (`_fit_structured_gaussian` -> `_fit_structured_gaussian_lss`,
+        # V = diag(σ_i²) + σ_phy² Z C Zᵀ with C the tip correlation). That assembly already carries
+        # the exact Patterson–Thompson restriction ½ logdet(Xμ′V⁻¹Xμ) − ½ pμ log 2π on the full
+        # (β_μ, β_σ, log σ_phy) vector, so β_μ is integrated out as drmTMB does and the joint
+        # Hessian gives the joint covariance (#1091 convention). Scoped to what that route serves:
+        # one phylo intercept, no slope, no other random effect on either axis, no meta_V, no
+        # missing response, default algorithm. `relmat` / `animal` / `spatial` with a sigma
+        # predictor stay refused (not qualified against drmTMB here).
+        phylo_mean_scale = structured !== nothing && structured[1] === :phylo &&
+            structured_slope === nothing && length(all_structured) == 1 &&
+            isempty(re) && isempty(sigma_re) && metav === nothing &&
+            size(Xσ, 2) > 1 && !has_missing_response && algorithm === :auto
         # (d) a single correlated Gaussian mean random slope `(1 + x | g)` with no sigma RE
         # (`_fit_correlated_ranef_gaussian(; reml = true)`, ML path unchanged).
         corr_mean_slope = length(re) == 1 && _kind_reml(re[1][1]) === :corr &&
@@ -2191,7 +2207,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 "term: those shapes fit by maximum likelihood only (`method = :ML`) or not at all. " *
                 "REML is available for a correlated block alone, or beside random INTERCEPTS " *
                 "`(1 | h)` on other groupings."))
-        (ordinary_mean_intercept || corr_mean_slope || phylo_mean_only ||
+        (ordinary_mean_intercept || corr_mean_slope || phylo_mean_only || phylo_mean_scale ||
          reml_scalar_slope || reml_multi_scalar || reml_dense_structured || reml_phylo_slope ||
          reml_corr_multi || reml_corr_crossed || reml_meta ||
          (isempty(re) && isempty(sigma_re) && structured === nothing &&
@@ -2200,7 +2216,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 "generic univariate Gaussian route (random slopes, a random effect on sigma, " *
                 "a structured mean marker — phylo/relmat/animal/spatial — without a matching " *
                 "sd() submodel, and meta_V() beside a structured term, a sigma predictor or a random slope all land here). REML IS available for: the " *
-                "fixed-effect Gaussian location–scale model; `meta_V(v)` alone or with ordinary `(1 | g)` " *
+                "fixed-effect Gaussian location–scale model; a single `phylo(1 | g)` mean intercept with a fixed-effect `sigma` predictor (`sigma ~ z`); `meta_V(v)` alone or with ordinary `(1 | g)` " *
                 "intercepts (constant sigma); a single Gaussian mean random " *
                 "intercept `(1 | g)`, slope `(0 + x | g)` or correlated slope `(1 + x | g)`, several independent " *
                 "scalar terms, a correlated block of 3 or 4 coefficients `(1 + x + z | g)` alone or beside random " *

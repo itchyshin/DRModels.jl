@@ -163,11 +163,17 @@ end
     z = randn(n)
     y = 0.4 .+ 0.7 .* x .+ 0.5 .* randn(n)
 
-    # sigma carries a predictor -> DRModels.jl routes to the DENSE structured fitter.
+    # sigma carries a predictor -> DRModels.jl routes to the DENSE structured fitter. Since #2121
+    # that fits under REML (exact restricted objective; test_2121_reml_phylo_varying_scale.jl
+    # checks it against a dense reference). It must be a genuine REML fit, not a relabelled ML one.
     data_lss = (y = y, x = x, z = z, species = species)
     f_lss = bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ z))
-    @test_throws ArgumentError drm(f_lss, Gaussian(); data = data_lss, tree = phy,
-                                   method = :REML)
+    fit_lss_reml = drm(f_lss, Gaussian(); data = data_lss, tree = phy, method = :REML)
+    fit_lss_ml = drm(f_lss, Gaussian(); data = data_lss, tree = phy)
+    @test estimation_method(fit_lss_reml) === :REML
+    @test isfinite(reml_loglik(fit_lss_reml))
+    @test reml_loglik(fit_lss_reml) != ml_loglik(fit_lss_reml)
+    @test loglik(fit_lss_reml) != loglik(fit_lss_ml)
 
     # relmat(1 | id) with a constant sigma now fits under REML (dense structured fitter,
     # Gaussian REML-routes wave; test_gaussian_reml_routes.jl checks it against R). A sigma
