@@ -28,7 +28,8 @@ const profile_value = DRModels._ratio_profile_value
             far = x -> ((a * (x[1] - z[1]) + 2e-3)^2 +
                         (x[2] - z[2])^2) / 2
             @test profile_value(near, res) ≈ near(z) rtol = 1e-12
-            @test isnan(profile_value(far, res))
+            # Not stationary at the Nelder-Mead point: polished to the minimum.
+            @test profile_value(far, res) < far(z) / 2
         end
 
         # A stationary saddle with positive diagonal curvature requires the
@@ -54,13 +55,32 @@ const profile_value = DRModels._ratio_profile_value
         @test O.converged(loose)
         @test !DRModels._optim_capped(loose)
         @test f(O.minimizer(loose)) > 1e-3
-        @test isnan(profile_value(f, loose))
+        @test profile_value(f, loose) < 1e-10
 
         capped = O.optimize(f, [3.0, -2.0], O.NelderMead(),
                             O.Options(iterations = 1, g_tol = 0.0))
         @test DRModels._optim_capped(capped)
         # Even a fresh, perfectly flat objective cannot rescue a capped fit.
         @test isnan(profile_value(x -> 0.0, capped))
+    end
+
+    @testset "two-component profile limits stay finite" begin
+        for (seed, c) in ((2, :species), (4, :species), (5, :species), (15, :species),
+                          (18, :id), (18, :species), (24, :species))
+            r = Xoshiro(seed); n1 = 8; n2 = 6; a = repeat(1:n1, inner = 6); n = length(a)
+            b = [mod1(i, n2) for i in 1:n]
+            x = randn(r, n); s2 = seed % 3 == 0 ? 0.0 : 0.4
+            u = 0.7 .* randn(r, n1); v = s2 .* randn(r, n2)
+            y = 1 .+ 0.3 .* x .+ u[a] .+ v[b] .+ randn(r, n)
+            d = (; y, x, species = string.(a), id = string.(b))
+            K = [Float64(i == j) for i in 1:n2, j in 1:n2]
+            K1 = [Float64(i == j) for i in 1:n1, j in 1:n1]
+            fit = DRModels.drm(DRModels.bf(@formula(y ~ x + relmat(1 | species) + animal(1 | id)),
+                                           @formula(sigma ~ 1)),
+                               DRModels.Gaussian(); data = d, K = K1, A = K)
+            prof = DRModels.heritability(fit; component = c, method = :profile)
+            @test isfinite(prof.ci.lower) && isfinite(prof.ci.upper)
+        end
     end
 
     @testset "Invalid values, derivative probes, and interrupts" begin
