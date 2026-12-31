@@ -224,7 +224,7 @@ function _student_structured_optimize(nll, θ0, opts; se::Bool, warm = Float64[]
     # The inner mode is warm-started and the Student inner objective can have several
     # modes, so report only a value that a further call to `nll` repeats.
     θ̂ = Optim.minimizer(res)
-    if all(isfinite, θ̂)
+    if all(isfinite, θ̂) && isfinite(nllhat) && nllhat < 1e17
         settled = _student_settled_nll(nll, θ̂)
         if !isapprox(settled, nllhat; rtol = 1e-10)
             nllhat = settled
