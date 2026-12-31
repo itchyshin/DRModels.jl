@@ -10,6 +10,8 @@ bf
 drm_formula
 DrmFormula
 BivariateDrmFormula
+biv_gaussian
+BivGaussian
 offset
 poly
 ```

@@ -40,6 +40,14 @@ the same as [`Gaussian()`](@ref) on that formula.
 """
 struct BivGaussian end
 
+"""
+    biv_gaussian() -> BivGaussian
+
+drmTMB's spelling of the bivariate Gaussian family. `drm(f, biv_gaussian(); data)` and
+`drm(f; family = biv_gaussian(), data)`, with `f` a [`BivariateDrmFormula`](@ref), fit the
+same model as `drm(f, Gaussian(); data)`. These two forms also accept
+`missing = miss_control(rule = :drmtmb, ...)`.
+"""
 biv_gaussian() = BivGaussian()
 
 """

@@ -54,8 +54,9 @@ Without an `mi(x)` term, two kinds of fit take a response policy, as in drmTMB:
   cases, `response = "include"` keeps partly observed rows, and `response = "fail"`
   refuses data with a missing response.
 
-With `rule = :drmtmb`, returns a drmTMB-shaped control object that public
-`drm` entry points translate to `JointMissingControl` before fitting.
+With `rule = :drmtmb`, returns a drmTMB-shaped control object. Only the bivariate
+`drm(f, biv_gaussian(); ...)` and `drm(f; family = biv_gaussian(), ...)` entry points
+translate it; other `drm` routes refuse it, so leave `rule` unset there.
 """
 function miss_control(; response = "fail", predictor = "fail", rule = nothing)
     resp = _joint_control_value(response, "response", (:fail, :drop, :include))
