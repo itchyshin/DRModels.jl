@@ -347,13 +347,28 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     # BFGS first: on the near-flat slope-variance ridge L-BFGS stalled at a 1e18 line-search
     # probe (simulated growth data) while BFGS reaches drmTMB's optimum in 5–25 iterations.
     opts = Optim.Options(g_tol = g_tol, iterations = 1000, f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
-    res = Optim.optimize(nll, θ0, Optim.BFGS(), opts; autodiff = :forward)
-    for k in 1:8                                       # bounded restarts (see student.jl #827)
-        (Optim.converged(res) && nll(Optim.minimizer(res)) < 1e17) && break
-        res2 = Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
-                              opts; autodiff = :forward)
-        nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
-        res = res2
+    function optimise_from(θs)
+        res = Optim.optimize(nll, θs, Optim.BFGS(), opts; autodiff = :forward)
+        for k in 1:8                                   # bounded restarts (see student.jl #827)
+            (Optim.converged(res) && nll(Optim.minimizer(res)) < 1e17) && break
+            res2 = Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
+                                  opts; autodiff = :forward)
+            nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
+            res = res2
+        end
+        return res
+    end
+    res = optimise_from(θ0)
+    # Student second start (#2159): on near-Gaussian data the start above can run to a zero SD,
+    # below the maximum. Try again from a near-Gaussian point (sigma at the full residual spread,
+    # nu = 102, same SDs) and keep the higher likelihood; a tie keeps the first fit.
+    if kind isa Val{:student} && start === nothing
+        θ1 = copy(θ0)
+        θ1[pμ+1] += log(2.0)
+        θ1[pμ+pσ+1] = log(100.0)
+        fill!(last_b, 0.0)                             # independent of the first run's modes
+        res1 = optimise_from(θ1)
+        nll(Optim.minimizer(res1)) < nll(Optim.minimizer(res)) - 1e-6 && (res = res1)
     end
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)
