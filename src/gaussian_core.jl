@@ -1490,7 +1490,10 @@ them.
             fit_s = _apply_design_rank(_warn_variance_boundary(_drm_gaussian_fit(f, fam; kw_s...)))
             _y_rescale_restore(fit_s, plan)
         end
-        fit_r === nothing || return _with_prior_table_input(fit_r, get(kwargs, :priors, nothing))
+        if fit_r !== nothing
+            include_response && _record_included_response!(fit_r)
+            return _with_prior_table_input(fit_r, get(kwargs, :priors, nothing))
+        end
     end
     f_fit, kw_fit, off = _with_included_response(include_response) do   # the offset shift drops rows too
         _gaussian_offset_shift(f, fam, kwargs)
@@ -1507,6 +1510,7 @@ them.
         fit = _gaussian_offset_restore(fit, f, off)
     end
     include_response && (fit = _mark_included_response_rows(fit, f, kwargs[:data]))
+    include_response && _record_included_response!(fit)
     strip_se && (fit = _withuncertainty(fit, kwargs[:se]))
     return _with_prior_table_input(fit, get(kwargs, :priors, nothing))
 end
@@ -2304,8 +2308,8 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 _drop_scope_weight_rows!(keep)
                 if structured[1] !== :phylo
                     _group_index(labels_all; col = grp_ms)   # the missing-label refusal, as before
-                    levels_all = unique(labels_all)
-                    levels_kept = unique(labels_kept)
+                    levels_all = unique(_group_key.(labels_all))
+                    levels_kept = unique(_group_key.(labels_kept))
                     if levels_kept != levels_all
                         pos_all = Dict(l => i for (i, l) in enumerate(levels_all))
                         ix = [pos_all[l] for l in levels_kept]
@@ -2814,8 +2818,8 @@ function _relatedness_for_observed_rows(f::DrmFormula, data, data_observed, K, A
     K0, A0, coords0 = K, A, coords   # index the originals: a term may appear on two parameters
     for (_, rhs) in f.forms, (kind, grp) in _collect_structured(rhs)
         kind === :phylo && continue
-        levels_all = unique(skipmissing(_table_column(data, grp)))   # a missing label is not a level
-        levels_kept = unique(skipmissing(_table_column(data_observed, grp)))
+        levels_all = unique(_group_key.(skipmissing(_table_column(data, grp))))   # a missing label is not a level
+        levels_kept = unique(_group_key.(skipmissing(_table_column(data_observed, grp))))
         isequal(levels_kept, levels_all) && continue
         pos = Dict(l => i for (i, l) in enumerate(levels_all))
         ix = [pos[l] for l in levels_kept]
@@ -3759,7 +3763,7 @@ function _scales_bookkeeping_key(k::Symbol)
           :sigma_fixed, :sigma_random_effect,
           :sigma_random_effect_slope, :sigma_group_index,
           :sigma_population, :mu_population,
-          :eta_rho12, :eta_nu,
+          :eta_rho12, :eta_nu, :response_included,
           :reml_fd_zero_fill, :va_inner_ratio) && return true
     k in _COND_FIT_KEYS && return true
     k in _CLAMP_KEYS && return true
@@ -3965,6 +3969,24 @@ end
 # Row count of a table prepared by `_predict_prepare_newdata`: its columns have one length.
 _predict_table_nrows(nd::NamedTuple) = isempty(nd) ? 0 : length(first(nd))
 
+# Normalize a table or key-value mapping into a NamedTuple of columns (Refs #2074).
+# `NamedTuple` passes through unchanged so scalar-row `(; x = 0.5)` and mixed
+# scalar-metadata tables (for which `Tables.istable` is false) keep their exact shape.
+# Any other `Tables.jl` source (such as `DataFrame` or a row table) is converted via
+# `Tables.columntable`; non-table mappings fall back to `NamedTuple(pairs(data))`.
+_as_columntable(data::NamedTuple) = data
+function _as_columntable(data)
+    Tables.istable(data) && return Tables.columntable(data)
+    return NamedTuple(pairs(data))
+end
+
+# Table normalization for marginal simulators (Refs #2074): convert any `Tables.jl`
+# source into a `NamedTuple` so downstream `hasproperty`/`getproperty` and `predict`
+# calls see column vectors, while leaving non-tables untouched for existing validation.
+_marginal_table_data(data::NamedTuple) = data
+_marginal_table_data(::Nothing) = nothing
+_marginal_table_data(data) = Tables.istable(data) ? Tables.columntable(data) : data
+
 # Per-row columns of a prediction table. A table of scalars only, `(; x = 0.5)`, is one
 # row (#1577, #1591). Beside vector columns a scalar is metadata and is dropped, as extra
 # `data` fields are at `drm()` fit time (#1548), unless it is a fixed-effect predictor of
@@ -3974,7 +3996,7 @@ _predict_table_nrows(nd::NamedTuple) = isempty(nd) ? 0 : length(first(nd))
 # `zgroup`) is not a prediction row, so it is dropped when its length differs; it gives the
 # row count only when `newdata` holds no formula column (an intercept-only fit).
 function _predict_prepare_newdata(f, data; context::AbstractString = "predict")
-    nd = data isa NamedTuple ? data : NamedTuple(pairs(data))
+    nd = _as_columntable(data)
     one_row = !any(v -> v isa AbstractVector, values(nd))
     predictors = _formula_predictor_symbols(f)
     keep = Pair{Symbol,Any}[]
@@ -4821,7 +4843,12 @@ directly with `predict_parameters(fit, prediction_grid(...))`.
 # Arguments
 - `reference::NamedTuple`: the predictor columns to hold constant. Each held
   value is reduced to a scalar by this rule:
-  * if `reference[col]` is an `AbstractArray` of numbers → its `mean`;
+  * if `reference[col]` is a logical (`Bool` or `Union{Missing,Bool}`) array → its
+    first non-missing value, as in drmTMB (an all-`missing` column gives `missing`; an
+    empty `Bool` array gives `NaN`; an empty `Union{Missing,Bool}` array is an error);
+  * if `reference[col]` is any other `AbstractArray` with element type `<: Number` → its
+    `mean` (a `Union{Missing,Float64}` column does not qualify: it takes the next rule, so
+    its `first` element, which may be `missing`);
   * if `reference[col]` is any other `AbstractArray` → its `first` element;
   * otherwise → the value itself (already a scalar).
   Held columns are broadcast to the product length.
@@ -4884,8 +4911,14 @@ function prediction_grid(reference::NamedTuple; n::Int = 50, kwargs...)
     return (; cols...)
 end
 
-# Reduce a held reference column to the scalar used across the grid: the mean of
-# a numeric array, the first element of any other array, or the value itself.
+# Reduce a held reference column to the scalar used across the grid: the first
+# observed value of a logical array (`Bool <: Number`, so it needs its own methods),
+# the mean of another array with element type `<: Number` (not `Union{Missing,<:Number}`),
+# the first element of any other array, or the value itself. `centile_data` holds its
+# logical columns through the same methods. An empty `Bool` array keeps its `NaN` mean.
+_reference_scalar(v::AbstractArray{Bool}) = isempty(v) ? mean(v) : first(v)
+_reference_scalar(v::AbstractArray{Union{Missing,Bool}}) =
+    v[something(findfirst(!ismissing, v), firstindex(v))]
 _reference_scalar(v::AbstractArray{<:Number}) = mean(v)
 _reference_scalar(v::AbstractArray) = first(v)
 _reference_scalar(v) = v
@@ -5291,7 +5324,7 @@ function _fit_for_simulate_newdata(fit::DrmFit, newdata)
 end
 
 function _simulate_newdata_trials(fit::DrmFit, newdata, n::Int)
-    nd = NamedTuple(pairs(newdata))
+    nd = _as_columntable(newdata)
     if haskey(nd, :trials)
         t = Float64.(vcat(nd.trials))   # a scalar is one row, as in `predict`
         length(t) == n || throw(ArgumentError(
