@@ -162,12 +162,12 @@ function _fit_student_structured_laplace(fam::Student, y, Xμ, Xσ, Xν, C, labe
     return _withiterations(_withmarginal(_withnll(fit, nll), :Laplace), Optim.iterations(res))
 end
 
-# The value of `nll` at `θ` once two successive calls agree, or NaN.
+# The value of `nll` at `θ` once two successive calls below the failure marker agree, or NaN.
 function _student_settled_nll(nll, θ)
     value = nll(θ)
     for _ in 1:50
         again = nll(θ)
-        isapprox(again, value; rtol = 1e-10) && return again
+        again < 1e17 && isapprox(again, value; rtol = 1e-10) && return again
         value = again
     end
     return NaN
