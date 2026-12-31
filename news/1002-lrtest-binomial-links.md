@@ -1,0 +1,1 @@
+- **`lrtest`, `anova` and `lrt_boundary` refuse two `Binomial` fits with different links (#1002).** A probit reduced fit against a logit full fit used to return a statistic and a p-value, although the two models are not nested. An intercept-only reduced mean is the same model under every link and is still accepted.

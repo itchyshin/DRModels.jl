@@ -61,7 +61,9 @@ and `Gamma` in `Tweedie`. A `Gaussian` fit against a `LogNormal` fit, for exampl
 refused: the two are different models of the same rows, not nested ones (#1002). Apart
 from `SkewNormal`, these nests put the extra parameter at the edge of its range, so the
 plain `χ²` p-value is conservative there, as described below for `Poisson` in
-`NegBinomial2`. Two `Binomial` fits with different links are not checked.
+`NegBinomial2`. Two `Binomial` fits with different links are refused, unless the reduced
+fit has an intercept-only mean (no random effect, no `offset`), which is the same model
+under every link (#1002).
 `lrt_boundary` warns when `q` does not match the number of standard deviations that
 differ, in the cases its docstring lists (#1002).
 
@@ -732,7 +734,24 @@ function _family_nested(reduced_fam, full_fam)
     return !(reduced_fam isa Binomial) || reduced_fam.link === :logit
 end
 
+# A mean that is one constant probability is the same model under every link, so an
+# intercept-only Binomial fit (no random effect, no `offset`) is nested across links.
+function _constant_mean(fit::DrmFit)
+    _fit_is_re_free(fit) || return false
+    get(Dict(fit.coefnames), :mu, String[]) == ["(Intercept)"] || return false
+    return all(fit.formula.forms) do (_, rhs)
+        !any(t -> t isa FunctionTerm && t.f === offset, rhs isa Tuple ? rhs : (rhs,))
+    end
+end
+
 function _family_compare_guard(reduced::DrmFit, full::DrmFit, verb::AbstractString)
+    rb, fb = reduced.family, full.family
+    rb isa Binomial && fb isa Binomial && rb.link !== fb.link && !_constant_mean(reduced) &&
+        throw(ArgumentError(
+            "$verb: the two Binomial fits use different links ($(rb.link) for the reduced " *
+            "fit, $(fb.link) for the full fit), so they are not nested and the " *
+            "likelihood-ratio statistic has no reference distribution. Refit both with " *
+            "the same link, or compare the two fits with `aic` or `bic`."))
     _family_nested(reduced.family, full.family) && return nothing
     nr, nf = _family_name(reduced.family), _family_name(full.family)
     rf = reduced.family
