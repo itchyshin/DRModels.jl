@@ -37,7 +37,7 @@ _family_dpars(::Student) = (:sigma, :nu)
 _family_dpars(::SkewNormal) = (:sigma, :nu)
 _family_dpars(::Tweedie) = (:sigma, :nu)
 _family_dpars(::NegBinomial2) = (:sigma, :zi, :hu)
-_family_dpars(::Poisson) = (:zi, :hu)
+_family_dpars(::Poisson) = (:zi,)
 _family_dpars(::ZeroOneBeta) = (:sigma, :zoi, :coi)
 _family_dpars(::CumulativeLogit) = ()
 
@@ -61,6 +61,52 @@ function _require_family_dpars(f::DrmFormula, fam)
         throw(ArgumentError("drm: $(_family_label(fam)) has no `$p` parameter, so the " *
             "$what cannot be fitted and would be dropped. This family models $has. " *
             "Remove the `$p` formula or choose a family that has that parameter."))
+    end
+    return nothing
+end
+
+# ── #1626: a non-mean formula with no fixed effects (`sigma ~ 0`, `zi ~ 0`) ──
+#
+# The families below either indexed past the coefficient vector (`BoundsError`) or
+# fitted with the parameter silently fixed at its link's zero (sigma = 1, zi = 0.5).
+# drmTMB refuses `zi ~ 0` by name; Gaussian `sigma ~ 0` is refused here too.
+_models_dpar(fam, p::Symbol) = (a = _family_dpars(fam); a !== nothing && p in a)
+_models_dpar(::TruncatedNegBinomial2, p::Symbol) = p === :sigma || p === :hu
+
+function _has_no_fixed_effects(rhs)
+    terms = _rhs_terms(rhs)
+    any(t -> t isa ConstantTerm && t.n <= 0, terms) || return false
+    any(t -> t isa ConstantTerm && t.n > 0, terms) && return false   # `1 + 0` keeps its intercept
+    return all(t -> t isa ConstantTerm ||
+        (t isa FunctionTerm && (t.f === (|) || _is_structured_or_temporal_marker(t))), terms)
+end
+
+# `sd(g) ~ …` as the user wrote it, for a stored key of `f.forms`; `nothing` for any other.
+function _sd_formula_label(f::DrmFormula, key::Symbol)
+    startswith(String(key), "sdphy_") && return "sd($(chopprefix(String(key), "sdphy_")), phylogenetic)"
+    haskey(f.sd_targets, key) || return nothing
+    t = f.sd_targets[key]
+    parts = [string(t.group)]
+    t.level === :iid || push!(parts, string(t.level))
+    t.member === nothing || push!(parts, "coef($(t.member))")
+    t.dpar === :mu || push!(parts, string(t.dpar))
+    return "sd($(join(parts, ", ")))"
+end
+
+function _require_dpar_fixed_effects(f::DrmFormula, fam)
+    for (p, rhs) in f.forms
+        # An `sd(g) ~ 0` formula leaves the random-effect SD with nothing to estimate; every
+        # family's `sd()` route indexed its empty design (`BoundsError`), Gaussian included.
+        label = _sd_formula_label(f, p)
+        label !== nothing && _has_no_fixed_effects(rhs) && throw(ArgumentError(
+            "drm: the `$label` formula has no fixed effects (`$label ~ 0`), which would fix the " *
+            "random-effect SD at 1. Use `$label ~ 1` for a constant SD, or add predictors " *
+            "(e.g. `$label ~ 0 + x`)."))
+        (_models_dpar(fam, p) && _has_no_fixed_effects(rhs)) || continue
+        value = p in (:sigma, :nu) ? "" : " (a probability of 0.5)"
+        throw(ArgumentError("drm: the `$p` formula has no fixed effects (`$p ~ 0`), which would " *
+            "fix `$p` at a value the data did not choose$value. Use `$p ~ 1` for a constant, " *
+            "or add predictors (e.g. `$p ~ 0 + x`)."))
     end
     return nothing
 end
@@ -96,19 +142,21 @@ end
 # Variables named by the formula, walking marker calls such as `(1 | g)`,
 # `phylo(1 | g)`, `meta_V(v)` and `offset(x)`. The third argument of
 # `temporal(1 | id, time, ar1)` is a structure keyword (`ar1`, `ou`,
-# `homtoep`), not a data column, so it is skipped.
-function _formula_data_symbols!(out::Vector{Symbol}, t)
+# `homtoep`), not a data column, so it is skipped. `random = false` leaves out the
+# columns of random-effect terms and `meta_V(v)`, which population-level prediction ignores.
+function _formula_data_symbols!(out::Vector{Symbol}, t; random::Bool = true)
     if t isa Tuple || t isa AbstractVector
         for s in t
-            _formula_data_symbols!(out, s)
+            _formula_data_symbols!(out, s; random)
         end
     elseif t isa FunctionTerm
+        random || !any(m -> t.f === m, (|, temporal, meta_V)) || return out
         args = t.args
         if t.f === temporal && length(args) == 3
             args = args[1:2]
         end
         for a in args
-            _formula_data_symbols!(out, a)
+            _formula_data_symbols!(out, a; random)
         end
     elseif t isa StatsModels.AbstractTerm
         append!(out, StatsModels.termvars(t))
@@ -118,7 +166,7 @@ end
 
 function _formula_column_symbols(f::DrmFormula)
     cols = Symbol[f.response]
-    f.response2 === nothing || push!(cols, f.response2)
+    append!(cols, _response_symbols(f.response2))
     for (_, rhs) in f.forms
         _formula_data_symbols!(cols, rhs)
     end
@@ -129,6 +177,15 @@ function _formula_column_symbols(f::BivariateDrmFormula)
     cols = Symbol[f.response1, f.response2]
     for (_, rhs) in f.forms
         _formula_data_symbols!(cols, rhs)
+    end
+    return unique(cols)
+end
+
+# Columns of the fixed-effect predictors, over all parameter formulas.
+function _formula_predictor_symbols(f::Union{DrmFormula,BivariateDrmFormula})
+    cols = Symbol[]
+    for (_, rhs) in f.forms
+        _formula_data_symbols!(cols, rhs; random = false)
     end
     return unique(cols)
 end
@@ -279,13 +336,15 @@ end
 
 The input checks every univariate `drm(::DrmFormula, family)` method runs
 first: family parameters (#1027), `offset(...)` placement (#938), formula
-column lengths (#1022) and unused structured keywords (#1010).
+column lengths (#1022), unused structured keywords (#1010) and non-mean formulas
+with no fixed effects (#1626).
 """
 function _drm_entry_guard(f::DrmFormula, fam, data; tree = nothing, K = nothing,
                           A = nothing, Ainv = nothing, coords = nothing)
     _require_no_r_minus_one(f)
     _require_simple_bar_groups(f)
     _require_family_dpars(f, fam)
+    _require_dpar_fixed_effects(f, fam)
     _require_supported_random_terms(f, data)
     _require_offset_supported(f, fam)
     _require_formula_column_lengths(f, data)
@@ -544,13 +603,31 @@ end
 # the ignored triangle, passed. Same rule as the univariate
 # `_checked_relmat_symmetric`, plus an explicit finite check that names the cell.
 function _require_symmetric_finite_covariance(C::AbstractMatrix, label::AbstractString)
+    size(C, 1) == size(C, 2) || throw(ArgumentError(
+        "drm: $label must be a square covariance matrix; got $(size(C, 1))×$(size(C, 2))."))
     for I in CartesianIndices(C)
-        isfinite(C[I]) ||
-            throw(ArgumentError("drm: $label contains a non-finite value ($(C[I])) at row " *
+        v = C[I]
+        v isa Real || throw(ArgumentError(
+            "drm: $label must contain real numeric values; row $(I[1]), column $(I[2]) has $(repr(v))."))
+        isfinite(v) ||
+            throw(ArgumentError("drm: $label contains a non-finite value ($v) at row " *
                 "$(I[1]), column $(I[2])."))
     end
     Cm = Matrix{Float64}(C)
-    isapprox(Cm, Cm'; rtol = sqrt(eps(Float64))) ||
+    # A finite entry outside the Float64 range (e.g. BigFloat 1e400) becomes Inf
+    # on conversion, so the returned matrix is checked too (W10D-04-F5).
+    for I in CartesianIndices(Cm)
+        isfinite(Cm[I]) ||
+            throw(ArgumentError("drm: $label has a value at row $(I[1]), column $(I[2]) " *
+                "that is outside the Float64 range ($(C[I]))."))
+    end
+    # Compare on a power-of-two-scaled matrix: norm(Cm) can overflow for finite
+    # entries near floatmax and make the tolerance infinite (W10D-04-F3). The
+    # scaling is exact (ldexp) and the tolerance relative, so ordinary matrices
+    # get the same verdict.
+    s = maximum(abs, Cm; init = 0.0)
+    Cs = s > 0 ? ldexp.(Cm, -exponent(s)) : Cm
+    isapprox(Cs, Cs'; rtol = sqrt(eps(Float64))) ||
         throw(ArgumentError("drm: $label is not symmetric (outside a sqrt(eps) relative " *
             "tolerance); only one triangle would be used. Check how the matrix was built."))
     return Cm
@@ -562,9 +639,12 @@ function _require_meta_V_variances(vv, name)
     # non-finite values; a zero-variance study is legitimate). The fitted variance
     # is v + σ², so a zero v is numerically safe.
     for (i, v) in pairs(vv)
-        (isfinite(v) && v >= 0) ||
+        (v isa Real && isfinite(v) && v >= 0) ||
             throw(ArgumentError("drm: `meta_V($name)` sampling variances must be finite and " *
-                "non-negative; row $i has $v."))
+                "non-negative real numbers; row $i has $(repr(v))."))
+        # A finite BigFloat or BigInt can overflow the fitters' Float64 arithmetic.
+        isfinite(Float64(v)) || throw(ArgumentError(
+            "drm: `meta_V($name)` sampling variance at row $i is outside the Float64 range ($v)."))
     end
     return nothing
 end

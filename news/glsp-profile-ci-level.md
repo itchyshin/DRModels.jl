@@ -1,0 +1,1 @@
+- **Profile intervals for the phylogenetic SDs of a location-scale fit now use the level you ask for.** With `profile_ci = true`, `profile_result` and `confint(method = :profile)` returned the stored 95% bounds, labelled with the requested level, at every level. Level 0.95 still returns the stored bounds; any other level reruns the profile (refs #1212).

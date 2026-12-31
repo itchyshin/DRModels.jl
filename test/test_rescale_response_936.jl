@@ -92,6 +92,29 @@ end
         @test DRModels._y_rescale_plan(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1 + (1 | g))), Gaussian(),
                                        (; data = dk), (:data, :g_tol)) === nothing
     end
+    @testset "a row with a missing predictor does not count in the log-likelihood" begin
+        x = Vector{Union{Missing,Float64}}(d.x); x[[4, 11]] .= missing
+        keep = findall(!ismissing, x)
+        for rhs in (@formula(y ~ x), @formula(y ~ x + (1 | g))), k in (1.0, 1e6, 1e-6)
+            f = bf(rhs, @formula(sigma ~ 1))
+            dk = merge(_scale_data_936(d, k), (; x))
+            dc = map(v -> v[keep], merge(_scale_data_936(d, k), (; x = d.x)))
+            full = drm(f, Gaussian(); data = dk); complete = drm(f, Gaussian(); data = dc)
+            @test nobs(full) == nobs(complete) == length(keep)
+            @test isapprox(loglikelihood(full), loglikelihood(complete); atol = 1e-6)
+            @test isapprox(full.nll(full.theta), -loglikelihood(full); atol = 1e-6)
+            rhs.rhs isa Tuple || continue
+            for control in (DRMControl(maxit = 5000), DRMControl(multi_start = 2))
+                fc = drm(f, Gaussian(); data = dk, control)
+                @test isapprox(loglikelihood(fc), loglikelihood(complete); atol = 1e-6)
+            end
+        end
+        fs = bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(nu ~ 1))
+        dt = _scale_data_936(_data_936(2; nu = 4), 1e6)
+        full = drm(fs, Student(); data = merge(dt, (; x)))
+        complete = drm(fs, Student(); data = map(v -> v[keep], merge(dt, (; x = d.x))))
+        @test isapprox(loglikelihood(full), loglikelihood(complete); atol = 1e-5)
+    end
     @testset "predict follows the original units" begin
         f = bf(@formula(y ~ x), @formula(sigma ~ 1))
         base = drm(f, Gaussian(); data = d)

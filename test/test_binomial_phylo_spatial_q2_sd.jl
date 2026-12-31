@@ -16,7 +16,7 @@
 # `_bpsq2_generate` below with StableRNG(20261108) (first and only seed tried).
 using DRModels, Test, LinearAlgebra, StableRNGs
 import Distributions, ForwardDiff
-using Random: randperm, MersenneTwister
+using Random: randperm
 using Statistics: mean, cov, cor
 
 const _BPSQ2_BITS = 5                       # 32 tips, balanced binary tree
@@ -200,7 +200,7 @@ end
             # so check (i) the mean and (ii) the between-tip covariance of tip-mean
             # responses, which is the kernel's off-diagonal structure, against a
             # hand-rolled Monte Carlo of the fitted model (independent code).
-            Y = simulate(fit; nsim = 400, rng = MersenneTwister(11), data, kw...)
+            Y = simulate(fit; nsim = 400, rng = StableRNG(11), data, kw...)
             @test size(Y) == (length(data.y), 400)
             @test all(v -> v == 0.0 || v == 1.0, Y)
             L = cholesky(Symmetric(C)).L
@@ -300,7 +300,7 @@ end
         eta = beta[1] .+ beta[2] .* data.x .+ b0[fx.gi] .+ data.x .* b1[fx.gi]
         acc .+= 1 ./ (1 .+ exp.(-eta))
     end
-    Y = simulate(fit; nsim = 400, rng = MersenneTwister(3), data, tree = nwk)
+    Y = simulate(fit; nsim = 400, rng = StableRNG(3), data, tree = nwk)
     @test abs(mean(Y) - mean(acc ./ R)) < 0.02
     # bridge reaches the same fit
     nd = (; x = [0.0], id = [first(data.id)], z0 = [0.0], z1 = [0.0])

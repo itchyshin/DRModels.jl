@@ -80,6 +80,46 @@ function _sd_target_block(target::NamedTuple; disambiguate::Bool = false)
     Symbol("sdtarget_", bytes2hex(codeunits(identity)))
 end
 
+# The `sd(...)` formula the user wrote for a block named by `_sd_target_block` (as
+# `_sd_formula_label` writes it), for messages; any other block name is returned as it is.
+function _sd_block_label(p::Symbol)
+    s = String(p)
+    startswith(s, "sdtarget_") || return s
+    fields = try
+        split(String(hex2bytes(chopprefix(s, "sdtarget_"))), '|')
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        return s
+    end
+    length(fields) == 5 || return s
+    group, level, dpar, member, _ = fields
+    parts = [String(group)]
+    level == "iid" || push!(parts, String(level))
+    member == "none" || push!(parts, "coef($member)")
+    dpar == "mu" || push!(parts, String(dpar))
+    return "sd($(join(parts, ", ")))"
+end
+
+# The same for a block of `fit`. The blocks `:sd` and `:sd_phylo` do not carry the group,
+# so the label is read from the formula of the fit when exactly one `sd(...)` formula of
+# that kind was written: `sd(g, phylogenetic)` for `:sd_phylo`.
+function _sd_block_label(fit, p::Symbol)
+    (p === :sd || p === :sd_phylo) || return _sd_block_label(p)
+    f = fit.formula
+    f isa DrmFormula || return _sd_block_label(p)
+    labels = String[]
+    for (key, _) in f.forms
+        label = _sd_formula_label(f, key)
+        label === nothing && startswith(String(key), "sd_") &&
+            (label = "sd($(chopprefix(String(key), "sd_")))")
+        label === nothing && continue
+        phylo = startswith(String(key), "sdphy_") ||
+            (haskey(f.sd_targets, key) && f.sd_targets[key].level === :phylogenetic)
+        phylo == (p === :sd_phylo) && push!(labels, label)
+    end
+    return length(labels) == 1 ? only(labels) : _sd_block_label(p)
+end
+
 _sd_target_blocks(targets) = [
     _sd_target_block(item.target; disambiguate = length(targets) > 1)
     for item in targets
@@ -104,7 +144,9 @@ end
 function _sd_group_design(response::Symbol, rhs, data, gidx::Vector{Int}, G::Int, grp::Symbol;
                           schema_cache = nothing, schema_key = nothing,
                           store_schema::Bool = true)
-    _, Zfull, nm = _design(response, rhs, data; schema_cache, schema_key, store_schema)
+    y, Zfull, nm = _design(response, rhs, data; schema_cache, schema_key, store_schema)
+    # `store_schema = false` is prediction, where one value in `newdata` is fine.
+    store_schema && _refuse_never_varying_sd(Zfull[.!isnan.(y), :], nm, grp)
     q = size(Zfull, 2)
     Zg = fill(NaN, G, q)
     for i in eachindex(gidx)
@@ -322,7 +364,7 @@ function _fit_ranef_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, nmμ, 
     re = Dict(Symbol(grp) => blup)
     _record_cond_fit!(scales, (w === nothing ? ones(n) : w) .* blup[gidx])   # fitted-row modes for `fitted(fit)`
     fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n,
-                                     converged, means, obs, scales), nll_ml), re)
+                                     converged, means, obs, scales), nll), re)
     if reml
         return _withreml(fit, -nll_reml(θ̂), -nll_ml(θ̂))
     end
@@ -655,11 +697,26 @@ function _fit_structured_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, K
     # A masked phylogenetic leaf can make two successive REML objectives
     # bitwise identical while |g|∞ is still above g_tol. The fit must finish
     # on the gradient.
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(),
-                         Optim.Options(g_tol = g_tol,
-                                       x_abstol = NaN, x_reltol = NaN,
-                                       f_abstol = NaN, f_reltol = NaN);
-                         autodiff = :forward)
+    opts = Optim.Options(g_tol = g_tol,
+                         x_abstol = NaN, x_reltol = NaN,
+                         f_abstol = NaN, f_reltol = NaN)
+    # A predictor in large units can send the default line search to a non-finite
+    # probe, where it throws an AssertionError. Only then: BackTracking from the
+    # start, polished by the default search (as `_optimize_corr_ranef`).
+    res = try
+        Optim.optimize(nll, θ0, Optim.LBFGS(), opts; autodiff = :forward)
+    catch e
+        e isa AssertionError || rethrow()
+        r1 = Optim.optimize(_safe_objective(nll), θ0,
+                            Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()),
+                            Optim.Options(g_tol = g_tol); autodiff = :forward)
+        r2 = try
+            Optim.optimize(nll, Optim.minimizer(r1), Optim.LBFGS(), opts; autodiff = :forward)
+        catch e2
+            e2 isa AssertionError ? nothing : rethrow()
+        end
+        r2 === nothing ? r1 : _better_restart(nll, r1, r2)
+    end
     θ̂ = Optim.minimizer(res)
     H = ForwardDiff.hessian(nll, θ̂)
     V = _vcov_from_hessian(H)
@@ -711,7 +768,7 @@ function _fit_structured_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, K
     report_sd && !reml && _attach_conditional_structured!(
         scales, w .* blup[gidx], blup ./ exp.(Zg * θ̂[(pμ+pσ+1):end]))
     fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll_ml(θ̂), n,
-                                     converged, means, obs, scales), prior_rows === nothing ? nll_ml : nll), re)
+                                     converged, means, obs, scales), nll), re)
     if reml
         return _withreml(fit, -nll_reml(θ̂), -nll_ml(θ̂))
     end
@@ -1243,7 +1300,7 @@ function _fit_gaussian_lss_multi(fam::Gaussian, y, Xμ, Xσ, comps::Vector{_LssC
     obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))
     fit = _withnll(DrmFit(fam, blocks, names, θ̂, Vcov, -nll(θ̂), n,
-                          converged, means, obs, scales), nll_ml)
+                          converged, means, obs, scales), nll)
     if reml
         return _withreml(fit, -nll_reml(θ̂), -nll_ml(θ̂))
     end

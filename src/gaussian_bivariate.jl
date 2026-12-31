@@ -104,14 +104,21 @@ function bf(; mu1::FormulaTerm, mu2::FormulaTerm, sigma1 = nothing, sigma2 = not
     nu === nothing || push!(forms, :nu => _rhs_or_intercept(nu))
     push!(forms, :rho12 => _rhs_or_intercept(rho12))
     _temporal_check_forms(forms, ())
+    _i_mark_forms!(forms)                         # `I(expr)` terms (i_term.jl)
     return BivariateDrmFormula(_bivariate_response_sym(mu1, :mu1),
                                _bivariate_response_sym(mu2, :mu2), forms)
 end
 
+# Default stopping rules of the q=4 fits. The ML pair took 66 of 90 simulated fits to within 0.001
+# standard errors of the optimum, which `convergence_status` asks for (#1798); the former pair, 1e-4
+# and 1e-7, took 1. Both are needed: either rule can stop L-BFGS. REML has its own objective and restarts and keeps 1e-4.
+const _Q4_F_RELTOL = 1e-12
+_q4_default_g_tol(method::Symbol) = method === :REML ? 1e-4 : 1e-5
+
 """
     drm(formula::BivariateDrmFormula, Gaussian(); data, tree = nothing,
         K = nothing, A = nothing, coords = nothing, g_tol = 1e-8,
-        q4_g_tol = 1e-4, q4_f_reltol = 1e-7, q4_iterations = 300,
+        q4_g_tol = nothing, q4_f_reltol = 1e-12, q4_iterations = 300,
         q4_n_newton = 40, q4_vcov = true, method = :ML) -> DrmFit
 
 Fit a bivariate Gaussian distributional regression model.
@@ -120,12 +127,82 @@ With no structured-effect marker, this is the residual-correlation model:
 `mu1`, `mu2`, `sigma1`, `sigma2`, and residual `rho12` each have their own fixed
 effect formula.
 
-`q4_g_tol` (default `1e-4`) is the gradient tolerance of the q=4 ML and REML
-optimisers. `q4_f_reltol` (default `1e-7`) is the relative objective change at which the
-q=4 ML optimiser stops (it ignores `q4_g_tol` near a flat ridge). With both defaults a fit
-usually stops within `0.005` in log-likelihood of the optimum, and occasionally further
-away on a flat q=4 ridge; use `q4_g_tol = 1e-5, q4_f_reltol = 1e-12` to converge
-tightly, at about twice the run time. REML q=4 ignores `q4_f_reltol`.
+With an ordinary `(1 | p | g)` written in BOTH `mu1` and `mu2` (same label and
+group), this fits a 2x2 group-level covariance (two SDs and a group correlation),
+kept separate from the residual `rho12`; `method = :ML` or `:REML`. It is a
+dense per-group likelihood (own route, file `gaussian_bivariate_re.jl`): `mu1`
+and `mu2` may have different fixed-effect designs, and `sigma1`, `sigma2`, `rho12`
+may have covariates. The group covariance is `fit.ranef.Sigma_g` and its
+log-Cholesky coefficients are the `Sigma_g:L11/L21/L22` entries of the
+`:groupcov` block. `tree`, `K`, `A`, `coords`, and `spatial_range` are refused on
+this route. `fit.means` holds `X b` only (the population level, `fitted(fit; re = :zero)`);
+`fitted(fit)` and `residuals(fit)` are conditional on the fitted group effects, as drmTMB's
+are (the two columns mu1, mu2 are returned as `Dict(:mu1 => ..., :mu2 => ...)`), and
+`residuals(fit; re = :zero)` is `y - X b`. The group effects themselves are in `ranef(fit)`,
+the 2x2 group covariance is also `vc(fit)[:g]`, the two group SDs are
+`re_sd(fit)[:g_mu1]` and `re_sd(fit)[:g_mu2]`, and `predict(fit)` (no new data) gives the
+same values as `fitted(fit)`; `predict(fit, data)` is the population level.
+The fit does not depend on the units of the responses or on a constant added to
+them. Internally each response is centred on its ordinary least-squares fit and
+divided by the root mean square of those residuals; the coefficients, the
+log-likelihood (ML and REML) and the covariance matrix are then transformed back
+exactly. A `sigma1` or `sigma2` formula without an intercept cannot absorb a
+change of units, so that response is centred but not rescaled.
+`convergence_status` does not depend on the units of the responses either.
+A response that its mean model fits exactly (a constant column, or an exact
+linear function of the predictors) is refused by name: there is no residual or
+group variance to estimate for it.
+The fit keeps the best of three starts for the group covariance (the default,
+group SD 0.5, and group SD 0.2 with correlation +0.99 or -0.99, all in those
+internal units); the default result is kept
+unless another start converged with a log-likelihood higher by more than 1e-6.
+This is not a global search. `bootstrap_*` refits use the same three starts.
+`simulate(fit; data)` and `bootstrap_*` draw fresh group effects from
+`Sigma_g` and need the complete fitting `data` (no rows dropped), in the fitted row
+order. `weights` (one per row of `data`, rows with a missing value included) multiply
+each row's whole log density, ML and REML, as in drmTMB: 2 is the row twice, 0 drops it.
+With `missing = miss_control(response = "include")` a row with one response missing stays
+in the fit and adds the density of the observed response. That is valid when values are
+missing at random (given the observed responses and the predictors, whether a value is
+missing says nothing more about it). With `method = :REML` the fit is then the restricted
+likelihood of the observed values, which drmTMB 0.8.1 does not offer. REML needs a
+full-rank mean design on the used rows of each response and refuses by name otherwise.
+Compare REML log-likelihoods only between fits with the same mean design and the same used
+values. `confint(fit; method = :profile)` on a REML fit profiles the restricted likelihood.
+`V`, `priors`, and a second pair on
+`sigma1`/`sigma2` are refused. So are data with one row in
+every group unless at least two of `sigma1`, `sigma2` and `rho12` change over rows:
+only the sum of the group covariance and the residual covariance is identified
+there, and a covariate on one of the three is not enough. The covariates must
+also take enough distinct values: `k` distinct rows cannot fix more than `3k`
+variance parameters. Both conditions are needed but may still not be enough
+(for example a `rho12` covariate with no true effect); such a fit runs, so read
+`convergence_status(fit)`. The bivariate `LogNormal` family refuses `(1 | p | g)`.
+
+With an ordinary `(1 | p | g)` written in BOTH `sigma1` and `sigma2` (same label and
+group, for example `sigma1 = @formula(sigma1 ~ 1 + (1 | p | g))`) and none on the means,
+this fits a 2x2 group covariance of the two log-sigma intercepts by the Laplace
+approximation, as drmTMB does (file `gaussian_bivariate_sigma_re.jl`); `method = :ML`
+only, both responses observed on every row, no `weights`. `Sigma_g`, `ranef(fit)`,
+`vc(fit)`, the internal units, `simulate(fit; data)` and `bootstrap_*` work as above, and
+the group SDs are `re_sd(fit)[:g_sigma1]` and `re_sd(fit)[:g_sigma2]`, on the log scale.
+`fit.scales` holds the sigmas without the group effects: that of row `i` with them is
+`fit.scales[:sigma1][i] * exp(u[1, k])` with `u = ranef(fit)[:g]` and
+`k = fit.ranef.group_index[i]`. The fit is the best of three starts for the group
+covariance (SD 0.2 with correlation 0, SD 0.1 with correlation +0.99 or -0.99), not a
+global search: on small data sets a better optimum can be missed. A start that stops with
+a numerical error is skipped with a warning.
+
+`q4_g_tol` is the gradient tolerance of the q=4 optimisers; its default is `1e-5` for ML and
+`1e-4` for REML. `q4_f_reltol` (default `1e-12`) is the relative objective change at which the
+q=4 ML optimiser stops; REML q=4 ignores it. Either rule can stop an ML fit.
+[`convergence_status`](@ref) asks for a fit within 0.001 standard errors of the optimum. Many ML
+fits on these defaults get there, not all: some stop short and read `:not_converged`, and
+[`convergence_info`](@ref) shows by how much. A tighter `q4_g_tol`, for example `1e-6`, brings
+some of them closer. With few species or few rows per species the optimum itself often has a
+singular `Σ_a`; the status is then `:degenerate`, `:boundary` or `:not_converged`, and some
+coefficients of `Σ_a` have no standard error. `q4_g_tol = 1e-4, q4_f_reltol = 1e-7` gives the
+looser ML stopping rule used before.
 
 With matching structured markers on `mu1` and `mu2` only, this routes to the
 q=2 exact-Gaussian point-fit cell, `method = :ML` (default) or `method =
@@ -134,6 +211,11 @@ q=2 exact-Gaussian point-fit cell, `method = :ML` (default) or `method =
 `tree`, `relmat(1 | group)` with `K`, `animal(1 | group)` with `A`, or
 `spatial(1 | group)` with `coords`; it requires complete responses, identical
 mean fixed-effect designs, and intercept-only `sigma1`, `sigma2`, and `rho12`.
+With `method = :REML` this route uses an average-information (AI-REML) search from
+four starts, and falls back to the L-BFGS search if that does not converge.
+`algorithm = :lbfgs` asks for the L-BFGS search. Both maximise the same restricted
+likelihood, which can have more than one peak, so on some data they can end on
+different ones. `g_tol` applies to the L-BFGS search only.
 `spatial(1 | group)` supplies a covariance exactly as `relmat`/`animal` do: the
 exponential kernel `exp(-d / rho)` at a FIXED range `rho` (keyword
 `spatial_range`, else drmTMB's native kernel: the median positive pairwise
@@ -169,10 +251,13 @@ fit = drm(
 @drm_entry function drm(f::BivariateDrmFormula, fam::Gaussian; data, tree = nothing,
              K = nothing, A = nothing, coords = nothing,
              spatial_range = nothing,
-             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-4,
-             q4_f_reltol::Real = 1e-7, q4_iterations::Int = 300, q4_n_newton::Int = 40,
+             g_tol::Real = 1e-8, q4_g_tol::Union{Nothing,Real} = nothing,
+             q4_f_reltol::Real = _Q4_F_RELTOL, q4_iterations::Int = 300, q4_n_newton::Int = 40,
              q4_vcov::Bool = true, method::Symbol = :ML, V = nothing,
-             marginal::Union{Nothing,Symbol} = nothing, missing = nothing, priors = nothing)
+             marginal::Union{Nothing,Symbol} = nothing, missing = nothing, priors = nothing,
+             algorithm::Symbol = :auto)
+    algorithm in (:auto, :lbfgs) || throw(ArgumentError(
+        "drm: `algorithm` must be :auto (default) or :lbfgs for a bivariate Gaussian model (got :$algorithm)"))
     prior_table = priors !== nothing && Tables.istable(priors) ? priors : nothing
     rho_prior = nothing
     rho_prior_row = nothing
@@ -212,7 +297,37 @@ fit = drm(
     method in (:ML, :REML) ||
         throw(ArgumentError("drm: `method` must be :ML (default) or :REML (got :$method)"))
     rhs = Dict(f.forms)
+    rhs, ordinary_re = _extract_ordinary_biv_re(rhs)   # `(1 | p | g)` on mu1 and mu2
+    rhs, sigma_re = _extract_ordinary_biv_re(rhs, (:sigma1, :sigma2))   # `(1 | p | g)` on sigma1 and sigma2
+    ordinary_re !== nothing && sigma_re !== nothing && throw(ArgumentError(
+        "drm: a `(1 | p | g)` random effect on the means AND one on `sigma1`/`sigma2` in the same " *
+        "bivariate model is not supported in DRModels.jl yet; use one of the two."))
     fixed, structured_marker = _bivariate_q4_marker(rhs)
+    if ordinary_re !== nothing || sigma_re !== nothing
+        structured_marker === nothing || throw(ArgumentError(
+            "drm: an ordinary `(1 | p | g)` random effect cannot be combined with structured " *
+            "phylo/relmat/animal/spatial markers in the same bivariate model."))
+        V === nothing || throw(ArgumentError(
+            "drm: known sampling covariance `V` is not supported with the bivariate ordinary random-effect route."))
+        for (kw, val) in (:tree => tree, :K => K, :A => A, :coords => coords, :spatial_range => spatial_range)
+            val === nothing || throw(ArgumentError(
+                "drm: `$kw` belongs to the structured (phylo / relmat / animal / spatial) routes and is not " *
+                "used by the bivariate ordinary `(1 | p | g)` random-effect route; remove it " *
+                "(it would be silently ignored here)."))
+        end
+        # the defaults of the signature above
+        for (kw, val, dflt) in ((:q4_g_tol, q4_g_tol, nothing), (:q4_f_reltol, q4_f_reltol, _Q4_F_RELTOL),
+                                (:q4_iterations, q4_iterations, 300), (:q4_n_newton, q4_n_newton, 40),
+                                (:q4_vcov, q4_vcov, true))
+            val == dflt || throw(ArgumentError(
+                "drm: `$kw` tunes the structured q=4 routes and is not used by the bivariate ordinary " *
+                "`(1 | p | g)` random-effect route; remove it (it would be silently ignored here)."))
+        end
+        sigma_re === nothing || return _fit_bivariate_sigma_re(f, fam, data, fixed, sigma_re;
+                                                               g_tol = Float64(g_tol), method = method)
+        return _fit_bivariate_ordinary_re(f, fam, data, fixed, ordinary_re;
+                                          g_tol = Float64(g_tol), method = method)
+    end
     (structured_marker !== nothing && structured_marker[1] in (:structured_q2, :structured_q4) &&
      structured_marker[2] === :spatial && K !== nothing && coords !== nothing) &&
         _refuse_spatial_k_and_coords(true)
@@ -236,6 +351,7 @@ fit = drm(
             "package: it is accepted only on the bivariate residual-correlation route, which " *
             "marginalises no random effect and so has nothing for a restricted likelihood to " *
             "correct — use method = :ML."))
+    q4_g_tol = something(q4_g_tol, _q4_default_g_tol(method))
     # FX3b: `q4_vcov = false` is recorded on the fit (`DrmFit.uncertainty`) as a
     # skipped Hessian, so this fit cannot be certified as converged. An earlier
     # failed gate, such as a nonzero relative gradient, still determines its status.
@@ -270,6 +386,7 @@ fit = drm(
             spatial_range = spatial_range,
             g_tol = Float64(g_tol),
             method = method,
+            algorithm = algorithm,
         )
     end
     # The residual-only bivariate route carries no random effects, but it DOES
@@ -355,6 +472,9 @@ function _resolve_priors_native(f::BivariateDrmFormula, fam::Gaussian; data, pri
     all(p -> p.dpar in (:mu1, :mu2), filter(_is_coefficient_prior, specs)) ||
         throw(ArgumentError("bivariate fixed-effect priors are supported only for mu1 and mu2 coefficients"))
     rhs = Dict(f.forms)
+    _, ordinary_re = _extract_ordinary_biv_re(rhs)
+    ordinary_re === nothing || throw(ArgumentError(
+        "drm: `priors` is not supported with the bivariate ordinary `(1 | p | g)` random-effect route."))
     fixed, marker = _bivariate_q4_marker(rhs)
     marker === nothing || throw(ArgumentError("bivariate prior tables are not supported with structured or phylogenetic effects"))
     d = _biv_residual_designs(f, rhs, data)
@@ -531,7 +651,8 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Gaussian, data, rh
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
     scales = Dict(:sigma1 => exp.(Xs1 * θ̂[rng(3)]),
                   :sigma2 => exp.(Xs2 * θ̂[rng(4)]),
-                  :rho12 => rho_guard .* tanh.(Xr * θ̂[rng(5)]))   # report the model's guarded ρ
+                  :rho12 => rho_guard .* tanh.(Xr * θ̂[rng(5)]),   # report the model's guarded ρ
+                  :eta_rho12 => Xr * θ̂[rng(5)])          # linear predictor, for rho12(type = :link)
     return _withiterations(
         _withformula(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n_like, Optim.converged(res), means, obs, scales), nll), f),
         Optim.iterations(res))
@@ -716,8 +837,7 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
         return _ml_nll(β, a, b, c, logdetS) + 0.5 * logdet(F) - 0.5 * pβ * log(2π)
     end
 
-    # Keep the full ML closure for profile inference, and report stationarity
-    # against the restricted objective over the profiled mean and scale blocks.
+    # Stationarity is reported against the restricted objective with the mean profiled out.
     reml_full_nll(θ) = nll_reml(view(θ, (pβ + 1):length(θ)))
     function reml_full_grad!(g, θ)
         fill!(g, 0.0)
@@ -763,13 +883,16 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
     scales = Dict(:sigma1 => exp.(Xs1 * θ̂[rng(3)]),
                   :sigma2 => exp.(Xs2 * θ̂[rng(4)]),
-                  :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(5)]))
+                  :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(5)]),
+                  :eta_rho12 => Xr * θ̂[rng(5)])
 
-    # Full-theta PLAIN ML objective for profile intervals, in the same theta
-    # layout the ML fitter uses (so downstream inference code sees one layout).
+    # The restricted objective at the mean coefficients in theta, for derivatives and
+    # profile intervals, in the same theta layout the ML fitter uses.
     function nll_full(θ)
         a, b, c, logdetS = _weights(θ[(pβ+1):(pβ+pφ)])
-        return _ml_nll(θ[1:pβ], a, b, c, logdetS)
+        F = cholesky(Symmetric(_hessian_rhs(a, b, c)[1]); check = false)
+        issuccess(F) || return oftype(logdetS, Inf)
+        return _ml_nll(θ[1:pβ], a, b, c, logdetS) + 0.5 * logdet(F) - 0.5 * pβ * log(2π)
     end
 
     fit = DrmFit(fam, blocks, names, θ̂, V, reml_ll, n_like, Optim.converged(res), means, obs, scales)
@@ -865,8 +988,10 @@ function _split_bivariate_q4_rhs(rhs, param::Symbol)
     for t in terms
         if t isa FunctionTerm && t.f === (|)
             throw(ArgumentError("bivariate q=4 structured fits support only `phylo`/`relmat`/`animal`/`spatial(1 | group)` markers, not ordinary random effects " *
-                "(`(1 | g)` or `(1 | p | g)` on `$param`). A bivariate Gaussian with ordinary correlated random effects is not supported in DRModels.jl; " *
-                "drmTMB fits it (`drmTMB(bf(mu1 = y1 ~ x + (1|p|g), mu2 = y2 ~ x + (1|p|g), ...), family = biv_gaussian())`)."))
+                "(`(1 | g)` or `(1 | p | g)` on `$param`). For an ordinary bivariate Gaussian fit in DRModels.jl, " *
+                "use the same labelled intercept `(1 | p | g)` in both `mu1` and `mu2` (ML or REML), or in both `sigma1` and `sigma2` (ML). " *
+                "Slope terms, one-sided or unlabelled `(1 | g)` terms, and the Student-t family are not supported here; " *
+                "drmTMB supports ordinary random effects beyond this form."))
         elseif t isa FunctionTerm && t.f === meta_V
             error("bivariate q=4 structured fits do not support `meta_V` markers")
         elseif t isa FunctionTerm && _is_structured_or_temporal_marker(t)
@@ -952,7 +1077,7 @@ end
 function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, data,
                                       fixed, marker, tree, K, A, coords;
                                       spatial_range = nothing,
-                                      g_tol::Float64, method::Symbol = :ML)
+                                      g_tol::Float64, method::Symbol = :ML, algorithm::Symbol = :auto)
     marker[1] === :structured_q2 || error("internal error: expected q2 structured marker")
     kind = marker[2]
     grp = marker[3]
@@ -1035,23 +1160,31 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             rho0 = ρ0,
             g_tol = g_tol,
             iterations = 300,
+            check_status = false,
         )
     end
-    fit_q2 = fit_from(Matrix(Symmetric([0.25 0.02; 0.02 0.25])))
-    # Second start on the rank-1 boundary (Cholesky L22 near zero, structured
-    # correlation near +-1, sign taken from the first fit). The q2 likelihood can
-    # be multimodal: on the phylo_t2b scorecard fixture the default start lands
-    # in an interior optimum 1.13 logLik below drmTMB's boundary optimum, which
-    # this start reaches. The second fit is kept only if its objective (ML or
-    # REML, whichever the route maximises) is strictly higher and it is not less
-    # converged, so the result is never worse than the default start alone.
-    s = fit_q2.Λ[1, 2] < 0 ? -1.0 : 1.0
-    Lr = [0.5 0.0; 0.5s 0.005]
-    fit_r1 = fit_from(Matrix(Symmetric(Lr * Lr')))
-    if isfinite(fit_r1.loglik) && fit_r1.loglik > fit_q2.loglik &&
-       (fit_r1.converged || !fit_q2.converged)
-        fit_q2 = fit_r1
+    fit_present = function ()
+        local fit_q2 = fit_from(Matrix(Symmetric([0.25 0.02; 0.02 0.25])))
+        # Second start on the rank-1 boundary (Cholesky L22 near zero, structured
+        # correlation near +-1, sign taken from the first fit). The q2 likelihood can
+        # be multimodal: on the phylo_t2b scorecard fixture the default start lands
+        # in an interior optimum 1.13 logLik below drmTMB's boundary optimum, which
+        # this start reaches. The second fit is kept only if its objective (ML or
+        # REML, whichever the route maximises) is strictly higher and it is not less
+        # converged, so the result is never worse than the default start alone.
+        s = fit_q2.Λ[1, 2] < 0 ? -1.0 : 1.0
+        Lr = [0.5 0.0; 0.5s 0.005]
+        fit_r1 = fit_from(Matrix(Symmetric(Lr * Lr')))
+        if isfinite(fit_r1.loglik) && fit_r1.loglik > fit_q2.loglik &&
+           (fit_r1.converged || !fit_q2.converged)
+            fit_q2 = fit_r1
+        end
+        return fit_q2
     end
+    # #2065: REML uses the AI-REML loop (src/aireml.jl), with the L-BFGS search as its fallback.
+    fit_q2 = method === :ML || algorithm === :lbfgs ? fit_present() :
+        _fit_q2_reml(_reml_engine_request(), fit_present, prob, Q_cond, β0, [std(r1) + eps(), std(r2) + eps()], ρ0;
+                     g_tol = g_tol, iterations = 300)
 
     k = size(X1, 2)
     blocks = [
@@ -1071,7 +1204,7 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         :phylocov => _q2_phylocov_names(),
     ]
     θ̂ = _q2_structured_theta(fit_q2, k, method)
-    nll = function (θ)
+    objective = function (θ, gls)
         β = hcat(θ[blocks[1].second], θ[blocks[2].second])
         # Build the Λ factor straight from θ (never `L L'`): #857 site K
         # follow-up (draft #862) -- `lc_to_cov` here would form Λ in Float64
@@ -1083,8 +1216,15 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         ρ = RHO_GUARD * tanh(θ[blocks[5].second][1])
         D = Matrix(Symmetric([σ1^2 ρ * σ1 * σ2; ρ * σ1 * σ2 σ2^2]))
         ℓ, = coevo_marginal_cov(prob, Q_cond, β, chΛ, D)
-        return -ℓ
+        method === :ML && return -ℓ
+        # REML (D-342): the objective that was minimised, -(ML log-likelihood at beta) + log|X'V^-1 X| / 2.
+        # It is smallest over beta at the GLS coefficients, where it equals minus the REML log-likelihood.
+        fix = _q2_profile_and_schur(prob, Q_cond, chΛ, D, β)
+        fix.ok || return Inf
+        gls && (ℓ = first(coevo_marginal_cov(prob, Q_cond, fix.β̂, chΛ, D)))
+        return -ℓ + 0.5 * logdet(fix.ch_S) - k * log(2π)
     end
+    nll = method === :REML ? _Q2REMLObjective(objective) : θ -> objective(θ, false)
     # Observed-information vcov by finite differences of the marginal ML NLL.
     # ForwardDiff is not available on this route: `coevo_marginal_cov` factorises a
     # sparse H_uu through CHOLMOD (coevolution_q.jl), which accepts Float64 and
@@ -1101,10 +1241,9 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     # gives 1.17e-9 max relative error against 5.54e-9 for the n step (ML arm);
     # below 400 rows both clamp to 1e-4 and are bit-identical.
     #
-    # ESTIMATOR: under method = :REML this is the ML curvature evaluated at the
-    # REML point -- the restricted-penalty curvature is omitted, exactly as the q=4
-    # sibling documents at its `_q4_fd_vcov` call site below. REML Wald intervals
-    # on this route are therefore mildly anti-conservative.
+    # ESTIMATOR: under method = :REML this is the curvature of the REML objective, as in
+    # drmTMB, from exact first derivatives (`_q2_reml_hessian`, src/aireml.jl). The q=4
+    # sibling still uses the ML curvature at its REML point.
     #
     # KNOWN WART: `_finite_hessian` hardcodes the prefix "sparse-Laplace vcov:" on
     # its own FD-quality warnings (sparse_laplace_glmm.jl). On this route that label
@@ -1112,9 +1251,11 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     # singularity warning; correcting the helper's prefix needs a shared file that
     # is out of scope for this change.
     V = if isfinite(fit_q2.loglik)
-        _vcov_from_fd_hessian(_finite_hessian(nll, θ̂; h = _fd_hessian_step(2 * length(y1)));
+        H = method === :REML ? _q2_reml_hessian(prob, Q_cond, θ̂) :
+            _finite_hessian(nll, θ̂; h = _fd_hessian_step(2 * length(y1)))
+        _vcov_from_fd_hessian(H;
                            context = "bivariate Gaussian q=2 structured ($kind) " *
-                                     "finite-difference Hessian")
+                                     (method === :REML ? "REML Hessian" : "finite-difference Hessian"))
     else
         # No curvature exists at a rejected final state. Preserve the failed
         # fit and its convergence flag without attempting an Inf/NaN Hessian.
@@ -1260,7 +1401,7 @@ Non-tree `bootstrap_sigma_a` is deliberately unsupported.
 function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, data, fixed, marker,
                                       tree, K, A, coords;
                                       spatial_range = nothing,
-                                      q4_g_tol::Real, q4_iterations::Int, q4_f_reltol::Real = 1e-7,
+                                      q4_g_tol::Real, q4_iterations::Int, q4_f_reltol::Real = _Q4_F_RELTOL,
                                       q4_n_newton::Int, q4_vcov::Bool, method::Symbol = :ML)
     marker[1] === :structured_q4 || error("internal error: expected q4 structured marker")
     kind = marker[2]
@@ -1336,6 +1477,7 @@ function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             iterations = q4_iterations,
             n_newton = q4_n_newton,
             lc_zero = lc_zero,
+            check_status = false,
         )
     end
 
@@ -1375,6 +1517,7 @@ function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         :sigma1 => exp.(Xs1 * β̂.s1),
         :sigma2 => exp.(Xs2 * β̂.s2),
         :rho12 => RHO_GUARD .* tanh.(Xr * β̂.rho),
+        :eta_rho12 => Xr * β̂.rho,
     )
     _, u_hat, _, _ = marginal_nll(prob, Q_cond, θ̂; n_newton = q4_n_newton)
     blups = reshape(Vector{Float64}(u_hat), 4, prob.n_total)   # 4 × G levels
@@ -1418,7 +1561,7 @@ function _q4_default_spatial_range(coords, G::Int)
 end
 
 function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fixed, marker, tree;
-                                 q4_g_tol::Real, q4_iterations::Int, q4_f_reltol::Real = 1e-7,
+                                 q4_g_tol::Real, q4_iterations::Int, q4_f_reltol::Real = _Q4_F_RELTOL,
                                  q4_n_newton::Int, q4_vcov::Bool, method::Symbol = :ML)
     marker[1] === :phylo_q4 || error("internal error: expected q4 phylo marker")
     grp = marker[2]
@@ -1505,6 +1648,7 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
             iterations = q4_iterations,
             n_newton = q4_n_newton,
             lc_zero = lc_zero,
+            check_status = false,
         )
     end
 
@@ -1595,6 +1739,7 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
         :sigma1 => exp.(Xs1 * β̂.s1),
         :sigma2 => exp.(Xs2 * β̂.s2),
         :rho12 => RHO_GUARD .* tanh.(Xr * β̂.rho),   # report the model's guarded ρ (engine uses RHO_GUARD)
+        :eta_rho12 => Xr * β̂.rho,
     )
     all_blups = reshape(Vector{Float64}(u_hat), 4, prob.n_total)
     keep = setdiff(1:phy.n_total, [phy.root_index])

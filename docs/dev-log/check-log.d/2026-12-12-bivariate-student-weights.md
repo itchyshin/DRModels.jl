@@ -1,0 +1,1 @@
+| 2026-12-12 | **Bivariate Student prior weights (CCE-24 D11-F3)** | Julia 1.12.6 bounds-checked regression and affected files, compiled drmTMB 0.9.0 reference, q4 smoke | Original 0 pass and 4 errors. Patched regression 20/20 and affected files 652/652. q4 log likelihood −256.5084. | Codex |

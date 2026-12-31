@@ -424,9 +424,35 @@ function _split_ranef(rhs; allow_phylo_slope::Bool = false,
             push!(fixed, t)
         end
     end
+    _refuse_repeated_re(re)
     fixed_rhs = isempty(fixed) ? ConstantTerm(1) :
                 length(fixed) == 1 ? fixed[1] : Tuple(fixed)
     return fixed_rhs, re, metav, structured, structured_slope, temporal_term, animal_slope
+end
+
+# The coefficients of a random-effect lhs as a sorted list, whatever the spelling: `0 + x` and `x + 0`
+# are the same term. `nothing` for a form that the routes refuse themselves.
+function _re_coefficients(lhs)
+    args = lhs isa FunctionTerm && lhs.f === (+) ? lhs.args : [lhs]
+    all(a -> a isa Term || (a isa ConstantTerm && a.n in (0, 1)), args) || return nothing
+    vars = String[string(a.sym) for a in args if a isa Term]
+    const_ = [a.n for a in args if a isa ConstantTerm]
+    return sort!(1 in const_ && !(0 in const_) ? push!(vars, "(Intercept)") : vars)
+end
+
+# The same coefficients twice on one grouping put one variance in the model twice: only the sum of the
+# two is determined, and the fit can still report convergence. drmTMB refuses it too. An exact repeat
+# does not reach this check, because StatsModels' `@formula` keeps one copy.
+function _refuse_repeated_re(re)
+    seen = Set{Tuple{Vector{String},Symbol}}()
+    for (lhs, grp) in re
+        coefs = _re_coefficients(lhs)
+        coefs === nothing && continue
+        (coefs, grp) in seen && throw(ArgumentError(
+            "drm: repeated random-effect term on `$grp`: the coefficient(s) `$(join(coefs, "`, `"))` " *
+            "appear in two terms, so their variance would enter the model twice. Keep one of them."))
+        push!(seen, (coefs, grp))
+    end
 end
 
 # Collect EVERY structured marker on a right-hand side, in source order, as a
@@ -675,6 +701,38 @@ function _ranef_sdg_mom_start(res0::AbstractVector, gidx::AbstractVector{<:Integ
     return 0.5 * log(max(σb2_mom, σb2_floor))
 end
 
+# #936: with an uncentred predictor (`year` beside `year^2`) the objective is so flat along one
+# direction that LBFGS can stop a fraction of a standard error short of the optimum, and where it
+# stops depends on the BLAS kernel. Finish with full Newton steps, each kept only if it lowers the
+# objective. A point that met `g_tol`, whose Newton step is within `_UNITFREE_SE_TOL` standard
+# errors, or whose Hessian is not positive definite, is returned unchanged, and so is the point of
+# a run that stopped at a user's `maxit`, which stays the limit of the work done. A `maxit` that
+# the run did not reach changes nothing.
+function _newton_finish(nll, res, g_tol::Real; maxsteps::Int = 5)
+    θ = Optim.minimizer(res)
+    scope = _active_control_scope()
+    scope !== nothing && scope.control.maxit !== nothing && _optim_capped(res) && return θ
+    x, fx = θ, nll(θ)
+    isfinite(fx) || return θ
+    for _ in 1:maxsteps
+        g = ForwardDiff.gradient(nll, x)
+        all(isfinite, g) && maximum(abs, g) > g_tol || break
+        H = ForwardDiff.hessian(nll, x)
+        all(isfinite, H) && all(>(0), diag(H)) || break
+        D = 1 ./ sqrt.(diag(H))
+        C = cholesky(Symmetric(H .* (D * D')); check = false)
+        issuccess(C) || break
+        V = inv(C)                                     # covariance in units of `D`
+        δ = V * (D .* g)
+        maximum(abs.(δ) ./ sqrt.(abs.(diag(V)))) > _UNITFREE_SE_TOL || break
+        xn = x .- D .* δ
+        fn = nll(xn)
+        fn < fx || break
+        x, fx = xn, fn
+    end
+    return x
+end
+
 # One restart, deterministic, keep the best objective (mirrors the boundary-
 # restart pattern in `_fit_correlated_ranef_gaussian`, #762/#837). `θ0` is the
 # data-driven start; `θ0_restart` is always-interior (the historical default).
@@ -696,13 +754,34 @@ end
 # guard's job to flag as a boundary fit either way -- see its docstring -- not
 # a reason to crash on one representative of the tie and not the other). On a
 # near-tie, prefer whichever result sits closer to the interior.
+#
+# `maxit` / `start` / `multi_start` (#1219, #1508). The first start is this whole procedure
+# (from `start` when given, capped by `maxit` when given), so with neither it is the
+# default fit to the last bit. Starts 2..k are single runs from perturbed starts, and
+# `_ctl_optimize` keeps a converged start over one that did not converge (#1470), judged by
+# the unit-free check that sets `converged` on this route's fit.
 function _re_lbfgs_with_restart(nll, θ0::AbstractVector, θ0_restart::AbstractVector,
                                 g_tol::Real, lσb_idx::Int, scale_ref::Real)
     scope = _active_control_scope()
+    if scope !== nothing && _ctl_starts_requested(scope.control)
+        return _ctl_optimize_nll(nll, θ0; g_tol = g_tol,
+            finish = res -> _newton_finish(nll, res, g_tol),
+            first_run = (x0, opts, method) -> _re_lbfgs_restart_run(
+                nll, x0, θ0_restart, g_tol, lσb_idx, scale_ref, nothing, :default, method, opts))
+    end
     requested = scope === nothing ? :default : scope.control.optimizer
-    method_name = requested === :bfgs ? :bfgs : :lbfgs
     method = requested === :bfgs ? Optim.BFGS() : Optim.LBFGS()
     scope !== nothing && requested !== :default && (scope.used_optim = true)
+    return _re_lbfgs_restart_run(nll, θ0, θ0_restart, g_tol, lσb_idx, scale_ref, scope,
+                                 requested, method, Optim.Options(g_tol = g_tol))
+end
+
+# The primary run and its conditional restart. `scope` is where the runs are recorded
+# (`nothing` under `multi_start`, where `_ctl_optimize` records one entry per start).
+function _re_lbfgs_restart_run(nll, θ0::AbstractVector, θ0_restart::AbstractVector,
+                               g_tol::Real, lσb_idx::Int, scale_ref::Real, scope,
+                               requested::Symbol, method, opts)
+    method_name = method isa Optim.BFGS ? :bfgs : :lbfgs
     finish(res, stage) = begin
         scope !== nothing && (scope.selected_optimizer_stage = stage)
         res
@@ -730,7 +809,6 @@ function _re_lbfgs_with_restart(nll, θ0::AbstractVector, θ0_restart::AbstractV
         push!(scope.optimizer_runs, run)
         return run
     end
-    opts = Optim.Options(g_tol = g_tol)
     res = Optim.optimize(nll, θ0, method, opts; autodiff = :forward)
     record(:primary, θ0, res)
     θ̂ = Optim.minimizer(res)
@@ -961,8 +1039,12 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
     # near n ~ 4e7. Far outside any dataset this route is built for, but if that
     # ever changes, normalise the objective by n the way fit_q4_sparse_tmb.jl and
     # reml_q4.jl do -- do NOT add a #491-style fallback, which only papers over it.
+    # A user `start` reaches this fitter on the original scale; tell the control scope where
+    # the mean block, the sigma intercept and the log SD sit (a no-op off the rescaled route).
+    j0σ = findfirst(==("(Intercept)"), nmσ)
+    _y_rescale_layout!(1:pμ, j0σ === nothing ? [pμ + pσ + 1] : [pμ + j0σ, pμ + pσ + 1])
     res = _re_lbfgs_with_restart(nll, θ0, θ0_restart, g_tol, pμ + pσ + 1, std(res0))
-    θ̂ = Optim.minimizer(res)
+    θ̂ = _newton_finish(nll, res, g_tol)
     H = ForwardDiff.hessian(nll, θ̂)
     # #1114 (#968 convention): sigma running off to 0 overflows the Hessian; withhold
     # the vcov and report converged = false instead of the LAPACK ArgumentError.
@@ -1037,13 +1119,8 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
         _unitfree_converged(H, score) &&
         (sd_prior === nothing || (_sd_prior_interior(θ̂[end]) &&
             _sd_prior_stationary(score, θ̂, map_objective)))
-    # Profile intervals use the full ML objective, while stationarity for an
-    # unpenalized REML fit is assessed against the restricted objective that was
-    # optimized. Keep both roles in a callable objective so inference still sees
-    # ML and the convergence gate sees REML.
-    reml_full_grad!(g, θ) = ForwardDiff.gradient!(g, nll_reml, θ)
     fit_nll = if reml && prior_rows === nothing && sd_prior === nothing
-        _FitObjectiveGradient(nll_reml, reml_full_grad!, nll_ml)
+        _reml_fit_nll(nll_reml)
     else
         prior_rows === nothing ? nll_ml : nll
     end
@@ -1274,7 +1351,15 @@ function _fit_correlated_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, xs,
     end
     φ̂ = Optim.minimizer(res)
     θ̂ = reported_theta(φ̂)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    H = ForwardDiff.hessian(nll, θ̂)
+    # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
+    # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
+    # rescaled predictor trips on the same stationary fit.
+    converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    # `V` is assigned after the gradient call: the objective closure assigns an
+    # outer `V`, which a Dual-valued call would otherwise leave in the fit.
+    V = _vcov_from_hessian(H)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :recov => (pμ+pσ+1):(pμ+pσ+3)]
     names = [:mu => nmμ, :sigma => nmσ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => Xμ * θ̂[1:pμ]); obs = Dict(:mu => Vector{Float64}(y))
@@ -1290,7 +1375,7 @@ function _fit_correlated_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, xs,
     end
     re = Dict(Symbol(grp) => blup)
     _record_cond_fit!(scales, blup[gidx, 1] .+ xs .* blup[gidx, 2])   # fitted-row modes for `fitted(fit)`
-    fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll_ml(θ̂), n, drm_optim_converged(res), means, obs, scales), nll), re)
+    fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll_ml(θ̂), n, converged, means, obs, scales), nll), re)
     reml && return _withreml(fit, -nll(θ̂), -nll_ml(θ̂))
     return fit
 end
@@ -1348,6 +1433,9 @@ Random-effect covariance summary per grouping factor.
 - Independent slope exported as one `:recov` log-SD (`<group>:L11`) by the
   internal `_fit_corr_locscale` (not reached by `drm()`): a 1×1 matrix holding
   that slope's variance `L11²`.
+- Correlated block beside independent intercepts (`(1 + x | g) + (1 | h)`): the block's 2×2
+  covariance under `:g` and each intercept's 1×1 variance under its own grouping, as for
+  the same terms fitted alone. `re_sd` returns the matching SDs.
 - Scalar / structured variance components (`(1 | g)`, `relmat`/`animal`/`phylo`):
   a 1×1 matrix holding that component's variance `σ²`. A fit with two structured
   components (e.g. `phylo(1|species) + relmat(1|id)`) reports both, keyed by
@@ -1357,7 +1445,8 @@ function vc(fit::DrmFit)
     # Location-scale-scale fits (#544): the RE variance varies by group-level
     # covariates, so a single component matrix is ill-defined -- refuse.
     split_logsd = _split_logsd_decode(fit)
-    split_logsd === nothing && _has_sd_regression_block(fit) &&
+    corr_theta = _corr_theta_decode(fit)
+    split_logsd === nothing && corr_theta === nothing && _has_sd_regression_block(fit) &&
         throw(ArgumentError("vc: this fit models the random-effect SD with covariates " *
             "(`sd(group) ~ ...`); use `coef(fit, :sd)` for the log-SD coefficients."))
     d = Dict{Symbol,Matrix{Float64}}()
@@ -1371,8 +1460,19 @@ function vc(fit::DrmFit)
     if split_logsd !== nothing
         d[Symbol(split_logsd[1])] = split_logsd[4]
     end
+    # Bivariate Gaussian ordinary `(1 | p | g)`: the 2x2 group covariance of the (mu1, mu2) pair, or of
+    # the (log sigma1, log sigma2) pair.
+    (_is_biv_ordinary_re_fit(fit) || _is_biv_sigma_re_fit(fit)) && (d[Symbol(fit.ranef.group)] = Matrix{Float64}(fit.ranef.Sigma_g))
+    if corr_theta !== nothing
+        for b in corr_theta.blocks
+            d[Symbol(b.group)] = b.covariance
+        end
+        for e in corr_theta.extras
+            d[Symbol(e.group)] = fill(e.sd^2, 1, 1)
+        end
+    end
     for (p, r) in fit.blocks
-        split_logsd !== nothing && p === :recov && continue
+        (split_logsd !== nothing || corr_theta !== nothing) && p === :recov && continue
         if p === :recov && (scalar = _recov_scalar_logsd(fit, r)) !== nothing
             # One estimated slope log-SD. Var(b) = L11²; the pinned axis is not exported.
             d[Symbol(scalar.group)] = fill(scalar.sd^2, 1, 1)
@@ -1588,10 +1688,10 @@ function _fit_multi_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ
     # #977: above `_MULTI_RE_DENSE_HESSIAN_MAXQ` RE columns the Dual-number dense
     # QR is O((n + q) q²) per Hessian column, so the Hessian is instead a central
     # difference of the exact sparse analytic gradient (same guards below).
+    pen = oftype(sum(θ̂), 1e18)
+    Hθ = q <= _MULTI_RE_DENSE_HESSIAN_MAXQ ? ForwardDiff.hessian(nll_opt, θ̂) :
+         _multi_re_fd_hessian(grad!, θ̂)
     V = let
-        pen = oftype(sum(θ̂), 1e18)
-        Hθ = q <= _MULTI_RE_DENSE_HESSIAN_MAXQ ? ForwardDiff.hessian(nll_opt, θ̂) :
-             _multi_re_fd_hessian(grad!, θ̂)
         if nll_opt(θ̂) >= pen || !all(isfinite, Hθ) || !isposdef(Symmetric(Hθ))
             @warn "multi-RE Gaussian vcov: Hessian is not usable (near-singular " *
                   "capacitance or penalty leak); returning NaN standard errors."
@@ -1614,6 +1714,7 @@ function _fit_multi_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ
               "objective is flat there, so the reported σ is the clamped value and the " *
               "scale-coefficient Wald SEs are unreliable."
     scales = Dict(:sigma => exp.(clamp.(ησ̂, -30.0, 30.0)))
+    _record_clamps!(scales; sigma = (-30.0, 30.0))
     # Conditional RE estimates (BLUPs) per component. The whitened solve C\ZtDir is
     # in σ-scaled units; the BLUP is b̂ = σ_col ⊙ (C \ ZtDir), split back per factor.
     blup = let
@@ -1641,19 +1742,26 @@ function _fit_multi_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ
         bscaled = _multi_re_factor(des.Z * Diagonal(σcol), exp.(-ησ), r).bhat
         _record_cond_fit!(scales, des.Z * (σcol .* bscaled))
     end
-    converged = drm_optim_converged(res)
+    # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
+    # and the Newton step in SE units, not `g_converged` (absolute 1e-8). The
+    # gradient is the analytic one the optimiser used (`grad!` is the ML nll), or
+    # the AD gradient of the REML objective. A penalty leak or unusable Hessian
+    # is not converged (V is NaN there).
+    score_opt = reml ? ForwardDiff.gradient(nll_opt, θ̂) : (g_opt = zeros(length(θ̂)); grad!(g_opt, θ̂); g_opt)
+    converged = !_optim_capped(res) && nll_opt(θ̂) < pen &&
+        _unitfree_converged(Hθ, score_opt)
     if penalized && !isempty(sd_priors)
         score = zeros(length(θ̂)); grad!(score, θ̂)
         # `grad!` differentiates the penalized `nll`, including under REML,
         # where the optimiser itself targets `nll_opt`.
         converged = _multi_sd_prior_converged(converged, score, θ̂, sd_priors, nll(θ̂))
     end
-    fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, converged, means, obs, scales), nll, grad!), blup)
+    fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, converged, means, obs, scales),
+        reml && !penalized ? nll_reml : nll, reml && !penalized ? nothing : grad!), blup)
     if penalized
         return isempty(sd_priors) ? _with_fixed_priors(fit, prior_rows, data_nll; preserve_grad=true) :
                _with_multi_sd_priors(fit, prior_rows, sd_priors, data_nll, prior_specs)
     end
-    # Profile intervals reuse the ML nll (same convention as the `(1 | g)` REML route).
     reml && return _withreml(fit, -nll_reml(θ̂), -nll(θ̂))
     return fit
 end
@@ -1732,7 +1840,16 @@ function _fit_sigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, nmμ, nm
     θ0[pμ+1] = log(std(res0) + eps())
     θ0[pμ+pσ+1] = log(0.5 * std(res0) + eps())   # σ_b init
     res = Optim.optimize(obj, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(obj, θ̂))
+    θ̂ = Optim.minimizer(res)
+    H = ForwardDiff.hessian(obj, θ̂)
+    # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
+    # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
+    # rescaled predictor trips on the same stationary fit.
+    converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(obj, θ̂))
+    # `V` is assigned after the gradient call: the objective closure assigns an
+    # outer `V`, which a Dual-valued call would otherwise leave in the fit.
+    V = _vcov_from_hessian(H)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     # Tag the RE-SD name with `_logsigma`: this random intercept lives on the
     # log-σ (scale) axis, so `re_sd`/`vc` surface a value that is NOT comparable to
@@ -1741,7 +1858,7 @@ function _fit_sigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, nmμ, nm
     names = [:mu => nmμ, :sigma => nmσ, :resd => ["$(grp)_logsigma"]]
     means = Dict(:mu => Xμ * θ̂[1:pμ]); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))   # population (b=0) σ
-    fit = _withnll(DrmFit(fam, blocks, names, θ̂, V, -obj(θ̂), n, drm_optim_converged(res), means, obs, scales), obj)
+    fit = _withnll(DrmFit(fam, blocks, names, θ̂, V, -obj(θ̂), n, converged, means, obs, scales), obj)
     laplace && return _withmarginal(fit, :Laplace)
     aghq && return _withmarginal(fit, :AGHQ)
     return fit
@@ -2020,7 +2137,15 @@ function _fit_musigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, nmμ, 
     θ0[pμ+pσ+2] = log(0.3)
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     θ̂ = Optim.minimizer(res)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
+    H = ForwardDiff.hessian(nll, θ̂)
+    # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
+    # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
+    # rescaled predictor trips on the same stationary fit.
+    converged = !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    # `V` is assigned after the gradient call: the objective closure assigns an
+    # outer `V`, which a Dual-valued call would otherwise leave in the fit.
+    V = _vcov_from_hessian(H)
 
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+2)]
     # Same `_logsigma`-suffix convention as `_fit_sigma_ranef_gaussian` (#322):
@@ -2046,7 +2171,7 @@ function _fit_musigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, nmμ, 
     re = Dict(Symbol(grp) => blup_mu, Symbol("$(grp)_logsigma") => blup_sigma)
     _record_cond_fit!(scales, blup_mu[gidx])   # fitted-row mean modes for `fitted(fit)` (Gaussian mean ignores the sigma mode)
 
-    fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, drm_optim_converged(res), means, obs, scales), nll), re)
+    fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll), re)
     return _withmarginal(fit, :Laplace)
 end
 

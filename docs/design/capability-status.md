@@ -50,6 +50,7 @@ are separate exports. Every row below has a source file under `src/` and a
 | Beta proportions | implemented |
 | Truncated NB2 (zero-truncated counts) | implemented |
 | Hurdle NB2 | implemented |
+| Hurdle Poisson (`hu` on `Poisson()` / `TruncatedPoisson()`) | refused, as in drmTMB (#726) |
 | Cumulative logit (ordinal) | implemented |
 | Beta-binomial proportions | implemented |
 | Zero-one-inflated beta | implemented |

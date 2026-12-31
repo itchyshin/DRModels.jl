@@ -14,6 +14,7 @@
 # not Poisson-only. Issue #136 stays OPEN (phylo/crossed/ZI public VA + 136e later).
 
 using DRModels
+using StableRNGs
 using Test
 using Random
 import Distributions
@@ -39,7 +40,7 @@ end
 @testset "Rung 1 public VA frontend (#136)" begin
 
     @testset "Binomial marginal=:VA routes to _fit_binomial_ranef_va" begin
-        rng = MersenneTwister(20260808)
+        rng = StableRNG(20260808)
         G = 40; per = 10; n = G * per
         g = repeat(1:G, inner = per); x = randn(rng, n)
         ntr = fill(8.0, n)
@@ -67,7 +68,7 @@ end
     end
 
     @testset "NB2 marginal=:VA routes to _fit_nb2_ranef_va" begin
-        rng = MersenneTwister(202608081)
+        rng = StableRNG(202608081)
         G = 40; per = 10; n = G * per
         g = repeat(1:G, inner = per); x = randn(rng, n)
         β = [0.4, 0.5]; θsz = 3.0; σb = 0.5
@@ -93,7 +94,7 @@ end
     end
 
     @testset "Gamma marginal=:VA routes to _fit_gamma_ranef_va" begin
-        rng = MersenneTwister(202608082)
+        rng = StableRNG(202608082)
         G = 40; per = 10; n = G * per
         g = repeat(1:G, inner = per); x = randn(rng, n)
         β = [0.4, 0.5]; α = 4.0; σb = 0.5
@@ -119,7 +120,7 @@ end
     end
 
     @testset "Beta marginal=:VA routes to _fit_beta_ranef_va" begin
-        rng = MersenneTwister(202608083)
+        rng = StableRNG(202608083)
         G = 40; per = 10; n = G * per
         g = repeat(1:G, inner = per); x = randn(rng, n)
         β = [0.3, -0.6]; φ = 12.0; σb = 0.5
@@ -145,7 +146,7 @@ end
     end
 
     @testset "mixed LA/VA AIC and LRT error (NB2)" begin
-        rng = MersenneTwister(1363)
+        rng = StableRNG(1363)
         G = 30; per = 8; n = G * per
         g = repeat(1:G, inner = per); x = randn(rng, n)
         y = Float64.([rand(rng, Distributions.NegativeBinomial(4.0, 4.0 / (4.0 + exp(0.3 + 0.4 * x[i] + 0.4 * randn(rng)))))
@@ -163,7 +164,7 @@ end
     end
 
     @testset "method=:VA rejected with pointer to marginal (Binomial)" begin
-        rng = MersenneTwister(3)
+        rng = StableRNG(3)
         G = 16; per = 6; n = G * per
         g = repeat(1:G, inner = per); x = randn(rng, n)
         ntr = fill(6.0, n)
@@ -180,7 +181,7 @@ end
     end
 
     @testset "unsupported VA rejects citing #136" begin
-        rng = MersenneTwister(7)
+        rng = StableRNG(7)
         G = 16; per = 8; n = G * per
         g = repeat(1:G, inner = per); h = repeat(1:G, inner = per)[randperm(rng, n)]
         x = randn(rng, n)
@@ -241,7 +242,7 @@ end
     end
 
     @testset "marginal=:LA reproduces the default Laplace fit" begin
-        rng = MersenneTwister(99)
+        rng = StableRNG(99)
         G = 24; per = 6; n = G * per
         g = repeat(1:G, inner = per); x = randn(rng, n)
         ntr = fill(6.0, n)

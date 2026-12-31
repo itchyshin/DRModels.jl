@@ -62,6 +62,28 @@ function (o::LocScaleObjective)(θ)
     return result.status.ok ? result.value : 1e18
 end
 
+# The stored `LocScaleObjective` reads θ in the engine packing
+# `[βμ; βψ; logL11, L21, logL22]`, while `DrmFit.theta` is in public `:recov`
+# order `[βμ; βψ; logL11, logL22, L21]`. The swap of the last two entries is an
+# involution, so one permutation maps either way. Code holding a public θ must
+# go through these helpers before calling the objective (#1660).
+_ls_recov_perm(o::LocScaleObjective) =
+    (base = size(o.Xμ, 2) + size(o.Xψ, 2); vcat(collect(1:base), [base + 1, base + 3, base + 2]))
+
+# Public-order view of a fit objective: a `LocScaleObjective` is wrapped so that
+# it accepts `fit.theta`; any other objective is returned unchanged.
+function _public_order_objective(nll)
+    nll isa LocScaleObjective || return nll
+    perm = _ls_recov_perm(nll)
+    return θ -> nll(θ[perm])
+end
+
+# In-place gradient of the same objective, in public order (#1660).
+function _ls_public_score(o::LocScaleObjective)
+    perm = _ls_recov_perm(o)
+    return (g, θ) -> (g[perm] = _ls_objective_gradient(o, θ[perm]); g)
+end
+
 function _ls_objective_gradient(o::LocScaleObjective, θ)
     o.whitened || return _ls_marginal_grad(o.kind, o.y, o.Xμ, o.Xψ, o.gidx, o.G, o.Q, θ)
     return _ls_whitened_eval(o.kind, o.y, o.Xμ, o.Xψ, o.gidx, o.G, o.Q, θ,
@@ -127,6 +149,58 @@ _ls_refine_options(g_tol, iterations) =
     Optim.Options(g_tol=g_tol, iterations=iterations,
                   x_abstol=NaN, x_reltol=NaN, f_abstol=NaN, f_reltol=NaN,
                   extended_trace=true, callback=_ls_refine_stall_callback())
+
+# Failure stop for the certified-refinement ladder. Near a zero-variance boundary
+# a run can enter a region where the inner mode solve cannot be certified. Each
+# such objective call returns the 1e18 sentinel only after the inner solve has
+# used up its own iterations, so it costs 10-1000 times a good call, and one run
+# can make thousands of them. Measured 2026-12-23 on 78 bootstrap refits (Gamma
+# and NB2 phylo location-scale): failed calls took 95-99% of the time of the four
+# slowest runs (128-364 s each), and all four were then rejected.
+#
+# A run is therefore set aside at `_LS_REFINE_MAX_FAILED` failed calls and the
+# ladder goes on with the next method or start. The limit is above the largest
+# count seen in an accepted run, 337 (the other accepted runs had at most 28). A
+# limit of 50 set that run aside; the next accepted run had the same likelihood
+# but stopped so far along the flat variance direction that no covariance came out.
+# A set-aside run is not a rejected one: if no other run is accepted, the runs
+# set aside are repeated without the limit, so no fit is lost by the stop.
+# The certificate itself is unchanged.
+const _LS_REFINE_MAX_FAILED = 500
+
+struct _LSRefineSetAside <: Exception end
+
+function _ls_refine_failure_stop(nll, max_failed::Int)
+    failed = 0
+    return function (θ)
+        value = nll(θ)
+        if value >= 1e18
+            failed += 1
+            failed >= max_failed && throw(_LSRefineSetAside())
+        end
+        return value
+    end
+end
+
+# First accepted result of `attempt(route, max_failed)` over `routes`, or `nothing`.
+# `attempt` returns `nothing` for a rejected run and a `_LSRefineSetAside` for one
+# stopped by the limit; those are repeated without it when nothing was accepted.
+function _ls_first_accepted(attempt, routes)
+    set_aside = Any[]
+    for route in routes
+        result = attempt(route, _LS_REFINE_MAX_FAILED)
+        if result isa _LSRefineSetAside
+            push!(set_aside, route)
+        elseif result !== nothing
+            return result
+        end
+    end
+    for route in set_aside
+        result = attempt(route, typemax(Int))
+        result === nothing || return result
+    end
+    return nothing
+end
 
 """
     _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q; ...)
@@ -224,7 +298,8 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
     # A trust-region solve may stop unsuccessfully near a zero-variance
     # boundary while its inner mode remains valid. Try BFGS with backtracking,
     # L-BFGS with backtracking, and default L-BFGS in that order; for each
-    # method, try the failed endpoint before the canonical start. None of these
+    # method, try the failed endpoint before the canonical start. A run whose
+    # objective keeps failing is put last (`_ls_first_accepted`). None of these
     # routes relaxes convergence: a candidate replaces the failed result only
     # after a fresh exact gradient and no-worse-objective certificate.
     # Successful fits and the legacy raw route bypass the entire ladder.
@@ -234,10 +309,11 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
             baseline = _ls_whitened_eval(kind, y, Xμ, Xψ, gidx, G, Q, θ̂, Zη, Zψ;
                                          gradient=false)
             if baseline.status.ok && isfinite(baseline.value)
-                function certified_refinement(start, method)
+                function certified_refinement((method, start), max_failed)
                     warm[] = nothing
                     try
-                        candidate = Optim.optimize(nll, g!, copy(start), method,
+                        candidate = Optim.optimize(_ls_refine_failure_stop(nll, max_failed), g!,
+                                                     copy(start), method,
                                                      _ls_refine_options(g_tol, iterations))
                         θc = Optim.minimizer(candidate)
                         if Optim.converged(candidate) && all(isfinite, θc)
@@ -256,6 +332,7 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
                         end
                     catch err
                         err isa InterruptException && rethrow(err)
+                        err isa _LSRefineSetAside && return err
                     finally
                         warm[] = nothing
                     end
@@ -272,11 +349,8 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
                     Optim.LBFGS(linesearch=Optim.LineSearches.BackTracking()),
                     Optim.LBFGS(),
                 )
-                refined = nothing
-                for method in methods, start in (θ̂, θ0)
-                    refined = certified_refinement(start, method)
-                    refined === nothing || break
-                end
+                refined = _ls_first_accepted(certified_refinement,
+                                             ((method, start) for method in methods for start in (θ̂, θ0)))
                 if refined !== nothing
                     res, θ̂ = refined
                     optimizer = :certified_refinement

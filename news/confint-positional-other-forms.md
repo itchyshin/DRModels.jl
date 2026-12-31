@@ -1,0 +1,1 @@
+- `confint` given a block name as a string, a pair or a vector in the second position, and `profile_result` given any of these or a symbol there, now raise an `ArgumentError` that shows the `parm =` call, instead of a `MethodError` (#1593).

@@ -93,15 +93,15 @@ using Statistics
     ncoef = sum(length(last(p)) for p in fit.coefnames)
 
     @testset "bootstrap_result: replicates run and return finite endpoints" begin
-        res = bootstrap_result(fit; data = data, B = 8, rng = MersenneTwister(3))
+        res = bootstrap_result(fit; data = data, B = 10, rng = MersenneTwister(3))
         @test res.failed == 0
-        @test res.used == 8
+        @test res.used == 10
         @test length(res.summary) == ncoef
         @test all(isfinite(r.lower) && isfinite(r.upper) for r in res.summary)
     end
 
     @testset "bootstrap_ci: same, via the CI-only surface" begin
-        ci = bootstrap_ci(fit; data = data, B = 8, rng = MersenneTwister(4))
+        ci = bootstrap_ci(fit; data = data, B = 10, rng = MersenneTwister(4))
         @test length(ci) == ncoef
         @test all(isfinite(r.lower) && isfinite(r.upper) for r in ci)
     end

@@ -1,0 +1,1 @@
+- **The Poisson animal intercept-slope mode solver no longer overflows with huge slope loadings (W15D-06-F3).** Loadings are scaled by the square root of the rate before they are squared, so a finite curvature is no longer formed as Inf. Ordinary values are unchanged.

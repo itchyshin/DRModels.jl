@@ -21,7 +21,7 @@ check_drm(fit)
 
 The report is a `NamedTuple`:
 
-- `convergence_status` reports `:converged`, `:boundary`, or `:degenerate`.
+- `convergence_status` reports `:converged`, `:not_converged`, `:boundary`, or `:degenerate`.
   `converged` is `true` exactly when this status is `:converged`, matching
   [`is_converged`](@ref). The raw optimiser flag is `fit.converged`.
 - `max_abs_grad` — `max|∇nll|` at the solution, the largest slope of the
@@ -51,6 +51,21 @@ The report is a `NamedTuple`:
     These checks are numerical diagnostics, not a model-adequacy test. Read
     `max_abs_grad`, `grad_source`, the covariance checks, and the fitted
     parameter values together.
+
+[`convergence_info`](@ref) returns the status with the values it was decided on:
+
+```julia
+convergence_info(fit)
+```
+
+- `max_gradient` is the largest distance, in standard errors, that one more Newton step would
+  move any parameter. The fit is `:not_converged` when it is above `0.001`. This number does not
+  depend on the units of the response or the covariates, or on the number of observations, so it can
+  be read the same way for every fit. `max_abs_grad` above is the raw slope and does depend on them.
+- `boundary_params` names each parameter at a boundary and the kind of boundary.
+- `pd_hessian` is `missing` when standard errors were not computed.
+
+drmTMB uses the same rule and the same names.
 
 ## Step 2 — read the failure mode
 
@@ -112,6 +127,7 @@ independent term, as in `(0 + x | g)` alone. A profile interval,
 This advice applies to variance components estimated at zero. A Student-t
 shape parameter near its infinite-`nu` Gaussian limit is a different
 identification problem: the data may weakly distinguish large values of `nu`.
+A `Student()` fit with a fitted `nu` above 1000 is reported as `:boundary`.
 If its standard error is zero or non-finite, do not interpret the Wald
 interval; the optimizer flag alone does not make that uncertainty reliable.
 Compare with a Gaussian fit when it answers the same question, and use a
@@ -135,6 +151,12 @@ and the identified coefficients are unchanged (the covariance is still the
 pseudo-inverse); drop or recode the aliased column and refit. This matches
 drmTMB's `convergence_status() == "degenerate"` for the same designs.
 
+A predictor that takes one value on every row used in the fit is the simplest case:
+next to an intercept its effect cannot be estimated. The warning then says that the
+predictor never varies. This includes a predictor that varies only on rows dropped
+for a missing response. In an `sd()` formula it is an error, not a warning, and the
+message names the predictor.
+
 ### Stopped early
 
 If `converged` is `false` but `max_abs_grad` is still sizable, the optimiser ran
@@ -154,12 +176,27 @@ control_info(fit5).start_logliks     # one log-likelihood per start
 control_info(fit5).starts_agree      # false (and a warning) if they disagree
 ```
 
+The kept start is the one with the highest log-likelihood among those that
+converged with a positive-definite Hessian. Only when there is no such start is a
+converged start at a flat or singular point kept, and only when none converged the
+best of the rest. So the kept log-likelihood can be lower than another one in
+`start_logliks`; compare them before you report the fit.
+
 `maxit`, `start` and `multi_start` work on the fixed-effect routes of the
-univariate families. On a model with a random, structured or `meta_V` term
-(and on bivariate models) they are refused with an `ArgumentError` before
-fitting, so there is no multi-start check for a `(1 | g)` fit yet, although
-drmTMB's `drm_control(multi_start =)` accepts it there (#1219). You can request `:lbfgs` or `:bfgs` directly on those
-primary ML fits. Hold the model, data and internal-scale start fixed when
+univariate families, and on a model with one random intercept `(1 | g)` on the
+mean and no other random term for `Gaussian` (ML or REML), `Poisson` (ML),
+`NegBinomial2`, `Gamma`, `Beta`, `LogNormal`, `Student` and `Binomial`, on the
+default fitting route. There the first start of
+`multi_start` is the default fit itself. This holds whatever the units of the
+response. A default Gaussian ML fit of a response whose SD is outside 0.01 to
+100 runs on a rescaled copy and is mapped back, and with these fields the
+random-intercept fit does the same: `start` is given on the scale of the data,
+and so are the starts and log-likelihoods in `control_info(fit)`. REML fits are
+not rescaled, with or without these fields. On any other model with a random,
+structured or `meta_V` term (and on bivariate models) they are refused with an
+`ArgumentError` before fitting, although drmTMB's `drm_control(multi_start =)`
+accepts them there (#1219). You can request `:lbfgs` or `:bfgs` directly on the
+fixed-effect primary ML fits. Hold the model, data and internal-scale start fixed when
 comparing methods:
 
 ```julia
@@ -179,8 +216,8 @@ Gaussian ML with one mean random intercept `(1 | g)` also accepts `:lbfgs` or
 `:bfgs`; its data-driven start, conditional restart, exact-gradient check and
 boundary tie rule still apply. Its own two starts are reported separately in
 `optimizer_runs`, and `selected_optimizer_stage` names the one retained.
-`maxit`, `start`, `multi_start`, `seed` and `jitter` are not available on this random-intercept
-route. Gaussian selection requires the ordinary ML route with
+`maxit`, `start` and `multi_start` are available on this random-intercept route with
+`optimizer = :default` only, not together with an explicit method. Gaussian selection requires the ordinary ML route with
 `algorithm = :auto`, and refuses alternate integration, imputation or
 profiling options. Other random, structured, bivariate and REML routes refuse
 an explicit optimizer by name. `profile_result`, `confint(...; method = :profile)`
@@ -218,12 +255,54 @@ g' * (H \ g)                        # scaled Newton decrement: a stationarity au
 `gradient` and `hessian` are of the negative log-likelihood the
 optimiser minimised, in the same order and on the same scale as `coef(fit)`.
 
+### Parameter values the optimiser refuses
+
+Two groups of fits treat some valid parameter values as out of range, because the
+calculation loses accuracy there. This is a numerical limit, not a statistical one, so an
+estimate that belongs in such a region cannot be reached.
+
+- **Gaussian and LogNormal `phylo(1 | species)` on the mean with a constant `sigma`, sparse route (the default).** The
+  objective returns a penalty (`1e18`) when `sigma` is less than about 1.2e-4 times the
+  phylogenetic SD, or when the log of either SD is 50 or more in absolute value. Below that ratio
+  the log-likelihood is a small difference of large numbers and can even change sign. Data with
+  almost no residual variation around the tree are affected.
+- **Coupled location-scale fits of NegBinomial2 and Gamma, `(1 | p | g)` on both the mean and
+  `sigma`.** Every row must have a mean predictor strictly inside ±30, and a `sigma` predictor
+  strictly inside ±15 for NegBinomial2 (log `sigma`) or ±30 for Gamma (the log shape). A set of
+  parameters that puts one row outside is refused. That includes a row on which the random effects
+  have no influence, although its likelihood could be computed.
+
+What helps depends on the limit.
+
+**Sparse phylogenetic mean fits.** A fit stopped by the first limit has a ratio of `sigma` to the
+phylogenetic SD of about 1.2e-4. It can still report `is_converged(fit) == true`; the signs are a
+warning that `sigma` is at its lower boundary, and `NaN` standard errors. Rescaling the response
+does not help, because it multiplies both SDs and leaves their ratio as it was.
+
+- *Gaussian, and all tips of the tree at the same distance from the root:* refit with
+  `algorithm = :gls`. This dense route fits the same model without this limit. It works with a full
+  species-by-species matrix, so it suits small and moderate trees.
+- *LogNormal on such a tree:* `LogNormal()` does not accept `algorithm`. Fit `log(y)` with
+  `Gaussian()` and `algorithm = :gls`. The coefficients and SDs mean the same. The log-likelihood is
+  that of `log(y)`; subtract `sum(log.(y))` to compare it with a LogNormal fit.
+- *Tips at different distances from the root:* `algorithm = :gls` scales the tree to a correlation
+  matrix, which is a different model there. It does not replace the default fit.
+
+**Coupled NegBinomial2 and Gamma fits.** Use a simpler model for `sigma`, and check predictors that
+take extreme values in a few rows. A Gamma response can also be rescaled, which moves only the mean
+predictor; counts cannot be rescaled. Standardising a predictor can help the search, but it does
+not change the fitted predictor of any row, so it cannot bring an estimate inside the limit.
+
 ## Step 3 — scale and standardise
 
 Check conditioning first. Two cheap fixes:
 
 - **Standardise covariates.** Predictors on wildly different scales make the
   Hessian ill-conditioned. Centre and scale continuous covariates before fitting.
+  With an uncentred predictor such as `year` or `year + year^2` the optimiser can also stop
+  below the optimum or stop with an error. An uncentred `year + year^2` beside `(1 | g)` often
+  stops short, also for `Gaussian`: the fit then reads `:not_converged` although
+  `fit.converged` is `true`. Centring `year` fixes it.
 - **Use ML for model comparison.** ML is the default and is comparable across
   fixed-effect structures; REML likelihoods are not. Keep ML when selecting
   models with [`aic`](@ref) / [`bic`](@ref).
