@@ -191,3 +191,29 @@ No full scorecard was re-run for this note, and the committed tables predate the
 - `re_gaussian_mu_sigma_re` was proposed as a KNOWN_GAP on 21 Dec. No approval is recorded, so it stays FAIL.
 - `ph_gaussian_reml` (D1, D19): #1091 changes this route to the joint REML standard errors, as drmTMB reports, following an owner decision of 23 Oct 2026. D1 (3 Dec) says the opposite, so the owner needs to confirm which one holds. The `known_gaps.tsv` row stays; it has no effect while the row passes.
 - `fe_poisson_hu`: DRModels.jl now refuses `hu` on `Poisson()`, as drmTMB does (#726).
+
+## D22. Three behaviour-only rows converted to numeric drivers (4 Dec 2026, lane red-1204n)
+
+`ft_profile_curve`, `ft_profile_targets` and `ft_corpairs` were EXISTS_ONLY. They now compare values; harness change only, no package code, tolerance (default rtol 1e-4) or expectation changed. Totoro run, same data and seeds: all three PASS (`ft_profile_curve`: profile CI of mu slope x, max rel diff 4.3e-6; `ft_profile_targets`: 5 estimates, 1.5e-10; `ft_corpairs`: n, mean, min, max of rho12, 4.8e-7). Julia `corpairs` returns the per-observation vector while R returns a summary row, so Julia is summarised (mean, min, max) in the row code.
+
+Fresh 4 Dec re-score at #1689 head c13e469c9 (Totoro, no LD_PRELOAD): PASS 154; the 3 bridge rows show NOT_RUN rc=139 only because the embedded-JuliaCall driver needs LD_PRELOAD=<julia>/lib/julia/libunwind.so.8; they PASS with it (157 at the head commit). Every other non-PASS row is excluded (held, documented, or fixed in an open draft PR).
+
+## D23. Five more behaviour-only rows given values (4 Dec 2026, lane red-1204n, batch 2)
+
+Harness change only (`rows_feat.py`); no package code, tolerance (default rtol 1e-4) or expectation changed. Totoro, same data and seeds as the scorecard:
+
+- `ft_check_drm`: PASS. Compares the overall ok flag and the converged status (both 1). The old R driver read `ck$ok`, which is NULL because `check_drm()` returns a data frame with the flag in `attr(ck, "ok")`; the existence-only rule had hidden that driver bug.
+- `ft_convergence_info`: PASS. Compares converged, positive-definite Hessian and the status label. Julia has no `convergence_info()`, and `control_info(fit)` returns `nothing` for this fit, so the Julia side now reads `check_drm(fit)` and `convergence_status(fit)`.
+- `ft_associate_pairs`: PASS. Latent-normal association alpha, eta and pair logLik (Gaussian x Bernoulli); max rel diff 1.0e-7.
+- `ft_structured_effects`: PASS. Number of structured terms (1) plus their dpar, kind and grouping labels (`mu`, `phylo`, `species`, all equal).
+- `ft_family`: still EXISTS_ONLY, although the family name now matches (`gaussian` on both sides). `compare.py` turns a differing `txt` field into a FAIL but does not count a matching one as a compared quantity, so a text-only row cannot reach PASS.
+
+Not converted: `bx_coevolution_summary`. It is built on the q4 fit that Shinichi marked KNOWN_GAP on 4 Dec, and `bx_coevolution_cor` and `bx_coevolution_vc` already compare the q4 numbers. `ft_print` and `ft_summary` are text output only.
+
+Question for Shinichi (Q-D23): should `compare.py` count a matching `txt` field as a compared quantity, so that text-only rows such as `ft_family` can PASS? (rec) Yes: count it, because a mismatch already fails the row, so counting matches makes the rule symmetric. This would change the PASS count by one (`ft_family`), so it is a scoring-rule change and is left for you to decide; it is not in this PR.
+
+Merged and re-run on 23 Dec 2026 (D22 and D23 were D5 and D6 on the #1711 branch). Against drmTMB 0.9.0, on this tree: `ft_profile_curve` (4.3e-6), `ft_profile_targets` (1.5e-10), `ft_corpairs` (4.8e-7), `ft_associate_pairs` (1.0e-7), `ft_check_drm`, `ft_convergence_info` and `ft_structured_effects` PASS; `ft_family` stays EXISTS_ONLY. The committed tables predate this, so they still show the old labels. The Q-D23 question is open and `compare.py` is unchanged.
+
+## D24. `ft_confint_bootstrap` on shared draws (23 Dec 2026, #1714)
+
+#1714 was written while the percentile convention was open. It is settled (D21), so its test now requires Julia's own endpoints, taken from drmTMB's 40 draws, to match drmTMB's; the `@test_broken` is gone. The scorecard row itself, where each side draws its own replicates, PASSES on this tree (worst endpoint 0.365, rule `approx:0.5`). Its row note is updated; no driver or tolerance changed.

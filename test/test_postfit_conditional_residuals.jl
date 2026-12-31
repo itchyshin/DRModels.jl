@@ -23,34 +23,34 @@
 # |cond_eta_re - L u| < 1e-6. Wrong-answer variant: the same oracle at u = 0 (the
 # population level, the old behaviour) must differ from the Julia residuals by > 0.2
 # somewhere, so the check can tell the two apart.
-using DRModels, Test, LinearAlgebra, Random, Statistics
+using DRModels, Test, LinearAlgebra, StableRNGs, Statistics
 import Distributions, ForwardDiff
 using SpecialFunctions: loggamma
 
 # Reuse the fixture builders (not the fits) of the route test files.
 if !isdefined(Main, :tf_case)
-    let src = read(joinpath(@__DIR__, "test_gamma_nb2_twofield_sd.jl"), String)
-        include_string(Main, src[1:first(findfirst("for (fam, shape) in", src)) - 1])
+    let f = joinpath(@__DIR__, "test_gamma_nb2_twofield_sd.jl"), src = read(f, String)
+        include_string(Main, src[1:first(findfirst("for (fam, shape) in", src)) - 1], f)
     end
 end
 if !isdefined(Main, :_psq2_fixture)
-    let src = read(joinpath(@__DIR__, "test_phylo_spatial_q2_sd.jl"), String)
-        include_string(Main, src[1:first(findfirst("@testset", src)) - 1])
+    let f = joinpath(@__DIR__, "test_phylo_spatial_q2_sd.jl"), src = read(f, String)
+        include_string(Main, src[1:first(findfirst("@testset", src)) - 1], f)
     end
 end
 if !isdefined(Main, :_lord_fixture)
-    let src = read(joinpath(@__DIR__, "test_labelled_ordinary_q2_sd.jl"), String)
-        include_string(Main, src[1:first(findfirst("@testset", src)) - 1])
+    let f = joinpath(@__DIR__, "test_labelled_ordinary_q2_sd.jl"), src = read(f, String)
+        include_string(Main, src[1:first(findfirst("@testset", src)) - 1], f)
     end
 end
 if !isdefined(Main, :_q34_fixture)
-    let src = read(joinpath(@__DIR__, "test_gaussian_ordinary_q3_q4_sd.jl"), String)
-        include_string(Main, src[1:first(findfirst("@testset", src)) - 1])
+    let f = joinpath(@__DIR__, "test_gaussian_ordinary_q3_q4_sd.jl"), src = read(f, String)
+        include_string(Main, src[1:first(findfirst("@testset", src)) - 1], f)
     end
 end
 if !isdefined(Main, :_gq2_fixture)
-    let src = read(joinpath(@__DIR__, "test_gaussian_structured_q2_sd.jl"), String)
-        include_string(Main, src[1:first(findfirst("@testset", src)) - 1])
+    let f = joinpath(@__DIR__, "test_gaussian_structured_q2_sd.jl"), src = read(f, String)
+        include_string(Main, src[1:first(findfirst("@testset", src)) - 1], f)
     end
 end
 
@@ -106,7 +106,7 @@ end
 function cr_resid(fam::Symbol, y, lin, ls; seed)
     n = length(y)
     ls = ls isa Real ? fill(float(ls), n) : ls
-    rng = Random.MersenneTwister(seed)
+    rng = StableRNG(seed)
     lo, hi = eps(), 1 - eps()
     N = Distributions.Normal()
     r = zeros(n)
@@ -137,7 +137,7 @@ function cr_check(fit, fam::Symbol, y, eta0, L, P, ls; label)
         @test haskey(fit.scales, :cond_eta_re)
         u = cr_modes(fam, y, eta0, L, P, ls)
         @test fit.scales[:cond_eta_re] ≈ L * u atol = 1e-6
-        rj = residuals(fit; type = :quantile, rng = Random.MersenneTwister(CR_SEED))
+        rj = residuals(fit; type = :quantile, rng = StableRNG(CR_SEED))
         ro = cr_resid(fam, y, eta0 .+ L * u, ls; seed = CR_SEED)
         r0 = cr_resid(fam, y, eta0, ls; seed = CR_SEED)
         @test maximum(abs, rj .- ro) < 1e-6
@@ -279,7 +279,7 @@ end
 # ---- F. joint mu + sigma ordinary random intercepts, each with an SD formula --
 
 function cr_joint_fixture(fam::Symbol; seed, n_id = 30, n_g = 24, n = 600, same = false)
-    rng = Random.MersenneTwister(seed)
+    rng = StableRNG(seed)
     n_g = same ? n_id : n_g
     gi = vcat(1:n_id, rand(rng, 1:n_id, n - n_id))
     gs = same ? gi : vcat(1:n_g, rand(rng, 1:n_g, n - n_g))
@@ -332,7 +332,7 @@ cr_joint_formula(same) = same ?
             end
             u = cr_newton(nj, na + nb)
             lin_c = mu0 .+ u[fx.gi]; ls_c = s0 .+ u[na .+ fx.gs]
-            rj = residuals(fit; type = :quantile, rng = Random.MersenneTwister(CR_SEED))
+            rj = residuals(fit; type = :quantile, rng = StableRNG(CR_SEED))
             ro = cr_resid(fam, d.y, lin_c, ls_c; seed = CR_SEED)
             r0 = cr_resid(fam, d.y, mu0, s0; seed = CR_SEED)
             @test maximum(abs, rj .- ro) < 1e-6

@@ -6,6 +6,10 @@ human-readable changelog.
 
 ## v0.9.0: Generalised prior table release (2026-12-01)
 
+- **Some Gaussian and Binomial `(1 | g)` fits beside an uncentred quadratic stopped short of the optimum and read `:converged` (refs #936).** Where it stopped depended on the CPU (OpenBLAS kernel): a Gaussian `y ~ year + year^2 + (1 | g)` was 0.058 log-likelihood units low on one, a Binomial one half a standard error short on another. These two fitters now finish with Newton steps, so estimates, standard errors and log-likelihood of such a fit can change. `DRMControl(multi_start)` scores each start after that step; a `maxit` that the optimiser reaches still stops the work there.
+- **`convergence_status` can now read `:not_converged` for other fits beside an uncentred predictor, for example Poisson `(1 | g)` and fixed-effect Binomial (refs #936).** The gradient and the covariance are now taken in the same (centred) coordinates. In simulations these fits were short of the optimum; their estimates have not changed, and `fit.converged` is not changed by this.
+- **Limit: many Binomial `(1 | g)` fits with a group SD near zero remain short beside an uncentred quadratic (refs #936).** The optimiser can run the group SD to zero and stop with the mean coefficients away from the optimum. These mostly read `:not_converged`, and can read `:boundary`. Fit with a centred predictor.
+
 - **`lrtest` and `anova` refuse two `marginal = :VA` fits.** A VA `loglik` is an ELBO, not a Laplace log-likelihood; the same-marginal early-return in `_marginal_compare_guard` no longer bypasses that check when both fits are `:VA` (#1036). Matches the existing refusal on `aic` / `bic` / `aicc`.
 
 - **Removed unreachable `_simulate_once` branches for `LogNormal`, `Student`, and `CumulativeLogit` in `gaussian_core.jl`.** Simulation for those families already dispatches to typed methods in `bivariate_lognormal.jl`, `bivariate_student.jl`, and `cumulative.jl` (#1297). No change to draws or bootstrap behaviour.

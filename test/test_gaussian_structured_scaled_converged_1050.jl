@@ -50,10 +50,10 @@ using LinearAlgebra
     # The scaled-predictor replicate must keep every bootstrap draw.
     form = bf(@formula(y ~ x + relmat(1 | id)), @formula(sigma ~ x))
     dat = (; y, x = x0 .* 1e4, id)
-    res = bootstrap_result(form, Gaussian(); data = dat, K = K, B = 6,
+    res = bootstrap_result(form, Gaussian(); data = dat, K = K, B = 10,
                            rng = MersenneTwister(1050))
     @test res.failed == 0
-    @test res.used == 6
+    @test res.used == 10
     @test res.status == "bootstrap"
 end
 

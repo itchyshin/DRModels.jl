@@ -288,7 +288,8 @@ function _temporal_layout(tt, data; has_ordinary::Bool, paired::Bool = false,
     # equally spaced occasions, every series observing all of them.
     occasions = nothing
     if tt.structure === :homtoep
-        occasions = sort(unique(tv))
+        # Julia's unique distinguishes signed zeros, but R pools them.
+        occasions = sort(unique(iszero(t) ? 0.0 : t for t in tv))
         K = length(occasions)
         K <= 12 ||
             throw(ArgumentError("drm: Temporal HOMTOEP supports at most 12 common occasions; found " *
@@ -389,7 +390,9 @@ using Printf: @sprintf
                 term *= φ2
                 acc += term
             end
-            return a, acc / cosh(ψ)^2
+            # Invert before squaring so cosh² cannot overflow.
+            s = sech(ψ)
+            return a, acc * s * s
         end
         # Large gap: φ^g and 1 − φ^{2g} from log tanh|θ| = log1p(−e^{−2|θ|}) −
         # log1p(e^{−2|θ|}), which stays accurate where tanh θ itself rounds to ±1
@@ -705,17 +708,29 @@ end
 
 # −2 log-likelihood contribution of one complete series r (occasion order),
 # without the 2π constant.
+# Innovation r_t minus its Durbin–Levinson lag predictor. The predictor is summed first and
+# then subtracted (as drmTMB does), so lag terms that cancel exactly cannot erase r_t
+# through intermediate rounding (W15D-03-F4).
+@inline function _homtoep_innovation(Φ, r, t::Int)
+    pred = zero(promote_type(eltype(Φ), eltype(r)))
+    for j in 1:(t-1)
+        pred += Φ[t-1, j] * r[t-j]
+    end
+    return r[t] - pred
+end
+
 function _homtoep_series(Φ, logv, logσ2, r)
     K = length(r)
     T = promote_type(eltype(Φ), typeof(logσ2), eltype(r))
     tot = zero(T)
     for t in 1:K
-        e = r[t]
-        for j in 1:(t-1)
-            e -= Φ[t-1, j] * r[t-j]
-        end
+        e = _homtoep_innovation(Φ, r, t)
         lv = logσ2 + logv[t]
-        tot += lv + e^2 * exp(-lv)
+        # Standardise before squaring: exp(-lv) can overflow (W15D-03-F3). A zero innovation
+        # over an underflowed SD contributes exactly zero. Both are tested, so that a Dual
+        # zero with a non-zero derivative keeps its curvature term (ForwardDiff 0.10).
+        s = exp(lv / 2)
+        tot += lv + (iszero(e) && iszero(s) ? zero(e) : (e / s)^2)
     end
     return tot
 end
@@ -1080,7 +1095,7 @@ end
 
 The fitted temporal process of a `temporal(...)` Gaussian fit, on natural
 scales: `label` (drmTMB's term label), `structure` (`:ar1` / `:ou`), `sd`
-(process SD σ_t; drmTMB `sdpars\$mu["temporal_sd: <label>"]`), `phi` (AR1
+(process SD `σ_t`; drmTMB `sdpars\$mu["temporal_sd: <label>"]`), `phi` (AR1
 persistence, one occasion apart; drmTMB `corpars\$temporal`) or `decay` (OU
 rate λ in the units of `time`; drmTMB `decaypars\$temporal`) — the other is
 `nothing` — `sd_iid` (the ordinary `(1 | id)` SD, or `nothing`), `sd_phylo`
@@ -1090,7 +1105,7 @@ fit, on the tip-correlation scale; drmTMB `sdpars\$mu["sd_phylo_stable"]`, or
 process SD `sd_temporal` and the rate `decay_temporal`. For a homogeneous
 Toeplitz fit (`homtoep`) `sigma` is the TOTAL within-series SD, `sd`, `phi`,
 `decay`, `sd_iid` and `sd_phylo` are `nothing`, `cor` holds the lag
-correlations ρ_1…ρ_{K−1} (drmTMB `corpars\$temporal`, `cor_lag1…`) and `pac`
+correlations `ρ_1…ρ_{K−1}` (drmTMB `corpars\$temporal`, `cor_lag1…`) and `pac`
 the partial autocorrelations; both are `nothing` for the other structures.
 Errors on a fit without a temporal term.
 """
@@ -1380,12 +1395,9 @@ function _homtoep_whiten(fit::DrmFit)
     r = fit.obs[:mu] .- fit.means[:mu]
     out = similar(r)
     for rows in info.rows
+        rs = r[rows]
         for (t, i) in enumerate(rows)
-            e = r[i]
-            for j in 1:(t-1)
-                e -= Φ[t-1, j] * r[rows[t-j]]
-            end
-            out[i] = e / (σ * exp(logv[t] / 2))
+            out[i] = _homtoep_innovation(Φ, rs, t) / (σ * exp(logv[t] / 2))
         end
     end
     return out

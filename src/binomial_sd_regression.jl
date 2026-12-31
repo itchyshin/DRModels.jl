@@ -457,7 +457,7 @@ function _fit_binomial_crossed_sd_laplace(fam::Binomial, s, ntr, Xmu, Zg, nmsg,
     names = Pair{Symbol,Vector{String}}[:mu => nmmu,
         target_blocks[1] => nmsg[1], target_blocks[2] => nmsg[2]]
     mu_eta = Xmu * theta_hat[1:pμ]
-    means = Dict(:mu => _logistic.(mu_eta))
+    means = Dict(:mu => _binomial_mean.(Ref(fam), mu_eta))
     obs = Dict(:mu => s ./ ntr)
     tau_g, tau_h, _, _ = scales_at(theta_hat)
     sd_g = _binomial_sd_scale(Zg[1] * theta_hat[group_ranges[1]])
@@ -1361,7 +1361,8 @@ function _binomial_animal_q2_sd_marginal_simulator(fit::DrmFit{Binomial}, data,
             store_schema = false)
         names == _block_coefnames(fit, block) || throw(ArgumentError(
             "bootstrap: animal q2 SD design columns do not match fitted block `$block`"))
-        group_sd[member] = exp.(Zg * coef(fit, block))
+        # Same smooth log-SD guard as the fitted likelihood (W7D-W05-F2).
+        group_sd[member] = _binomial_sd_scale(Zg * coef(fit, block))
     end
     raw_loading = getproperty(data, slope)
     raw_loading isa AbstractVector{<:Real} &&
@@ -1370,7 +1371,7 @@ function _binomial_animal_q2_sd_marginal_simulator(fit::DrmFit{Binomial}, data,
             "bootstrap: animal slope predictor `$slope` must be finite and have one value per response"))
     loading = Float64.(raw_loading)
     rho = haskey(fit.scales, :correlation) ? only(fit.scales[:correlation]) : 0.0   # unlabelled: independent fields
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs || throw(ArgumentError(
         "bootstrap: Binomial fixed predictions do not match fitted response rows"))
     return function (rng)
@@ -1469,17 +1470,17 @@ function _binomial_animal_q2_prediction_fit(fit::DrmFit{Binomial})
     return _withformula(fit, prediction_formula)
 end
 
-function predict(fit::DrmFit{Binomial}, newdata;
-                 type::Symbol = :response, se::Bool = false)
+function _predict_zero_re(fit::DrmFit{Binomial}, newdata;
+                          type::Symbol = :response, se::Bool = false)
     prediction_fit = _binomial_animal_q2_prediction_fit(fit)
-    return invoke(predict, Tuple{DrmFit,Any}, prediction_fit, newdata;
+    return invoke(_predict_zero_re, Tuple{DrmFit,Any}, prediction_fit, newdata;
                   type, se)
 end
 
-function predict_parameters(fit::DrmFit{Binomial}, newdata;
-                            type::Symbol = :response, se::Bool = false)
+function _predict_parameters_zero_re(fit::DrmFit{Binomial}, newdata;
+                                     type::Symbol = :response, se::Bool = false)
     prediction_fit = _binomial_animal_q2_prediction_fit(fit)
-    return invoke(predict_parameters, Tuple{DrmFit,Any}, prediction_fit,
+    return invoke(_predict_parameters_zero_re, Tuple{DrmFit,Any}, prediction_fit,
                   newdata; type, se)
 end
 
