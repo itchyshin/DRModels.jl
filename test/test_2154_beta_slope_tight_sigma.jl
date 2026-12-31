@@ -7,9 +7,10 @@ using DRModels, Test, Random, SpecialFunctions
 module Beta2154
 using DRModels, Random
 # The issue's design: groups 1-10 have one tight row each (level "a").
-function tight(seed, noise)
+function tight(seed, noise; extra = 0)
     Random.seed!(seed)
     N = 200; g = repeat(string.("g", 1:20), 10); x = randn(N)
+    foreach(_ -> randn(20), 1:extra)
     lev = [i <= 10 ? "a" : "b" for i in 1:N]
     y = [clamp(0.55 + 0.08randn() + 0.02x[i], 0.01, 0.99) for i in 1:N]
     z = randn(N)
@@ -61,6 +62,18 @@ end
             # of a 1e-14 Hessian entry decides the flag; it is only asserted inside the limit.
             noise >= 1e-6 && @test r.converged
         end
+    end
+
+    # The refit from the fixed-effect model starts with both SDs at zero, where the gradient in log SD
+    # vanishes. It stayed there, 5.2 below a point with a positive slope SD, and was reported converged.
+    @testset "a zero SD is not kept where a positive one is better" begin
+        d = Beta2154.tight(105, 1e-2; extra = 2)      # two unused draws of 20 after x give the data that failed
+        better = [-0.019764777, 0.23047337, 0.0040780002, -11.617522, 9.7609656, -3.093129]
+        r1 = Beta2154.fit(Beta2154.SLOPE, d)
+        @test r1.loglik >= -r1.nll.cold(better) - 1e-3
+        @test r1.converged
+        r2 = Beta2154.fit(Beta2154.BOTH, d)
+        @test r2.loglik >= r1.loglik - 1e-3
     end
 
     @testset "exact ties: unbounded likelihood" begin

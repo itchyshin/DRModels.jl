@@ -209,6 +209,8 @@ const _INDEP_WALL_TOL = 1.0
 # Log SD at which a component is numerically absent (sd² φ < 1e-6 at the largest Beta precision), short
 # of the guard: the start from which a Beta fit is compared with the fixed-effect model it contains.
 const _INDEP_NESTED_LOGSD = -25.0
+# A fitted log SD at or below this is treated as absent, and a Beta fit is restarted with it released.
+const _INDEP_ABSENT_LOGSD = -10.0
 
 """
     _fit_indep_re_laplace(fam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol) -> DrmFit
@@ -386,6 +388,26 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         vnest = nll_cold(θnest)                        # cold: leaves the warm start, so an unaffected fit is unchanged
         if vnest < 1e17 && !(vnest >= Optim.minimum(res) - 1e-6)
             res = Optim.optimize(nll, θnest, Optim.BFGS(), opts; autodiff = :forward)
+        end
+        # At an SD of zero the gradient in log SD vanishes, so the optimiser stays there even where a
+        # positive SD is far better (#2154). Restart with each absent SD back at its starting value.
+        sdi = sdoffs[1:K] .+ 1
+        gone = [i for i in sdi if Optim.minimizer(res)[i] <= _INDEP_ABSENT_LOGSD]
+        if !isempty(gone)
+            θc = copy(Optim.minimizer(res)); vbest = nll_cold(θc)
+            sets = [[i] for i in gone]
+            length(gone) > 1 && push!(sets, gone)
+            for set in sets
+                θr = copy(θc); θr[set] .= θ0[set]
+                bkeep = copy(last_b)
+                res2 = Optim.optimize(nll, θr, Optim.BFGS(), opts; autodiff = :forward)
+                v2 = nll_cold(Optim.minimizer(res2))
+                if v2 < vbest - 1e-6
+                    res = res2; vbest = v2
+                else
+                    last_b .= bkeep                    # a rejected restart leaves the fit as it was
+                end
+            end
         end
     end
     θ̂ = Optim.minimizer(res)
