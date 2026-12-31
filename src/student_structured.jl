@@ -165,7 +165,7 @@ end
 # The value of `nll` at `θ` once two successive calls agree, or NaN.
 function _student_settled_nll(nll, θ)
     value = nll(θ)
-    for _ in 1:5
+    for _ in 1:50
         again = nll(θ)
         isapprox(again, value; rtol = 1e-10) && return again
         value = again
