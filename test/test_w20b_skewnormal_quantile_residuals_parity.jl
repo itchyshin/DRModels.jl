@@ -73,6 +73,26 @@ end
             @test D.cdf(D.Normal(), q[i]) ≈ p atol = 1e-8
         end
     end
+    @testset "sd(g) fits are refused, not judged without their random effect" begin
+        g = repeat(1:24; inner = 10)
+        zg = repeat([-1.0, 1.0]; inner = 120)
+        yg = y .+ 1.5 .* randn(rng, 24)[g]
+        for f in (bf(@formula(yg ~ x + (1 | g)), @formula(nu ~ 1), @formula(sd(g) ~ 1)),
+                  bf(@formula(yg ~ x + (1 | g)), @formula(nu ~ 1), @formula(sd(g) ~ zg)))
+            fit = drm(f, SkewNormal(); data = (; yg, x, zg, g))
+            for reference_kind in (:marginal, :plugin)
+                err = try
+                    residuals(fit; type = :quantile, quantile_reference = reference_kind)
+                    nothing
+                catch e
+                    e
+                end
+                @test err isa ArgumentError
+                @test err !== nothing && occursin("sd(g)", sprint(showerror, err))
+            end
+            @test all(isfinite, residuals(fit; re = :zero))
+        end
+    end
 end
 
 end

@@ -3551,10 +3551,11 @@ atom-mixture families clamp `u_i` to `[eps, 1 − eps]`, so for them
 `|r_i| ≤ 8.126`. The `temporal()` routes do not clamp.
 
 Quantile residuals are implemented for every DRModels.jl response family except
-Tweedie (no closed-form CDF in `Distributions.jl`) and SkewNormal:
+Tweedie (no closed-form CDF in `Distributions.jl`):
 
-- **continuous** (PIT `u_i = F(y_i)`, no RNG): Gaussian, Student-t, LogNormal,
-  Gamma, Beta;
+- **continuous** (PIT `u_i = F(y_i)`, no RNG): Gaussian, Student-t, SkewNormal, LogNormal,
+  Gamma, Beta (SkewNormal integrates its density, with `mu` and `sigma` the mean and SD;
+  SkewNormal fits with `sd(g) ~ …` are refused);
 - **discrete, randomized** (`u_i = F(y_i−1) + (F(y_i) − F(y_i−1))·U`,
   `U ~ Uniform(0,1)` drawn from `rng`): Poisson, TruncatedPoisson,
   NegBinomial2, TruncatedNegBinomial2, Binomial, BetaBinomial,
@@ -3569,8 +3570,8 @@ randomized within the jumps of the whole mixture CDF, zero part included:
 zero-truncated CDF.
 
 The per-family parameter → distribution map lives in `_conditional_dist`
-(reused by future `simulate`/PIT checks). Tweedie and SkewNormal throw an
-`ArgumentError`.
+(reused by future `simulate`/PIT checks). Tweedie, and SkewNormal with `sd(g) ~ …`,
+throw an `ArgumentError`.
 
 `type = :pearson` returns `(y − E[Y]) / √Var[Y]` with the mean and variance of the fitted
 distribution of each observation, as drmTMB's `residuals(fit, type = "pearson")`. It is

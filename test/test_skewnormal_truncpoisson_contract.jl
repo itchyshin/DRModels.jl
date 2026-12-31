@@ -8,6 +8,7 @@ using DRModels
 using Test, Random, Statistics, LinearAlgebra
 import Distributions
 using Distributions: SkewNormal as DSkewNormal
+using QuadGK: quadgk
 
 # Moment (μ = mean, σ = SD, α = slant) -> Azzalini (ξ, ω, α); same map as the
 # generator in test_skewnormal.jl.
@@ -55,8 +56,13 @@ end
         r = residuals(fit)
         @test length(r) == n && all(isfinite, r)
         @test r ≈ y .- μ̂
-        # documented: no verified CDF mapping, so quantile residuals are refused
-        @test_throws ArgumentError residuals(fit; type = :quantile)
+        # quantile residuals are Φ⁻¹(F(y)) under the moment (mean, SD, slant) mapping
+        q = residuals(fit; type = :quantile)
+        ξ, ω = _sn_contract_internal(μ̂, σ̂, α̂)
+        F = [quadgk(t -> Distributions.pdf(DSkewNormal(ξ, ω, α̂), t), -Inf, yi; rtol = 1e-11)[1]
+             for yi in y]
+        @test length(q) == n && all(isfinite, q)
+        @test Distributions.cdf.(Distributions.Normal(), q) ≈ F atol = 1e-8
     end
 
     @testset "vcov / stderror / confint" begin

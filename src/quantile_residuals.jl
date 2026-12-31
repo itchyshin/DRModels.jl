@@ -622,6 +622,14 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
         throw(ArgumentError("residuals(type=:quantile, quantile_reference=:plugin): not available " *
             "for $(nameof(typeof(fam))) fits with a random effect; use the default :marginal."))
     end
+    # The SkewNormal `sd(g) ~ …` routes keep neither the fitted modes nor a marginal
+    # mixture, so a residual here would ignore the random effect without saying so.
+    if fam isa SkewNormal && any(fit.blocks) do (p, _)
+            p === :sd || startswith(String(p), "sd_") || startswith(String(p), "sdtarget_")
+        end
+        throw(ArgumentError("residuals(type=:quantile): not available for SkewNormal fits " *
+            "with `sd(g) ~ …`, because this route does not keep the random effect per row"))
+    end
     if fam isa ZeroOneBeta
         return _quantile_residuals_zeroonebeta(fit, rng, lo, hi)
     elseif fam isa CumulativeLogit
