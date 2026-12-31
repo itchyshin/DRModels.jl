@@ -3820,14 +3820,58 @@ end
 
 Fitted between-response residual correlation(s) — drmTMB's `corpairs()`. For a
 bivariate co-scale model this is the per-observation `ρ12 = tanh(Xρ·β̂_ρ)`
-(constant when `rho12 ~ 1`, varying when `rho12 ~ x`). Univariate models have no
-between-response correlation and return an empty `Dict`.
+(constant when `rho12 ~ 1`, varying when `rho12 ~ x`).
 
-For random-effect (within-group) correlations, see [`vc`](@ref).
+A univariate Gaussian fit with a correlated group block, `y ~ x + (1 + x | g)`,
+has no residual correlation, so `corpairs` returns the fitted group
+intercept-slope correlation instead: a `Dict{Symbol,Vector{Float64}}` keyed by the
+grouping factor (the key `vc` uses), each holding one number,
+`C[1,2] / sqrt(C[1,1] * C[2,2])` for the fitted group covariance `C = vc(fit)[:g]`.
+No profile interval is reported for this correlation yet; use [`vc`](@ref) for
+the covariance. Every other univariate fit returns an empty `Dict`.
+
+For the random-effect covariance itself, see [`vc`](@ref).
 """
 function corpairs(fit::DrmFit)
     haskey(fit.scales, :rho12) && return fit.scales[:rho12]
-    return Dict{Symbol,Vector{Float64}}()
+    return _group_slope_correlations(fit)
+end
+
+# Fitted group intercept-slope correlation(s) of a univariate Gaussian fit, keyed by grouping
+# factor, one number per key. It reads the same fitted group covariance as `vc` (so the two agree)
+# and only for the 2x2 correlated blocks the Gaussian route stores: the `(1 + x | g)` log-Cholesky
+# `:recov` triple, the `sdtarget_*` + `:recov` layout of a block beside other random terms, and the
+# SD / partial-correlation `:recov` layout. Anything else (other families, bivariate fits, SD
+# regression, scalar or structured components, q > 2 blocks) is left empty, as before.
+function _group_slope_correlations(fit::DrmFit)
+    out = Dict{Symbol,Vector{Float64}}()
+    fit.family isa Gaussian || return out
+    (_is_biv_ordinary_re_fit(fit) || _is_biv_sigma_re_fit(fit)) && return out
+    _split_logsd_decode(fit) === nothing || return out
+    cov2cor(Σ) = Σ[1, 2] / sqrt(Σ[1, 1] * Σ[2, 2])
+    corr_theta = _corr_theta_decode(fit)
+    if corr_theta !== nothing
+        for b in corr_theta.blocks
+            size(b.covariance) == (2, 2) && (out[Symbol(b.group)] = [cov2cor(b.covariance)])
+        end
+        return out
+    end
+    _has_sd_regression_block(fit) && return out
+    for (p, r) in fit.blocks
+        p === :recov || continue
+        _recov_scalar_logsd(fit, r) === nothing || continue
+        if _recov_is_sd_corr(fit)
+            grp, _, sds, Σ = _recov_sd_corr_decode(fit, r)
+            length(sds) == 2 && (out[Symbol(grp)] = [cov2cor(Σ)])
+        elseif length(r) == 3
+            a, b, cc = fit.theta[r]               # log L11, log L22, L21 (as in `vc`)
+            l11 = exp(a); l22 = exp(b)
+            Σ = [l11^2 cc*l11; cc*l11 cc^2+l22^2]
+            nm = first(cn[2] for cn in fit.coefnames if cn[1] === :recov)[1]   # "g:L11"
+            out[Symbol(split(nm, ":")[1])] = [cov2cor(Σ)]
+        end
+    end
+    return out
 end
 
 """
