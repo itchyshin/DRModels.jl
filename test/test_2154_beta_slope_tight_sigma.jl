@@ -88,6 +88,23 @@ end
         @test r2.loglik >= r1.loglik - 1e-3
     end
 
+    # An SD of zero is common in ordinary data. Each restart is a whole fit, so they run only with a
+    # tightly clustered `sigma` level: here the whole fit must not cost thousands of evaluations more.
+    # Allocations stand in for time, which is too noisy to assert on; with the restarts the ratio was 2900+.
+    @testset "no restarts when sigma has no tight level (seed $seed)" for seed in (1, 3)
+        Random.seed!(seed)
+        x = randn(150); g = repeat(1:15, 10); b = 0.6 .* randn(15)
+        y = [clamp(1 / (1 + exp(-(3.5 + 0.3x[i] + b[g[i]] * x[i] + 0.4randn()))), 1e-6, 1 - 1e-6) for i in 1:150]
+        d = (; y, x, g = string.(g))
+        f = bf(@formula(y ~ x + (1 | g) + (0 + x | g)), @formula(sigma ~ 1))
+        r = Beta2154.fit(f, d)
+        @test r.theta[end-1] < -10                      # the intercept SD does end at zero
+        r.nll(r.theta)
+        whole = @allocated Beta2154.fit(f, d)
+        one = @allocated r.nll(r.theta)
+        @test whole < 2000 * one
+    end
+
     @testset "exact ties: unbounded likelihood" begin
         d = Beta2154.tight(2, 0.0)
         fixed = Beta2154.fit(Beta2154.FIXED, d)

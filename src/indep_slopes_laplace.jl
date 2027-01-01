@@ -211,6 +211,10 @@ const _INDEP_WALL_TOL = 1.0
 const _INDEP_NESTED_LOGSD = -25.0
 # A fitted log SD at or below this is treated as absent, and a Beta fit is restarted with it released.
 const _INDEP_ABSENT_LOGSD = -10.0
+# Those restarts are for data with a tightly clustered `sigma` level: some log sigma below the first
+# value (sigma < 0.05) and more than the second below the largest.
+const _INDEP_TIGHT_LOGSIGMA = -3.0
+const _INDEP_TIGHT_GAP = 1.0
 
 """
     _fit_indep_re_laplace(fam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol) -> DrmFit
@@ -393,15 +397,19 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         # positive SD is far better (#2154). Restart with each absent SD back at its starting value.
         sdi = sdoffs[1:K] .+ 1
         gone = [i for i in sdi if Optim.minimizer(res)[i] <= _INDEP_ABSENT_LOGSD]
-        if !isempty(gone)
+        # Each restart is a whole fit, and an SD of zero is common in ordinary data, so they run only
+        # when some rows have a far smaller sigma than others (the case above).
+        σi = (pμ+1):(pμ+pσ)
+        lσ = Xσ * Optim.minimizer(res)[σi]
+        lomin, lomax = extrema(lσ)
+        if !isempty(gone) && lomin < _INDEP_TIGHT_LOGSIGMA && lomax - lomin > _INDEP_TIGHT_GAP
             θc = copy(Optim.minimizer(res)); vbest = nll_cold(θc)
             sets = [[i] for i in gone]
             length(gone) > 1 && push!(sets, gone)
             starts = [(θr = copy(θc); θr[set] .= θ0[set]; θr) for set in sets]
             # The rows with the smallest sigma can also be explained the other way round: a smaller sigma
             # and a random effect that takes up their spread. Releasing the SD alone does not get there.
-            σi = (pμ+1):(pμ+pσ)
-            lσ = Xσ * θc[σi]; lo = max(minimum(lσ), -15.0)
+            lo = max(lomin, -15.0)
             for Δ in (1.0, 3.0)
                 θσ = Xσ \ [l <= lo + 1 ? l - Δ : l for l in lσ]
                 for set in sets
