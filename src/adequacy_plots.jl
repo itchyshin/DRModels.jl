@@ -126,7 +126,7 @@ function _centile_reference(x::AbstractVector{<:Union{Missing,Bool}})
     values = skipmissing(x)
     isempty(values) && throw(ArgumentError(
         "centile_data: a logical reference column must contain a non-missing value"))
-    return first(values)
+    return _reference_scalar(x)
 end
 
 function _centile_reference(x::AbstractVector)
@@ -136,17 +136,40 @@ function _centile_reference(x::AbstractVector)
     return first(levels)
 end
 
+# The rows of `data` that drmTMB keeps in `object\$data`. Under
+# `miss_control(response = "include")` that is every row (a missing predictor is refused at
+# fit time). Otherwise: no missing/NaN response and no missing predictor. A response column
+# that is absent, or missing in every row, drops nothing.
+function _centile_fitted_columns(fit, cols)
+    haskey(fit.scales, :response_included) && return cols
+    f = fit.formula
+    n = Tables.rowcount(cols)
+    used = trues(n)
+    if haskey(cols, f.response)
+        observed = .!_is_response_missing.(cols[f.response])
+        any(observed) && (used .&= observed)
+    end
+    for c in _predictor_columns(f)
+        haskey(cols, c) && (used .&= .!ismissing.(cols[c]))
+    end
+    return all(used) ? cols : _subset_rows_narrowed(cols, used)
+end
+
 """
     centile_data(fit, data; covariate, prob = [0.03, 0.15, 0.5, 0.85, 0.97],
                  dpar = nothing, n = 100) -> NamedTuple
 
 The numbers behind [`centile_chart`](@ref), mirroring drmTMB's `centile_chart()`:
 fitted response quantiles over one numeric `covariate`, with every other predictor
-held at a reference value (numeric predictors at their mean in `data`, logical
+held at a reference value (numeric predictors at their mean, logical
 predictors at their first observed value, others at their first level), at the fixed-effect estimates ([`predict_parameters`](@ref)).
 
 `data` is the data the model was fitted to; a DRModels fit does not store it (in
-drmTMB it is `object\$data`). The covariate grid follows drmTMB's
+drmTMB it is `object\$data`). Reference values and the covariate grid use the rows of
+`data` with an observed response and no missing predictor, that is, the rows the fit used.
+A fit made with `miss_control(response = "include")` uses every row, including those with a
+missing response, as drmTMB does.
+The covariate grid follows drmTMB's
 `prediction_grid(..., margin = "mean_reference", n = n)`: the sorted unique values
 when there are at most `n`, otherwise `n` equally spaced points over the range.
 
@@ -181,6 +204,7 @@ function centile_data(fit::DrmFit, data; covariate,
         haskey(cols, k) || throw(ArgumentError(
             "centile_data: predictor :$k is missing from `data`"))
     end
+    cols = _centile_fitted_columns(fit, cols)
     xs = _centile_focal_values(cols[covariate], n)
     reference = (; (k => _centile_reference(cols[k]) for k in predictors if k !== covariate)...)
     grid = prediction_grid(reference; (covariate => xs,)...)
@@ -203,4 +227,15 @@ function _centile_curves(d::NamedTuple)
         idx = unique(i -> d.x[i], findall(==(p), d.prob))
         (; prob = p, x = Float64.(d.x[idx]), value = Float64.(d.value[idx]))
     end
+end
+
+_centile_reference_text(v::Bool) = string(v)
+_centile_reference_text(v::Real) = Printf.@sprintf("%.3g", v)
+_centile_reference_text(v) = string(v)
+
+# Caption naming the held-predictor reference values shown below `centile_chart`.
+function _centile_caption(ref::NamedTuple)
+    isempty(keys(ref)) && return "No other covariates in the model."
+    items = ["$k = $(_centile_reference_text(v))" for (k, v) in pairs(ref)]
+    return "Other covariates held at reference values: " * join(items, ", ") * "."
 end
