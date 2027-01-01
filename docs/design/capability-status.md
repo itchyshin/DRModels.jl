@@ -147,10 +147,12 @@ lane's, after this lands.
 
 `Non-Gaussian phylogenetic random intercept (mean)` is `implemented` via the
 sparse augmented-state Laplace engine (`src/sparse_laplace_glmm.jl`) for
-Poisson, NegBinomial2, Gamma, Binomial, and Beta, each with its own
-`test/test_*_phylo_laplace.jl` plus a gradient gate. This is a genuine R <-> Julia
-gap: drmTMB reports this row `scope-limited` (mixed rejected/scope-limited
-across families).
+Poisson, NegBinomial2, Gamma, Binomial, Beta, CumulativeLogit, and
+BetaBinomial, plus `src/zeroonebeta.jl` for ZeroOneBeta, each with its own
+`test/test_*_phylo*.jl` test file and gradient gate. This is a genuine R <-> Julia
+gap and taxonomy difference: drmTMB reports this row `scope-limited` (8 of 16
+non-Gaussian families fitted, with LogNormal fitted only in R and BetaBinomial
+fitted only in Julia).
 
 `cumulative_logit()`'s unlabelled, intercept-only `phylo(1 | species)` on `mu`
 (#563 S8 follow-on) reuses the same sparse-Laplace engine — the ordinal
@@ -231,7 +233,7 @@ and `meta_V` also fit by REML, and AI-REML is the default search
 (`docs/src/developer-notes/aireml-gaussian.md`, section 13).
 
 `REML bivariate phylogenetic location-scale (q4, all axes)` is `implemented`:
-`src/reml_q4.jl` is included in the module (`src/DRModels.jl:65`) and
+`src/reml_q4.jl` is included in the module (`src/DRModels.jl:61`) and
 `test/test_reml_q4_allaxes.jl` is in the default suite
 (`test/runtests.jl`), asserting the restricted correction reaches all four
 axes (mu1, mu2, sigma1, sigma2; issue #18 regression). The current public
@@ -270,7 +272,7 @@ boundary inference as tested.
 
 `AGHQ adaptive-quadrature marginal estimator` is `implemented` (2026-08-24
 audit, PR #449 / commit `93c3db6b`, merged 2026-08-18): `src/aghq_1d.jl` is
-included at `src/DRModels.jl:91` and wires a public front end on `drm()`
+included at `src/DRModels.jl:94` and wires a public front end on `drm()`
 (`marginal = :AGHQ`, Poisson `(1 | g)` only — `src/poisson.jl:35-37,176-177`).
 `test/test_aghq_1d.jl` is in the default suite (`test/runtests.jl`) and
 exercises the quadrature kernel, the public fit path, and the fail-loud
