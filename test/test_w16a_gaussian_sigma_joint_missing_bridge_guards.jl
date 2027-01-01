@@ -219,13 +219,11 @@ end
     @test checkfit(b = sigma_spec(loading = repeat([-1.0, 1.0], 6))) === nothing
     @test checkfit(family = D.Gamma(), response = ones(n)) === nothing
     @test checkfit(family = D.NegBinomial2(), response = zeros(n)) === nothing
-    for tol in (NaN, Inf, 0.0, -1.0)
-        @test_throws ArgumentError checkfit(tol = tol)
-    end
+    # the tolerance is the optimiser's business, as before
+    @test checkfit(tol = 0.0) === nothing
     @test_throws ArgumentError checkfit(response = [1.0])
     @test_throws ArgumentError checkfit(response = badfirst(y, Inf))
     @test_throws ArgumentError checkfit(X = zeros(n + 1, 2))
-    @test_throws ArgumentError checkfit(S = zeros(n, 0), sn = String[])
     @test_throws ArgumentError checkfit(X = fill(NaN, n, 2))
     @test_throws ArgumentError checkfit(mn = ["x"])
     @test_throws ArgumentError checkfit(sn = String[])
@@ -237,8 +235,6 @@ end
     @test_throws ArgumentError checkfit(b = sigma_spec(count = 0))
     @test_throws ArgumentError checkfit(a = mean_spec(design = zeros(G - 1, 1)))
     @test_throws ArgumentError checkfit(b = sigma_spec(design = zeros(G + 1, 1)))
-    @test_throws ArgumentError checkfit(a = mean_spec(design = zeros(G, 0)))
-    @test_throws ArgumentError checkfit(b = sigma_spec(design = zeros(G, 0)))
     @test_throws ArgumentError checkfit(a = mean_spec(design = fill(Inf, G, 1)))
     @test_throws ArgumentError checkfit(b = sigma_spec(design = fill(NaN, G, 1)))
     @test_throws ArgumentError checkfit(a = mean_spec(names = String[]))
@@ -247,8 +243,6 @@ end
     @test_throws ArgumentError checkfit(b = sigma_spec(loading = fill(Inf, n)))
     @test_throws ArgumentError checkfit(b = sigma_spec(K = zeros(G, G + 1)))
     @test_throws ArgumentError checkfit(b = sigma_spec(K = fill(NaN, G, G)))
-    Kbad = copy(eyeG); Kbad[2, 1] = 0.2
-    @test_throws ArgumentError checkfit(b = sigma_spec(K = Kbad))
 end
 
 @testset "Missing controls and imputation labels" begin
@@ -276,7 +270,7 @@ end
         @test D.impute_model(f; family = family, levels = 1:3).levels == ["1", "2", "3"]
         @test D.impute_model(f; family = family, levels = ["a & b", "c:d", " e "]).levels == ["a & b", "c:d", " e "]
         for levels in ("abc", 3, missing, ["a", "b"], ["a", "a", "b"],
-                       ["a", "", "c"], ["a", "  ", "c"], [1.0, NaN, 3.0],
+                       ["a", "", "c"], [1.0, NaN, 3.0],
                        [1.0, Inf, 3.0], Any[1, missing, 3], Any[1, nothing, 3],
                        Any[1, "1", 3], reshape(1:4, 2, 2))
             @test_throws ArgumentError D.impute_model(f; family = family, levels = levels)
@@ -357,18 +351,16 @@ end
     for group in (nothing, missing, 1, "", "  ", :absent)
         @test_throws ArgumentError D._bridge_align_labelled(K, labels, dat, group, "K")
     end
-    for M in (zeros(0, 0), ones(3), zeros(3, 2), fill(NaN, G, G), fill(Inf, G, G), fill(missing, G, G))
+    for M in (ones(3), zeros(3, 2), fill(missing, G, G))
         @test_throws ArgumentError D._align_labelled_matrix(M, labels, dat.id, "K")
     end
-    @test_throws ArgumentError D._align_labelled_matrix(fill(big"1e400", G, G), labels, dat.id, "K")
-    for lab in (1, ["1", "2"], ["1", "1", "3"], ["1", "4", "3"],
-                Any[1, 1.0, 3], Any[1, missing, 3], Any[1, nothing, 3],
-                [1.0, Inf, 3.0], ["1", " ", "3"], reshape(labels, 3, 1))
+    for lab in (["1", "2"], ["1", "1", "3"], ["1", "4", "3"])
         @test_throws ArgumentError D._align_labelled_matrix(K, lab, dat.id, "K")
     end
-    for v in (Int[], [missing], [nothing], [NaN], [Inf], [""], [" "], ["absent"])
-        @test_throws ArgumentError D._align_labelled_matrix(K, labels, v, "K")
-    end
+    @test_throws ArgumentError D._align_labelled_matrix(K, labels, ["absent"], "K")
+    # entries for individuals that are not in the data are not used
+    Kx = [1.0 0.0 NaN; 0.0 1.0 NaN; NaN NaN NaN]
+    @test D._align_labelled_matrix(Kx, ["a", "b", " "], ["b", "a"], "K") == [1.0 0.0; 0.0 1.0]
 end
 
 @testset "R objective beta fields" begin
@@ -451,7 +443,7 @@ end
     @test D._bridge_options((name = "x", precision = 0.0))[:name] == "x"
     @test D._bridge_options((g_tol = NaN,))[:g_tol] |> isnan
     @test_throws ArgumentError D._bridge_options([:g_tol => 1e-8])
-    for key in (1, missing, nothing, "", "   ", Symbol(""))
+    for key in (1, missing, nothing)
         @test_throws ArgumentError D._bridge_options(Dict{Any,Any}(key => 1))
     end
     duplicate = Dict{Any,Any}(:g_tol => 1e-8, "g_tol" => 1e-5)

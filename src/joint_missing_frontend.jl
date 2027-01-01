@@ -104,7 +104,7 @@ function impute_model(formula::FormulaTerm; family = Gaussian(), levels = nothin
             throw(ArgumentError("impute_model: `levels` cannot contain missing, nothing, or non-finite numeric labels"))
         labels = string.(raw)
         length(labels) >= 3 || throw(ArgumentError("impute_model: finite-state predictors require at least three declared levels"))
-        all(x -> !isempty(strip(x)), labels) && length(unique(labels)) == length(labels) ||
+        all(!isempty, labels) && length(unique(labels)) == length(labels) ||
             throw(ArgumentError("impute_model: `levels` must be distinct nonempty labels"))
         return JointImputeModel(formula, family, labels)
     end

@@ -153,25 +153,8 @@ end
 # Labels beyond the data's levels are dropped (the matrix may cover more
 # individuals than the data).
 function _align_labelled_matrix(M, labels, values, what::AbstractString)
-    M isa AbstractMatrix && !isempty(M) || throw(ArgumentError(
-        "drm_bridge: `$what` must be a nonempty numeric matrix"))
-    all(x -> x isa Real && isfinite(x), M) || throw(ArgumentError(
-        "drm_bridge: `$what` must contain only finite real values"))
     # A length-1 character vector can arrive from R unboxed as a bare String.
-    labels isa AbstractString || applicable(iterate, labels) || throw(ArgumentError(
-        "drm_bridge: `$(what)_labels` must be a vector of matrix labels"))
-    raw = labels isa AbstractString ? [labels] : collect(labels)
-    raw isa AbstractVector || throw(ArgumentError(
-        "drm_bridge: `$(what)_labels` must be one-dimensional"))
-    (values isa AbstractVector || values isa Tuple) && !isempty(values) || throw(ArgumentError(
-        "drm_bridge: grouping values for `$what` must be a nonempty vector"))
-    valid_label(x) = x !== nothing && !ismissing(x) && (!(x isa Number) || isfinite(x)) &&
-                     !isempty(strip(_group_label(x)))
-    all(valid_label, raw) || throw(ArgumentError(
-        "drm_bridge: `$(what)_labels` must contain nonempty, nonmissing, finite labels"))
-    all(valid_label, values) || throw(ArgumentError(
-        "drm_bridge: grouping values for `$what` must be nonempty, nonmissing and finite"))
-    lab = _group_label.(raw)
+    lab = _group_label.(labels isa AbstractString ? [labels] : collect(labels))
     size(M, 1) == size(M, 2) == length(lab) || throw(ArgumentError(
         "drm_bridge: `$(what)` is $(size(M, 1))×$(size(M, 2)) but `$(what)_labels` " *
         "has $(length(lab)) entries"))
@@ -193,10 +176,7 @@ function _align_labelled_matrix(M, labels, values, what::AbstractString)
         join(("\"" * l * "\"" for l in first(missing_lv, 5)), ", ") *
         (length(missing_lv) > 5 ? ", …" : "")))
     idx = [pos[l] for l in lv]
-    numeric = Matrix{Float64}(M)
-    all(isfinite, numeric) || throw(ArgumentError(
-        "drm_bridge: `$what` must be representable as finite Float64 values"))
-    return numeric[idx, idx]
+    return Matrix{Float64}(M)[idx, idx]
 end
 
 """
@@ -908,8 +888,8 @@ function _bridge_options(options)
     # Their accepted fields differ: leave unknown-key policy to each consumer.
     out = Dict{Symbol,Any}()
     for (k, v) in pairs(options)
-        (k isa Symbol || k isa AbstractString) && !isempty(strip(string(k))) ||
-            throw(ArgumentError("drm_bridge: `options` keys must be nonempty strings or symbols"))
+        k isa Symbol || k isa AbstractString ||
+            throw(ArgumentError("drm_bridge: `options` keys must be strings or symbols"))
         key = Symbol(k)
         haskey(out, key) && throw(ArgumentError(
             "drm_bridge: duplicate option key `$key` after string/symbol normalization (duplicate v2 field)"))

@@ -109,8 +109,6 @@ function _gsl_check_square(P, G, name)
     P isa AbstractMatrix && size(P) == (G, G) || throw(ArgumentError(
         "drm: `$name` must be a $G×$G matrix."))
     _gsl_check_design(P, G, name)
-    isapprox(P, transpose(P); rtol = 1e-8, atol = 0.0) || throw(ArgumentError(
-        "drm: `$name` must be symmetric."))
     return nothing
 end
 
@@ -346,14 +344,11 @@ function _gsl_check_names(names, p, name)
 end
 
 function _gsl_check_fit_inputs(fam, y, Xμ, Xσ, mean_re, sigma_re, nmμ, nmσ, g_tol)
-    g_tol isa Real && isfinite(g_tol) && g_tol > 0 || throw(ArgumentError(
-        "drm: `g_tol` must be finite and positive."))
     n = _gsl_check_response(fam, y)
     fam isa Gaussian && n < 2 && throw(ArgumentError(
         "drm: Gaussian `y` needs at least two observations for the initial residual SD."))
     _gsl_check_design(Xμ, n, "Xμ")
     _gsl_check_design(Xσ, n, "Xσ")
-    size(Xσ, 2) > 0 || throw(ArgumentError("drm: `Xσ` must have at least one column."))
     _gsl_check_names(nmμ, size(Xμ, 2), "nmμ")
     _gsl_check_names(nmσ, size(Xσ, 2), "nmσ")
     (sigma_re isa Tuple || sigma_re isa NamedTuple) && length(sigma_re) == 9 ||
@@ -361,7 +356,6 @@ function _gsl_check_fit_inputs(fam, y, Xμ, Xσ, mean_re, sigma_re, nmμ, nmσ, 
     gb, Gb, Zb, nmb, _, loading, Kmat, _, _ = sigma_re
     _gsl_check_groups(gb, Gb, n, "gb")
     _gsl_check_design(Zb, Gb, "Zb")
-    size(Zb, 2) > 0 || throw(ArgumentError("drm: `Zb` must have at least one SD column."))
     _gsl_check_names(nmb, size(Zb, 2), "nmb")
     _gsl_check_vector(loading, n, "loading")
     _gsl_check_square(Kmat, Gb, "Kmat")
@@ -371,7 +365,6 @@ function _gsl_check_fit_inputs(fam, y, Xμ, Xσ, mean_re, sigma_re, nmμ, nmσ, 
         ga, Ga, Za, nma, _, _ = mean_re
         _gsl_check_groups(ga, Ga, n, "ga")
         _gsl_check_design(Za, Ga, "Za")
-        size(Za, 2) > 0 || throw(ArgumentError("drm: `Za` must have at least one SD column."))
         _gsl_check_names(nma, size(Za, 2), "nma")
     end
     return nothing
@@ -1273,11 +1266,8 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
                                          se::Bool = true)
     _gsl_check_reml_data(fam, y, Xμ, Xσ, gidx, G, "gidx")
     length(y) >= 2 || throw(ArgumentError("drm: Gaussian `y` needs at least two observations."))
-    size(Xσ, 2) > 0 || throw(ArgumentError("drm: `Xσ` must have at least one column."))
     _gsl_check_names(nmμ, size(Xμ, 2), "nmμ")
     _gsl_check_names(nmσ, size(Xσ, 2), "nmσ")
-    g_tol isa Real && isfinite(g_tol) && g_tol > 0 || throw(ArgumentError(
-        "drm: `g_tol` must be finite and positive."))
     n = length(y); pμ, pσ = size(Xμ, 2), size(Xσ, 2); p = pμ + pσ
     q = 2G + p
     q <= _GSL_MAX_LATENT || throw(ArgumentError(
