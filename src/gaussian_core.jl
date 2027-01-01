@@ -6001,6 +6001,9 @@ function re_sd(fit::DrmFit; scale::Symbol = :native, tree = nothing)
             for (j, nm) in enumerate(nms)
                 d[Symbol(nm)] = exp(fit.theta[r[j]])
             end
+        elseif p === :resd_mu || p === :resd_sigma
+            name, sd = _phylo_block_sd(fit, p, r)
+            d[name] = sd
         elseif p === :recov && (scalar = _recov_scalar_logsd(fit, r)) !== nothing
             d[Symbol(scalar.group)] = scalar.sd
         elseif p === :recov && _recov_is_sd_corr(fit)
@@ -6029,6 +6032,14 @@ function re_sd(fit::DrmFit; scale::Symbol = :native, tree = nothing)
     phy = tree isa AugmentedPhy ? tree : augmented_phy(tree)
     factor = sqrt(phylo_tree_height(phy))
     return Dict(k => v * factor for (k, v) in d)
+end
+
+# The one log-SD of a Gaussian phylo location-scale block, keyed as the `:resd` routes key it:
+# the grouping factor for the field on `mu`, `<group>_logsigma` for the field on `sigma` (#2167).
+function _phylo_block_sd(fit::DrmFit, p::Symbol, r)
+    nm = first(cn[2] for cn in fit.coefnames if cn[1] === p)[1]   # "g:sd_mu" / "g:sd_sigma"
+    grp = first(rsplit(nm, ":"; limit = 2))
+    return Symbol(grp, p === :resd_sigma ? "_logsigma" : ""), exp(fit.theta[first(r)])
 end
 
 """
