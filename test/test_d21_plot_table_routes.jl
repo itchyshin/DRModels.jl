@@ -6,6 +6,14 @@ using Test
 using Random
 using Tables
 
+# A Tables.jl column table that is not a NamedTuple, as a DataFrame is not.
+struct _D21ColumnTable{T<:NamedTuple}
+    cols::T
+end
+Tables.istable(::Type{<:_D21ColumnTable}) = true
+Tables.columnaccess(::Type{<:_D21ColumnTable}) = true
+Tables.columns(t::_D21ColumnTable) = getfield(t, :cols)
+
 @testset "D21 plot table routes" begin
     @testset "plot_corpairs(; data): point-only table" begin
         tbl = (; level = ["residual", "group", "group"],
@@ -85,7 +93,7 @@ using Tables
         @test_throws MethodError plot_corpairs(fit)
         @test_throws MethodError plot_parameter_surface(fit, 1, 2)
         @test_throws ArgumentError plot_corpairs(; data = fit)
-        @test_throws MethodError plot_parameter_surface(fit, :x)   # a fit is not a table
+        @test_throws ArgumentError plot_parameter_surface(fit, :x)   # a fit is not a table
     end
 
     # long prediction table in the D19 format = :table layout
@@ -131,6 +139,22 @@ using Tables
         @test cg.colour == pt.habitat && cg.facet === nothing
         @test cg.group == [string(d) * "." * h for (d, h) in zip(pt.dpar, pt.habitat)]
         @test plot_parameter_surface(pt, :x; group = :habitat).group == pt.habitat
+    end
+
+    @testset "any Tables.jl table is accepted" begin
+        ref = plot_parameter_surface(pt, :x)
+        for tab in (_D21ColumnTable(pt), Dict(pairs(pt)), Tables.columntable(pt))
+            out = plot_parameter_surface(tab, :x)
+            @test out.estimate == ref.estimate
+            @test out.x == ref.x
+        end
+        cp = (; level = ["g"], class = ["mu"], parameter = ["p"], estimate = [0.2],
+              modelled = [false])
+        for tab in (_D21ColumnTable(cp), Dict(pairs(cp)))
+            @test plot_corpairs(; data = tab).label == ["p"]
+        end
+        @test_throws ArgumentError plot_parameter_surface(3, :x)
+        @test_throws ArgumentError plot_parameter_surface([1.0 2.0], :x)
     end
 
     @testset "plot_parameter_surface(data, x): interval provenance" begin

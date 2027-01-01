@@ -105,7 +105,8 @@ end
 # are opt-in call shapes that no existing call uses:
 #   * plot_corpairs(; data, ...)           -- zero positional arguments
 #   * plot_parameter_surface(data, x; ...) -- two positional arguments, where
-#     data is a Tables.jl table or column NamedTuple (not a DrmFit)
+#     data is a Tables.jl table or column NamedTuple (not a DrmFit). `data` is
+#     untyped because Tables.jl tables share no supertype.
 # They validate the table, apply R's row filters and interval-provenance rules,
 # and RETURN prepared plot data (a NamedTuple of columns plus metadata). They do
 # not draw: no Makie renderer for these tables exists yet. The existing
@@ -220,6 +221,12 @@ whose `conf_status` is `wald`, `profile`, or `bootstrap` and whose
 `interval_source` is not `not_available`. Missing provenance columns mean
 `not_requested` / `not_available`, so no intervals are drawn.
 
+Two differences from drmTMB. The interval columns are spelled `conf_low`,
+`conf_high` and `conf_status`: columns named `conf.low`, `conf.high` or
+`conf.status` are ignored without a warning, so rename them first. The default
+row label is `parameter` alone, whereas drmTMB uses `level | class | parameter`,
+so rows can share a label; pass `label = <column>` to choose another.
+
 The existing `plot_corpairs(fit; kwargs...)` is unchanged.
 """
 function plot_corpairs(; data = nothing, colour = :level, facet = nothing,
@@ -273,9 +280,13 @@ Returns `(; kind = :parameter_surface_table, data, x, x_by, estimate, group,
 colour, colour_by, facet, facet_by, line, point, interval, draw_interval,
 interval_style, y_label)`, with `interval_style` `:ribbon` for numeric or
 date/time `x` and `:errorbar` otherwise.
+
+The interval columns are spelled `conf_low`, `conf_high` and `conf_status`,
+not `conf.low`, `conf.high` and `conf.status` as in drmTMB. A table without
+`conf_status` is refused; `conf.low` and `conf.high` are ignored without a
+warning.
 """
-function plot_parameter_surface(data::Union{NamedTuple,Tables.AbstractColumns,Tables.AbstractRow,AbstractVector{<:NamedTuple}},
-                                x; colour = nothing, group = nothing, facet = :dpar,
+function plot_parameter_surface(data, x; colour = nothing, group = nothing, facet = :dpar,
                                 dpar = nothing, type = nothing, line = true, point = true,
                                 interval = true, kwargs...)
     fname = "plot_parameter_surface"
