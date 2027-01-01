@@ -63,8 +63,8 @@ function _ls_check_response(kind, y)
             throw(ArgumentError("BetaBinomial responses must be (successes, trials) tuples"))
         s, n = y
         _ls_finite_real(s) && _ls_finite_real(n) && isinteger(s) && isinteger(n) &&
-            n > 0 && 0 <= s <= n ||
-            throw(DomainError(y, "BetaBinomial requires integer 0 ≤ successes ≤ trials and positive trials"))
+            0 <= s <= n ||
+            throw(DomainError(y, "BetaBinomial requires integer 0 ≤ successes ≤ trials"))
     else
         throw(ArgumentError("unsupported location–scale family kind: $kind"))
     end

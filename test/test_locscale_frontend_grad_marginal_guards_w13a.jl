@@ -111,9 +111,12 @@ end
     @test idx == ones(Int, 5)
     @test Q[1, 1] == 1.0
     for bad in (Int[], String[], [1, missing], [1, nothing], [1.0, NaN],
-                [Inf, 1.0], [-Inf, 1.0], ["", "a"], ["a", "  "],
                 reshape([1, 2], 2, 1), 1, nothing)
         @test_throws ErrorException grouping(bad)
+    end
+    # Unusual but valid levels stay accepted.
+    for labels in ([Inf, 1.0], [-Inf, 1.0], ["", "a"], ["a", "  "])
+        @test grouping(labels)[3] == 2
     end
     for bad in (nothing, "g", 1, Symbol(""), Symbol("  "), :absent)
         @test_throws ErrorException grouping([1, 2]; group = bad)
@@ -127,8 +130,7 @@ end
     f = (response = :s, response2 = :fl)
     design(s, fl) = D._ls_frontend_design(bb, f, lc, (s = s, fl = fl))
     @test_throws ErrorException D._ls_frontend_design(bb, (response = :s, response2 = nothing), lc, (s = [1.0],))
-    @test_throws ErrorException design([0.0, 1.0], [0.0, 1.0])
-    @test_throws ErrorException design([1.0, 0.0], [1.0, 0.0])
+    @test design([0.0, 1.0], [0.0, 1.0])[7] == [0.0, 2.0]   # zero-trial row kept
     @test_throws ErrorException design([floatmax(Float64)], [floatmax(Float64)])
     @test_throws ErrorException design([-1.0], [2.0])
     @test_throws ErrorException design([1.5], [2.0])
@@ -157,7 +159,7 @@ end
     for y in (1.0, (), (1.0,), (1.0, 2.0, 3.0), [1.0, 2.0], nothing)
         @test_throws ArgumentError D._ls_third(bb, y, 0.0, 0.0)
     end
-    for y in ((-1.0, 2.0), (3.0, 2.0), (0.0, 0.0), (1.0, -1.0),
+    for y in ((-1.0, 2.0), (3.0, 2.0), (1.0, -1.0),
               (0.5, 2.0), (1.0, 2.5), (NaN, 2.0), (1.0, Inf), (missing, 1.0))
         @test_throws DomainError D._ls_third(bb, y, 0.0, 0.0)
     end
@@ -190,7 +192,7 @@ end
         @test all(isnan, grad([1.0 2.0; 2.0 1.0]))
     end
     for (kind, y) in ((nb, 0.0), (ga, 0.1), (be, 0.01), (be, 0.99),
-                      (bb, (0.0, 5.0)), (bb, (5.0, 5.0)))
+                      (bb, (0.0, 5.0)), (bb, (5.0, 5.0)), (bb, (0.0, 0.0)))
         @test D._ls_check_response(kind, y) === nothing
         @test all(isfinite, D._ls_third(kind, y, 0.1, -0.2))
     end

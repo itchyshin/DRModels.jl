@@ -166,8 +166,9 @@ function _ls_frontend_design(kind, f, lc, data)
         length(s) == length(fl) ||
             throw(DimensionMismatch("BetaBinomial() successes and failures must have equal lengths"))
         ntr = s .+ fl
-        all(t -> isfinite(t) && t > 0, ntr) ||
-            error("BetaBinomial() requires a finite, positive trial total for every observation")
+        # A zero-trial row is allowed: it adds nothing to the likelihood.
+        all(isfinite, ntr) ||
+            error("BetaBinomial() requires a finite trial total for every observation")
         _, Xμ, nmμ = _design(f.response, lc.fixed_mu, data)
         _, Xψ, nmσ = _design(f.response, lc.fixed_sigma, data)
         yeng = [(s[i], ntr[i]) for i in eachindex(s)]
@@ -204,10 +205,9 @@ function _ls_frontend_grouping(lc, data, tree, K, A, coords)
     labels = getproperty(data, lc.group)
     labels isa AbstractVector && !isempty(labels) ||
         error("location–scale grouping column must be a non-empty vector")
-    all(x -> !ismissing(x) && x !== nothing &&
-             (!(x isa Number) || isfinite(x)) &&
-             (!(x isa AbstractString) || !isempty(strip(x))), labels) ||
-        error("location–scale group labels must be non-missing, non-empty and finite")
+    # `""` and `Inf` are ordinary levels; only a missing-value code is refused.
+    all(x -> !ismissing(x) && x !== nothing && (!(x isa Number) || !isnan(x)), labels) ||
+        error("location–scale group labels must not be missing or NaN")
     if lc.structkind === :iid
         gidx, G = _group_index(labels)
         return sparse(1.0 * I, G, G), gidx, G
