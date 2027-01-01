@@ -1,11 +1,12 @@
 using Test, DRModels
 
-# drmTMB main ef0331db285a6b2812754d7a54ff2a219b5fad5c, loaded on Totoro via pkgload.
+# Rechecked on Totoro with pkgload::load_all at drmTMB main 58d51ecda9ef5fab266a06c7428e5373f7ddaa1b.
 @testset "drm_prior_sd_gamma argument order and defaults" begin
     p = drm_prior_sd_gamma(; group="site", shape=2.5, rate=1.7)
     @test (p.dpar, p.group, p.coef, p.shape, p.rate) == (:mu, "site", "(Intercept)", 2.5, 1.7)
     @test drm_prior_sd_gamma("mu"; group="site", shape=2.5, rate=1.7) == p
     @test drm_prior_sd_gamma(:mu, "site"; shape=2.5, rate=1.7) == p
+    @test drm_prior_sd_gamma("mu", "site"; shape=2.5, rate=1.7) == p
     @test drm_prior_sd_gamma("mu", "site", "(Intercept)"; shape=2.5, rate=1.7) == p
     @test drm_prior_sd_gamma("mu", "site", "(Intercept)", 2.5; rate=1.7) == p
     @test drm_prior_sd_gamma("mu", "site", "(Intercept)", 2.5, 1.7) == p

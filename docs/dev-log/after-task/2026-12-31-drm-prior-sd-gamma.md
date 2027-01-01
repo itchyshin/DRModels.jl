@@ -36,6 +36,12 @@ All 305 checks passed across three files in `test/`.
 - `test_ranef_sd_refusals_extra.jl` (69)
 - `test_ranef_sd_gamma_priors.jl` (214)
 
+On 1 January 2027, merging `origin/main` (`d924c6710`) into #2204 needed no
+conflict resolution. All 305 checks passed again. The parity file then passed
+23 checks, including a new one for the news example with `"mu"` and named
+shape and rate. On one Totoro core, drmTMB `58d51ecda` reproduced all four
+fitted parameters and the four values above without any change in tolerance.
+
 ## 6. Tests of the Tests
 
 Before the change, each positional call raised a method error and Julia
@@ -54,6 +60,10 @@ still use shape and rate. No change to the density or optimizer was needed.
 
 The first clean R session missed pkgload. Setting the library path explicitly
 made the installed packages available.
+
+The news script expects `## Development`, but main uses `## Unreleased`.
+The dry run included the fragment once when I changed only that heading in
+a temporary copy of the changelog.
 
 ## 10. Known Residuals
 
