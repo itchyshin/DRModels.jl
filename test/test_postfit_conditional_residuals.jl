@@ -23,7 +23,7 @@
 # |cond_eta_re - L u| < 1e-6. Wrong-answer variant: the same oracle at u = 0 (the
 # population level, the old behaviour) must differ from the Julia residuals by > 0.2
 # somewhere, so the check can tell the two apart.
-using DRModels, Test, LinearAlgebra, Random, Statistics
+using DRModels, Test, LinearAlgebra, StableRNGs, Statistics
 import Distributions, ForwardDiff
 using SpecialFunctions: loggamma
 
@@ -106,7 +106,7 @@ end
 function cr_resid(fam::Symbol, y, lin, ls; seed)
     n = length(y)
     ls = ls isa Real ? fill(float(ls), n) : ls
-    rng = Random.MersenneTwister(seed)
+    rng = StableRNG(seed)
     lo, hi = eps(), 1 - eps()
     N = Distributions.Normal()
     r = zeros(n)
@@ -137,7 +137,7 @@ function cr_check(fit, fam::Symbol, y, eta0, L, P, ls; label)
         @test haskey(fit.scales, :cond_eta_re)
         u = cr_modes(fam, y, eta0, L, P, ls)
         @test fit.scales[:cond_eta_re] ≈ L * u atol = 1e-6
-        rj = residuals(fit; type = :quantile, rng = Random.MersenneTwister(CR_SEED))
+        rj = residuals(fit; type = :quantile, rng = StableRNG(CR_SEED))
         ro = cr_resid(fam, y, eta0 .+ L * u, ls; seed = CR_SEED)
         r0 = cr_resid(fam, y, eta0, ls; seed = CR_SEED)
         @test maximum(abs, rj .- ro) < 1e-6
@@ -279,7 +279,7 @@ end
 # ---- F. joint mu + sigma ordinary random intercepts, each with an SD formula --
 
 function cr_joint_fixture(fam::Symbol; seed, n_id = 30, n_g = 24, n = 600, same = false)
-    rng = Random.MersenneTwister(seed)
+    rng = StableRNG(seed)
     n_g = same ? n_id : n_g
     gi = vcat(1:n_id, rand(rng, 1:n_id, n - n_id))
     gs = same ? gi : vcat(1:n_g, rand(rng, 1:n_g, n - n_g))
@@ -332,7 +332,7 @@ cr_joint_formula(same) = same ?
             end
             u = cr_newton(nj, na + nb)
             lin_c = mu0 .+ u[fx.gi]; ls_c = s0 .+ u[na .+ fx.gs]
-            rj = residuals(fit; type = :quantile, rng = Random.MersenneTwister(CR_SEED))
+            rj = residuals(fit; type = :quantile, rng = StableRNG(CR_SEED))
             ro = cr_resid(fam, d.y, lin_c, ls_c; seed = CR_SEED)
             r0 = cr_resid(fam, d.y, mu0, s0; seed = CR_SEED)
             @test maximum(abs, rj .- ro) < 1e-6
