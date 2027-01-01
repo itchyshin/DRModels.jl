@@ -252,6 +252,11 @@ function _refuse_missing_predictor_rows(f::DrmFormula, data)
         "`miss_control(response = \"drop\")` to drop those rows, or model one missing predictor with `mi(x)`."))
 end
 
+# A fit does not store its data or its `missing` control, and the row vectors look the same
+# under "include" and "drop". `centile_data` needs to know which it was, so the fit records it
+# as a bookkeeping entry of `fit.scales`, which every `_with*` rebuilder carries.
+_record_included_response!(fit::DrmFit) = (fit.scales[:response_included] = [1.0]; fit)
+
 # The routes that fit a table already cut to the observed rows return one value per USED row. Under
 # `response = "include"` put them back on the input rows, with `NaN` at a missing response, so the
 # marker is the same on every route. `include` refuses missing predictors, so the missing responses
