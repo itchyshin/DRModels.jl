@@ -342,6 +342,9 @@ function _drm_binomial_fit(f::DrmFormula, fam::Binomial; data, tree = nothing,
         isempty(re0) && mv0 === nothing && st0 === nothing || throw(ArgumentError("fixed-effect priors do not support random or structured effects"))
     end
     _reject_method_as_marginal(fam, method)
+    # #1219: `maxit` / `start` / `multi_start` with a random intercept are honoured by the default
+    # `(1 | g)` fitter only.
+    _ctl_require_default_route(fam, marginal === :LA, "`marginal`")
     nq >= 1 || throw(ArgumentError("Binomial `nq` must be ≥ 1; got $nq"))
     fam.link !== :logit && marginal === :VA && throw(ArgumentError(
         "Binomial links other than :logit are not available with `marginal = :VA`."))
@@ -576,8 +579,12 @@ function _fit_binomial_ranef(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp, g_t
     θ0 = zeros(pμ + 1)
     θ0[1] = _binomial_start(fam, p̄); θ0[pμ+1] = log(0.5)
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #1337
-    res = _optimize_with_fallback(nll, θ0, g_tol)
-    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_or_nan(H)
+    # control: maxit / start / multi_start (#1219); every start uses this route's own optimiser call
+    finish = res -> _newton_finish(nll, res, g_tol)   # #936: a stall on an uncentred quadratic
+    res = _ctl_optimize_nll(nll, θ0; g_tol = g_tol, cache = bcache, finish = finish,
+        run = (x0, opts, method) -> _optimize_with_fallback(nll, x0, g_tol; opts = opts))
+    θ̂ = finish(res)
+    H = ForwardDiff.hessian(nll, θ̂); V = _vcov_or_nan(H)
     converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :resd => (pμ+1):(pμ+1)]
     names = [:mu => nmμ, :resd => [String(grp)]]

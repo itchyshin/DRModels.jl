@@ -151,7 +151,7 @@ class DocumentationSemantics(unittest.TestCase):
     def test_offset_table_separates_random_effect_and_zi_hu_routes(self):
         text = " ".join(self.text("docs/src/reference/model-specification.md").split())
         self.assertIn("Fixed-effects `NegBinomial2()` routes with `zi` or `hu` also support offsets", text)
-        self.assertIn("they cannot be combined with a random effect", text)
+        self.assertIn("`hu` with a random effect does not", text)
         self.assertIn("`Gamma()` and `Beta()` with one `(1 | g)` under `marginal = :Laplace`", text)
     def test_rosetta_simulate_data_note_names_temporal_exception(self):
         text = self.text("docs/src/rosetta.md")
