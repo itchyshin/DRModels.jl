@@ -39,13 +39,14 @@ using .Oracle: pd_solve, pd_project, Q4Design, Q4Params, interp_params, estep, f
             @test all(isfinite, step)
             @test dot(step, g) > 0
         end
-        for f in (0, -1.0, NaN, Inf, -Inf)
+        for f in (-1.0, NaN, Inf, -Inf)
             @test_throws ArgumentError pd_project(H; floor=f)
         end
         P = pd_project([1.0 3; 1 1]; floor=0.125)
         @test issymmetric(P)
         @test eigvals(Symmetric(P)) ≈ [0.125, 3.0]
         @test pd_project(H) ≈ H
+        @test pd_project(H; floor=0) ≈ H
     end
 
     Λ = Matrix{Float64}(I, 4, 4)
@@ -106,14 +107,22 @@ using .Oracle: pd_solve, pd_project, Q4Design, Q4Params, interp_params, estep, f
         for M in (asym, -Σ, ones(p, p))
             @test_throws ArgumentError fit_q4_em(y1, y2, D, M)
         end
-        for t in (0, -1.0, NaN, Inf, -Inf)
+        for t in (-1.0, NaN, Inf, -Inf)
             @test_throws ArgumentError estep(y1, y2, D, par, Σ; tol=t)
             @test_throws ArgumentError fit_q4_em(y1, y2, D, Σ; tol=t)
         end
-        @test_throws ArgumentError estep(y1, y2, D, par, Σ; n_newton=0)
+        @test_throws ArgumentError estep(y1, y2, D, par, Σ; n_newton=-1)
         @test_throws ArgumentError estep(y1, y2, D, par, Σ; max_iter=-1)
-        @test_throws ArgumentError fit_q4_em(y1, y2, D, Σ; max_em=0)
+        @test_throws ArgumentError fit_q4_em(y1, y2, D, Σ; max_em=-1)
         @test_throws ArgumentError fit_q4_em(zeros(p), y2, D, Σ)
+        # Zero iterations, zero tolerance and rounding-level asymmetry stay accepted.
+        @test all(iszero, estep(y1, y2, D, par, Σ; n_newton=0)[1])
+        @test fit_q4_em(y1, y2, D, Σ; max_em=0, verbose=false).iters == 0
+        @test fit_q4_em(y1, y2, D, Σ; max_em=1, tol=0, verbose=false).iters == 1
+        rounded = copy(Σ)
+        rounded[2, 1] = 1.0e-9
+        @test fit_q4_em(y1, y2, D, rounded; max_em=1, verbose=false).loglik ≈
+              fit_q4_em(y1, y2, D, Σ; max_em=1, verbose=false).loglik
         @test estep(y1, y2, D, par, Σ; max_iter=1) ==
               estep(y1, y2, D, par, Σ; n_newton=1)
     end

@@ -95,6 +95,9 @@ end
 
 _betas(P::Q4Params) = (P.β_mu1, P.β_mu2, P.β_s1, P.β_s2, P.β_rho)
 
+# Symmetric up to rounding (a single-precision copy passes).
+_nearly_symmetric(A) = isapprox(A, A'; rtol = sqrt(eps(Float32)))
+
 # One observation per species, in the same order as the rows of Σ.
 function _check_inputs(y1, y2, D, Σ, name, tol, par=nothing)
     p = length(y1)
@@ -105,7 +108,7 @@ function _check_inputs(y1, y2, D, Σ, name, tol, par=nothing)
             throw(ArgumentError("$label must be a one-based vector of finite real values"))
     end
     _check_square(Σ, name) == p || throw(ArgumentError("$name must have one row per species ($p)"))
-    isfinite(tol) && tol > 0 || throw(ArgumentError("tol must be finite and positive"))
+    isfinite(tol) && tol >= 0 || throw(ArgumentError("tol must be finite and non-negative"))
     for (i, field) in enumerate(fieldnames(Q4Design))
         X = getfield(D, field)
         size(X, 1) == p || throw(ArgumentError("$field must have $p rows"))
@@ -139,10 +142,11 @@ Hinv::4p×4p dense posterior covariance, H::4p×4p observed Hessian at û).
 """
 function estep(y1, y2, D::Q4Design, par::Q4Params, Σ_inv::Matrix{Float64};
                n_newton::Int = 30, max_iter::Int = n_newton, tol::Real = 1e-9)
-    n_newton >= 1 || throw(ArgumentError("n_newton must be at least 1"))
-    max_iter >= 1 || throw(ArgumentError("max_iter must be at least 1"))
+    n_newton >= 0 || throw(ArgumentError("n_newton must be non-negative"))
+    max_iter >= 0 || throw(ArgumentError("max_iter must be non-negative"))
     p = _check_inputs(y1, y2, D, Σ_inv, "Σ_inv", tol, par)
-    size(par.Λ) == (4, 4) && all(isfinite, par.Λ) && isposdef(par.Λ) ||
+    size(par.Λ) == (4, 4) && all(isfinite, par.Λ) && _nearly_symmetric(par.Λ) &&
+        isposdef(Symmetric(par.Λ)) ||
         throw(ArgumentError("Λ must be a finite symmetric positive-definite 4×4 matrix"))
     η1, η2, ηs1, ηs2, ηr = eta(D, par)
     Λ_inv = inv(par.Λ)
@@ -343,7 +347,7 @@ end
 # matrices is PD, but re-symmetrize + floor guards against round-off).
 function pd_project(M::AbstractMatrix; floor::Real = 1e-8)
     _check_square(M, "M")
-    isfinite(floor) && floor > 0 || throw(ArgumentError("floor must be finite and positive"))
+    isfinite(floor) && floor >= 0 || throw(ArgumentError("floor must be finite and non-negative"))
     S = Symmetric(M / 2 + M' / 2)
     E = eigen(S)
     λ = max.(E.values, floor)
@@ -370,9 +374,9 @@ end
 # ---------------------------------------------------------------------------
 function fit_q4_em(y1, y2, D::Q4Design, Σ_phy::Matrix{Float64};
                    max_em::Int = 200, tol::Real = 1e-6, verbose::Bool = true)
-    max_em >= 1 || throw(ArgumentError("max_em must be at least 1"))
+    max_em >= 0 || throw(ArgumentError("max_em must be non-negative"))
     _check_inputs(y1, y2, D, Σ_phy, "Σ_phy", tol)
-    issymmetric(Σ_phy) || throw(ArgumentError("Σ_phy must be symmetric"))
+    _nearly_symmetric(Σ_phy) || throw(ArgumentError("Σ_phy must be symmetric"))
     factor = cholesky(Symmetric(Σ_phy); check=false)
     issuccess(factor) || throw(ArgumentError("Σ_phy must be positive definite"))
     Σ_inv = Matrix(inv(factor))   # computed ONCE (tree fixed)
