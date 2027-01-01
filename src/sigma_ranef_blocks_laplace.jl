@@ -380,11 +380,8 @@ function _gsl_block(rl, grp, data, n::Int, target::Int)
     raw = getproperty(data, sym)
     (raw isa AbstractVector{<:Real} && length(raw) == n && all(isfinite, raw)) || throw(ArgumentError(
         "drm: random-slope predictor `$sym` must be finite numeric values, one per response."))
-    x = Float64.(raw)
-    all(isfinite, x) && any(!iszero, x) || throw(ArgumentError(
-        "drm: random-slope predictor `$sym` must be representable as finite values and not identically zero."))
     return (kind = kind === :corr ? :corr : :ind, target = target, gidx = gidx, G = G,
-            x = x, grp = grp, xname = sym)
+            x = Float64.(raw), grp = grp, xname = sym)
 end
 
 # Non-Gaussian families: one sigma random intercept, fixed-effect mean. Returns `nothing` when the
