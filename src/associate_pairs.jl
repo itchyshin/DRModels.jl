@@ -162,7 +162,7 @@ function associate_pairs(fit_1::DrmFit, fit_2::DrmFit; kernel = nothing,
             "Staged association uses a closed form or QuadGK rectangle integration — " *
             "neither is 1-D Liu–Pierce AGHQ. Omit `marginal` or pass `:LA`."))
     end
-    uppercase(String(marginal)) == "LA" ||
+    uppercase(String(marginal)) in ("LA", "LAPLACE") ||
         throw(ArgumentError("associate_pairs: unsupported marginal method `$marginal`; use :LA."))
     kernel isa LatentNormal ||
         throw(ArgumentError("associate_pairs: supply an explicit " *

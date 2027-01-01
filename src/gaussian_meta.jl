@@ -53,8 +53,8 @@ function _check_meta_gaussian_inputs(y, Xμ, Xσ, vv, g_tol; prior_w = nothing)
     _require_meta_V_variances(vv, "…")
     all(v -> isfinite(v) && v >= 0, vv) ||
         throw(ArgumentError("drm: `meta_V(...)` sampling variances must be finite and non-negative."))
-    g_tol isa Real && isfinite(g_tol) && g_tol > 0 ||
-        throw(ArgumentError("drm: Gaussian meta-analysis g_tol must be finite and strictly positive."))
+    g_tol isa Real && isfinite(g_tol) && g_tol >= 0 ||
+        throw(ArgumentError("drm: Gaussian meta-analysis g_tol must be finite and non-negative."))
     if prior_w !== nothing
         prior_w isa AbstractVector && axes(prior_w) == axes(y) ||
             throw(ArgumentError("drm: Gaussian meta-analysis requires one prior weight per response row."))

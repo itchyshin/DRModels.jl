@@ -234,11 +234,7 @@ function _check_positive_response(y, obs, name::Symbol)
     y isa AbstractVector && obs isa AbstractVector{Bool} && axes(y) == axes(obs) ||
         throw(ArgumentError("drm: `$name` requires a response vector and an aligned Boolean observation mask."))
     @inbounds for i in eachindex(y)
-        if !obs[i]
-            (ismissing(y[i]) || (y[i] isa Real && !isinf(y[i]))) ||
-                throw(ArgumentError("drm: `$name` has an invalid unobserved value at row $i."))
-            continue
-        end
+        obs[i] || continue
         y[i] isa Real && isfinite(y[i]) ||
             throw(ArgumentError("drm: `$name` must have finite observed responses at row $i."))
         y[i] > 0 ||
@@ -281,8 +277,9 @@ function _check_bivariate_draw_inputs(mu1, mu2, sigma1, sigma2, rho; nu = nothin
     if nu !== nothing
         nu isa AbstractVector && axes(nu, 1) == Base.OneTo(n) ||
             throw(ArgumentError("simulate: shared Student-t nu requires one value per row."))
-        all(v -> v isa Real && isfinite(v) && v > 2, nu) ||
-            throw(ArgumentError("simulate: shared Student-t nu must be finite and greater than 2."))
+        # `2 + exp(eta)` rounds to exactly 2 at the lower boundary; draws are still defined.
+        all(v -> v isa Real && isfinite(v) && v >= 2, nu) ||
+            throw(ArgumentError("simulate: shared Student-t nu must be finite and at least 2."))
     end
     return nothing
 end

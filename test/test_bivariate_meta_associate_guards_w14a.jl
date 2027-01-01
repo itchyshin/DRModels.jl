@@ -182,7 +182,8 @@ const D = DRModels
         for bad in (0.0, -1.0, Inf, -Inf, NaN, missing)
             @test_throws ArgumentError D._check_positive_response([bad], [true], :a)
         end
-        @test_throws ArgumentError D._check_positive_response([Inf], [false], :a)
+        # Unobserved (missing or zero-weight) rows are not read.
+        @test D._check_positive_response([Inf], [false], :a) === nothing
         @test_throws ArgumentError D._check_positive_response([1.0], Bool[], :a)
         @test_throws ArgumentError D._check_positive_response([1.0], [1], :a)
         @test_throws ArgumentError D._check_positive_response(ones(2, 1), trues(2), :a)
@@ -221,7 +222,8 @@ const D = DRModels
         for bad in (NaN, Inf, -Inf, -1.0, 1.0, -1.1, 1.1)
             @test_throws ArgumentError check(mu, mu, sigma, sigma, [bad, 0.0, 0.0])
         end
-        for bad in (NaN, Inf, -Inf, 2.0, 1.0, -1.0)
+        @test check(; df = [2.0, 8.0, 8.0]) === nothing
+        for bad in (NaN, Inf, -Inf, 1.9, 1.0, -1.0)
             @test_throws ArgumentError check(; df = [bad, 8.0, 8.0])
         end
     end
@@ -256,6 +258,8 @@ const D = DRModels
             @test D._check_bivariate_student_design(y1, [missing, 0.0, 1.0], designs) === nothing
             @test_throws ArgumentError D._check_bivariate_student_design([1.0, Inf, 3.0], y2_nan, designs)
             @test_throws ArgumentError D._check_bivariate_student_design(y1_missing, [1.0, -Inf, 3.0], designs)
+            @test D._check_bivariate_student_design([1.0, Inf, 3.0], y2_nan, designs;
+                                                    w = [1.0, 0.0, 1.0]) === nothing
         end
         for bad in (Inf, -Inf, nothing, "invalid")
             @test_throws ArgumentError D._check_bivariate_student_design([bad, 0.0, 1.0], y2, designs)
@@ -319,7 +323,8 @@ const D = DRModels
         for bad in (-1.0, Inf, -Inf, NaN, missing)
             @test_throws Union{ArgumentError,DomainError} checkmeta(y, X, S, [bad, 0.0, 0.0, 0.0, 0.0])
         end
-        for bad in (0.0, -1.0, Inf, -Inf, NaN, nothing)
+        @test checkmeta(y, X, S, v, 0.0) === nothing
+        for bad in (-1.0, Inf, -Inf, NaN, nothing)
             @test_throws ArgumentError checkmeta(y, X, S, v, bad)
         end
         for w in (ones(4), ones(6), ones(5, 1), zeros(5), fill(-1.0, 5),

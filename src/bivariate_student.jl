@@ -157,7 +157,7 @@ weighted_fit = drm(f, Student(); data = dat, weights = dat.w)  # dat.w holds pri
     return _warn_student_nu_boundary(_fit_bivariate_residual(f, fam, data, rhs, g_tol))
 end
 
-function _check_bivariate_student_design(y1, y2, designs::NamedTuple)
+function _check_bivariate_student_design(y1, y2, designs::NamedTuple; w = nothing)
     y1 isa AbstractVector && y2 isa AbstractVector && axes(y1) == axes(y2) &&
         axes(y1, 1) == Base.OneTo(length(y1)) ||
         throw(ArgumentError("drm: bivariate Student-t responses require equal-length, one-based vectors."))
@@ -165,7 +165,10 @@ function _check_bivariate_student_design(y1, y2, designs::NamedTuple)
     n > 0 || throw(ArgumentError("drm: at least one bivariate Student-t response cell must be observed"))
     # Preserve missing cells and the internal NaN marker. Infinity is never missing.
     for (name, y) in ((:mu1, y1), (:mu2, y2))
-        all(v -> ismissing(v) || (v isa Real && !isinf(v)), y) ||
+        # A zero-weight row does not enter the likelihood, so its value is not checked.
+        unused(i) = w isa AbstractVector && axes(w) == axes(y) && isequal(w[i], 0)
+        all(i -> unused(i) || ismissing(y[i]) || (y[i] isa Real && !isinf(y[i])),
+            eachindex(y)) ||
             throw(ArgumentError("drm: Student-t `$name` responses must be finite, missing or NaN missing-cell markers."))
     end
     for (name, X) in pairs(designs)
@@ -184,8 +187,8 @@ end
 
 function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs,
                                  g_tol::Real)
-    isfinite(g_tol) && g_tol > 0 ||
-        throw(ArgumentError("drm: Student-t g_tol must be finite and strictly positive."))
+    isfinite(g_tol) && g_tol >= 0 ||
+        throw(ArgumentError("drm: Student-t g_tol must be finite and non-negative."))
     y1, X1, nm1 = _biv_design(f, f.response1, rhs[:mu1], data, :mu1)
     y2, X2, nm2 = _biv_design(f, f.response2, rhs[:mu2], data, :mu2)
     _, Xs1, nms1 = _biv_design(f, f.response1, rhs[:sigma1], data, :sigma1)
@@ -194,7 +197,8 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     _, Xr, nmr = _biv_design(f, f.response1, rhs[:rho12], data, :rho12)
 
     _check_bivariate_student_design(y1, y2,
-        (; mu1 = X1, mu2 = X2, sigma1 = Xs1, sigma2 = Xs2, nu = Xν, rho12 = Xr))
+        (; mu1 = X1, mu2 = X2, sigma1 = Xs1, sigma2 = Xs2, nu = Xν, rho12 = Xr);
+        w = _ctl_weights_or_nothing(length(y1)))
     n = length(y1)
     obs1 = _observed_response_mask(y1)
     obs2 = _observed_response_mask(y2)
