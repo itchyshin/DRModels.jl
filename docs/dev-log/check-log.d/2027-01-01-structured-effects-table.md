@@ -1,0 +1,1 @@
+| 2027-01-01 | **Structured effects table** (Refs #2138) | Julia 1.13.5, one thread, drmTMB main `58d51ecda9` on Totoro | 89 table and 22 introspection checks passed. The prior run also passed 25 family and marker checks. | Codex |

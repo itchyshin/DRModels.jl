@@ -1079,6 +1079,13 @@ macro drm_entry(fdef)
     else
         :(haskey(_drm_extra_kw, :data) && _precheck_design_rank($fname, $famname, _drm_extra_kw[:data]))
     end
+    # Keep the original provider identity before a route converts Ainv to A or
+    # reduces the tree to a tip covariance. Do not retain the caller's matrices.
+    providers = if splat !== nothing
+        :(_record_structured_inputs!($fname, $kwsplat))
+    elseif :tree in names
+        :(_record_structured_inputs!($fname, (; tree)))
+    end
     # Each fit works on its own copy of the formula bundle (`_fit_formula`): the schema cache, the
     # factor levels and the `poly` bases written at fit time belong to the fit, never to the
     # user's `bf(...)` object, so a formula reused on other data (a second fit, a cross-validation
@@ -1090,6 +1097,7 @@ macro drm_entry(fdef)
         let $fname = _fit_formula($fname)
             $record
             $precheck
+            $providers
             return _apply_design_rank(task_local_storage(_FIT_FORMULA_KEY, $fname) do
                 _drm_run_controlled($fname, $famname, control, weights) do
                     $body

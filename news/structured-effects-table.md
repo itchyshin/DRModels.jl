@@ -1,0 +1,1 @@
+- Use **`structured_effects(fit; format = :table)`** to list each structured block once (Refs #2138). A shared phylogeny lists both `mu` and `sigma` in `dpars`. Native fits report `missing` for unknown R object names. The default still lists each formula marker separately.

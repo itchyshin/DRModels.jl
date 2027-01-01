@@ -88,7 +88,7 @@ _profile_target_scale(param::Symbol) =
     param in (:temporal_phi, :temporal_pac) ? :atanh : :identity
 
 """
-    structured_effects(fit::DrmFit) -> Vector{NamedTuple}
+    structured_effects(fit::DrmFit; format = :markers)
 
 One row per **structured marker** in the fitted formula — drmTMB's
 `structured_effects()`. Fields `dpar`, `kind`, `grouping`.
@@ -100,9 +100,13 @@ it. Exists so downstream code never has to grep or re-parse formula text.
 Returns an empty vector for a model with no structured markers, and for a fit
 whose formula was not retained.
 
-drmTMB counts rows differently. It returns one row per fitted block, with the parameters of that
-block in the list column `dpars`. So one `phylo` block that links `mu` and `sigma` is one row in
-drmTMB and two rows here, as in the example.
+Use `format = :table` for a Tables.jl row table with drmTMB's columns.
+Each block has one row. For example, a phylogeny shared by the mean and
+scale has `dpars = ["mu", "sigma"]`. The default still gives two markers.
+Native fits know the argument slot (such as `tree` or `K`), but cannot
+recover the R object's name. Its entry in `args`, `matrix_attachment`,
+`matrix_source` and `matrix_id` are `missing`. The precision summary
+(`matrix_digest`) is also `missing` when the fit did not retain it.
 
 # Example
 ```julia
@@ -110,9 +114,12 @@ structured_effects(fit)
 # 2-element Vector{NamedTuple}:
 #  (dpar = :mu,    kind = :phylo, grouping = :species)
 #  (dpar = :sigma, kind = :phylo, grouping = :species)
+only(structured_effects(fit; format = :table)).endpoint_set  # "mu+sigma"
 ```
 """
-function structured_effects(fit::DrmFit)
+function structured_effects(fit::DrmFit; format = :markers)
+    format === :table && return _structured_effects_table(fit)
+    format === :markers || throw(ArgumentError("structured_effects: use format = :markers or :table"))
     rows = NamedTuple[]
     f = fit.formula
     f === nothing && return rows
@@ -129,14 +136,254 @@ function structured_effects(fit::DrmFit)
     return rows
 end
 
-# `DrmFormula` stores `forms::Vector{Pair{Symbol,Any}}`. Anything else (e.g. a
-# bivariate formula shape) returns `nothing` rather than guessing at a layout —
-# an introspection helper that invents structure is worse than one that declines.
+# Both formula bundles store a vector of parameter => right-hand side pairs.
 function _structured_effects_forms(f)
     hasproperty(f, :forms) || return nothing
     fs = getproperty(f, :forms)
     fs isa AbstractVector || return nothing
     return fs
+end
+
+# Keep a concrete schema even when there are no rows. R list columns are
+# vectors, except args, which is a named tuple keyed by the provider slot.
+const _StructuredRow = @NamedTuple begin
+    marker::String
+    provider::String
+    grouping_variable::String
+    matrix_attachment::Union{String,Missing}
+    matrix_id::Union{String,Missing}
+    matrix_slot::String
+    matrix_source::Union{String,Missing}
+    matrix_role::String
+    matrix_digest::Union{String,Missing}
+    input_scale::String
+    level_alignment::String
+    missing_level_policy::String
+    bridge_marshalling::String
+    provenance_contract::String
+    structure::String
+    group1::Union{String,Missing}
+    group2::Union{String,Missing}
+    label::String
+    block::String
+    block_label::String
+    covariance_layout::String
+    endpoint_set::String
+    coefficient_set::String
+    endpoint_member_set::String
+    endpoint_member_count::Int
+    q::Int
+    n_re::Union{Int,Missing}
+    member_count::Int
+    provider_level_count::Int
+    observed_level_count::Int
+    random_effect_block::String
+    correlation_level::String
+    dpars::Vector{String}
+    coef_names::Vector{String}
+    endpoint_members::Vector{String}
+    member_levels::Vector{String}
+    provider_levels::Vector{String}
+    observed_levels::Vector{String}
+    endpoint_blocks::Vector{String}
+    endpoint_covariance_labels::Vector{Union{String,Missing}}
+    args::NamedTuple
+end
+
+# Capture only what the fitted formula and its training group levels lose.
+# Newick strings are immutable and can be parsed on demand. For a caller's
+# mutable AugmentedPhy, snapshot the labels and precision summary.
+function _record_structured_inputs!(f, kw)
+    tree = get(kw, :tree, nothing)
+    ainv = get(kw, :Ainv, nothing) !== nothing
+    spatial_k = get(kw, :K, nothing) !== nothing && get(kw, :coords, nothing) === nothing
+    tree === nothing && !ainv && !spatial_k && return
+    cache = f.schema_cache[]
+    haskey(cache, :__structured_inputs__) && return
+    phy = tree isa AugmentedPhy ? _structured_tree_info(tree) :
+          tree isa AbstractString ? String(tree) : nothing
+    cache[:__structured_inputs__] = (; phy, ainv, spatial_k)
+end
+
+# The summary describes the fixed precision, before multiplying by a fitted
+# variance. Reuse an existing inverse and determinant, never invert for display.
+_digest_number(x) = iszero(x) ? "0" : @sprintf("%13.12g", x)
+function _structured_digest(Q, ld)
+    n = size(Q, 1)
+    entries = Q isa SparseMatrixCSC ? nonzeros(Q) : Q
+    return "precision:$(n)x$(n);nnzero=$(count(!iszero, entries));" *
+           "sum=$(_digest_number(sum(entries)));diag_sum=$(_digest_number(sum(diag(Q))));" *
+           "logdet=$(_digest_number(ld))"
+end
+
+function _record_structured_precision!(grp, Q, ld)
+    f = get(task_local_storage(), _FIT_FORMULA_KEY, nothing)
+    f isa DrmFormula || return
+    f.schema_cache[][:__structured_precision__] = (group = grp, digest = _structured_digest(Q, ld))
+end
+
+function _structured_tree_info(phy)
+    # drmTMB fixes the root. The determinant of the remaining precision
+    # is the product of inverse branch lengths (unit triangular contrasts).
+    tree, scale = _phylo_mean_correlation_tree(phy)
+    keep = filter(!=(tree.root_index), 1:tree.n_total)
+    digest = _structured_digest(tree.Q_topology[keep, keep], -sum(log, tree.branch_lengths))
+    return (; levels = copy(tree.leaf_names), n_re = length(keep), digest, scale)
+end
+
+# These strings describe drmTMB's input and bridge conventions for each slot.
+const _MATRIX_LEVEL_POLICY = "error_if_observed_id_absent_from_matrix;extra_matrix_levels_allowed"
+const _STRUCTURED_PROVIDERS = (
+    tree = ("tree_precision", "ultrametric_tree_branch_lengths",
+            "error_if_observed_species_absent_from_tree;extra_tree_tips_allowed",
+            "tree_serialized_by_phylo_bridge_fixture"),
+    coords = ("coordinate_covariance", "coordinates_to_fixed_range_covariance",
+              "error_if_coords_missing_observed_group_or_vary_within_group;extra_coordinate_rows_not_supported",
+              "gaussian_bridge_converts_coords_to_fixed_covariance_K;range_estimating_spatial_not_promoted"),
+    A = ("covariance", "additive_covariance", _MATRIX_LEVEL_POLICY,
+         "bridge_marshals_A_covariance_fixture_only"),
+    Ainv = ("precision", "additive_precision", _MATRIX_LEVEL_POLICY,
+            "not_marshaled_by_bridge;Ainv_precision_native_tmb_only"),
+    K = ("covariance", "user_covariance", _MATRIX_LEVEL_POLICY,
+         "bridge_marshals_K_covariance_fixture_only"),
+)
+
+function _structured_effects_table(fit)
+    rows = _StructuredRow[]
+    forms = _structured_effects_forms(fit.formula)
+    forms === nothing && return rows
+    # Preserve formula order. An intercept and slope belong to one marker,
+    # and a shared provider on several parameters belongs to one block.
+    blocks = NamedTuple[]
+    for (p, rhs) in forms, t in _rhs_terms(rhs)
+        t isa FunctionTerm && _is_structured_or_temporal_marker(t) || continue
+        kind = _structured_marker_kind(t)
+        lhs, group = t.args[1].args
+        grp = group.sym
+        labelled = _structured_lhs_label(lhs)
+        label = labelled === nothing ? missing : string(labelled.label)
+        labelled === nothing || (lhs = labelled.inner)
+        k = findfirst(b -> b.kind === kind && b.grp === grp, blocks)
+        if k === nothing
+            bar = ismissing(label) ? " | " : " | $label | "
+            text = kind === :temporal ? _temporal_label(_parse_temporal_term(t)) :
+                   "$kind($(_structured_re_lhs_text(lhs))$bar$grp)"
+            push!(blocks, (; kind, grp, text, dpars = String[], coefs = String[],
+                           members = String[], labels = Union{String,Missing}[]))
+            k = length(blocks)
+        end
+        b = blocks[k]
+        if kind === :temporal
+            push!(b.dpars, string(p))
+            push!(b.labels, missing)
+        else
+            for coef in _re_coefficients(lhs)
+                push!(b.dpars, string(p))
+                push!(b.coefs, coef)
+                push!(b.members, "$p:$coef")
+                push!(b.labels, label)
+            end
+        end
+    end
+    for b in blocks
+        # A single-axis slope has one dpar. Shared axes list one per coefficient.
+        all(==(first(b.dpars)), b.dpars) && resize!(b.dpars, 1)
+        push!(rows, _structured_table_row(fit, b))
+    end
+    return rows
+end
+
+function _structured_table_row(fit, b)
+    (; kind, grp, text, dpars, coefs, members, labels) = b
+    cache = fit.formula.schema_cache[]
+    inputs = get(cache, :__structured_inputs__, (; phy = nothing, ainv = false, spatial_k = false))
+    groups = get(cache, _GROUP_LEVELS_KEY, nothing)
+    levels = groups === nothing ? nothing : _partly_observed_fit(fit) ? groups.partial : groups.complete
+    raw = levels === nothing ? Any[] : get(levels, grp, Any[])
+    observed = string.(raw)
+    provider = copy(observed)
+    member = copy(observed)
+    n_re = isempty(provider) ? missing : length(provider)
+    precision = get(cache, :__structured_precision__, nothing)
+    digest = precision !== nothing && precision.group === grp ? precision.digest : missing
+    slot = if kind === :phylo
+        info = inputs.phy isa String ? _structured_tree_info(augmented_phy(inputs.phy)) : inputs.phy
+        if info === nothing
+            provider = String[]
+            n_re = missing
+        else
+            provider = copy(info.levels)
+            n_re = info.n_re
+            digest = info.digest
+            if all(x -> x isa Real && isinteger(x) && 1 <= x <= length(provider), raw) &&
+                    !issubset(observed, provider)
+                observed = provider[Int.(raw)]
+                member = copy(observed)
+            end
+        end
+        :tree
+    elseif kind === :animal
+        inputs.ainv ? :Ainv : :A
+    elseif kind === :temporal
+        info = fit.ranef.temporal
+        observed = String[]
+        times = get(cache, :__temporal_times__, nothing)
+        member = times === nothing ? String[] :
+                 [string(id, ":", @sprintf("%.15g", times[j]))
+                  for (id, rows) in zip(info.levels, info.rows) for j in rows]
+        provider = copy(member)
+        n_re = sum(length, info.rows)
+        info.structure
+    elseif kind === :spatial && !inputs.spatial_k
+        :coords
+    else
+        :K
+    end
+    role, scale, policy, bridge = get(_STRUCTURED_PROVIDERS, slot, ntuple(_ -> "unknown", 4))
+    if kind === :phylo && info !== nothing && info.scale === :covariance
+        scale = "tree_branch_lengths"
+    end
+    alignment = if isempty(provider) || isempty(observed)
+        "not_available"
+    elseif issetequal(observed, provider)
+        "observed_levels_equal_provider_levels"
+    elseif issubset(observed, provider)
+        "observed_levels_subset_of_provider_levels"
+    else
+        "observed_levels_missing_from_provider"
+    end
+    marker = string(kind)
+    base = kind === :temporal ? "phylo" : marker
+    blocks = coalesce.(labels, base)
+    block = first(blocks)
+    axes = unique(dpars)
+    # The four bivariate axes share one provider even when labels split
+    # their covariance into independent submatrices.
+    layout = if length(unique(blocks)) > 1
+        "block_diagonal"
+    elseif length(axes) == 4
+        "unstructured"
+    else
+        "scalar"
+    end
+    suffix = fit.family isa Gaussian || length(axes) != 1 ? "mu" : only(axes)
+    return (; marker, provider = marker, grouping_variable = string(grp),
+        matrix_attachment = missing, matrix_id = missing, matrix_slot = string(slot),
+        matrix_source = missing, matrix_role = role, matrix_digest = digest,
+        input_scale = scale, level_alignment = alignment, missing_level_policy = policy,
+        bridge_marshalling = bridge,
+        provenance_contract = "provider;matrix_slot;matrix_source;matrix_role;matrix_digest;provider_levels;observed_levels;level_alignment",
+        structure = string(slot), group1 = missing, group2 = missing, label = text,
+        block, block_label = block, covariance_layout = layout,
+        endpoint_set = join(axes, "+"), coefficient_set = join(coefs, "+"),
+        endpoint_member_set = join(members, "+"), endpoint_member_count = length(members),
+        q = length(labels), n_re, member_count = length(member),
+        provider_level_count = length(provider), observed_level_count = length(observed),
+        random_effect_block = base * "_" * suffix,
+        correlation_level = kind === :phylo ? "phylogenetic" : marker,
+        dpars, coef_names = coefs, endpoint_members = members, member_levels = member,
+        provider_levels = provider, observed_levels = observed, endpoint_blocks = blocks,
+        endpoint_covariance_labels = labels, args = NamedTuple{(slot,)}((missing,)))
 end
 
 function _bridge_optimizer_string(actual::Symbol)

@@ -1069,6 +1069,8 @@ function _drm_gaussian_temporal(f, fam::Gaussian, tt, re, metav, structured, sig
         has_ordinary = true
     end
     lay = _temporal_layout(tt, data; has_ordinary = has_ordinary, paired = paired)
+    # Gaps alone lose each series' first occasion in structured_effects.
+    f.schema_cache[][:__temporal_times__] = Float64.(_table_column(data, tt.time))
     tt.structure === :homtoep &&
         return _fit_temporal_homtoep(fam, y, Xμ, Xσ, nmμ, nmσ, tt, lay, g_tol; keep = keep)
     paired || return _fit_temporal_gaussian(fam, y, Xμ, Xσ, nmμ, nmσ, tt, lay, has_ordinary, g_tol)
