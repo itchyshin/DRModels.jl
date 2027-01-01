@@ -412,14 +412,34 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
     return nothing
 end
 
+include("summary_report.jl")
+
 """
     summary(fit::DrmFit)
+    summary(fit::DrmFit; report = :drmtmb)
 
-Coefficient table for a fitted model — the DRModels.jl analogue of drmTMB's `summary()`.
-Returns the same `CoefTable` as [`coeftable`](@ref). Fixed-prior MAP fits
-withhold z, p and interval columns; their SEs describe local penalized curvature.
+Return the same Julia coefficient table as [`coeftable`](@ref) by default.
+Fixed-prior MAP fits withhold z, p and interval columns. Their standard
+errors describe local penalized curvature.
+
+With `report = :drmtmb`, return a printable report with named rows in
+`coefficients` (link scale), `parameters` (response scale), `covariance`
+and `derived`, plus the estimator, log likelihood and convergence diagnostics.
+As in the default R summary, no confidence intervals are requested.
+A fitted range reports the mean, minimum and maximum over the fitted rows.
+Unavailable standard errors are `NaN`. The `call` field holds the fitted formula.
+
+```julia
+fit = drm(bf(@formula(y ~ x)), Gaussian(); data = (; x = 1:5, y = [1, 3, 2, 4, 6]))
+report = summary(fit; report = :drmtmb)
+report.parameters
+```
 """
-Base.summary(fit::DrmFit) = coeftable(fit)
+function Base.summary(fit::DrmFit; report = nothing)
+    report === nothing && return coeftable(fit)
+    report === :drmtmb && return _drmtmb_summary(fit)
+    throw(ArgumentError("summary: use report = :drmtmb or omit report for the coefficient table"))
+end
 
 """
     coeftable(fit::DrmFit; level = 0.95) -> StatsBase.CoefTable
