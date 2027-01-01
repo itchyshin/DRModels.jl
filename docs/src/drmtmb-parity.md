@@ -113,8 +113,9 @@ purpose. These are recorded as follows.
   truncated and hurdle count families, and fixed-effect-only bivariate Student
   or log-normal with predictors on the scale or correlation. No drmTMB value
   exists to compare against. One of the 24 is a repeated random-effect term,
-  `(1 | g) + (1 | g)`: drmTMB refuses it, and DRModels.jl fits one term because
-  the formula machinery merges the repeat, so it is not a separate capability.
+  `(1 | g) + (1 | g)`. At the time of the comparison, StatsModels merged
+  the two terms and DRModels.jl fitted one. `DRModels.@formula` now rejects
+  the repeat, as does drmTMB. `StatsModels.@formula` still merges it.
   The bivariate log-normal model with a `(1 | p | g)` pair is not in this
   count: both packages refuse it.
 
