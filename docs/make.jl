@@ -34,6 +34,7 @@ makedocs(
             "What is tested" => "capabilities.md",
             "Coming from R?" => "coming-from-r.md",
             "R and Julia vocabulary" => "rosetta.md",
+            "R and Julia function map" => "r-julia-api-map.md",
             "drmTMB parity" => "drmtmb-parity.md",
         ],
         "Choose a model" => [
