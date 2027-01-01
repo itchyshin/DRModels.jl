@@ -92,6 +92,19 @@ function _indep_obs_terms(::Val{:beta}, y, η, lσ, ην)
     return val, A * v, B * v^2 + A * vp, B * v^2
 end
 
+# The Beta density and limit on log sigma as they were before #2154. Only the search uses it, to reach
+# the point the previous code reached; that point is then scored by the expressions above.
+function _indep_obs_terms(::Val{:beta_plain}, y, η, lσ, ην)
+    ηc = _indep_clampη(η); μ = _indep_logistic(ηc)
+    φ = exp(clamp(-2 * lσ, -30, 30)); a = μ * φ; b = (1 - μ) * φ
+    val = -(loggamma(φ) - loggamma(a) - loggamma(b) + (a - 1) * log(y) + (b - 1) * log1p(-y))
+    ylogit = log(y) - log1p(-y)
+    A = φ * (digamma(a) - digamma(b) - ylogit)
+    B = φ^2 * (trigamma(a) + trigamma(b))
+    v = μ * (1 - μ); vp = v * (1 - 2μ)
+    return val, A * v, B * v^2 + A * vp, B * v^2
+end
+
 # Beta terms when both shapes are large (#2154). The log-gamma differences above cancel numbers of
 # size φ log φ, so at φ = 1e13 the value carries rounding noise near 0.1 per observation and the
 # inner line search cannot see a decrease. With Stirling's series the large parts cancel exactly:
@@ -211,8 +224,9 @@ const _INDEP_WALL_TOL = 1.0
 const _INDEP_NESTED_LOGSD = -25.0
 # A fitted log SD at or below this is treated as absent, and a Beta fit is restarted with it released.
 const _INDEP_ABSENT_LOGSD = -10.0
-# Those restarts are for data with a tightly clustered `sigma` level: some log sigma below the first
-# value (sigma < 0.05) and more than the second below the largest.
+# Those restarts run after a refit from the fixed-effect model, and for data with a tightly clustered
+# `sigma` level: some log sigma below the first value (sigma < 0.05) and more than the second below the
+# largest.
 const _INDEP_TIGHT_LOGSIGMA = -3.0
 const _INDEP_TIGHT_GAP = 1.0
 
@@ -252,6 +266,8 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     msd = [size(Z, 2) for Z in Zs]
     sdoffs = k0 .+ cumsum([0; msd]); nα = sdoffs[end] - k0
 
+    plain = Ref(false)          # Beta: search with the density as it was before #2154
+    parted = Ref(false)         # Beta: some evaluation was where that density or limit differs
     function joint_terms(b, η0, ησ, ην, invs; expected::Bool = false)
         T = promote_type(eltype(b), eltype(η0), eltype(ησ), eltype(ην), eltype(invs))
         H = zeros(T, q, q); grad = zeros(T, q); data = zero(T)
@@ -260,7 +276,8 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
             for k in 1:K
                 η += W[k][i] * b[cols[k][i]]
             end
-            v, g1, w, wE = _indep_obs_terms(kind, yv[i], η, ησ[i], ην[i])
+            v, g1, w, wE = plain[] ? _indep_obs_terms(Val(:beta_plain), yv[i], η, ησ[i], ην[i]) :
+                           _indep_obs_terms(kind, yv[i], η, ησ[i], ην[i])
             expected && (w = wE)
             data += v
             for k in 1:K
@@ -329,6 +346,8 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         η0 = _eta_with_offset(Xμ, βμ, offset)          # #938: offset at coefficient 1
         ησ, ην = _indep_aux_eta(kind, yv, has_sigma ? Xσ : nothing, has_nu ? Xν : nothing, θ, pμ, pσ, k0, T)
         any(l -> abs(_indep_primal(l)) > _INDEP_LOGSD_GUARD, ησ) && return T(1e18)
+        # Below -6.9 the large-shape form can apply; above 12 in size the soft limit does.
+        kind isa Val{:beta} && any(l -> !(-6.9 <= _indep_primal(l) <= 12), ησ) && (parted[] = true)
         invs = exp.(-2 .* lsg)
         f0 = (_indep_primal.(η0), _indep_primal.(ησ), _indep_primal.(ην), _indep_primal.(invs))
         b̂, ok = inner_mode(f0..., binit)
@@ -378,19 +397,24 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     # BFGS first: on the near-flat slope-variance ridge L-BFGS stalled at a 1e18 line-search
     # probe (simulated growth data) while BFGS reaches drmTMB's optimum in 5–25 iterations.
     opts = Optim.Options(g_tol = g_tol, iterations = 1000, f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
-    res = Optim.optimize(nll, θ0, Optim.BFGS(), opts; autodiff = :forward)
-    for k in 1:8                                       # bounded restarts (see student.jl #827)
-        (Optim.converged(res) && nll(Optim.minimizer(res)) < 1e17) && break
-        res2 = Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
-                              opts; autodiff = :forward)
-        nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
-        res = res2
+    function search(θs)
+        local r = Optim.optimize(nll, θs, Optim.BFGS(), opts; autodiff = :forward)
+        for k in 1:8                                   # bounded restarts (see student.jl #827)
+            (Optim.converged(r) && nll(Optim.minimizer(r)) < 1e17) && break
+            local r2 = Optim.optimize(nll, Optim.minimizer(r), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
+                                      opts; autodiff = :forward)
+            nll(Optim.minimizer(r2)) < nll(Optim.minimizer(r)) || break
+            r = r2
+        end
+        return r
     end
+    res = search(θ0)
     if kind isa Val{:beta} && start === nothing        # never below the fixed-effect model it contains (#2154)
         θnest = copy(θ0)
         θnest[sdoffs[1:K].+1] .= _INDEP_NESTED_LOGSD
         vnest = nll_cold(θnest)                        # cold: leaves the warm start, so an unaffected fit is unchanged
-        if vnest < 1e17 && !(vnest >= Optim.minimum(res) - 1e-6)
+        nested = vnest < 1e17 && !(vnest >= Optim.minimum(res) - 1e-6)
+        if nested
             res = Optim.optimize(nll, θnest, Optim.BFGS(), opts; autodiff = :forward)
         end
         # At an SD of zero the gradient in log SD vanishes, so the optimiser stays there even where a
@@ -398,11 +422,12 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         sdi = sdoffs[1:K] .+ 1
         gone = [i for i in sdi if Optim.minimizer(res)[i] <= _INDEP_ABSENT_LOGSD]
         # Each restart is a whole fit, and an SD of zero is common in ordinary data, so they run only
-        # when some rows have a far smaller sigma than others (the case above).
+        # after a refit from the fixed-effect model (that fit has every SD at zero, and its sigma does not
+        # show whether a level is tight), or when some rows have a far smaller sigma than others.
         σi = (pμ+1):(pμ+pσ)
         lσ = Xσ * Optim.minimizer(res)[σi]
         lomin, lomax = extrema(lσ)
-        if !isempty(gone) && lomin < _INDEP_TIGHT_LOGSIGMA && lomax - lomin > _INDEP_TIGHT_GAP
+        if !isempty(gone) && (nested || (lomin < _INDEP_TIGHT_LOGSIGMA && lomax - lomin > _INDEP_TIGHT_GAP))
             θc = copy(Optim.minimizer(res)); vbest = nll_cold(θc)
             sets = [[i] for i in gone]
             length(gone) > 1 && push!(sets, gone)
@@ -427,6 +452,22 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
                     last_b .= bkeep                    # a rejected restart leaves the fit as it was
                 end
             end
+        end
+        # The density above changes the path of the search, which can then end at a lower local
+        # optimum than the previous code reached. Where the two have differed, repeat that search and
+        # continue from its end point if it scores higher here.
+        if parted[]
+            bkeep = copy(last_b); vbest = nll_cold(Optim.minimizer(res))
+            fill!(last_b, 0); plain[] = true
+            θp = Optim.minimizer(search(θ0))
+            plain[] = false; fill!(last_b, 0)
+            if nll_cold(θp) < 1e17
+                res2 = Optim.optimize(nll, θp, Optim.BFGS(), opts; autodiff = :forward)
+                if nll_cold(Optim.minimizer(res2)) < vbest - 1e-6
+                    res = res2; bkeep = copy(last_b)
+                end
+            end
+            last_b .= bkeep
         end
     end
     θ̂ = Optim.minimizer(res)

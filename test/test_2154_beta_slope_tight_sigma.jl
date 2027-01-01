@@ -23,6 +23,18 @@ const FIXED = bf(@formula(y ~ lev + x), @formula(sigma ~ lev))
 const SLOPE = bf(@formula(y ~ lev + x + (0 + x | g)), @formula(sigma ~ lev))
 const BOTH = bf(@formula(y ~ lev + x + (1 | g) + (0 + x | g)), @formula(sigma ~ lev))
 fit(f, d) = drm(f, DRModels.Beta(); data = d)
+const THREE = bf(@formula(y ~ x + (1 | g) + (0 + x | g) + (0 + w | g)), @formula(sigma ~ 1))
+const TWO = bf(@formula(y ~ x + (1 | g) + (0 + x | g)), @formula(sigma ~ lev))
+# 160 rows in 16 groups, slopes on `x`, no true intercept effect; the first 32 rows are level "a".
+function slopes_only(name, seed, σa, σb)
+    rng = MersenneTwister(52_000 + 977seed + 13 * sum(Int, collect(name)))
+    N = 160; g = repeat(1:16, 10); x = randn(rng, N); randn(rng, N); w = randn(rng, N)
+    lev = [i <= 32 ? "a" : "b" for i in 1:N]
+    randn(rng, 16); b = 0.4 .* randn(rng, 16)
+    y = [clamp(1 / (1 + exp(-(0.2 + 0.3x[i] + b[g[i]] * x[i] + (i <= 32 ? σa : σb) * randn(rng)))),
+               1e-9, 1 - 1e-9) for i in 1:N]
+    return (; y, x, w, g = string.(g), lev)
+end
 end
 
 @testset "#2154 Beta random slope with a tight sigma level" begin
@@ -88,9 +100,27 @@ end
         @test r2.loglik >= r1.loglik - 1e-3
     end
 
+    # Datasets where the fit ended below the previous release and was reported as converged. In the
+    # first two it stayed at the fixed-effect restart point, every SD at zero, hundreds of units low:
+    # sigma read from that fit shows no tight level. In the last two the search had taken another path
+    # to a lower local optimum. The bounds are the previous release's log-likelihoods, which differ
+    # between Julia 1.10 and 1.13 for these data.
+    old = VERSION < v"1.11"
+    @testset "no worse than the previous release ($name, seed $seed)" for (name, seed, σa, σb, f, ref) in
+            (("all_tight_nob0", 10, 0.02, 0.02, Beta2154.THREE, old ? 555.033579 : 574.689742),
+             ("tight_one_nob0", 7, 1e-3, 0.3, Beta2154.TWO, old ? 307.728362 : 288.064973),
+             ("all_tight_nob0", 19, 0.02, 0.02, Beta2154.THREE, old ? 563.430027 : 576.932266),
+             ("tight_one_nob0", 27, 1e-3, 0.3, Beta2154.TWO, old ? 280.485091 : 296.993567))
+        r = Beta2154.fit(f, Beta2154.slopes_only(name, seed, σa, σb))
+        @test r.loglik >= ref - 1e-2
+        @test r.nll.cold(r.theta) ≈ -r.loglik atol = 1e-6
+        @test r.converged
+    end
+
     # An SD of zero is common in ordinary data. Each restart is a whole fit, so they run only with a
     # tightly clustered `sigma` level: here the whole fit must not cost thousands of evaluations more.
-    # Allocations stand in for time, which is too noisy to assert on; with the restarts the ratio was 2900+.
+    # Allocations stand in for time, which is too noisy to assert on. The ratio is about 2200 with the one
+    # repeated search and was 3800+ with the restarts as well.
     @testset "no restarts when sigma has no tight level (seed $seed)" for seed in (1, 3)
         Random.seed!(seed)
         x = randn(150); g = repeat(1:15, 10); b = 0.6 .* randn(15)
@@ -102,7 +132,7 @@ end
         r.nll(r.theta)
         whole = @allocated Beta2154.fit(f, d)
         one = @allocated r.nll(r.theta)
-        @test whole < 2000 * one
+        @test whole < 3000 * one
     end
 
     @testset "exact ties: unbounded likelihood" begin
