@@ -297,20 +297,68 @@ function _final_gradient_note(io::IO, fit::DrmFit)
     return nothing
 end
 
-function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
-    se = _display_se(fit)
-    fixed_map = _is_fixed_prior_fit(fit) && fit.estim_method === :MAP
-    fam = _family_name(fit.family)
+# Count random coefficients, not groups, covariance parameters or stored BLUPs.
+# A labelled (1 + x | p | g) contributes two, just like (1 + x | g).
+function _display_re_count(t)
+    t isa FunctionTerm || return 0
+    t.f === temporal && return 1
+    t.f === phylo_interaction && return 1
+    bar = _is_structured_marker(t) ? first(t.args) : t
+    bar isa FunctionTerm && bar.f === (|) || return 0
+    lhs = first(bar.args)
+    lhs isa FunctionTerm && lhs.f === (|) && (lhs = first(lhs.args))
+    terms = _re_coefficients(_implicit_re_intercept(lhs))
+    return terms === nothing ? 1 : length(terms)
+end
+
+function _show_re_counts(io, f::Union{DrmFormula,BivariateDrmFormula})
+    mu = sigma = 0
+    for (p, rhs) in f.forms
+        n = sum(_display_re_count, rhs isa Tuple ? rhs : (rhs,); init = 0)
+        p in (:mu, :mu1, :mu2) && (mu += n)
+        p in (:sigma, :sigma1, :sigma2) && (sigma += n)
+    end
+    mu > 0 && println(io, "  mu random-effect terms: ", mu)
+    sigma > 0 && println(io, "  sigma random-effect terms: ", sigma)
+    return nothing
+end
+
+function _show_fit_header(io, fit::DrmFit, family)
+    fam = _family_name(family)
+    family isa Binomial && (fam *= ", $(family.link) link")
     println(io, "Distributional regression fit (", fam, ")")
-    fixed_map && println(io, "  MAP fit; standard errors are local penalized curvature, and z/p values are withheld.")
     # #1989: a failed fit's point estimates are not an optimum, so say so before printing them.
     fit.failed && println(io, "  FAILED FIT: the log-likelihood is non-finite, a failure sentinel or a ",
         "runaway value.\n  The estimates below are not valid; do not use this fit.")
-    status = convergence_status(fit)
+    info = convergence_info(fit)
+    status = info.convergence_status
+    println(io, "  estimator = ", fit.estim_method, "   optimizer_code = ", info.optimizer_code)
     println(io, "  nobs = ", nobs(fit),
                 "   logLik = ", @sprintf("%.4f", _display_loglik(fit)),
                 "   convergence_status = ", status,
                 "   converged = ", status === :converged)
+    return status
+end
+
+function _show_estimates(io, labels, estimates)
+    for (label, value) in zip(labels, estimates)
+        println(io, "    ", label, "  ", @sprintf("%.4f", value))
+    end
+end
+
+function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
+    report = fit.control_info
+    skipped = fit.uncertainty === :skipped ||
+              (report isa DRMControlReport && report.se in (:skipped, :discarded))
+    se = skipped ? nothing : _display_se(fit)
+    fixed_map = _is_fixed_prior_fit(fit) && fit.estim_method === :MAP
+    status = _show_fit_header(io, fit, fit.family)
+    skipped && println(io, "  standard errors: unavailable (skipped); point estimates only.")
+    fixed_map && println(io, "  MAP fit; logLik is the data likelihood. ",
+                         "Standard errors are local penalized curvature, and z/p values are withheld.")
+    fit.estim_method === :MAP && !fixed_map && fit.penalty !== nothing &&
+        println(io, "  Phylogenetic MAP penalty; logLik is the unpenalized data likelihood.")
+    fit.formula isa Union{DrmFormula,BivariateDrmFormula} && _show_re_counts(io, fit.formula)
     mnote = _marginal_note(fit)
     mnote === nothing || println(io, "  ", mnote)
     haskey(fit.scales, :spatial_range) && println(io, "  Spatial range = ",
@@ -325,7 +373,7 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
     _wald_withheld(fit) && println(io, "  Wald SEs withheld (homogeneous Toeplitz, as drmTMB): `sigma` is the " *
         "TOTAL within-series SD; use profile intervals for mean coefficients.")
     # #1193: no Wald SEs from an unconverged fit or a non-PD Hessian.
-    if !_wald_withheld(fit)
+    if !skipped && !_wald_withheld(fit)
         why = _wald_unreliable(fit)
         why === nothing || println(io, "  Wald SEs withheld: ", why, ".\n",
             "  Std.Error, z and p are NaN; `stderror(fit)` still reports the Hessian values " *
@@ -370,7 +418,7 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
         println(io, _block_title(p), fit.failed ? " [failed fit: not valid estimates]" : "", ":")
         # One line per note, so nothing wraps in a 78-column code block (the book's
         # width; requested by the stats-hours lane 2026-09-06).
-        for note in (fixed_map ? String[] : _block_null_note(p))
+        for note in (fixed_map || skipped ? () : _block_null_note(p))
             println(io, "  ", note)
         end
         # #969: flag the Student ν Gaussian-limit boundary under the `nu` block.
@@ -384,6 +432,10 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
             println(io, "  boundary (limit): ν → 2⁺ (ν − 2 < ", _STUDENT_NU_LOWER_BOUNDARY_EXCESS,
                     ", finite-variance boundary); published ν is kept > 2 (nextfloat(2.0) on Float64 underflow),")
             println(io, "  response variance σ²·ν/(ν − 2) diverges and these Std.Error / z / p values are not valid.")
+        end
+        if skipped
+            _show_estimates(io, nms, view(fit.theta, r))
+            continue
         end
         # Build the rows for this block.
         labels = String[]; c1 = String[]; c2 = String[]; c3 = String[]; c4 = String[]

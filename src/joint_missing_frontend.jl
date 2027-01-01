@@ -1299,3 +1299,29 @@ function imputed(fit::JointFiniteDrmFit; variable = nothing, rows = :missing, se
         throw(ArgumentError("joint missing-predictor frontend: this fit models `$(fit.variable)`, not `$variable`"))
     return imputed(fit.prepared; variable = fit.variable, rows = rows, se = se)
 end
+
+# Show the public imputation blocks, not the prepared kernel's raw log-SDs
+# and cutpoint spacings. Only the one-predictor kernel uses a placeholder x.
+function Base.show(io::IO, ::MIME"text/plain",
+                   fit::Union{JointDrmFit,JointTwoDrmFit,JointFiniteDrmFit})
+    base = fit.prepared.fit
+    _show_fit_header(io, base, family(fit))
+    if fit.prepared.metadata.covariance_status !== :observed_information_inverse
+        println(io, "  covariance: unavailable; point estimates only.")
+    end
+    println(io, "  fixed effects:")
+    for (block, labels) in base.coefnames
+        startswith(String(block), "rawcut_") && continue
+        if startswith(String(block), "logsd_mi_")
+            variable = fit isa JointDrmFit ? fit.variable : Symbol(chopprefix(String(block), "logsd_mi_"))
+            block = Symbol(:sigma_mi_, variable)
+            labels = [String(variable)]
+        elseif fit isa JointDrmFit
+            block === :mi_x && (block = Symbol(:mi_, fit.variable))
+            block === :mu && (labels = [labels[1:end-1]; "mi($(fit.variable))"])
+        end
+        println(io, "  ", block, ":")
+        _show_estimates(io, labels, coef(fit, block))
+    end
+    return nothing
+end
