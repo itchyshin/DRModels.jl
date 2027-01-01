@@ -281,6 +281,12 @@ for (cell in biv_cells) {
 }
 
 tab <- do.call(rbind, rows)
+.tools_dir <- tryCatch({
+  f <- grep("^--file=", commandArgs(FALSE), value = TRUE)
+  if (length(f)) dirname(sub("^--file=", "", f[1])) else "tools"
+}, error = function(e) "tools")
+source(file.path(.tools_dir, "drmtmb_provenance_lib.R"))
+tab$drmtmb_code_hash <- drmtmb_code_hash()
 dir.create(dirname(out_path), showWarnings = FALSE, recursive = TRUE)
 write.table(tab, out_path, sep = "\t", row.names = FALSE, quote = FALSE)
 cat("\nwrote ", out_path, "\n", sep = "")
