@@ -150,6 +150,9 @@ end
     @test size(design.K) == (15, 15)
     @test design.levels[design.index] == collect(zip(clean.host, clean.partner))
     @test nobs(fit) == length(measured)
+    # drmTMB 58d51ecda (Gaussian ML, sigma ~ 1) on the same 42 complete rows.
+    @test loglikelihood(fit) ≈ -8.002535354222225 atol=1e-6
+    @test re_sd(fit)[group] ≈ 0.5571658182343637 atol=1e-6
     check_gaussian(fit, clean, ones(length(measured)), re_sd(fit)[group])
     # Neither the caller's columns nor the retained fit may be overwritten by a refit.
     earlier = copy(fitted(fit))
