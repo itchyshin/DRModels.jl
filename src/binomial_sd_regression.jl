@@ -1418,6 +1418,7 @@ end
 function _marginal_simulator_build(fit::DrmFit{Binomial}, data; K = nothing,
         A = nothing, Ainv = nothing, tree = nothing, tree1 = nothing,
         tree2 = nothing, coords = nothing)
+    data = _marginal_table_data(data)
     targets = fit.formula isa DrmFormula ? _sd_target_parts(fit.formula) : Any[]
     animal_targets = filter(item -> item.target.level === :animal, targets)
     if length(targets) == 2 && length(animal_targets) == 2
