@@ -20,12 +20,13 @@ msg(f) = try; f(); ""; catch e; sprint(showerror, e); end
 @testset "sigma slope: quantile residuals are the population residuals" begin
     for k in keys(SSA_FITS)
         fit = SSA_FITS[k]
-        # the residual clamps its probability to [eps, 1 - eps], i.e. |z| <= 8.2; clamp the reference alike
-        zmax = abs(quantile(Normal(), eps()))
-        pop = clamp.((SSA.y_g .- fit.means[:mu]) ./ fit.scales[:sigma], -zmax, zmax)
+        # W16D-02-F4 (decision D1): the Gaussian residual is the exact standardised
+        # value; it is no longer clamped to |z| <= 8.2 (test expectation moved).
+        pop = (SSA.y_g .- fit.means[:mu]) ./ fit.scales[:sigma]
         rq = residuals(fit; type = :quantile)
         # compare on the probability scale: Phi^-1 loses digits in the far tail
         @test maximum(abs.(cdf.(Normal(), rq) .- cdf.(Normal(), pop))) < 1e-9
+        @test maximum(abs.(rq .- pop)) < 1e-9
         @test abs(std(rq) - std(pop)) < 1e-2
     end
 end

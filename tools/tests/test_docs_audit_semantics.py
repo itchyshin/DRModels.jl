@@ -95,7 +95,7 @@ class DocumentationSemantics(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 assert_recent_capability_corrections(text.replace(old, new))
     def test_family_map_lists_all_public_constructors(self):
-        exports = self.text("src/DRModels.jl")
+        exports = self.text("src/DRModels.jl") + "\n" + self.text("src/distribution_families.jl")
         names = {"Gaussian", "Student", "LogNormal", "Gamma", "Tweedie", "Poisson", "NegBinomial2", "TruncatedNegBinomial2", "TruncatedPoisson", "Beta", "BetaBinomial", "Binomial", "ZeroOneBeta", "CumulativeLogit", "SkewNormal"}
         table = self.text("docs/src/model-guides/model-map.md").split("## Structured and random effects")[0]
         for name in names:
@@ -151,7 +151,7 @@ class DocumentationSemantics(unittest.TestCase):
     def test_offset_table_separates_random_effect_and_zi_hu_routes(self):
         text = " ".join(self.text("docs/src/reference/model-specification.md").split())
         self.assertIn("Fixed-effects `NegBinomial2()` routes with `zi` or `hu` also support offsets", text)
-        self.assertIn("they cannot be combined with a random effect", text)
+        self.assertIn("`hu` with a random effect does not", text)
         self.assertIn("`Gamma()` and `Beta()` with one `(1 | g)` under `marginal = :Laplace`", text)
     def test_rosetta_simulate_data_note_names_temporal_exception(self):
         text = self.text("docs/src/rosetta.md")

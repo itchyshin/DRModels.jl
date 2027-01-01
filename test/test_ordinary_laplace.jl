@@ -297,6 +297,34 @@ const _OL_FAMS = (:poisson, :nb2, :binomial, :gamma, :beta)
         end
     end
 
+    # #1770: no ±30 clip on the log mean. The value is the NB2 log density at the
+    # supplied η (it was held at η = ±30), and the reported slopes are the slopes of
+    # that value (they were about ±1 on a flat value).
+    @testset "NB2 raw kernel: log mean beyond ±30 (#1770)" begin
+        y = [0.0, 1.0, 3.0, 7.0, 25.0]
+        rawf, _, _ = OL._ordinary_laplace_nb2_setup(y, ones(length(y), 1))
+        ref(yy, η, ψ) = setprecision(BigFloat, 1024) do
+            r = exp(-2 * big(ψ)); μ = exp(big(η))
+            -(OL.loggamma(yy + r) - OL.loggamma(r) - OL.loggamma(yy + 1) + yy * log(μ) +
+              r * log(r) - (yy + r) * log(r + μ))
+        end
+        fd(f, x) = Float64((f(big(x) + big"1e-20") - f(big(x) - big"1e-20")) / big"2e-20")
+        for ψ in (0.0, -0.7, -3.1), i in eachindex(y), η in (-800.0, -45.0, -40.0, -30.5, 30.5, 35.0, 45.0, 800.0)
+            aux = rawf(ψ)
+            v, d1, d2, d3, nv, nd1, nd2 = OL._laplace_v123_nuisance(Val(:nb2_raw), aux, i, η)
+            @test all(isfinite, (v, d1, d2, d3, nv, nd1, nd2))
+            @test v ≈ Float64(ref(y[i], η, ψ)) rtol = 1e-12
+            @test OL._laplace_value(Val(:nb2_raw), aux, i, η) == v
+            @test all(OL._laplace_d12(Val(:nb2_raw), aux, i, η) .== (d1, d2))
+            @test d1 ≈ fd(x -> ref(y[i], x, ψ), η) rtol = 1e-10 atol = 1e-12
+            @test nv ≈ fd(x -> ref(y[i], η, x), ψ) rtol = 1e-9 atol = 1e-9
+        end
+        aux1 = (y = [1.0], size = 1.0, lconst = [0.0])    # the issue's example: y = 1, size 1
+        @test OL._laplace_value(Val(:nb2_raw), aux1, 1, -45.0) ≈ 45.0 rtol = 1e-12
+        @test OL._laplace_value(Val(:nb2_raw), aux1, 1, 35.0) ≈ 35.0 rtol = 1e-12
+        @test OL._laplace_mean(Val(:nb2_raw), -45.0) == exp(-45.0)
+    end
+
     @testset "$fam: objective at an RE log-SD below the legacy clamp (−9)" for fam in _OL_FAMS
         d = _ol_sim(fam; seed = 20260924)
         fit = drm(_ol_formula(fam), _ol_family(fam); data = d, marginal = :Laplace, se = false)

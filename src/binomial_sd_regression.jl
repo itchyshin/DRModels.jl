@@ -457,7 +457,7 @@ function _fit_binomial_crossed_sd_laplace(fam::Binomial, s, ntr, Xmu, Zg, nmsg,
     names = Pair{Symbol,Vector{String}}[:mu => nmmu,
         target_blocks[1] => nmsg[1], target_blocks[2] => nmsg[2]]
     mu_eta = Xmu * theta_hat[1:pμ]
-    means = Dict(:mu => _logistic.(mu_eta))
+    means = Dict(:mu => _binomial_mean.(Ref(fam), mu_eta))
     obs = Dict(:mu => s ./ ntr)
     tau_g, tau_h, _, _ = scales_at(theta_hat)
     sd_g = _binomial_sd_scale(Zg[1] * theta_hat[group_ranges[1]])
@@ -1361,7 +1361,8 @@ function _binomial_animal_q2_sd_marginal_simulator(fit::DrmFit{Binomial}, data,
             store_schema = false)
         names == _block_coefnames(fit, block) || throw(ArgumentError(
             "bootstrap: animal q2 SD design columns do not match fitted block `$block`"))
-        group_sd[member] = exp.(Zg * coef(fit, block))
+        # Same smooth log-SD guard as the fitted likelihood (W7D-W05-F2).
+        group_sd[member] = _binomial_sd_scale(Zg * coef(fit, block))
     end
     raw_loading = getproperty(data, slope)
     raw_loading isa AbstractVector{<:Real} &&
@@ -1370,7 +1371,7 @@ function _binomial_animal_q2_sd_marginal_simulator(fit::DrmFit{Binomial}, data,
             "bootstrap: animal slope predictor `$slope` must be finite and have one value per response"))
     loading = Float64.(raw_loading)
     rho = haskey(fit.scales, :correlation) ? only(fit.scales[:correlation]) : 0.0   # unlabelled: independent fields
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs || throw(ArgumentError(
         "bootstrap: Binomial fixed predictions do not match fitted response rows"))
     return function (rng)
@@ -1409,6 +1410,7 @@ end
 function _marginal_simulator_build(fit::DrmFit{Binomial}, data; K = nothing,
         A = nothing, Ainv = nothing, tree = nothing, tree1 = nothing,
         tree2 = nothing, coords = nothing)
+    data = _marginal_table_data(data)
     targets = fit.formula isa DrmFormula ? _sd_target_parts(fit.formula) : Any[]
     animal_targets = filter(item -> item.target.level === :animal, targets)
     if length(targets) == 2 && length(animal_targets) == 2
@@ -1469,17 +1471,17 @@ function _binomial_animal_q2_prediction_fit(fit::DrmFit{Binomial})
     return _withformula(fit, prediction_formula)
 end
 
-function predict(fit::DrmFit{Binomial}, newdata;
-                 type::Symbol = :response, se::Bool = false)
+function _predict_zero_re(fit::DrmFit{Binomial}, newdata;
+                          type::Symbol = :response, se::Bool = false)
     prediction_fit = _binomial_animal_q2_prediction_fit(fit)
-    return invoke(predict, Tuple{DrmFit,Any}, prediction_fit, newdata;
+    return invoke(_predict_zero_re, Tuple{DrmFit,Any}, prediction_fit, newdata;
                   type, se)
 end
 
-function predict_parameters(fit::DrmFit{Binomial}, newdata;
-                            type::Symbol = :response, se::Bool = false)
+function _predict_parameters_zero_re(fit::DrmFit{Binomial}, newdata;
+                                     type::Symbol = :response, se::Bool = false)
     prediction_fit = _binomial_animal_q2_prediction_fit(fit)
-    return invoke(predict_parameters, Tuple{DrmFit,Any}, prediction_fit,
+    return invoke(_predict_parameters_zero_re, Tuple{DrmFit,Any}, prediction_fit,
                   newdata; type, se)
 end
 
@@ -2579,6 +2581,9 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
     # 1e-3 rule a restart turned converged fits into unconverged ones (q = 2 seed 11, gain
     # 0.18; q = 3 seeds 6 and 27, gains 0.29 and 0.98), leaving a non-stationary point for
     # the Hessian. Correlated blocks are not touched.
+    # The same rule judges the candidates here and the returned fit below (#1050).
+    fit_ok(r, H = ForwardDiff.hessian(nll, Optim.minimizer(r))) =
+        !_optim_capped(r) && _unitfree_converged(H, ForwardDiff.gradient(nll, Optim.minimizer(r)))
     restart_info = Ref{Any}((ran = false, winner = 0, gain = 0.0, flipped = false))
     if !correlated && q >= 2
         res = _q2_boundary_restarts(run_from, Float64[], res,
@@ -2590,12 +2595,13 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
                 th
             end,
             th -> minimum(minimum(_binomial_sd_scale(Zgs[j] * th[sd_ranges[j]])) for j in 1:q),
-            drm_optim_converged; info = restart_info,
+            fit_ok; info = restart_info,
             force = any(>(1), psd), big_gain = _BINOMIAL_INDEP_BIG_GAIN)
     end
     ri = restart_info[]
     thetahat = Optim.minimizer(res)
-    V = _vcov_or_nan(ForwardDiff.hessian(nll, thetahat))
+    H = ForwardDiff.hessian(nll, thetahat); V = _vcov_or_nan(H)
+    converged = fit_ok(res, H)
     blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pmu]
     names = Pair{Symbol,Vector{String}}[:mu => nmmu]
     for j in 1:q
@@ -2645,6 +2651,6 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
         scales[:cond_eta_re] = copy(scales[:cond_fit_eta_re])
     end
     fit = DrmFit(fam, blocks, names, thetahat, V, -nll(thetahat), n,
-        drm_optim_converged(res), means, obs, scales)
+        converged, means, obs, scales)
     return _withiterations(_withnll(fit, nll), Optim.iterations(res))
 end

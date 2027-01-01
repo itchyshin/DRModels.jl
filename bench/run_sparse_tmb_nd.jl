@@ -22,9 +22,9 @@ prob,Q_cond=make_problem(phy,y1,y2,X1,X2,Xs1,Xs2,Xr)
 Λ0=[0.30 0.05 0.03 0.03; 0.05 0.30 0.03 0.03; 0.03 0.03 0.30 0.03; 0.03 0.03 0.03 0.30]
 Λ0=Matrix(Symmetric(Λ0)); @assert isposdef(Λ0)
 println("=== sparse TMB-like LBFGS, q4_p100, Λ0 off-diagonal (p=$p) ===")
-fit_q4_sparse_tmb(prob,Q_cond;β0=β0,Λ0=Λ0,g_tol=1e-3,iterations=300,n_newton=40)  # warmup
-t1=@elapsed r=fit_q4_sparse_tmb(prob,Q_cond;β0=β0,Λ0=Λ0,g_tol=1e-3,iterations=300,n_newton=40)
-t2=@elapsed fit_q4_sparse_tmb(prob,Q_cond;β0=β0,Λ0=Λ0,g_tol=1e-3,iterations=300,n_newton=40)
+fit_q4_sparse_tmb(prob,Q_cond;β0=β0,Λ0=Λ0,g_tol=1e-3,iterations=300,n_newton=40, check_status = false)  # warmup
+t1=@elapsed r=fit_q4_sparse_tmb(prob,Q_cond;β0=β0,Λ0=Λ0,g_tol=1e-3,iterations=300,n_newton=40, check_status = false)
+t2=@elapsed fit_q4_sparse_tmb(prob,Q_cond;β0=β0,Λ0=Λ0,g_tol=1e-3,iterations=300,n_newton=40, check_status = false)
 tmed=min(t1,t2)
 println("\n--- result ---")
 @printf "logLik Julia=%.4f  drmTMB=%.4f  |Δ|=%.4f\n" r.loglik DRMTMB_LL abs(r.loglik-DRMTMB_LL)

@@ -21,6 +21,32 @@
 
 using Random: Xoshiro, randn
 
+# #1470: shared restart-picker rule. Starts have a rank: 2 converged with a positive-definite
+# Hessian, 1 converged without one (a flat or singular point), 0 not converged. A finite
+# candidate replaces the incumbent when its rank is higher (whatever the objectives), or when
+# the ranks are equal and its objective is lower. If no start has a positive-definite Hessian,
+# or none converged, the lowest objective among the best rank is kept as before; the route's
+# own convergence_status/warning machinery then reports it (nothing is masked here).
+_restart_prefer(cand_rank::Integer, cand_obj::Real, best_rank::Integer, best_obj::Real) =
+    cand_rank > best_rank || (cand_rank == best_rank && cand_obj < best_obj)
+
+_restart_rank(converged::Bool, hessian_pd::Bool) = converged ? 1 + hessian_pd : 0
+
+# Is the Hessian at a start's optimum positive definite, in any units of the coordinates? A
+# log SD that ran off to zero leaves a curvature of about 1e-8 or less, which unit diagonal
+# would hide, so a coordinate that is flat next to the others (the rule of
+# `_vcov_from_hessian`) fails too, but only when its standard error would also count as
+# inflated: a covariate in large units does not make the other coordinates flat. A covariate in
+# very small units does read as flat, in every start alike, and then the objective decides.
+function _restart_hessian_pd(H::AbstractMatrix)
+    all(isfinite, H) || return false
+    Hs = Matrix(Symmetric(_sym_mid.(H, H')))
+    d = diag(Hs)
+    (!isempty(d) && all(>(0), d)) || return false
+    flat = min(_VCOV_RTOL * maximum(d), 1 / _TWIN_INFLATED_SE_FLOOR^2)
+    return all(>(flat), d) && _inverse_if_unit_diagonal_regular(Hs) !== nothing
+end
+
 """
     DRMControl(; maxit = nothing, start = nothing, multi_start = 1, se = true,
                  seed = 1, jitter = 0.5, optimizer = :default)
@@ -33,11 +59,22 @@ drmTMB's `drm_control()`.
 |:--|:--|
 | `maxit` | Iteration cap of the outer optimiser (`nothing` = the route's default cap). |
 | `start` | Starting values: a vector on the internal parameter scale, in `coef(fit)` order of a default fit. `fit.coefnames` groups its labels by parameter block. `nothing` = the route's own start. |
-| `multi_start` | Number of starts. `1` = a single start. With `k > 1`, the first start is `start` (or the route's own start), and starts `2:k` add reproducible perturbations to it. The fit with the lowest objective is kept. |
+| `multi_start` | Positive whole number of starts (e.g. `2` or `2.0`). `1` = a single start. With `k > 1`, the first start is `start` (or the route's own start), and starts `2:k` add reproducible perturbations to it. The converged fit with a positive-definite Hessian and the lowest objective is kept. If there is none, the converged fit with the lowest objective is kept, and if no start converged, the fit with the lowest objective. A start at a flat or singular point can therefore be passed over although its log-likelihood is higher; `control_info(fit).start_logliks` shows every start. |
 | `se` | `false` skips the standard errors. `vcov(fit)` is then all `NaN`. |
 | `seed` | Seed of the perturbations for `multi_start` (a DRModels.jl extension). |
-| `jitter` | Perturbation size for `multi_start`. Start `j > 1` is `x0 .+ jitter .* max.(abs.(x0), 1) .* z`, where `z` is standard normal (a DRModels.jl extension). |
+| `jitter` | Perturbation size for `multi_start`. Start `j > 1` is `x0 .+ jitter .* max.(abs.(x0), 1) .* z`, where `z` is standard normal (a DRModels.jl extension). The perturbation is **coefficient-relative**: a coordinate at 20 is moved by SD `jitter * 20`, while drmTMB's default restart perturbation is absolute (SD 0.5 on every coordinate). This is deliberate (it keeps the restarts unit-free); the two packages therefore search different regions for the same `multi_start` count. To compare packages without depending on random draws, give both identical explicit restart vectors (see below). |
 | `optimizer` | `:default` preserves the route's current method and restart policy. `:lbfgs` or `:bfgs` runs that Optim.jl method directly on qualified routes. |
+
+# Restart jitter and cross-package comparisons
+
+The default `multi_start` restarts jitter each coordinate by
+`jitter * max(|x0_j|, 1)` (W16D-03-F4): relative to the
+coefficient, not an absolute 0.5 as in drmTMB's default restart law. A
+multi-start comparison against drmTMB must not rely on the two random streams.
+Pass the same explicit restart vectors to both packages instead: fit once per
+vector with `DRMControl(start = v)` (`multi_start = 1`) and keep the lowest
+objective. `control_info(fit).optimizer_runs` records the exact vector of every
+start, so the vectors of a `multi_start` fit can be replayed as explicit starts.
 
 # Which routes honour which field
 
@@ -48,18 +85,27 @@ drmTMB's `drm_control()`.
   `:discarded`).
 * `maxit`, `start` and `multi_start` are honoured on the **fixed-effect** routes
   of every univariate family. This includes the main Gaussian location-scale
-  route. A model with random, structured (`phylo`, `relmat`, `spatial`, …) or
-  `meta_V` terms, or a bivariate model, refuses these fields with an
-  `ArgumentError` before fitting (#1219 tracks mixed-model multi-start; drmTMB's
-  `drm_control(multi_start =)` accepts them there). A route that does not honour
-  a field it was given never ignores it silently: it throws an `ArgumentError`
-  that names the field and cites #1219 when the refusal is for a random-effect
-  route.
+  route. They are also honoured on a model with **one ordinary random intercept
+  `(1 | g)` on the mean** and no other random term, for `Gaussian` (ML or REML),
+  `Poisson` (ML), `NegBinomial2`, `Gamma`, `Beta`, `LogNormal`, `Student` and
+  `Binomial`, on the default fitting route (#1219). There
+  the first start of `multi_start` is the default fit itself (under REML, the fit
+  with `algorithm = :lbfgs`, since these options belong to that search), and the
+  other starts are compared with it. A Gaussian ML fit of a response whose SD is
+  outside 0.01 to 100 runs on the rescaled response there, as the default fit
+  does; `start` stays on the scale of the data. Any other model with random, structured
+  (`phylo`, `relmat`, `spatial`, …) or `meta_V` terms, a bivariate model, and a
+  random-intercept model with `priors` or sent to another route by `marginal`,
+  `nAGQ`, `algorithm` and the like, refuses these fields with an `ArgumentError` before
+  fitting (drmTMB's `drm_control(multi_start =)` accepts them on every mixed
+  model; #1219 tracks the rest). A route that does not honour a field it was
+  given never ignores it silently: it throws an `ArgumentError` that names the
+  field and cites #1219 when the refusal is for a random-effect route.
 * `optimizer = :lbfgs` and `optimizer = :bfgs` work on the fixed-effect ML
   routes above and Gaussian ML with one mean random intercept `(1 | g)`.
-  That random-intercept route uses its own conditional two-start restart;
-  `maxit`, `start`, `multi_start`, `seed` and `jitter` remain unavailable there. Other latent,
-  structured, bivariate and REML routes refuse an explicit optimizer. Gaussian
+  That random-intercept route keeps its own conditional two-start restart.
+  Other latent, structured, bivariate and REML routes refuse an explicit
+  optimizer, alone or together with `maxit`, `start` or `multi_start`. Gaussian
   selection also requires `algorithm = :auto` and no alternate integration,
   imputation or profiling options.
   This control selects the primary fit only. Fit-based `profile_result`,
@@ -94,9 +140,17 @@ struct DRMControl
     function DRMControl(maxit, start, multi_start, se, seed, jitter, optimizer)
         maxit === nothing || maxit >= 1 ||
             throw(ArgumentError("DRMControl: `maxit` must be a positive integer or `nothing`; got $maxit"))
-        multi_start >= 1 ||
-            throw(ArgumentError("DRMControl: `multi_start` must be at least 1; got $multi_start"))
+        # Julia's Bool is an Integer, but drm_control distinguishes flags from counts.
+        (multi_start isa Real && !(multi_start isa Bool) && isinteger(multi_start) &&
+         1 <= multi_start <= typemax(Int)) ||
+            throw(ArgumentError("DRMControl: `multi_start` must be a whole number of at least 1; got $multi_start"))
+        se isa Bool || throw(ArgumentError("DRMControl: `se` must be true or false"))
         if start !== nothing
+            (start isa AbstractVector{<:Real} && !(start isa AbstractVector{Bool})) ||
+                throw(ArgumentError("DRMControl: `start` must be a real vector on the internal " *
+                                    "parameter scale, in `coef(fit)` order; got $(typeof(start))"))
+            # Check the stored values, since finite inputs can overflow Float64.
+            start = Vector{Float64}(start)
             isempty(start) && throw(ArgumentError("DRMControl: `start` is empty"))
             all(isfinite, start) ||
                 throw(ArgumentError("DRMControl: `start` must contain only finite values"))
@@ -113,16 +167,12 @@ end
 DRMControl(maxit, start, multi_start, se, seed, jitter) =
     DRMControl(maxit, start, multi_start, se, seed, jitter, :default)
 
-function DRMControl(; maxit = nothing, start = nothing, multi_start::Integer = 1,
+function DRMControl(; maxit = nothing, start = nothing, multi_start::Real = 1,
                     se::Bool = true, seed::Integer = 1, jitter::Real = 0.5,
                     optimizer::Symbol = :default)
     maxit === nothing || maxit isa Integer ||
         throw(ArgumentError("DRMControl: `maxit` must be a positive integer or `nothing`; got $(repr(maxit))"))
-    st = start === nothing ? nothing :
-        start isa AbstractVector{<:Real} ? Vector{Float64}(start) :
-        throw(ArgumentError("DRMControl: `start` must be a real vector on the internal " *
-                            "parameter scale, in `coef(fit)` order; got $(typeof(start))"))
-    return DRMControl(maxit === nothing ? nothing : Int(maxit), st, Int(multi_start), se,
+    return DRMControl(maxit === nothing ? nothing : Int(maxit), start, multi_start, se,
                       Int(seed), Float64(jitter), optimizer)
 end
 
@@ -135,6 +185,10 @@ end
 
 _ctl_optim_requested(c::DRMControl) =
     c.maxit !== nothing || c.start !== nothing || c.multi_start > 1 || c.optimizer !== :default
+
+# `maxit`, `start` or `multi_start` was set (an explicit `optimizer` alone is not one of these).
+_ctl_starts_requested(c::DRMControl) =
+    c.maxit !== nothing || c.start !== nothing || c.multi_start > 1
 
 """
     DRMControlReport
@@ -161,6 +215,9 @@ Fields:
   residual, stopping settings and finite/error status. The objective and
   gradient residual on fixed-effect routes are Optim.jl's reported values;
   Gaussian random-intercept entries recompute both at the returned minimizer.
+  When the fit ran on the rescaled response (a Gaussian response with an SD
+  outside 0.01 to 100), `start` and `objective` are given on the original
+  scale, and `gradient_inf` is the value on the fitting scale.
 - `selected_optimizer_stage`: the stage that supplied the returned fit.
 - `native_controls`: a per-fit snapshot of `maxit`, `start`, `multi_start`,
   `seed`, `jitter` and `se`.
@@ -222,7 +279,18 @@ mutable struct _ControlScope
     kept::Int
     optimizer_runs::Vector{NamedTuple}
     selected_optimizer_stage::Symbol
+    # `nothing`, or the response scale `(; s, n, ...)` while this scope's fit runs on
+    # y / sd(y) (src/rescale_response.jl): a user `start` is then mapped to that scale.
+    rescale::Union{Nothing,NamedTuple}
+    # Rows of `data` when rows were dropped and `weights` had another length, so it was not cut
+    # (`_drop_scope_weight_rows!`); 0 otherwise.
+    weights_rows::Int
 end
+
+_ControlScope(control, weights, formula, used_optim, used_se, used_weights, start_nll, kept,
+              optimizer_runs, stage) =
+    _ControlScope(control, weights, formula, used_optim, used_se, used_weights, start_nll, kept,
+                  optimizer_runs, stage, nothing, 0)
 
 const _CTL_KEY = :DRModels_drm_control_scope
 
@@ -230,7 +298,7 @@ _active_control_scope() = get(task_local_storage(), _CTL_KEY, nothing)
 
 function _check_prior_weights(w)
     w === nothing && return nothing
-    w isa AbstractVector{<:Real} ||
+    (w isa AbstractVector{<:Real} && !(w isa AbstractVector{Bool})) ||
         throw(ArgumentError("drm: `weights` must be a vector of non-negative real numbers, " *
                             "one per row of `data`; got $(typeof(w))"))
     wv = Vector{Float64}(w)
@@ -252,7 +320,8 @@ function _ctl_has_latent_terms(f)
             _, re, mv, st = _split_ranef(rhs; allow_phylo_slope = true, allow_temporal = true)
             (isempty(re) && mv === nothing && st === nothing) || return true
         end
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return false     # unparseable here: let the route decide, `_ctl_finish` still checks
     end
     return false
@@ -274,7 +343,8 @@ function _ctl_simple_gaussian_re(f, fam)
             end
         end
         return true
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return false
     end
 end
@@ -293,7 +363,8 @@ function _ctl_weights_latent_ok(f, fam)
                 (isempty(re) && mv === nothing && st === nothing) || return false
             end
             return true
-        catch
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
             return false
         end
     end
@@ -314,9 +385,60 @@ function _ctl_weights_latent_ok(f, fam)
             end
         end
         return true
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return false
     end
+end
+
+# Latent-term shapes whose fitter honours `maxit` / `start` / `multi_start` (#1219, #1508):
+# ONE ordinary random intercept `(1 | g)` on the mean of a Gaussian, Poisson, NegBinomial2, Gamma,
+# Beta, LogNormal, Student or Binomial model, with `mu` (and `sigma`, and `nu` for Student) the only
+# formulas and every other axis fixed-effect only.
+# Each admitted fitter calls `_ctl_optimize`; a keyword that sends such a model to another
+# fitter is refused by `_ctl_require_default_route` in the family's entry, also before any
+# fitting, and `_ctl_finish` still refuses a fit that did not consume the fields.
+function _ctl_optim_latent_ok(f, fam)
+    f isa DrmFormula && fam isa Union{Gaussian,Poisson,NegBinomial2,Gamma,Beta,LogNormal,Student,
+                                      Binomial} || return false
+    try
+        isempty(_sd_parts(f)) && isempty(_sdphylo_parts(f)) || return false
+        for (axis, rhs) in f.forms
+            axis === :mu || axis === :sigma || (axis === :nu && fam isa Student) || return false
+            parts = _split_ranef(rhs; allow_phylo_slope = true, allow_temporal = true)
+            re = parts[2]
+            all(isnothing, parts[3:end]) || return false      # meta_V, structured, temporal
+            if axis === :mu
+                length(re) == 1 && _re_kind(re[1][1])[1] === :intercept || return false
+            else
+                isempty(re) || return false
+            end
+        end
+        return true
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        return false
+    end
+end
+
+"""
+    _ctl_require_default_route(fam, default_route, what)
+
+Called by a family's entry once its route-selecting keywords are known. When the user set
+`maxit` / `start` / `multi_start` on a model with random terms and `default_route` is
+`false` (a keyword described by `what` selects a fitter that does not honour them), refuse
+before any fitting. A no-op in every other case.
+"""
+function _ctl_require_default_route(fam, default_route::Bool, what::AbstractString)
+    default_route && return nothing
+    s = _active_control_scope()
+    (s === nothing || !_ctl_starts_requested(s.control)) && return nothing
+    _ctl_has_latent_terms(s.formula) || return nothing
+    throw(ArgumentError("drm: `control = DRMControl(maxit, start, multi_start)` on a " *
+        "$(nameof(typeof(fam))) model with a random intercept is honoured on the default " *
+        "fitting route only (#1219). This call leaves that route with " * what *
+        ", so the fit was refused before it started, not run with the fields ignored. " *
+        "Drop that keyword, or drop `maxit`, `start` and `multi_start`."))
 end
 
 function _ctl_preflight(scope::_ControlScope, f, fam)
@@ -326,9 +448,18 @@ function _ctl_preflight(scope::_ControlScope, f, fam)
     (wants_optim || wants_w) || return nothing
     _ctl_has_latent_terms(f) || return nothing
     wants_w && !wants_optim && _ctl_weights_latent_ok(f, fam) && return nothing
+    wants_w && !wants_optim && _ctl_weights_biv_re_ok(f, fam) && return nothing
     if c.optimizer !== :default && !wants_w && c.maxit === nothing &&
        c.start === nothing && c.multi_start == 1 && c.seed == 1 && c.jitter == 0.5 &&
        _ctl_simple_gaussian_re(f, fam)
+        return nothing
+    end
+    # #1219 / #1508: `maxit`, `start` and `multi_start` (with `seed` / `jitter` when there is
+    # more than one start) on one ordinary random intercept. `weights` may ride along where
+    # the same fitter reads them: every start then minimises the weighted objective.
+    if _ctl_starts_requested(c) && c.optimizer === :default &&
+       (c.multi_start > 1 || (c.seed == 1 && c.jitter == 0.5)) &&
+       _ctl_optim_latent_ok(f, fam) && (!wants_w || _ctl_weights_latent_ok(f, fam))
         return nothing
     end
     what = String[]
@@ -342,20 +473,38 @@ function _ctl_preflight(scope::_ControlScope, f, fam)
     wants_w && push!(what, "`weights`")
     kind = f isa DrmFormula ? "a model with random, structured, `meta_V` or `sd()` terms" :
                               "a bivariate or multi-response model"
+    meta_mix = ""
+    if wants_w && f isa DrmFormula && fam isa Gaussian
+        try
+            for (axis, rhs) in f.forms
+                axis === :mu || continue
+                _, re_mu, mv_mu, st_mu = _split_ranef(rhs; allow_phylo_slope = true, allow_temporal = true)
+                (mv_mu !== nothing && (!isempty(re_mu) || st_mu !== nothing)) &&
+                (meta_mix = " `weights` together with `meta_V(...)` and a random effect on the mean is not " *
+                            "supported (drmTMB fits it, but no Julia implementation is checked against it). " *
+                            "Try `meta_V(...)` with `weights` and no random effect (ML or `method = :REML`), " *
+                            "or drop `weights`.")
+            end
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        end
+    end
     if wants_w && !wants_optim
         throw(ArgumentError("drm: `weights` is supported on fixed-effect routes of univariate " *
             "families, on a Gaussian or Poisson mean with one random intercept `(1 | g)`, and " *
-            "on a Gaussian mean with `meta_V`, and on a residual-only bivariate Gaussian model " *
-            "(no random terms). This is " * kind * " of another shape " *
+            "on a Gaussian mean with `meta_V`, and on a residual-only bivariate Gaussian, Student-t or lognormal model " *
+            "(no random terms), and on a bivariate Gaussian with the same `(1 | p | g)` on both means. This is " * kind * " of another shape " *
             "($(typeof(fam))), so the fit was refused before it started, not run with the " *
-            "weights ignored."))
+            "weights ignored." * meta_mix))
     end
     throw(ArgumentError("drm: " * join(what, " and ") * " is supported only on the " *
-        "fixed-effect routes of univariate families (#948 and #994 closed on those routes; " *
-        "mixed-model support is #1219). This is " *
+        "fixed-effect routes of univariate families (#948 and #994 closed on those routes), " *
+        "and, for `maxit`, `start` and `multi_start`, on a Gaussian, Poisson, NegBinomial2, " *
+        "Gamma, Beta, LogNormal, Student or Binomial model with one random intercept `(1 | g)` on the mean and no other random term " *
+        "(the rest of mixed-model support is #1219). This is " *
         kind * " ($(typeof(fam))), so the fit was refused before it started, not run " *
         "with the field ignored. drmTMB's `drm_control(multi_start =)` does accept these " *
-        "fields on mixed models. `control = DRMControl(se = false)` works on every route."))
+        "fields on mixed models. `control = DRMControl(se = false)` works on every route." * meta_mix))
 end
 
 # ---------------------------------------------------------------------------
@@ -546,7 +695,7 @@ function _drm_run_controlled(body::Function, f, fam, control, weights)
             tls[_SPATIAL_RANGE_KEY] = seen === nothing ? old : seen
         end
     end
-    return _reconcile_guard_flags(fit, recs)
+    return _note_status_centring(_reconcile_guard_flags(fit, recs), recs, fit isa DrmFit ? fit.vcov : nothing)
 end
 
 function _ctl_finish(fit, scope::_ControlScope, fam)
@@ -575,7 +724,7 @@ function _ctl_finish(fit, scope::_ControlScope, fam)
             prior_se = _twin_standard_errors(V)
             discarded_curvature = (positive_definite=_twin_vcov_positive_definite(V),
                 finite_se=!isempty(prior_se) && all(isfinite, prior_se),
-                inflated_se=_twin_inflated_se(prior_se))
+                inflated_se=_twin_inflated_se(prior_se), covariance=V)
             V = fill(NaN, size(V))
         end
     end
@@ -619,12 +768,25 @@ Run the outer optimiser of a fixed-effect route. `run(x0, options, method)` must
 `multi_start` or explicit selector, this uses the route's original LBFGS
 method and `Optim.Options(g_tol = g_tol)`.
 
-`objective`, when given, is the function `run` minimises. The multi-start picker then
-scores each start by `objective(Optim.minimizer(res))` instead of the cached
-`Optim.minimum(res)`, which holds a rejected trial's value after a failed line
-search (see `optim_minimum_guard.jl`). For a converged run the two are identical.
+The multi-start picker keeps the lowest objective among the converged starts whose Hessian
+is positive definite; when there is none, among the converged starts; and when none
+converged, among all starts (#1470). `objective`, when given, is the function `run`
+minimises. The picker then checks convergence on it, and scores each start by
+`objective(Optim.minimizer(res))` instead of the cached `Optim.minimum(res)`, which
+holds a rejected trial's value after a failed line search (see `optim_minimum_guard.jl`).
+For a converged run the two are identical.
+
+`first_run`, when given, replaces `run` for the first start: a random-effect route passes
+its whole default procedure there (a conditional restart, a refit), so that the first start
+of `multi_start` is the default fit. `converged`, when given, is the route's own
+`res -> Bool` rule for the picker, the one that sets `converged` on its fit.
+
+`finish`, when given, maps a result to the point the route reports (Newton steps after the
+optimiser, #936). Each start is then scored and judged at that point. It needs `objective`.
 """
-function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objective = nothing)
+function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objective = nothing,
+                       first_run = nothing, converged = nothing, finish = nothing)
+    point = finish === nothing ? Optim.minimizer : finish
     s = _active_control_scope()
     if s === nothing || !_ctl_optim_requested(s.control)
         res = run(θ0, Optim.Options(g_tol = g_tol), Optim.LBFGS())
@@ -644,17 +806,17 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objectiv
             throw(ArgumentError("DRMControl: `start` has $(length(c.start)) values but this " *
                 "model has $(length(x0)) parameters (in `coef(fit)` order; see " *
                 "`fit.coefnames` of a default fit)"))
-        x0 = copy(c.start)
+        x0 = _y_rescale_start(s, c.start)   # a copy; on the fitting scale when the response is rescaled
     end
     opts = c.maxit === nothing ? Optim.Options(g_tol = g_tol) :
                                  Optim.Options(g_tol = g_tol, iterations = c.maxit)
     rng = Xoshiro(c.seed)
     nll = fill(NaN, c.multi_start)
-    best = nothing; kept = 0; best_v = nothing
+    best = nothing; kept = 0; best_v = nothing; best_rank = 0
     for k in 1:c.multi_start
         xk = k == 1 ? x0 : x0 .+ c.jitter .* max.(abs.(x0), 1.0) .* randn(rng, length(x0))
         res = try
-            run(xk, opts, selected)
+            (k == 1 && first_run !== nothing ? first_run : run)(xk, opts, selected)
         catch e
             (e isa InterruptException || c.multi_start == 1) && rethrow()
             nothing
@@ -666,12 +828,18 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objectiv
                                      g_tol = Float64(g_tol), maxit = c.maxit, status = :error))
             continue
         end
-        v = _ctl_start_score(objective, res)
-        push!(s.optimizer_runs, _ctl_run_record(method, :start, k, xk, res, g_tol, c.maxit; objective = v))
+        v = _ctl_start_score(objective, res, point)
+        # The gradient at the point that is scored: it differs from the optimiser's after `finish`.
+        ginf = finish === nothing || !isfinite(v) || point(res) == Optim.minimizer(res) ?
+               Optim.g_residual(res) :
+               maximum(abs, ForwardDiff.gradient(objective, point(res)))
+        push!(s.optimizer_runs, _ctl_run_record(method, :start, k, xk, res, g_tol, c.maxit;
+                                                objective = v, gradient_inf = ginf))
         isfinite(v) || continue
         nll[k] = v
-        if best === nothing || v < best_v
-            best = res; kept = k; best_v = v
+        rank = c.multi_start > 1 ? _ctl_start_rank(objective, res, converged, point) : 0
+        if best === nothing || _restart_prefer(rank, v, best_rank, best_v)
+            best = res; kept = k; best_v = v; best_rank = rank
         end
     end
     best === nothing &&
@@ -681,24 +849,99 @@ function _ctl_optimize(run::Function, θ0::AbstractVector; g_tol::Real, objectiv
     return best
 end
 
+"""
+    _ctl_optimize_nll(nll, θ0; g_tol, cache = nothing, first_run = nothing,
+                      converged = nothing, run = nothing, finish = nothing) -> Optim result
+
+Outer optimiser of a random-effect route that minimises a plain `nll(θ)` with ForwardDiff
+(#1219, #1508). Without an active `maxit` / `start` / `multi_start` this is the route's
+original call, `Optim.optimize(nll, θ0, LBFGS(), Options(g_tol); autodiff = :forward)`, and
+nothing else. With them it runs `_ctl_optimize` on the same objective. `run(x0, options,
+method)`, when given, is the route's own single optimiser call and replaces that call in both
+cases.
+
+`cache` is the array the objective warm-starts from between evaluations (the per-group modes
+of an adaptive quadrature), if it keeps one. Every start then begins from a zeroed cache, as
+a default fit does, and the cache is put back to what the kept start left, so the kept start
+and everything computed after it do not depend on the other starts.
+
+`finish`, when given, is the route's `res -> θ` step after the optimiser; see `_ctl_optimize`.
+The caller applies it to the returned result itself.
+"""
+function _ctl_optimize_nll(nll, θ0::AbstractVector; g_tol::Real, cache = nothing,
+                           first_run = nothing, converged = nothing, run = nothing,
+                           finish = nothing)
+    plain = run === nothing ?
+        ((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward)) : run
+    s = _active_control_scope()
+    (s === nothing || !_ctl_starts_requested(s.control)) &&
+        return plain(θ0, Optim.Options(g_tol = g_tol), Optim.LBFGS())
+    left = Any[]                                   # (result, cache after that start)
+    fresh(f) = (x0, opts, method) -> begin
+        cache === nothing || fill!(cache, zero(eltype(cache)))
+        r = f(x0, opts, method)
+        cache === nothing || push!(left, (r, copy(cache)))
+        r
+    end
+    res = _ctl_optimize(fresh(plain), θ0; g_tol = g_tol, objective = nll, converged = converged,
+                        finish = finish,
+                        first_run = first_run === nothing ? nothing : fresh(first_run))
+    for (r, state) in left
+        r === res && copyto!(cache, state)
+    end
+    return res
+end
+
 # Score of one start: the objective evaluated at the returned minimizer when the route
 # supplies it (W16D-03-F1), else the cached `Optim.minimum(res)`.
-function _ctl_start_score(objective, res)
+function _ctl_start_score(objective, res, point = Optim.minimizer)
     objective === nothing && return Optim.minimum(res)
     # An objective that cannot be evaluated at the returned point leaves that start unscorable
     # (NaN); the stale cached value is not used as a stand-in.
     return try
-        objective(Optim.minimizer(res))
+        objective(point(res))
     catch e
         e isa InterruptException && rethrow()
         NaN
     end
 end
 
-_ctl_run_record(method, stage, k, start, res, g_tol, maxit; objective = Optim.minimum(res)) =
+# Convergence of one start for the multi-start picker (#1470): the unit-free check the
+# fixed-effect routes report (`_unitfree_converged`), so a stationary start is not passed
+# over because a predictor is in large units, and a stalled line search (which Optim calls
+# converged, #944) does not count. Without an evaluable objective: Optim's gradient rule.
+_ctl_start_converged(objective, res) = _ctl_start_rank(objective, res, nothing) > 0
+
+# Rank of one start for `_restart_prefer`: whether it converged, by the route's own rule
+# `converged` or by the check above, and whether its Hessian is positive definite. Without a
+# Hessian (no evaluable objective) a converged start has rank 1.
+function _ctl_start_rank(objective, res, converged, point = Optim.minimizer)
+    if converged === nothing
+        _optim_capped(res) && return 0
+    else
+        converged(res)::Bool || return 0
+    end
+    θ = point(res)
+    H = objective === nothing ? nothing : try
+        ForwardDiff.hessian(objective, θ)
+    catch e
+        e isa InterruptException && rethrow()
+        nothing
+    end
+    ok = converged !== nothing || (H === nothing ? drm_optim_converged(res) : try
+        _unitfree_converged(H, ForwardDiff.gradient(objective, θ))
+    catch e
+        e isa InterruptException && rethrow()
+        drm_optim_converged(res)
+    end)
+    return _restart_rank(ok, ok && H !== nothing && _restart_hessian_pd(H))
+end
+
+_ctl_run_record(method, stage, k, start, res, g_tol, maxit; objective = Optim.minimum(res),
+                gradient_inf = Optim.g_residual(res)) =
     (method = method, stage = stage, start_index = k, start = Tuple(Float64.(start)),
      iterations = Optim.iterations(res), converged = Optim.converged(res),
-     objective = objective, gradient_inf = Optim.g_residual(res),
+     objective = objective, gradient_inf = gradient_inf,
      g_tol = Float64(g_tol), maxit = maxit,
      status = isfinite(objective) && all(isfinite, Optim.minimizer(res)) ?
               :finite : :nonfinite)
@@ -741,6 +984,17 @@ function _ctl_weights(n::Integer; supported::Bool = true, route::AbstractString 
         "the model uses $n rows. Give one weight per row of `data`."))
     s.used_weights = true
     return w
+end
+
+# Refuse a `weights` vector that was not cut together with the rows a missing value removed. One that
+# happens to have the length of the kept rows would otherwise be taken as aligned with them. Called by
+# routes that ask for one weight per row of `data`, as R does.
+function _ctl_refuse_cut_weights()
+    s = _active_control_scope()
+    (s === nothing || s.weights === nothing || s.weights_rows == 0) && return nothing
+    throw(DimensionMismatch("drm: `weights` has $(length(s.weights)) entries but `data` has " *
+        "$(s.weights_rows) rows. Give one weight per row of `data`, including any rows with a " *
+        "missing predictor or response value (they are dropped together with their weights)."))
 end
 
 # `_ctl_weights`, but `nothing` (not `ones(n)`) when the user gave no weights, for the
@@ -830,6 +1084,7 @@ macro drm_entry(fdef)
     # user's `bf(...)` object, so a formula reused on other data (a second fit, a cross-validation
     # loop, two threads) behaves like a fresh one.
     fdef.args[2] = quote
+        _check_family_object($famname)
         $extra_check
         $pre
         let $fname = _fit_formula($fname)

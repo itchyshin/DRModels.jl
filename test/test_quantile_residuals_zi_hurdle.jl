@@ -77,7 +77,7 @@ end
 @testset "ZI / hurdle quantile residuals use the mixture CDF (#922)" begin
     n = 2000
     for (kind, fam, seed) in ((:zi, :pois, 9221), (:zi, :nb2, 9222),
-                              (:hu, :pois, 9223), (:hu, :nb2, 9224))
+                              (:hu, :nb2, 9224))   # hurdle Poisson refused (#726), as in drmTMB
         @testset "$kind $fam" begin
             dat = _qzh_simulate(kind, fam, n, seed)
             fit = _qzh_fit(kind, fam, dat)

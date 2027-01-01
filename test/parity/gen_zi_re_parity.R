@@ -179,3 +179,41 @@ zinb_r <- function(route, seed, G, m, sd_g, bx) {
 }
 if (want("zinb_r3")) zinb_r("zinb_r3", 7303, 25, 0, 0.9, 0.4)
 if (want("zinb_r6")) zinb_r("zinb_r6", 7603, 40, 6, 1.2, 0.8)
+
+# ---- a mean offset (coefficient fixed at 1) on the zero-inflated routes (#940); drmTMB refuses
+# offset() for truncated_nbinom2(), so there is no truncated or hurdle reference.
+# `z` is a log exposure with
+# a level far from 0 (mean about 1.5), so a fit that drops the offset cannot pass.
+off_data <- function(seed) {
+  s <- grp(seed, 30, 10, 0.5)
+  s$d$z <- stats::rnorm(s$n, 1.5, 0.6)
+  s$eta <- s$eta - 1.2 + s$d$z
+  s
+}
+if (want("zip_off")) {
+  s <- off_data(20261226)
+  s$d$y <- stats::rpois(s$n, exp(s$eta)) * stats::rbinom(s$n, 1, 0.75)
+  f <- drmTMB(bf(y ~ x + offset(z) + (1 | g), zi ~ 1), family = stats::poisson(), data = s$d)
+  write_ref("zip_off", f, c("mu_(Intercept)", "mu_x", "zi_(Intercept)", "resd_g"), s$d,
+            "zero-inflated Poisson, mean offset(z) + (1 | g), zi ~ 1")
+}
+if (want("zinb_off")) {
+  s <- off_data(20261230)
+  s$d$y <- stats::rnbinom(s$n, mu = exp(s$eta), size = 3) * stats::rbinom(s$n, 1, stats::plogis(1.0 - 0.8 * s$d$x))
+  f <- drmTMB(bf(y ~ x + offset(z) + (1 | g), sigma ~ 1, zi ~ x), family = nbinom2(), data = s$d)
+  write_ref("zinb_off", f, c("mu_(Intercept)", "mu_x", "sigma_(Intercept)", "zi_(Intercept)", "zi_x", "resd_g"), s$d,
+            "zero-inflated NB2, mean offset(z) + (1 | g), sigma ~ 1, zi ~ x")
+}
+# fitted(fit) (conditional) and predict(type = "response") on the first five rows of the offset
+# routes, printed for the test file.
+if (want("off_fitted")) {
+  for (route in c("zip_off", "zinb_off")) {
+    d <- utils::read.csv(file.path(out_root, route, "data.csv"))
+    fam <- if (route == "zip_off") stats::poisson() else nbinom2()
+    form <- if (route == "zip_off") bf(y ~ x + offset(z) + (1 | g), zi ~ 1) else
+      bf(y ~ x + offset(z) + (1 | g), sigma ~ 1, zi ~ x)
+    f <- drmTMB(form, family = fam, data = d)
+    cat(route, "fitted", fmt(as.numeric(fitted(f))[1:5]), "\n")
+    cat(route, "predict", fmt(as.numeric(predict(f, newdata = d[1:5, ]))), "\n")
+  }
+}

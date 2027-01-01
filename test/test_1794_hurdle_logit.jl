@@ -34,7 +34,6 @@ function _g94_hurdle_data(rng)
 end
 
 _g94_hurdle_routes() = (
-    "Poisson" => d -> drm(bf(@formula(y ~ x), @formula(hu ~ 1)), _G94.Poisson(); data = d),
     "NB2" => d -> drm(bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(hu ~ 1)), NegBinomial2(); data = d),
     "NB2 (1 | id)" => d -> drm(bf(@formula(y ~ x + (1 | id)), @formula(sigma ~ 1), @formula(hu ~ 1)),
                                NegBinomial2(); data = d),
@@ -60,8 +59,8 @@ end
 
 @testset "#1794 hurdle with all zeros or no zeros is not an ordinary converged fit" begin
     d = _g94_hurdle_data(MersenneTwister(1794))
-    for (data, routes) in ((merge(d, (; y = zero(d.y))), _g94_hurdle_routes()[1:3]),
-                           (merge(d, (; y = d.pos)), _g94_hurdle_routes()[1:3])), (name, route) in routes
+    for (data, routes) in ((merge(d, (; y = zero(d.y))), _g94_hurdle_routes()[1:2]),
+                           (merge(d, (; y = d.pos)), _g94_hurdle_routes()[1:2])), (name, route) in routes
         fit = _g94_quiet(() -> route(data))
         @test !is_converged(fit)
         @test convergence_status(fit) in (:degenerate, :not_converged)

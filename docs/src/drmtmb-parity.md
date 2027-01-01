@@ -56,11 +56,11 @@ native-vs-native agreement, not R-vs-Julia parity in the ordinary sense.
 | `location_scale_scale` | Location-scale-scale, `sd(group)`/`sd(group, phylogenetic)` | ✅ | ✅ | 🔨 | ✅ exact agreement across the Mizuno M2–M6q ladder (Δlogℓik = 0.000000) |
 
 !!! note "Known twin differences with no parity row"
-    Two DRModels.jl routes have no drmTMB counterpart today, so neither is
-    covered by the table above: `hu` on `Poisson()` (drmTMB's `poisson()`
-    refuses `hu`; #726) and structured/phylogenetic effects on `BetaBinomial()`
-    (drmTMB refuses structured markers on `beta_binomial`; #740). See
-    [Families](families.md). Both are documentation of current behaviour only.
+    One DRModels.jl route has no drmTMB counterpart today, so it is not
+    covered by the table above: structured/phylogenetic effects on
+    `BetaBinomial()` (drmTMB refuses structured markers on `beta_binomial`;
+    #740). `hu` on `Poisson()` is refused on both sides (#726). See
+    [Families](families.md). This is documentation of current behaviour only.
 
 For these twelve selected rows, the source ledger records four R bridge routes
 as `supported` and eight as `experimental`. Ten have `claim_status = covered`;
@@ -187,6 +187,9 @@ stayed within about 5e-4 of it. A later Poisson `(1 | g)` comparison
   one fit at a time, cannot check that two fits match. The tag is not the
   integrator: two default fits on different routes, such as `(1 | g)` against
   `(1 | g) + (1 | h)`, use different integrators, and no check catches that.
+  `lrtest` and `anova` here also refuse two families that are not nested (for
+  example `Gaussian` against `LogNormal`), where drmTMB `anova()` still returns
+  a p-value.
 
 The [Laplace vs variational marginals](model-guides/marginal-la-vs-va.md) guide
 covers the approximations in more depth.
@@ -215,9 +218,17 @@ The packages differ in these additional ways:
   conditional on the fitted random-effect modes.
 
 For non-temporal fits, `simulate(fit; newdata)` stays population level (random
-effects at zero) in DRModels.jl, whatever `re` says. This `newdata` simulation
+effects at zero) in DRModels.jl, whatever `re` says, and does not check the levels of a
+grouping column (`predict` does). This `newdata` simulation
 route is Julia-only; drmTMB does not accept `newdata` for simulation. Temporal
 fits in DRModels.jl reject `newdata`.
+
+`predict(fit, newdata)` refuses a missing or unfitted group in both packages. One case
+differs: a level that is in the matrix of an `animal()` or `relmat()` term but has no data
+is refused by DRModels.jl, which fits only the levels with data, and accepted by drmTMB,
+whose fit keeps every row of the matrix. Leave the grouping column out to predict for such
+a level. `repeatability(fit, newdata)`, `icc(fit, newdata)` and `heritability(fit, newdata)`
+do not use a grouping column and do not check its levels.
 
 ## Performance
 

@@ -246,7 +246,10 @@ end
 
     # --- B2: the default public q4_vcov = true path produces a usable vcov -----
     @testset "default vcov path" begin
-        fixture = _q4_frontend_data(p = 30, nrep = 3, seed = 99)
+        # Data with an interior optimum (those of the recovery test above). With 30 species and 3
+        # rows each, used before, the default stopping rules (#1798) reach a singular Σ_a, some of
+        # whose coefficients have no standard error.
+        fixture = _q4_frontend_data(p = 100, nrep = 10, seed = 2024)
         fit = drm(_q4_formula(), Gaussian(); data = fixture.data, tree = fixture.phy,
                   q4_iterations = 200, q4_n_newton = 30)    # q4_vcov = true (default)
         V = fit.vcov

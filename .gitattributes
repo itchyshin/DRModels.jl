@@ -1,0 +1,2 @@
+# Generated parity-scorecard tables: empty trailing columns are inherent to TSV, so the trailing-whitespace check is off for them.
+docs/dev-log/parity-scorecard/rows.tsv -whitespace
