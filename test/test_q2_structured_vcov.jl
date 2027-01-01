@@ -5,8 +5,8 @@
 # `stderror` then laundered into `Inf` via `_boundary_se` (src/inference.jl) --
 # the package's signal for "at a variance boundary, direction unidentified".
 # A user could not tell "never computed" from "genuinely flat". The route now
-# second-differences the marginal ML NLL it already builds and passes the result
-# through the same `_vcov_from_hessian` guard the dense ML bivariate sibling
+# takes the Hessian of the objective it minimised (ML by second differences, REML by
+# `_q2_reml_hessian`) and passes it through the same `_vcov_from_hessian` guard the dense ML bivariate sibling
 # uses (src/gaussian_bivariate.jl, `context = "bivariate Gaussian"`).
 #
 # Deliberately a NEW file rather than assertions bolted onto
@@ -211,28 +211,18 @@ function _q2v_fd_gradient(f, x; h = 1e-5)
 end
 
 @testset "q2 structured vcov: the objective is the fitted one, at the fitted point" begin
-    for meth in (:ML, :REML)
+    # The stored closure is minus the log-likelihood that was maximised, ML or REML (D-342), and theta-hat is
+    # a stationary point of it. Until 2026-12-28 a REML fit stored the ML objective, whose gradient at the
+    # REML optimum is about 1. The REML curvature itself is checked in test_aireml.jl, gate GS.
+    fits = map((:ML, :REML)) do meth
         fit, _ = _q2v_levelled_fit(:relmat, meth)
-        # The stored closure reproduces the engine's own ML log-likelihood exactly,
-        # so its parameterisation is the fitter's and the Hessian is of the right
-        # function. Measured 2026-09-05: agrees to rtol 1e-12 on both arms.
-        @test isapprox(-fit.nll(fit.theta), fit.ml_loglik; rtol = 1e-10)
+        @test isapprox(-fit.nll(fit.theta), fit.loglik; rtol = 1e-10)
+        @test fit.loglik == (meth === :ML ? fit.ml_loglik : fit.reml_loglik)
+        @test maximum(abs, _q2v_fd_gradient(fit.nll, fit.theta)) < 1e-3
+        fit
     end
+    fml, frm = fits
 
-    # ML: theta-hat IS a stationary point of this objective, so the curvature there
-    # is the observed information. Measured max|grad| = 1.5e-4 against Hessian
-    # diagonal entries up to 9.1e2.
-    fml, _ = _q2v_levelled_fit(:relmat, :ML)
-    @test maximum(abs, _q2v_fd_gradient(fml.nll, fml.theta)) < 1e-3
-
-    # REML: theta-hat is the REML optimum, so the ML gradient there is NOT zero --
-    # measured 1.07. This is the documented policy (V is the ML curvature at the
-    # REML point, restricted-penalty curvature omitted, as for the q=4 sibling), and
-    # it is asserted rather than merely commented so that a future change which
-    # silently switched this route to REML curvature would fail here instead of
-    # quietly altering every REML interval.
-    frm, _ = _q2v_levelled_fit(:relmat, :REML)
-    @test maximum(abs, _q2v_fd_gradient(frm.nll, frm.theta)) > 1e-2
     # ... and the two optima really are different points.
     @test frm.theta != fml.theta
 end
