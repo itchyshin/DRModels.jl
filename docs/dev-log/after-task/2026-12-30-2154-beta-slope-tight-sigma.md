@@ -9,6 +9,9 @@ fixed-effect model, when one `sigma` level has tightly clustered responses (#215
 - A Beta fit that ends below the fixed-effect model it contains is refitted from that model.
 - Log sigma has the soft limit of the fixed-effect fit; a fit that ends at it warns; the reported sigma is the scored one.
 - `converged` for these Beta fits needs a stationary point.
+- An absent SD is released after the refit from the fixed-effect model, or with a tight sigma level.
+- Where a search reaches a sigma at which the new density or limit differs from the old, the old search is repeated
+  and its end point kept if it scores higher under the new ones.
 
 ## 3a. Decisions and Rejected Alternatives
 A looser inner tolerance was rejected: the value itself was wrong by up to 0.08 per observation at log sigma -15, so the
@@ -37,6 +40,8 @@ log sigma during the search. A first version of the test asserted `converged` wh
 
 ## 10. Known Residuals
 - `(1 | g) + (0 + x | g)` can still stop at a local optimum below `(0 + x | g)`: 0.56 lower for seed 1, noise 1e-6.
+- Fits can stay a few hundredths below main where log sigma runs far down (largest seen 0.02).
+- The repeated search roughly doubles the time of many slope fits.
 - With exact ties the likelihood has no maximum; the fit warns and reports `converged = false`.
 - The fixed-effect fits of this design still report `converged = false`.
 
