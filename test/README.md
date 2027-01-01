@@ -22,8 +22,11 @@ two legs never saw the same data. Measured on this repo (2026-08-07): with
 3. **`StableRNGs` in the test env only** — already listed in `test/Project.toml`;
    use for a residual case that must stay in CI and cannot be fixtured. Example:
    `test_mixed_family.jl`. `test_issue_1378_rng_fixture_guard.jl` fails when a
-   new `test_*.jl` calls `randperm` / `shuffle` without `StableRNG` on that line
-   (66 legacy files sit in an allow-list until migrated).
+   `test_*.jl` calls `randperm` / `shuffle` on the default RNG, or calls them or
+   `sortperm(rand(rng, n))` in a file that also builds a `MersenneTwister`,
+   `Xoshiro` or `Random.seed!` stream; write `rng = StableRNG(seed)` and pass
+   `rng` to every draw. Four files are listed there with the reason they still
+   name `MersenneTwister`. The guard does not report plain `rand` / `randn` draws.
 
 Safer patterns already in the suite: native ≈ bridge on one draw
 (`test_bridge.jl`); sparse ≈ dense; public ≈ direct locscale; Workflow G
