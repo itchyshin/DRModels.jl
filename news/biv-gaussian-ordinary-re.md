@@ -7,11 +7,12 @@
   `method = :REML` is supported. Rows with a missing response are dropped by
   default, as in drmTMB. Measured against drmTMB 0.8.1 (ML, REML,
   `rho12 ~ x1`, `sigma1 ~ x1`, missing responses): log-likelihood within 1e-4,
-  fixed effects within 1e-3 of the R SE, SEs within 1e-3 relative. Still refused
-  with a clear error: random effects on `sigma1`/`sigma2`, one-sided or
-  unlabelled `(1 | g)` terms, `(1 + x | p | g)`, partly observed rows
-  (`miss_control(response = "include")`), row `weights`, known `V`, `priors`, and
-  Student-t / lognormal bivariate families.
+  fixed effects within 1e-3 of the R SE, SEs within 1e-3 relative. Row
+  `weights`, partly observed rows (`miss_control(response = "include")`) and a
+  pair of random intercepts on `sigma1` and `sigma2` were added later, see the
+  #1409 entry. Still refused with a clear error: a pair on the means together with
+  one on the sigmas, one-sided or unlabelled `(1 | g)` terms, `(1 + x | p | g)`,
+  known `V`, `priors`, and Student-t / lognormal bivariate families.
 
   After independent review: the objective no longer throws when a line-search
   trial overflows (the fit crashed with "matrix contains Infs or NaNs" at about
@@ -97,7 +98,9 @@
     the change the status is the same for all six unit choices in 120 of 120 ML
     fits and 120 of 120 REML fits; the log-likelihood (with its Jacobian)
     agrees to 1.3e-10, and among the fits that read `:converged` the
-    coefficients agree to 1e-7 of a standard error.
+    coefficients agree to 1e-7 of a standard error. The status now rests on a
+    Newton step in standard errors, which has no units (see the #1798 entry);
+    every status count in this entry was measured before that change.
   - **A response that its mean model fits exactly is refused by name** (a
     constant column, or an exact linear function of the predictors). There is
     no residual or group variance to estimate for it. Before, a constant `y1`

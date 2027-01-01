@@ -96,6 +96,15 @@ const _BF_BIV = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
         @test M[1, 3] == 0.0 && M[2, 5] == 0.0
     end
 
+    @testset "cor12 conversion at extreme variance scales (refs #1978)" begin
+        @test only(meta_vcov_bivariate([1e-170], [1e-170]; cor12 = 0.5).cov12) == 5e-171
+        @test only(meta_vcov_bivariate([1e170], [1e170]; cor12 = 0.5).cov12) == 5e169
+        @test meta_vcov_bivariate([1e-170], [1e-170]; cor12 = 0.5).cov12 ==
+              meta_vcov_bivariate([1e-170], [1e-170]; cov12 = 5e-171).cov12
+        @test meta_vcov_bivariate([1e170], [1e170]; cor12 = 0.5).cov12 ==
+              meta_vcov_bivariate([1e170], [1e170]; cov12 = 5e169).cov12
+    end
+
     @testset "validation mirrors drmTMB's" begin
         @test_throws ArgumentError meta_vcov_bivariate(Float64[], Float64[])
         @test_throws ArgumentError meta_vcov_bivariate(v1, v2[1:2])

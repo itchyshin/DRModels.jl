@@ -2,10 +2,11 @@
 # coefficient: log(lambda_i) = X_i beta + x_i b_g, b = D L z, D = exp(Z alpha).
 # Candidate-level evidence only: one fixture, no calibration claim.
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function _poisson_relmat_slope_sd_fixture(; G = 40, m = 24, seed = 20261101)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     order_group = randperm(rng, G)
     labels = ["id_$(i)" for i in order_group]
     R = 0.4 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
@@ -128,8 +129,8 @@ end
 
     seed = 20261101
     simulator = DRModels._marginal_simulator_build(fit, data; K)
-    actual = simulator(MersenneTwister(seed))
-    oracle_rng = MersenneTwister(seed)
+    actual = simulator(StableRNG(seed))
+    oracle_rng = StableRNG(seed)
     sd_group = exp.(hcat(ones(length(fixture.zgroup)), fixture.zgroup) *
                     coef(fit, :sd))
     latent = sd_group .* (cholesky(Symmetric(fixture.R)).L *
@@ -139,7 +140,7 @@ end
     @test actual == expected
 
     bootstrap = bootstrap_result(fit; data, K, B = 1,
-        rng = MersenneTwister(20261102), failures = :skip)
+        rng = StableRNG(20261102), failures = :skip)
     @test bootstrap.attempted == bootstrap.used == 1
 
     # Refusals: SD predictor varying within group, zero slope predictor,

@@ -1,0 +1,10 @@
+route = "zinb_off"
+drmTMB_version = "0.8.1"
+R_version = "4.6.1"
+note = "zero-inflated NB2, mean offset(z) + (1 | g), sigma ~ 1, zi ~ x"
+tmb_names = ["beta_mu", "beta_mu", "beta_sigma", "beta_zi", "beta_zi", "log_sd_mu"]
+names = ["mu_(Intercept)", "mu_x", "sigma_(Intercept)", "zi_(Intercept)", "zi_x", "resd_g"]
+loglik = -461.76347190006231
+max_grad = 8.762199e-09
+theta = [-0.84756943797777795, 0.50405776407477187, -0.58294959305433969, -0.85838198518104047, 0.86380387528354097, -1.0012696716509639]
+se = [0.11303807184778242, 0.078162722819220043, 0.19504008875323878, 0.27696375934217399, 0.2466979596720788, 0.30125538707615218]
