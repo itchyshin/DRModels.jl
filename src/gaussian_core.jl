@@ -1346,9 +1346,9 @@ Likewise `ids = …` labels the rows of `coords` of a `spatial(1 | site)` term (
   keep their cell-specific default fitters.
 - `:gls`, `:lbfgs` — legacy dense leaf-covariance fitters for the Gaussian
   phylogenetic-mean cell and aliases for the usual default fitters elsewhere.
-  One exception: with `method = :REML`, `sigma ~ 1` and a single `relmat(1 | g)`,
-  `animal(1 | g)` or `spatial(1 | g)`, `:auto` decomposes the relatedness matrix once and
-  then searches over one ratio of SDs, while `:lbfgs` keeps the L-BFGS search. Both
+  With `method = :REML` and random effects on the mean, `:auto` uses AI-REML, and for `sigma ~ 1`
+  with a single `relmat(1 | g)`, `animal(1 | g)` or `spatial(1 | g)` it decomposes the relatedness
+  matrix once and then searches over one ratio of SDs. `:lbfgs` keeps the L-BFGS search. All
   maximise the same restricted likelihood. `:auto` falls back to L-BFGS if its own search
   fails or does not converge. `g_tol` applies to the L-BFGS search only.
 - `:em` — force the all-node sparse conjugate-EM route for the Gaussian
@@ -1392,17 +1392,18 @@ implemented for:
     integrates the phylo effects and BOTH the mean and scale fixed effects — the
     restricted likelihood native drmTMB maximises, and
 (f) the Gaussian structured q2 SD routes `kind(1 + x | g)` with one `sd(g, level,
-    coef(...))` formula per coefficient: `phylo` (labelled or not, fixed-effect `sigma`
-    of any shape) and unlabelled `animal` / `relmat` / `spatial` with `sigma ~ 1` — exactly
-    the cells native drmTMB admits. `β_μ` is integrated out exactly (GLS profile plus
-    `0.5·logdet(Xμ′V⁻¹Xμ) − 0.5·pμ·log 2π`), and
-(g) one ordinary random intercept on `sigma`, `sigma ~ … + (1 | g)`, with a fixed-effect
+    coef(...))` formula per coefficient (labelled or not, fixed-effect `sigma` of any shape),
+(g) any other set of Gaussian random effects on the mean that ML fits, with fixed effects on
+    `sigma`: random slopes, correlated blocks, several terms, structured terms alone or (except
+    `spatial`) beside ordinary ones, and `meta_V`. `β_μ` is integrated out exactly (`0.5·logdet(Xμ′V⁻¹Xμ) −
+    0.5·pμ·log 2π`), and
+(h) one ordinary random intercept on `sigma`, `sigma ~ … + (1 | g)`, with a fixed-effect
     mean (#2180): one joint Laplace approximation over the sigma effects and both
     coefficient blocks, as native drmTMB.
 
-Other ordinary σ-RE shapes (sigma slopes, two sigma terms, an unlabelled mean random
-effect beside it, `sd(g, sigma) ~ …`), random slopes beyond the shapes above, and
-non-Gaussian REML stay rejected. REML likelihoods are not comparable across fixed-effect structures.
+A random effect on `sigma` other than (e), (h), and the labelled `(1 | p | g)` pair, an ordinary correlated block
+with `sd()` formulas, and temporal terms stay rejected. REML likelihoods are
+not comparable across fixed-effect structures.
 
 ## `marginal`: how a random effect on `sigma` is integrated
 
@@ -1491,10 +1492,13 @@ them.
         # Under `maxit` / `start` / `multi_start` the same rescaled fit runs inside the control
         # scope, and what the scope recorded is mapped back with the fit (#1508).
         fit_r = _y_rescale_scoped(plan) do
-            fit_s = _apply_design_rank(_warn_variance_boundary(_drm_gaussian_fit(f, fam; kw_s...)))
+            fit_s = _apply_design_rank(_warn_variance_boundary(_gaussian_fit_on_engine(f, fam; kw_s...)))
             _y_rescale_restore(fit_s, plan)
         end
-        fit_r === nothing || return _with_prior_table_input(fit_r, get(kwargs, :priors, nothing))
+        if fit_r !== nothing
+            include_response && _record_included_response!(fit_r)
+            return _with_prior_table_input(fit_r, get(kwargs, :priors, nothing))
+        end
     end
     f_fit, kw_fit, off = _with_included_response(include_response) do   # the offset shift drops rows too
         _gaussian_offset_shift(f, fam, kwargs)
@@ -1505,12 +1509,13 @@ them.
     # The residual-variance / structured-variance BOUNDARY advisory (#724, #697) is
     # attached here, once, rather than in each of the fitter's return paths.
     fit = _with_included_response(include_response) do   # P53c: `response = "include"` is silent
-        _apply_design_rank(_warn_variance_boundary(_drm_gaussian_fit(f_fit, fam; kw_inner...)))
+        _apply_design_rank(_warn_variance_boundary(_gaussian_fit_on_engine(f_fit, fam; kw_inner...)))
     end
     if off !== nothing
         fit = _gaussian_offset_restore(fit, f, off)
     end
     include_response && (fit = _mark_included_response_rows(fit, f, kwargs[:data]))
+    include_response && _record_included_response!(fit)
     strip_se && (fit = _withuncertainty(fit, kwargs[:se]))
     return _with_prior_table_input(fit, get(kwargs, :priors, nothing))
 end
@@ -1549,8 +1554,7 @@ function _gaussian_offset_shift(f::DrmFormula, fam, kwargs)
     elseif st !== nothing
         _refuse_offset_route(fam, "a structured term on the mean")
     end
-    # `meta_V` + offset under REML is not verified against drmTMB, so it is refused here
-    # (plain `meta_V` REML is itself refused on the generic route).
+    # `meta_V` + offset under REML is not verified against drmTMB, so it is refused here.
     mv === nothing || get(kwargs, :method, :ML) === :ML ||
         _refuse_offset_route(fam, "`meta_V` with `method = :$(kwargs[:method])` (offsets with `meta_V` are ML only)")
     for (p, r) in f.forms
@@ -1588,6 +1592,12 @@ function _gaussian_offset_restore(fit::DrmFit, f_orig::DrmFormula, off::Vector{F
     fit.means[:mu] = fit.means[:mu] .+ off
     fit.obs[:mu] = fit.obs[:mu] .+ off
     return _withformula(fit, f_orig)
+end
+
+# `algorithm = :lbfgs` with REML asks every fitter below for its L-BFGS search in place of AI-REML.
+function _gaussian_fit_on_engine(f, fam; kw...)
+    get(kw, :algorithm, :auto) === :lbfgs && get(kw, :method, :ML) === :REML || return _drm_gaussian_fit(f, fam; kw...)
+    return _with_reml_engine(() -> _drm_gaussian_fit(f, fam; kw...), _REMLEngine(:lbfgs))
 end
 
 function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = nothing, Ainv = nothing, tree = nothing, coords = nothing, g_tol::Real = 1e-8, algorithm::Symbol = :auto, method::Symbol = :ML, profile_ci::Bool = false, phylo_coupled::Bool = false, penalty = nothing, sparse = nothing, impute = nothing, missing = nothing, marginal::Symbol = :LA, ids = nothing, priors = nothing)
@@ -1877,7 +1887,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             throw(ArgumentError("drm: `$(_slope_term)` cannot be combined with an `sd(…) ~ …` " *
                 "location-scale-scale submodel — those routes are written for an intercept-only " *
                 "`phylo(1 | g)` mean field and would drop the slope"))
-        algorithm === :auto ||
+        algorithm === :auto || (method === :REML && algorithm === :lbfgs) ||
             throw(ArgumentError("drm: `algorithm = :$(algorithm)` is not implemented for " *
                 "`$(_slope_term)`; the two-SD phylogenetic slope route is the dense closed-form " *
                 "marginal only (use `algorithm = :auto`)"))
@@ -2153,27 +2163,25 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         corr_mean_slope = length(re) == 1 && _kind_reml(re[1][1]) === :corr &&
             isempty(sigma_re) && structured === nothing && metav === nothing &&
             length(_collect_structured(rhs[:mu])) == 0
-        # (e) Gaussian-linear mean random effects with a constant residual scale, where the
+        # (e) Gaussian-linear mean random effects with fixed effects on sigma, where the
         # restriction `½ logdet(Xμ′V⁻¹Xμ) − ½ pμ log(2π)` is exact (R drmTMB puts β_μ in TMB's
         # random block with a flat prior, so its Laplace step is exact too). Each shape below
         # has a ML fitter that already agrees with R, and the REML term rides on that fitter:
         #   slope only `(0 + x | g)`; several independent scalar terms `(1 | g) + (0 + x | h)`;
         #   one `relmat(1 | g)` / `animal(1 | g)`; one `phylo(1 + x | g)` (two SDs).
-        # `spatial(1 | g)` (its ML logLik differs from R's) and a correlated `(1 + x | g)` block
-        # beside another term (fits by ML only since wave 9; no restricted objective) stay refused, with their own messages.
-        # No sigma predictor, sigma random effect, meta_V, or missing response (untested).
-        reml_gauss_ok = isempty(sigma_re) && metav === nothing && size(Xσ, 2) == 1 &&
-            (!has_missing_response || miss_obs)
+        # No sigma random effect or missing response (untested); `meta_V` has its own cells in (g). A sigma predictor is
+        # checked against a dense calculation of the restricted likelihood (test/test_aireml_general.jl).
+        reml_gauss_ok = isempty(sigma_re) && metav === nothing && (!has_missing_response || miss_obs)
         re_kinds_reml = [_kind_reml(rl) for (rl, _) in re]
-        reml_gauss_ok_meta = isempty(sigma_re) && size(Xσ, 2) == 1 && all(==(1.0), Xσ[:, 1]) && !has_missing_response   # a TRUE intercept-only sigma (`sigma ~ 0 + x` also has one column)
         reml_scalar_slope = reml_gauss_ok && length(re) == 1 && re_kinds_reml[1] === :slope &&
             structured === nothing && length(_collect_structured(rhs[:mu])) == 0
         reml_multi_scalar = reml_gauss_ok && length(re) >= 2 &&
             all(k -> k in (:intercept, :slope), re_kinds_reml) &&
             structured === nothing && length(_collect_structured(rhs[:mu])) == 0
         reml_dense_structured = reml_gauss_ok && structured !== nothing &&
-            structured[1] in (:relmat, :animal, :spatial) && structured_slope === nothing &&
-            length(all_structured) == 1 && isempty(re)
+            (structured[1] in (:relmat, :animal, :spatial) ||
+             (structured[1] === :phylo && algorithm in (:auto, :gls, :lbfgs))) &&
+            structured_slope === nothing && length(all_structured) == 1 && isempty(re)
         reml_phylo_slope = reml_gauss_ok && structured !== nothing && structured[1] === :phylo &&
             structured_slope !== nothing && length(all_structured) == 1 && isempty(re)
         # (f) one correlated block `(1 + x [+ z [+ w]] | g)` of q = 2..4 coefficients, alone (q = 3, 4 here; q = 2
@@ -2184,13 +2192,18 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             structured === nothing && length(_collect_structured(rhs[:mu])) == 0
         reml_corr_crossed = reml_gauss_ok && structured === nothing &&
             length(_collect_structured(rhs[:mu])) == 0 && _corr_crossed_split(re) !== nothing
-        # (g) `meta_V(v)` alone or with ordinary mean intercepts `(1 | g)` (no structured term, no
-        # sigma RE, constant sigma): `_fit_meta_gaussian[_re](; reml = true)`, restriction
+        # (g) `meta_V(v)` alone, with ordinary mean intercepts `(1 | g)`, or with structured
+        # intercepts: `_fit_meta_gaussian[_re](; reml = true)`, restriction
         # ½ logdet(Xμ′Ω⁻¹Xμ) − ½ pμ log(2π) on the exact marginal N(Xβ, Ω).
-        reml_meta = metav !== nothing && reml_gauss_ok_meta && structured === nothing &&
-            length(all_structured) == 0 && length(_collect_structured(rhs[:mu])) == 0 &&
-            all(k -> k === :intercept, re_kinds_reml)
-        # (h) #2180: ONE ordinary random intercept on sigma, `sigma ~ … + (1 | g)`, with a fixed-effect
+        reml_meta = metav !== nothing && isempty(sigma_re) && !has_missing_response &&
+            structured_slope === nothing && all(k -> k === :intercept, re_kinds_reml)
+        # (h) one structured intercept with ordinary scalar terms, and two structured intercepts with
+        # `sigma ~ 1` (that fitter has one residual SD).
+        reml_structured_plus = reml_gauss_ok && structured !== nothing && structured_slope === nothing &&
+            length(all_structured) == 1 && !isempty(re) && all(k -> k in (:intercept, :slope), re_kinds_reml)
+        reml_two_structured = reml_gauss_ok && length(all_structured) == 2 && isempty(re) &&
+            structured_slope === nothing && _is_intercept_design(Xσ) && algorithm in (:auto, :gls, :lbfgs)
+        # (i) #2180: ONE ordinary random intercept on sigma, `sigma ~ … + (1 | g)`, with a fixed-effect
         # mean. drmTMB moves beta_mu and beta_sigma into TMB's random block and reports one Laplace
         # approximation over (u, beta_mu, beta_sigma); `_fit_sigma_ranef_gaussian_reml` computes that
         # restricted objective. No mean random effect, label, structured term, meta_V, temporal term or
@@ -2200,33 +2213,20 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             structured === nothing && structured_sigma === nothing && metav === nothing &&
             sigma_meta === nothing && temporal_term === nothing && isempty(all_structured) &&
             length(_collect_structured(rhs[:mu])) == 0 && !has_missing_response
-        length(re) >= 2 && any(k -> k in (:corr, :multicorr), re_kinds_reml) && !reml_corr_crossed &&
-            throw(ArgumentError("drm: method = :REML is not implemented for a correlated " *
-                "`(1 + x | g)` block beside a random SLOPE term or on the same grouping as another " *
-                "term: those shapes fit by maximum likelihood only (`method = :ML`) or not at all. " *
-                "REML is available for a correlated block alone, or beside random INTERCEPTS " *
-                "`(1 | h)` on other groupings."))
         (ordinary_mean_intercept || corr_mean_slope || phylo_mean_only ||
          reml_scalar_slope || reml_multi_scalar || reml_dense_structured || reml_phylo_slope ||
-         reml_corr_multi || reml_corr_crossed || reml_meta || reml_sigma_only ||
+         reml_corr_multi || reml_corr_crossed || reml_meta || reml_structured_plus || reml_two_structured ||
+         reml_sigma_only ||
          (isempty(re) && isempty(sigma_re) && structured === nothing &&
           metav === nothing && length(_collect_structured(rhs[:mu])) == 0)) ||
             throw(ArgumentError("drm: method = :REML is not implemented for this model on the " *
-                "generic univariate Gaussian route (random slopes, a random effect on sigma other than " *
-                "one ordinary intercept with a fixed-effect mean, " *
-                "a structured mean marker — phylo/relmat/animal/spatial — without a matching " *
-                "sd() submodel, and meta_V() beside a structured term, a sigma predictor or a random slope all land here). REML IS available for: the " *
-                "fixed-effect Gaussian location–scale model; one ordinary random intercept on sigma " *
-                "`sigma ~ … + (1 | g)` with a fixed-effect mean; `meta_V(v)` alone or with ordinary `(1 | g)` " *
-                "intercepts (constant sigma); a single Gaussian mean random " *
-                "intercept `(1 | g)`, slope `(0 + x | g)` or correlated slope `(1 + x | g)`, several independent " *
-                "scalar terms, a correlated block of 3 or 4 coefficients `(1 + x + z | g)` alone or beside random " *
-                "intercepts on other groupings, the labelled pair `(1 | p | g)` in both mu and sigma (fixed-effect predictors, no sd() formula), `relmat(1 | g)` / `animal(1 | g)`, `phylo(1 + x | g)` (each with a " *
-                "constant residual scale and no sd() formula); `relmat` / `animal` / `spatial(1 | g)` with " *
-                "`sd(g, <level>) ~ …`; the bare unlabelled `relmat` / `animal` / `spatial(1 + x | g)`; every sd() LSS route (`sd(g)`, `sd_phylo` dense and " *
-                "sparse, and the multi-component sd() router); the bivariate structured " *
-                "routes (q=2 and q=4, both native and via drm_bridge); and Poisson `(1 | g)` " *
-                "and Poisson `phylo(1 | species)`. Use method = :ML (the default) for this " *
+                "univariate Gaussian route. It is available for fixed effects only, and for random effects on " *
+                "the mean with fixed effects on `sigma`: `(1 | g)`, `(0 + x | g)`, correlated blocks, several " *
+                "terms, phylo / relmat / animal / spatial terms alone, the first three beside ordinary ones, two structured " *
+                "intercepts with `sigma ~ 1`, and `meta_V(v)` with random intercepts; for every sd() LSS route; and for " *
+                "the bivariate structured routes (q=2 and q=4). Not available: a random " *
+                "effect on `sigma` (except one ordinary intercept with a fixed-effect mean, the labelled pair `(1 | p | g)` in both mu and sigma, and `phylo` " *
+                "on `sigma`) and most models with missing responses. Use method = :ML (the default) for this " *
                 "model."))
     end
     # Gaussian two-SD phylogenetic random intercept + slope (#620): drmTMB's
@@ -2321,8 +2321,8 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 _drop_scope_weight_rows!(keep)
                 if structured[1] !== :phylo
                     _group_index(labels_all; col = grp_ms)   # the missing-label refusal, as before
-                    levels_all = unique(labels_all)
-                    levels_kept = unique(labels_kept)
+                    levels_all = unique(_group_key.(labels_all))
+                    levels_kept = unique(_group_key.(labels_kept))
                     if levels_kept != levels_all
                         pos_all = Dict(l => i for (i, l) in enumerate(levels_all))
                         ix = [pos_all[l] for l in levels_kept]
@@ -2516,7 +2516,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         C1 = _resolve_structured_matrix(kind1, grp1, G1; K = K, A = A, tree = tree, coords = coords)
         C2 = _resolve_structured_matrix(kind2, grp2, G2; K = K, A = A, tree = tree, coords = coords)
         return _withphyloscale(_withformula(_fit_two_structured_gaussian(fam, y, Xμ, gidx1, G1, C1,
-            gidx2, G2, C2, nmμ, grp1, grp2, g_tol), f), :correlation)
+            gidx2, G2, C2, nmμ, grp1, grp2, g_tol; reml = method === :REML), f), :correlation)
     end
     # Arc 2 `structured_with_ordinary_bar`: one structured marker PLUS ordinary
     # `(1 | h)` bars. Every fitter below takes the marker alone and would
@@ -2527,7 +2527,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
     if structured !== nothing && !isempty(re)
         return _withphyloscale(_withformula(_drm_gaussian_structured_plus_ranef(fam, structured,
             re, metav, y, Xμ, Xσ, nmμ, nmσ, data; K = K, A = A, tree = tree,
-            algorithm = algorithm, penalty = penalty, g_tol = g_tol), f), :correlation)
+            algorithm = algorithm, penalty = penalty, g_tol = g_tol, reml = method === :REML), f), :correlation)
     end
     if structured !== nothing
         kind, grp = structured
@@ -2836,8 +2836,8 @@ function _relatedness_for_observed_rows(f::DrmFormula, data, data_observed, K, A
     K0, A0, coords0 = K, A, coords   # index the originals: a term may appear on two parameters
     for (_, rhs) in f.forms, (kind, grp) in _collect_structured(rhs)
         kind === :phylo && continue
-        levels_all = unique(skipmissing(_table_column(data, grp)))   # a missing label is not a level
-        levels_kept = unique(skipmissing(_table_column(data_observed, grp)))
+        levels_all = unique(_group_key.(skipmissing(_table_column(data, grp))))   # a missing label is not a level
+        levels_kept = unique(_group_key.(skipmissing(_table_column(data_observed, grp))))
         isequal(levels_kept, levels_all) && continue
         pos = Dict(l => i for (i, l) in enumerate(levels_all))
         ix = [pos[l] for l in levels_kept]
@@ -3736,7 +3736,7 @@ function _scales_bookkeeping_key(k::Symbol)
           :sigma_fixed, :sigma_random_effect,
           :sigma_random_effect_slope, :sigma_group_index,
           :sigma_population, :mu_population,
-          :eta_rho12, :eta_nu,
+          :eta_rho12, :eta_nu, :response_included,
           :reml_fd_zero_fill, :va_inner_ratio) && return true
     k in _COND_FIT_KEYS && return true
     k in _CLAMP_KEYS && return true
@@ -3942,6 +3942,24 @@ end
 # Row count of a table prepared by `_predict_prepare_newdata`: its columns have one length.
 _predict_table_nrows(nd::NamedTuple) = isempty(nd) ? 0 : length(first(nd))
 
+# Normalize a table or key-value mapping into a NamedTuple of columns (Refs #2074).
+# `NamedTuple` passes through unchanged so scalar-row `(; x = 0.5)` and mixed
+# scalar-metadata tables (for which `Tables.istable` is false) keep their exact shape.
+# Any other `Tables.jl` source (such as `DataFrame` or a row table) is converted via
+# `Tables.columntable`; non-table mappings fall back to `NamedTuple(pairs(data))`.
+_as_columntable(data::NamedTuple) = data
+function _as_columntable(data)
+    Tables.istable(data) && return Tables.columntable(data)
+    return NamedTuple(pairs(data))
+end
+
+# Table normalization for marginal simulators (Refs #2074): convert any `Tables.jl`
+# source into a `NamedTuple` so downstream `hasproperty`/`getproperty` and `predict`
+# calls see column vectors, while leaving non-tables untouched for existing validation.
+_marginal_table_data(data::NamedTuple) = data
+_marginal_table_data(::Nothing) = nothing
+_marginal_table_data(data) = Tables.istable(data) ? Tables.columntable(data) : data
+
 # Per-row columns of a prediction table. A table of scalars only, `(; x = 0.5)`, is one
 # row (#1577, #1591). Beside vector columns a scalar is metadata and is dropped, as extra
 # `data` fields are at `drm()` fit time (#1548), unless it is a fixed-effect predictor of
@@ -3951,7 +3969,7 @@ _predict_table_nrows(nd::NamedTuple) = isempty(nd) ? 0 : length(first(nd))
 # `zgroup`) is not a prediction row, so it is dropped when its length differs; it gives the
 # row count only when `newdata` holds no formula column (an intercept-only fit).
 function _predict_prepare_newdata(f, data; context::AbstractString = "predict")
-    nd = data isa NamedTuple ? data : NamedTuple(pairs(data))
+    nd = _as_columntable(data)
     one_row = !any(v -> v isa AbstractVector, values(nd))
     predictors = _formula_predictor_symbols(f)
     keep = Pair{Symbol,Any}[]
@@ -4798,7 +4816,12 @@ directly with `predict_parameters(fit, prediction_grid(...))`.
 # Arguments
 - `reference::NamedTuple`: the predictor columns to hold constant. Each held
   value is reduced to a scalar by this rule:
-  * if `reference[col]` is an `AbstractArray` of numbers → its `mean`;
+  * if `reference[col]` is a logical (`Bool` or `Union{Missing,Bool}`) array → its
+    first non-missing value, as in drmTMB (an all-`missing` column gives `missing`; an
+    empty `Bool` array gives `NaN`; an empty `Union{Missing,Bool}` array is an error);
+  * if `reference[col]` is any other `AbstractArray` with element type `<: Number` → its
+    `mean` (a `Union{Missing,Float64}` column does not qualify: it takes the next rule, so
+    its `first` element, which may be `missing`);
   * if `reference[col]` is any other `AbstractArray` → its `first` element;
   * otherwise → the value itself (already a scalar).
   Held columns are broadcast to the product length.
@@ -4861,8 +4884,14 @@ function prediction_grid(reference::NamedTuple; n::Int = 50, kwargs...)
     return (; cols...)
 end
 
-# Reduce a held reference column to the scalar used across the grid: the mean of
-# a numeric array, the first element of any other array, or the value itself.
+# Reduce a held reference column to the scalar used across the grid: the first
+# observed value of a logical array (`Bool <: Number`, so it needs its own methods),
+# the mean of another array with element type `<: Number` (not `Union{Missing,<:Number}`),
+# the first element of any other array, or the value itself. `centile_data` holds its
+# logical columns through the same methods. An empty `Bool` array keeps its `NaN` mean.
+_reference_scalar(v::AbstractArray{Bool}) = isempty(v) ? mean(v) : first(v)
+_reference_scalar(v::AbstractArray{Union{Missing,Bool}}) =
+    v[something(findfirst(!ismissing, v), firstindex(v))]
 _reference_scalar(v::AbstractArray{<:Number}) = mean(v)
 _reference_scalar(v::AbstractArray) = first(v)
 _reference_scalar(v) = v
@@ -5268,7 +5297,7 @@ function _fit_for_simulate_newdata(fit::DrmFit, newdata)
 end
 
 function _simulate_newdata_trials(fit::DrmFit, newdata, n::Int)
-    nd = NamedTuple(pairs(newdata))
+    nd = _as_columntable(newdata)
     if haskey(nd, :trials)
         t = Float64.(vcat(nd.trials))   # a scalar is one row, as in `predict`
         length(t) == n || throw(ArgumentError(
