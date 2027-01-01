@@ -38,7 +38,7 @@ using Test, Random
 
     @testset "the R bridge payload does not carry it" begin
         # drmTMB reads a non-empty `corpairs` payload as residual rho12.
-        b = DRModels.drm_bridge("bf(y ~ x + (1 + x | g))", "gaussian";
+        b = DRModels.drm_bridge(; formula = "y ~ x + (1 + x | g)", family = "gaussian",
                                 data = Dict("y" => y, "x" => x, "g" => g))
         @test isempty(b["corpairs"])
     end
