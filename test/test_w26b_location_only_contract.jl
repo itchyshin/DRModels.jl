@@ -19,7 +19,6 @@ include(joinpath(@__DIR__, "..", "src", "experimental", "location_only.jl"))
         @test_throws ArgumentError gen_loc(1)
         @test_throws ArgumentError gen_loc(3; nrep=0)
         @test_throws ArgumentError gen_loc(3; nrep=1.5)
-        @test_throws ArgumentError gen_loc(3; seed=-1)
         @test_throws ArgumentError gen_loc(3; β_true=Float64[])
         @test_throws ArgumentError gen_loc(3; β_true=[Inf])
     end
@@ -36,13 +35,18 @@ include(joinpath(@__DIR__, "..", "src", "experimental", "location_only.jl"))
         @test_throws ArgumentError make_loc_problem(phy, [1, missing, 3], X)
         @test_throws ArgumentError make_loc_problem(phy, [1, NaN, 3], X)
         @test_throws ArgumentError make_loc_problem(phy, y, fill(Inf, 3, 1))
+        @test make_loc_problem(phy, y, X; species=[1.0, 2.0, 3.0]).n == 3
+        @test make_loc_problem(phy, reshape(y, 3, 1), X).n == 3
+        @test em_fit(prob; max_iter=0).iterations == 0
+        @test lbfgs_fit(prob; iterations=0).iterations == 0
+        @test isfinite(em_fit(prob; max_iter=5, reltol=0).loglik)
         for sp in ([1, 2], [1, 2, 4], [0, 2, 3], [1, 2, 2.5], [1, 2, missing])
             @test_throws ArgumentError make_loc_problem(phy, y, X; species=sp)
         end
         deficient = make_loc_problem(phy, y, ones(3, 2))
         for fit in (em_fit, lbfgs_fit)
             @test_throws ArgumentError fit(deficient)
-            @test_throws ArgumentError fit(prob; maxiter=0)
+            @test_throws ArgumentError fit(prob; maxiter=-1)
             @test_throws DomainError fit(prob; tol=NaN)
         end
         for β in ([1, 2], [NaN], 1)
@@ -51,6 +55,10 @@ include(joinpath(@__DIR__, "..", "src", "experimental", "location_only.jl"))
             @test_throws ArgumentError lbfgs_fit(prob; β0=β)
         end
         for bad in (0, -1, NaN, Inf)
+            if bad != 0
+                @test_throws DomainError em_fit(prob; reltol=bad)
+                @test_throws DomainError lbfgs_fit(prob; g_tol=bad)
+            end
             for (v, r) in ((bad, 1), (1, bad))
                 @test_throws DomainError build_M(prob, v, r)
                 @test_throws DomainError marginal_loglik(prob, [1], v, r)
@@ -59,10 +67,8 @@ include(joinpath(@__DIR__, "..", "src", "experimental", "location_only.jl"))
                     @test_throws DomainError fit(prob; σ²_phy0=v, σ²0=r)
                 end
             end
-            @test_throws DomainError em_fit(prob; reltol=bad)
-            @test_throws DomainError lbfgs_fit(prob; g_tol=bad)
         end
-        for bad in (0, -1, 1.5, true)
+        for bad in (-1, 1.5, true)
             @test_throws ArgumentError em_fit(prob; max_iter=bad)
             @test_throws ArgumentError lbfgs_fit(prob; iterations=bad)
         end

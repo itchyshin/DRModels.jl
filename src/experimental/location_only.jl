@@ -47,6 +47,14 @@ function _loc_positive(x, name)
     return value
 end
 
+# A tolerance of zero is a valid request to run until no further progress.
+function _loc_tolerance(x, name)
+    x isa Real && !(x isa Bool) || throw(ArgumentError("$name must be real"))
+    value = Float64(x)
+    isfinite(value) && value >= 0 || throw(DomainError(x, "$name must be finite and non-negative"))
+    return value
+end
+
 function _loc_count(x, name; minimum=1)
     x isa Integer && !(x isa Bool) && minimum <= x <= typemax(Int) ||
         throw(ArgumentError("$name must be an integer ≥ $minimum in Int range"))
@@ -87,12 +95,16 @@ end
 
 function make_loc_problem(phy::AugmentedPhy, y, X; species=1:phy.n_leaves)
     phy.n_leaves >= 2 || throw(ArgumentError("a root-conditioned tree needs at least two tips"))
-    y isa AbstractVector && !isempty(y) || throw(ArgumentError("y must be a nonempty vector"))
+    (y isa AbstractVector || (y isa AbstractMatrix && size(y, 2) == 1)) && !isempty(y) ||
+        throw(ArgumentError("y must be a nonempty vector or one-column matrix"))
+    y = vec(y)
+    species = collect(species)
     X isa AbstractMatrix && size(X, 1) == length(y) && size(X, 2) > 0 ||
         throw(ArgumentError("X must have one row per response and at least one column"))
-    species isa AbstractVector && length(species) == length(y) ||
+    length(species) == length(y) ||
         throw(ArgumentError("species must have one index per response"))
-    all(i -> i isa Integer && !(i isa Bool) && 1 <= i <= phy.n_leaves, species) ||
+    # Whole numbers stored as floats (e.g. read from a file) are valid indices.
+    all(i -> i isa Real && isinteger(i) && 1 <= i <= phy.n_leaves, species) ||
         throw(ArgumentError("species indices must be integers in 1:$(phy.n_leaves)"))
     y = _loc_data(y, "y")
     X = _loc_data(X, "X")
@@ -248,8 +260,8 @@ end
 function em_fit(prob::LocOnlyProblem;
                 β0=nothing, σ²_phy0=0.5, σ²0=0.5,
                 maxiter=200, tol=1e-8, max_iter=maxiter, reltol=tol, verbose=false)
-    max_iter = _loc_count(max_iter, "max_iter")
-    reltol = _loc_positive(reltol, "reltol")
+    max_iter = _loc_count(max_iter, "max_iter"; minimum=0)
+    reltol = _loc_tolerance(reltol, "reltol")
     verbose isa Bool || throw(ArgumentError("verbose must be a Bool"))
     n = prob.n; n_keep = prob.n_keep
     β, σ²_phy, σ² = _loc_start(prob, β0, σ²_phy0, σ²0)
@@ -334,8 +346,8 @@ end
 function lbfgs_fit(prob::LocOnlyProblem;
                    β0=nothing, σ²_phy0=0.5, σ²0=0.5,
                    tol=1e-6, maxiter=300, g_tol=tol, iterations=maxiter)
-    g_tol = _loc_positive(g_tol, "g_tol")
-    iterations = _loc_count(iterations, "iterations")
+    g_tol = _loc_tolerance(g_tol, "g_tol")
+    iterations = _loc_count(iterations, "iterations"; minimum=0)
     k = prob.k
     β_init, σ²_phy0, σ²0 = _loc_start(prob, β0, σ²_phy0, σ²0)
     θ_init = vcat(β_init, [log(σ²_phy0), log(σ²0)])
@@ -412,8 +424,7 @@ function gen_loc(p; seed=42, nrep=6,
     p = _loc_count(p, "p"; minimum=2)
     nrep = _loc_count(nrep, "nrep")
     p <= typemax(Int) ÷ nrep || throw(ArgumentError("p * nrep exceeds Int range"))
-    seed isa Integer && !(seed isa Bool) && seed >= 0 ||
-        throw(ArgumentError("seed must be a nonnegative integer"))
+    seed isa Integer && !(seed isa Bool) || throw(ArgumentError("seed must be an integer"))
     β_true isa AbstractVector || throw(ArgumentError("β_true must be a vector"))
     β_true = _loc_coefficients(β_true, length(β_true), "β_true")
     σ²_phy_true = _loc_positive(σ²_phy_true, "σ²_phy_true")
