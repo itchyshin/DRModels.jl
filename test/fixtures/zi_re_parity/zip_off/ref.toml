@@ -1,0 +1,10 @@
+route = "zip_off"
+drmTMB_version = "0.8.1"
+R_version = "4.6.1"
+note = "zero-inflated Poisson, mean offset(z) + (1 | g), zi ~ 1"
+tmb_names = ["beta_mu", "beta_mu", "beta_zi", "log_sd_mu"]
+names = ["mu_(Intercept)", "mu_x", "zi_(Intercept)", "resd_g"]
+loglik = -511.75740373626201
+max_grad = 1.287268e-10
+theta = [-0.72915137109939321, 0.46873322175282761, -1.099331780995962, -0.52126440408159791]
+se = [0.12141182695604856, 0.037702541810670349, 0.17666346521394197, 0.1607392988829805]

@@ -117,7 +117,7 @@ end
     @test fit.loglik ≈ dense_loglik atol = 2e-5
 
     boot = bootstrap_result(fit; data, A, B = 1,
-        rng = MersenneTwister(20261028), failures = :error)
+        rng = StableRNG(20261028), failures = :error)
     @test boot.attempted == boot.used == 1
     @test boot.failed == 0
     @test Set(row.param for row in boot.summary) == Set([:mu; blocks])
