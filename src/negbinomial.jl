@@ -1159,7 +1159,7 @@ function _fit_nb2_animal_sd_laplace(fam::NegBinomial2, y, Xmu, Xsigma, Zg,
         fill(NaN, length(theta_hat), length(theta_hat))
     sd_range = (pmu + 2):(pmu + 1 + psd)
     sd_group = exp.(Zg * theta_hat[sd_range])
-    sigma = exp.(Xsigma * [theta_hat[pmu + 1]])
+    sigma = fill(_sparse_scored_sigma(theta_hat[pmu + 1]), n)   # the scored value (#1770)
     scales = Dict{Symbol,Vector{Float64}}(:sigma => sigma,
                   :sd_group => sd_group, :sd => sd_group[gidx],
                   :sd_group_index => Float64.(gidx))
@@ -2280,7 +2280,7 @@ function _fit_nb2_animal_intercept_slope_laplace(fam, y, Xmu, Xsigma, Zgs, gidx,
     end
     sd0 = exp.(Zgs[1] * theta[ranges[1]])
     sd1 = exp.(Zgs[2] * theta[ranges[2]])
-    scales = Dict{Symbol,Vector{Float64}}(:sigma => fill(exp(theta[pmu + 1]), length(y)))
+    scales = Dict{Symbol,Vector{Float64}}(:sigma => fill(_sparse_scored_sigma(theta[pmu + 1]), length(y)))   # the scored value (#1770)
     _record_clamps!(scales; sigma = (-4.0, 4.0))
     scales[blocks[1]] = sd0[gidx]
     scales[blocks[2]] = sd1[gidx]
