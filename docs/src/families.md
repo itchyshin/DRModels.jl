@@ -180,14 +180,19 @@ The `sigma` coefficient is on the log-`σ` scale, and the NB2 dispersion is
 `TruncatedNegBinomial2()` is the same family conditioned on `y ≥ 1`, for counts
 that are positive by construction (litter sizes, group sizes given presence).
 `TruncatedPoisson()` is the Poisson conditioned on `y ≥ 1`; adding an `hu ~ ...`
-part to `TruncatedNegBinomial2()` or `NegBinomial2()` fits the hurdle model.
-There is no hurdle Poisson: `hu` on `Poisson()` or `TruncatedPoisson()` is refused.
+part to `TruncatedNegBinomial2()` or `NegBinomial2()` fits the hurdle NB2 model, and
+adding it to `TruncatedPoisson()` fits the hurdle Poisson. `hu` on `Poisson()` is refused.
 
-!!! note "`hu` on `Poisson()` is refused, as in drmTMB"
-    Neither package has a hurdle Poisson. `hu` on `Poisson()` or
-    `TruncatedPoisson()` raises `Poisson models only support mu and optional zi.
-    Unsupported parameter: "hu".` (the drmTMB message, #726). For a hurdle count
-    model use `NegBinomial2()` + `hu` or `TruncatedNegBinomial2()` + `hu`.
+!!! note "Hurdle Poisson is spelled `TruncatedPoisson()` with `hu`"
+    As in drmTMB (`truncated_poisson()` with `hu`):
+
+    ```julia
+    fit = drm(bf(@formula(y ~ x), @formula(hu ~ w)), TruncatedPoisson(); data = dat)
+    ```
+
+    `hu` on `Poisson()` is refused in both packages (#726). The hurdle Poisson takes fixed
+    effects only, and no `offset(...)`. For overdispersed hurdle counts use
+    `NegBinomial2()` with `hu`.
 
 ## Proportions and binary data
 
