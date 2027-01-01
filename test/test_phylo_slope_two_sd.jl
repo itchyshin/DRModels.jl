@@ -200,12 +200,10 @@ end
                     data = data, tree = phy, method = :REML)
         @test estimation_method(freml) === :REML && isfinite(reml_loglik(freml))
         @test reml_loglik(freml) ≈ _a9c_dense_reml_loglik(freml.theta, y, [ones(n) x], ones(n, 1), species, C) atol = 1e-8
-        # ... but a sigma predictor with it is still refused under REML
-        err_ps = try
-            drm(bf(@formula(y ~ x + phylo(1 + x | species)), @formula(sigma ~ x)),
-                Gaussian(); data = data, tree = phy, method = :REML); nothing
-        catch e; e; end
-        @test err_ps isa ArgumentError && occursin("method = :REML is not implemented", err_ps.msg)
+        # ... and so does a sigma predictor with it (#2065)
+        fps = drm(bf(@formula(y ~ x + phylo(1 + x | species)), @formula(sigma ~ x)),
+                  Gaussian(); data = data, tree = phy, method = :REML)
+        @test reml_loglik(fps) ≈ _a9c_dense_reml_loglik(fps.theta, y, [ones(n) x], [ones(n) x], species, C) atol = 1e-8
         # a second structured component, an ordinary RE, a sigma RE, sparse algorithms, missing y
         Kid = Matrix{Float64}(I, 16, 16)
         @test_throws ArgumentError drm(bf(@formula(y ~ x + phylo(1 + x | species) + relmat(1 | id))),
