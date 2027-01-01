@@ -3,10 +3,11 @@
 # Oracle: dense per-group MvNormal at the fitted parameters (atol 1e-6); nesting vs the
 # existing plain `(1 + x | id)` fit (1e-6); loose recovery; refusals.
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 function _q2sd_fixture(; G = 60, m = 8, seed = 20261108)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     rho = 0.4; a0 = [-0.5, -0.8]; a1 = [0.5, -0.4]
     w = collect(range(-1.5, 1.5; length = G))[randperm(rng, G)]
     n = G * m; gi = repeat(1:G, inner = m)
@@ -77,9 +78,9 @@ _q2sd_rho(theta) = theta / sqrt(1 + theta^2)
         @test_throws ArgumentError drm(f2(sdI, @formula(sd(id, coef(intercept)) ~ 1)), Gaussian(); data = d)
         @test_throws ArgumentError drm(f2(sdI, @formula(sd(id, coef(v)) ~ w)), Gaussian(); data = d)
         @test_throws ArgumentError drm(f2(sdI, sdx), Gaussian(); data = d, method = :REML)
-        dv = merge(d, (w = randn(length(d.y)),))
+        dv = merge(d, (w = randn(StableRNG(81), length(d.y)),))
         @test_throws ArgumentError drm(f2(sdI, sdx), Gaussian(); data = dv)
-        d5 = merge(d, (z = randn(length(d.y)), u = randn(length(d.y)), v = randn(length(d.y))))
+        d5 = merge(d, (z = randn(StableRNG(82), length(d.y)), u = randn(StableRNG(83), length(d.y)), v = randn(StableRNG(84), length(d.y))))
         @test_throws ArgumentError drm(bf(@formula(y ~ x + (1 + x + z + u + v | id)),
             @formula(sigma ~ 1), sdI), Gaussian(); data = d5)
         # unlabelled sd(id) on a slope block is still the old intercept-only refusal
