@@ -96,6 +96,7 @@ include("adaptive_ghq.jl")       # #834: per-group q-dim AGHQ for the (1 + x | g
 include("gaussian_meta.jl")
 include("gaussian_structured.jl")
 include("aireml.jl")            # #2065: faster REML engine, internal switch (score, AI matrix, relatedness models)
+include("aireml_general.jl")    # #2065: the same loop for any set of random effects on the mean
 include("temporal.jl")          # D-310/D-311: temporal(1 | id, time, ar1|ou|homtoep) (+ paired phylo) on the Gaussian mean (twin of drmTMB)
 include("structured_markers.jl") # #1375: one membership list for structured / temporal formula markers
 include("gaussian_sparse_lss.jl")
