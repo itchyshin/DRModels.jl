@@ -167,8 +167,10 @@ function _fit_student_structured_laplace(fam::Student, y, Xμ, Xσ, Xν, C, labe
                                          :resd => (k0+1):(k0+K)]
     names = Pair{Symbol,Vector{String}}[:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => sdlabels]
     means = Dict(:mu => Xμ * θ̂[1:pμ]); obs = Dict(:mu => yv)
+    ην_hat = Float64(θ̂[pμ+2])
     scales = Dict{Symbol,Vector{Float64}}(:sigma => fill(exp(θ̂[pμ+1]), n),
-                                          :nu => fill(2 + exp(θ̂[pμ+2]), n))
+                                          :nu => fill(_student_nu_response(ην_hat), n),
+                                          :eta_nu => fill(ην_hat, n))
     fit = DrmFit(fam, blocks, names, θ̂, V, -nllhat, n, converged, means, obs, scales)
     return _withiterations(_withmarginal(_withnll(fit, nll), :Laplace), Optim.iterations(res))
 end

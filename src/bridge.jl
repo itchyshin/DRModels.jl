@@ -85,8 +85,13 @@ function drm_bridge(; formula, family::AbstractString, data, tree = nothing,
         throw(ArgumentError("drm_bridge: prior_expected requires priors"))
     end
     coef_labels = get(opts, :coef_labels, nothing)
-    fit = _bridge_fit(bundle, fam, dat; tree = tree, K = K, A = A,
-                      Ainv = Ainv, coords = coords, options = opts)
+    # `A` was matched to `structured_group` by label above, so the fitter must not
+    # warn that its order could not be checked (it only sees the aligned matrix).
+    aligned = A_labels === nothing ? nothing : Symbol(structured_group)
+    fit = task_local_storage(:drm_labels_aligned_A, aligned) do
+        _bridge_fit(bundle, fam, dat; tree = tree, K = K, A = A,
+                    Ainv = Ainv, coords = coords, options = opts)
+    end
     out = _bridge_flatten(fit; family = String(family), newdata = newdata,
                           labels = labels, coef_labels = coef_labels,
                           prior_contract_version=version)
@@ -3000,7 +3005,7 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
     # `cnames` is in exact 1:1 covariance order with `coef(fit)` (every raw
     # coordinate covered, no gaps), so `gradient_names` can reuse `cnames`
     # unchanged and stay index-aligned with `gradient`.
-    if fit.nllgrad !== nothing
+    if fit.nllgrad !== nothing && !(fit.nllgrad isa _IntegratedREMLObjective)
         θ̂ = coef(fit)
         g = zeros(length(θ̂))
         fit.nllgrad(g, θ̂)
