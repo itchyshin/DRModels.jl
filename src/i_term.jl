@@ -161,14 +161,15 @@ function _i_collect(t::FunctionTerm, d::NamedTuple)
         err isa DomainError || rethrow()
         throw(ArgumentError("I(...): `$(t.exorig)` is outside the real arithmetic domain."))
     end
-    # Check each subexpression too: a later operation can otherwise mask an infinity.
-    all(isfinite, result) || throw(ArgumentError(
-        "I(...): `$(t.exorig)` produced a non-finite result."))
+    # Subexpressions are not checked: an infinite intermediate can still give the right
+    # finite value, e.g. `1 / (1 + 2 / x)` at x = 0. `modelcols` checks the final column.
     return result
 end
 
 function modelcols(t::ITerm, d::NamedTuple)
     v = _i_collect(t.inner, d)
+    all(isfinite, v) || throw(ArgumentError(
+        "$(t.label) produced a non-finite value; check for division by zero or overflow."))
     if v isa Real
         # A literal-only expression has no column from which to infer its length.
         isempty(d) && return fill(Float64(v), 0, 1)

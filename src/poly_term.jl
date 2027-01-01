@@ -75,7 +75,7 @@ function _poly_args(t::FunctionTerm{typeof(poly)})
         "numeric column and an integer degree, e.g. `poly(x1, 2)`. A transformed argument and several " *
         "variables are not supported; write the powers as function terms instead."))
     deg = t.args[2].n
-    valid = (deg isa Integer && !(deg isa Bool)) ||
+    valid = deg isa Integer ||
             (deg isa AbstractFloat && isfinite(deg) && isinteger(deg))
     valid && 1 <= deg <= typemax(Int) || throw(ArgumentError(
         "poly(x, degree): the degree in `$(t.exorig)` must be a positive integer representable as Int."))
@@ -144,8 +144,10 @@ function modelcols(t::PolyTerm, d::NamedTuple)
     sym, degree = t.sym, t.degree
     hasproperty(d, sym) || throw(ArgumentError(
         "poly($sym, $degree): column `$sym` is not in the data."))
-    x = _poly_numeric_column(getproperty(d, sym), sym, degree)
-    all(isfinite, x) || throw(ArgumentError("poly($sym, $degree): `$sym` must be finite."))
+    col = collect(getproperty(d, sym))
+    # New data may arrive as `Vector{Any}`; accept it when every entry is a number.
+    all(v -> v isa Union{Missing,Real}, col) && (col = convert(Array{Union{Missing,Float64}}, col))
+    x = _poly_numeric_column(col, sym, degree)
     # Stored bases can also come from the uncentred compatibility constructor.
     degree >= 1 && length(t.alpha) == degree && length(t.alphac) == degree &&
         length(t.norm2) == degree + 2 && isfinite(t.center) &&
@@ -161,7 +163,9 @@ function modelcols(t::PolyTerm, d::NamedTuple)
         Z[:, i + 1] .= (x .- t.alphac[i]) .* Z[:, i] .- beta .* Z[:, i - 1]
     end
     out = Z[:, 2:end] ./ transpose(sqrt.(t.norm2[3:end]))
-    all(isfinite, out) || throw(ArgumentError(
+    # A NaN or Inf input row stays non-finite in its own row only, so the other rows of a
+    # prediction remain usable. Finite input must give finite output.
+    all(isfinite, view(out, isfinite.(x), :)) || throw(ArgumentError(
         "poly($sym, $degree): evaluating the stored basis produced non-finite values; " *
         "check the scale of `$sym`."))
     return out

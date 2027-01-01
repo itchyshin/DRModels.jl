@@ -122,19 +122,20 @@ end
         @test_throws ArgumentError modelcols(asis(arithmetic(*, lit(1e200), X)), (x = [1e200],))
         @test_throws ArgumentError modelcols(asis(arithmetic(/, lit(1), lit(0))), d)
         @test_throws ArgumentError modelcols(asis(arithmetic(*, lit(1e200), lit(1e200))), d)
-        # An infinite intermediate must not be hidden by a subsequent reciprocal.
+        # An infinite intermediate that gives the right finite value is accepted.
         reciprocal = arithmetic(/, lit(1), arithmetic(/, lit(1), X))
-        @test_throws ArgumentError modelcols(asis(reciprocal), (x = [0.0],))
-        @test vec(modelcols(asis(reciprocal), d)) == d.x
+        @test vec(modelcols(asis(reciprocal), (x = [0.0, 2.0],))) == [0.0, 2.0]
+        saturating = arithmetic(/, lit(1), arithmetic(+, lit(1), arithmetic(/, lit(2), X)))
+        @test vec(modelcols(asis(saturating), (x = [0.0, 2.0],))) == [0.0, 0.5]
     end
 
     @testset "poly: literal degree validation before Int conversion" begin
-        for degree in (true, false, 0, -1, 0.0, -2.0, 1.5, NaN, Inf, -Inf, 1e30,
+        for degree in (false, 0, -1, 0.0, -2.0, 1.5, NaN, Inf, -Inf, 1e30,
                        Float32(Inf), 2.0^(8 * sizeof(Int) - 1), Int128(typemax(Int)) + 1,
                        typemax(UInt), 3//2)
             @test_throws ArgumentError D._poly_args(polycall(degree))
         end
-        for degree in (1, 2.0, 3.0f0, UInt8(4), Int128(5), typemax(Int))
+        for degree in (true, 1, 2.0, 3.0f0, UInt8(4), Int128(5), typemax(Int))
             parsed = D._poly_args(polycall(degree))
             @test parsed === (:x, Int(degree))
         end
@@ -211,9 +212,14 @@ end
         @test_throws ArgumentError modelcols(t, (z = [1.0],))
         @test_throws ArgumentError modelcols(t, NamedTuple())
         for col in (1.0, reshape([1.0, 2.0], 1, 2), ["1", "2"], [1 + 2im],
-                    Union{Missing,Float64}[1.0, missing], [missing], [Inf], [-Inf], [NaN])
+                    Union{Missing,Float64}[1.0, missing], [missing])
             @test_throws ArgumentError modelcols(t, (x = col,))
         end
+        # A non-finite prediction row does not spoil the others; `Any` columns of numbers work.
+        P = modelcols(t, (x = [0.0, NaN, Inf, 1.0],))
+        @test all(!isfinite, P[2:3, :])
+        @test P[[1, 4], :] ≈ modelcols(t, (x = [0.0, 1.0],))
+        @test modelcols(t, (x = Any[0, 1.0],)) ≈ modelcols(t, (x = [0.0, 1.0],))
         @test_throws ArgumentError modelcols(t, (x = [1e200],))
         @test size(modelcols(t, (x = Float64[],))) == (0, 2)
         @test eltype(modelcols(t, (x = Int[],))) === Float64
