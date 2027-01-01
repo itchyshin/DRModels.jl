@@ -1,10 +1,11 @@
 using DRModels, Test, LinearAlgebra, Random
+using StableRNGs
 using DRModels: Optim
 import Distributions
 
 function _tweedie_relmat_validation_fixture()
     G, m = 32, 8
-    rng = MersenneTwister(20261026)
+    rng = StableRNG(20261026)
     order = randperm(rng, G)
     group_labels = ["g$(i)" for i in order]
     group_id = repeat(1:G; inner = m)
