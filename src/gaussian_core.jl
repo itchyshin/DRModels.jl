@@ -2506,7 +2506,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
     # CORRELATION (`_phylo_correlation`); record that scale (`DrmFit.phylo_scale`).
     if structured !== nothing && !isempty(re)
         return _withphyloscale(_withformula(_drm_gaussian_structured_plus_ranef(fam, structured,
-            re, metav, y, Xμ, Xσ, nmμ, nmσ, data; K = K, A = A, tree = tree,
+            re, metav, y, Xμ, Xσ, nmμ, nmσ, data; K = K, A = A, tree = tree, coords = coords,
             algorithm = algorithm, penalty = penalty, g_tol = g_tol, reml = method === :REML), f), :correlation)
     end
     if structured !== nothing

@@ -238,9 +238,6 @@ end
     @test Dict(metafit.coefnames)[:resd] == ["h", "species"]
     @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | species) + (1 | h)),
                                           @formula(sigma ~ 1)); penalty = drm_phylo_penalty())
-    coords = randn(StableRNG(9240051), 16, 2)
-    @test_throws ArgumentError drm(bf(@formula(y ~ x + spatial(1 | species) + (1 | h)),
-                                      @formula(sigma ~ 1)), Gaussian(); data = data, coords = coords)
 end
 
 @testset "neighbouring routes are untouched (D-273)" begin

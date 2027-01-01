@@ -1,0 +1,1 @@
+- **Gaussian `spatial(1 | g)` now fits beside ordinary random intercepts or slopes (refs #2046).** `y ~ x + (1 | h) + spatial(1 | g)` with `coords` was refused; it now fits under ML and REML with the same fixed median-distance range as the spatial-only fit. On one 224-row dataset the log-likelihoods and mean coefficients match drmTMB `99bb72f65`. Other fits are unchanged.

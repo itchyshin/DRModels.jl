@@ -641,7 +641,7 @@ end
 # grouping — `(1 | sp) + phylo(1 | sp)` — the ordinary one is keyed `sp_iid` so
 # every `:resd` name (and `re_sd`/`vc`/`ranef` key) stays unique.
 function _drm_gaussian_structured_plus_ranef(fam::Gaussian, structured, re, metav, y, Xμ, Xσ,
-        nmμ, nmσ, data; K, A, tree, algorithm::Symbol, penalty, g_tol,
+        nmμ, nmσ, data; K, A, tree, coords, algorithm::Symbol, penalty, g_tol,
         reml::Bool = false)
     kind, sgrp = structured
     marker = "$(kind)(1 | $(sgrp))"
@@ -655,11 +655,6 @@ function _drm_gaussian_structured_plus_ranef(fam::Gaussian, structured, re, meta
         throw(ArgumentError("drm: `algorithm = :$(algorithm)` is not implemented for " *
             "`$(marker)` combined with an ordinary random effect; this route is the dense " *
             "closed-form marginal only (use `algorithm = :auto`)."))
-    kind === :spatial &&
-        throw(ArgumentError("drm: `spatial(1 | $(sgrp))` (fixed median-distance range from `coords`) cannot " *
-            "be combined with an ordinary random effect yet. Pass the fixed spatial covariance as " *
-            "`relmat(1 | $(sgrp))` with `K = …` — the form drmTMB's bridge sends for native " *
-            "`spatial(1 | site, coords = …)` — which this route fits together with `(1 | g)`."))
     n = length(y)
     comps = Tuple{Vector{Float64},Vector{Int},Int,Union{Nothing,Matrix{Float64}},String}[]
     for (rl, g) in re
@@ -683,9 +678,16 @@ function _drm_gaussian_structured_plus_ranef(fam::Gaussian, structured, re, meta
         # Rows → tree leaves BY NAME / tip index (#482), never first-seen order.
         gidx = _phylo_mean_leaf_index(phy, getproperty(data, sgrp))
         push!(comps, (ones(n), gidx, phy.n_leaves, _phylo_correlation(phy), String(sgrp)))
-    else  # :relmat / :animal — K over the levels in first-seen order
+    else  # :relmat / :animal / :spatial — covariance over the levels in first-seen order
         gidx, G = _group_index(getproperty(data, sgrp); col = sgrp)
-        Kmat = _resolve_structured_matrix(kind, sgrp, G; K = K, A = A, tree = nothing, coords = nothing)
+        Kmat = if kind === :spatial
+            # The marker-only route's kernel: drmTMB's fixed median-distance range.
+            coords === nothing && throw(ArgumentError("spatial(1 | $(sgrp)) needs `coords = …`"))
+            _require_finite_inputs(; coords = coords)
+            _gaussian_spatial_sd_kernel(coords, G, sgrp)
+        else
+            _resolve_structured_matrix(kind, sgrp, G; K = K, A = A, tree = nothing, coords = nothing)
+        end
         push!(comps, (ones(n), gidx, G, Kmat, String(sgrp)))
     end
     return _fit_structured_ranef_gaussian(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; reml)
