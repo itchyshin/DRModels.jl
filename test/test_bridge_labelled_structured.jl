@@ -116,6 +116,15 @@ end
     ref = fit(A = Aappear)                                          # documented order
     lab = fit(A = Asorted, A_labels = ids, structured_group = "id") # sorted + labels
     @test lab["loglik"] ≈ ref["loglik"] atol = 1e-8
+    # A labelled, aligned A does not warn that it has no labels; an unlabelled one
+    # still does, and so does a label alignment to some other column.
+    nolabels(logs) = count(l -> occursin("`A` has no labels", string(l.message)), logs)
+    logged(; kw...) = nolabels(Test.collect_test_logs(() -> fit(; kw...))[1])
+    @test logged(A = Asorted, A_labels = ids, structured_group = "id") == 0
+    @test logged(A = Aappear) == 1
+    dat2 = merge(dat, (; other = id))
+    @test nolabels(Test.collect_test_logs(() -> drm_bridge(; formula = f, family = "gaussian",
+        data = dat2, A = Asorted, A_labels = ids, structured_group = "other"))[1]) == 1
     # Direct drm(): `ids =` labels the sorted A (the route the tutorial names).
     fd = bf(@formula(y ~ x + animal(1 | id)), @formula(sigma ~ 1))
     ll_direct(; kw...) = loglik(drm(fd, Gaussian(); data = dat, kw...))
