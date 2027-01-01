@@ -172,10 +172,11 @@ end
 @testset "#2045 REML: neighbouring shapes keep their routes and refusals" begin
     phy, _, data, _ = _r2045_phylo_fixture(20452005)
     fit_err(f; kw...) = drm(f, Gaussian(); data = data, tree = phy, method = :REML, kw...)
-    # a random SLOPE beside the structured term is still outside the REML contract
-    @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | g) + (0 + x | h)), _R2045_S1))
-    # a sigma predictor is still refused (constant residual scale only)
-    @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | g) + (1 | h)), @formula(sigma ~ x)))
+    # Since #2065 (AI-REML), a random slope or a sigma predictor beside the structured term also fits under REML
+    f_slope = fit_err(bf(@formula(y ~ x + phylo(1 | g) + (0 + x | h)), _R2045_S1))
+    @test f_slope.estim_method === :REML && is_converged(f_slope) && isfinite(reml_loglik(f_slope))
+    f_sig = fit_err(bf(@formula(y ~ x + phylo(1 | g) + (1 | h)), @formula(sigma ~ x)))
+    @test f_sig.estim_method === :REML && is_converged(f_sig) && isfinite(reml_loglik(f_sig))
     # a penalised fit and REML still cannot be combined
     @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | g) + (1 | h)), _R2045_S1);
                                        penalty = drm_phylo_penalty())

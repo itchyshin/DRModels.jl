@@ -112,9 +112,11 @@ end
                   kind === :animal ? (; A = Cani, ids = ids) :
                   (; K = Cani[first_order(d), first_order(d)])
 
-    # (kind, labelled, heteroscedastic sigma) cells native drmTMB admits under REML
+    # (kind, labelled, heteroscedastic sigma) cells: the first six are those native drmTMB admits under
+    # REML; the others are fitted since #2065 and checked against the same oracle
     admitted = [(:phylo, false, false), (:spatial, false, false), (:animal, false, false),
-                (:relmat, false, false), (:phylo, true, false), (:phylo, false, true)]
+                (:relmat, false, false), (:phylo, true, false), (:phylo, false, true),
+                (:animal, true, false), (:animal, false, true), (:relmat, false, true), (:spatial, false, true)]
     for (kind, lab, sigx) in admitted
         @testset "$kind labelled=$lab sigma~x=$sigx" begin
             C = Cmap[kind]
@@ -153,19 +155,9 @@ end
         end
     end
 
-    @testset "refusals mirror native drmTMB" begin
+    @testset "refusals" begin
         fx = _rq2_fixture(Cani, ids)
         d = fx.data
-        # labelled non-phylo block: native REML refuses it
-        @test_throws r"labelled \(correlated\)" drm(_rq2_formula(:animal, true, false), Gaussian();
-            data = d, method = :REML, kw(:animal, d)...)
-        # heteroscedastic sigma with a non-phylo provider: native REML refuses it
-        for kind in (:animal, :relmat, :spatial)
-            C = Cmap[kind]
-            fxk = _rq2_fixture(C, ids)
-            @test_throws r"constant residual scale" drm(_rq2_formula(kind, false, true), Gaussian();
-                data = fxk.data, method = :REML, kw(kind, fxk.data)...)
-        end
         # rank-deficient mean design
         dd = merge(d, (; x2 = 2 .* d.x))
         f = bf(@formula(y ~ x + x2 + animal(1 + x | id)), @formula(sigma ~ 1),
