@@ -1,0 +1,1 @@
+- **A missing or non-finite gradient now reads `:not_converged` at a boundary too (refs #1453).** `convergence_status(fit)` returned `:degenerate` for a fit with a parameter at a boundary whose gradient could not be computed. It now returns `:not_converged`, as drmTMB does, and `convergence_info(fit).max_gradient` is `Inf`, as before.
