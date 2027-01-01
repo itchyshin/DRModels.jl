@@ -203,10 +203,10 @@ end
 # Positive definiteness does not change when each coordinate is divided by a positive scale, but the
 # eigenvalue test loses it to rounding when the coordinates differ by many orders of magnitude (two
 # responses in units 1e9 apart gave variances from 1e-10 to 1e10, and 27 of 60 good fits read
-# `:degenerate`). The bivariate ordinary `(1 | p | g)` routes are tested on the covariance in the
-# units of `_twin_se_scales`; every other fit is tested on its covariance as it is.
+# `:degenerate`). Every bivariate fit is tested on the covariance in the units of
+# `_twin_se_scales`; every other fit is tested on its covariance as it is.
 function _twin_vcov_for_pd_test(fit, V::AbstractMatrix)
-    ((_is_biv_ordinary_re_fit(fit) || _is_biv_sigma_re_fit(fit)) &&
+    (fit.formula isa BivariateDrmFormula &&
      size(V, 1) == size(V, 2) == length(fit.theta)) || return V
     sc = _twin_se_scales(fit)
     return V ./ (sc * sc')

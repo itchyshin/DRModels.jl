@@ -977,17 +977,19 @@ end
 function _find_guard_record(recs::_GuardRecords, V::AbstractMatrix, alias::AbstractVector{<:Integer})
     idx = collect(axes(V, 1))
     builds = Function[]
-    for _ in 0:length(recs.links)
-        k = findlast(r -> _same_except(r.V, V, alias), recs.items)
-        k === nothing || return recs.items[k], idx, builds
-        l = findlast(r -> _same_except(r.to, V, alias), recs.links)
-        l === nothing && break
-        link = recs.links[l]
+    # Each step is followed once, before the record is looked for: a step that rescales only
+    # withheld (NaN) rows gives the same matrix back, and must still be repeated.
+    links = recs.links
+    while (l = findlast(r -> _same_except(r.to, V, alias), links)) !== nothing
+        link = links[l]
         V = link.from
         alias = [j for j in eachindex(link.idx) if link.idx[j] in alias]
         idx = idx[link.idx]
         pushfirst!(builds, link.build)
+        links = links[1:(l - 1)]
     end
+    k = findlast(r -> _same_except(r.V, V, alias), recs.items)
+    k === nothing || return recs.items[k], idx, builds
     return nothing, Int[], Function[]
 end
 

@@ -710,7 +710,14 @@ function _family_boundary_nest(reduced_fam, full_fam)
     return (added = :sigma, q = 1)
 end
 _family_boundary_nest(reduced::DrmFit, full::DrmFit) =
+    _hurdle_poisson_in_nb2(reduced, full) ? (added = :sigma, q = 1) :
     _family_boundary_nest(reduced.family, full.family)
+
+# Hurdle Poisson (`TruncatedPoisson()` + `hu`) ⊂ hurdle NegBinomial2 (sigma → 0). A hurdle
+# NB2 fit reports `NegBinomial2` under either spelling, so the family names alone do not nest.
+_hurdle_poisson_in_nb2(reduced::DrmFit, full::DrmFit) =
+    reduced.family isa TruncatedPoisson && full.family isa NegBinomial2 &&
+    haskey(reduced.scales, :hu) && haskey(full.scales, :hu)
 
 # Family guard (#1002): two fits from different families are fits of different models.
 # Their likelihood-ratio statistic has a χ² (or chi-bar-square) reference only when the
@@ -756,6 +763,7 @@ function _family_compare_guard(reduced::DrmFit, full::DrmFit, verb::AbstractStri
             "categorical predictors can also be the same model under both links. Refit both " *
             "with the same link, or compare the two fits with `aic` or `bic`."))
     _family_nested(reduced.family, full.family) && return nothing
+    _hurdle_poisson_in_nb2(reduced, full) && return nothing
     nr, nf = _family_name(reduced.family), _family_name(full.family)
     rf = reduced.family
     rf isa Binomial && full.family isa BetaBinomial && throw(ArgumentError(
