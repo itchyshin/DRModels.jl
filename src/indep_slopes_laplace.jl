@@ -347,74 +347,120 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     # BFGS first: on the near-flat slope-variance ridge L-BFGS stalled at a 1e18 line-search
     # probe (simulated growth data) while BFGS reaches drmTMB's optimum in 5–25 iterations.
     opts = Optim.Options(g_tol = g_tol, iterations = 1000, f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
-    res = Optim.optimize(nll, θ0, Optim.BFGS(), opts; autodiff = :forward)
-    for k in 1:8                                       # bounded restarts (see student.jl #827)
-        (Optim.converged(res) && nll(Optim.minimizer(res)) < 1e17) && break
-        res2 = Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
-                              opts; autodiff = :forward)
-        nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
-        res = res2
-    end
-    θ̂ = Optim.minimizer(res)
-    nllhat = nll(θ̂)
-    gfinal = ForwardDiff.gradient(nll, θ̂)
-    converged = nllhat < 1e17 && all(isfinite, gfinal) &&
-                (Optim.converged(res) || _laplace_outer_converged(res, nllhat, gfinal, θ̂, n, g_tol))
-    famname = _indep_famname(kind)
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂);
-                           context = "Laplace $famname (independent random intercepts/slopes)")
-    labels = [c[4] for c in comps]
-    blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ]
-    names = Pair{Symbol,Vector{String}}[:mu => nmμ]
-    sigblock = _indep_sigma_block(kind)                # `:sigma`, or `:cutpoints` for the ordinal kind
-    has_sigma && (push!(blocks, sigblock => (pμ+1):(pμ+pσ)); push!(names, sigblock => nmσ))
-    nublock = _indep_nu_block(kind)                    # `:nu`, or `:zi` / `:hu` for the zero-mass kinds
-    has_nu && (push!(blocks, nublock => (pμ+pσ+1):k0); push!(names, nublock => nmν))
-    if has_sdreg                                       # one `:sd` block of all α_k, as the Gaussian multi route
-        sdnames = String[]
-        for k in 1:K
-            nmk = length(comps[k]) >= 6 ? comps[k][6] : ["(Intercept)"]
-            append!(sdnames, K > 1 ? string.(labels[k], ": ", nmk) : String.(nmk))
+    function optimise_from(θs)
+        local res                                      # not the outer `res`
+        res = Optim.optimize(nll, θs, Optim.BFGS(), opts; autodiff = :forward)
+        for k in 1:8                                   # bounded restarts (see student.jl #827)
+            (Optim.converged(res) && nll(Optim.minimizer(res)) < 1e17) && break
+            res2 = Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
+                                  opts; autodiff = :forward)
+            nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
+            res = res2
         end
-        push!(blocks, :sd => (k0+1):(k0+nα)); push!(names, :sd => sdnames)
-    else
-        push!(blocks, :resd => (k0+1):(k0+K)); push!(names, :resd => labels)
+        return res
     end
-    ημ̂ = _eta_with_offset(Xμ, θ̂[1:pμ], offset)
-    means = Dict(:mu => _indep_mean.(Ref(kind), ημ̂)); obs = Dict(:mu => _indep_obsval(kind, yv))   # population mean (b = 0)
-    scales = has_sigma ? Dict(:sigma => _indep_sigma_scale(kind, Xσ * θ̂[(pμ+1):(pμ+pσ)])) : Dict{Symbol,Vector{Float64}}()
-    if has_nu
-        ην_hat = Float64.(Xν * θ̂[(pμ+pσ+1):k0])
-        scales[nublock] = _indep_nu_scale(kind, ην_hat)
-        kind isa Val{:student} && (scales[:eta_nu] = ην_hat)
-    end
-    means, scales = _indep_post(kind, yv, means, scales, ημ̂, θ̂, pμ, pσ)
-    _record_clamps!(scales; _indep_clamps(kind)...)
-    kind isa Val{:binomial} && (scales[:trials] = Float64[t for (_, t) in yv])   # per-row trials, as every other Binomial route
-    if _indep_records_modes(kind)
-        # Conditional modes at θ̂ (a fresh inner solve from zero, the same solver as the objective),
-        # kept as the per-row contribution Z b̂ for `fitted(fit)` (conditional default).
-        ησ̂, ην̂ = _indep_aux_eta(kind, yv, has_sigma ? Xσ : nothing, has_nu ? Xν : nothing, θ̂, pμ, pσ, k0, Float64)
-        lsĝ = vcat([Zs[k] * θ̂[sdoffs[k]+1:sdoffs[k+1]] for k in 1:K]...)
-        b̂m, okm = inner_mode(ημ̂, ησ̂, ην̂, exp.(-2 .* lsĝ), zeros(q))
-        if okm && all(isfinite, b̂m)
-            _record_cond_fit!(scales, [sum(W[k][i] * b̂m[cols[k][i]] for k in 1:K) for i in 1:n])
+    function assemble(opt)                             # the `DrmFit` of one optimiser run
+        θ̂ = Optim.minimizer(opt)
+        nllhat = nll(θ̂)
+        gfinal = ForwardDiff.gradient(nll, θ̂)
+        converged = nllhat < 1e17 && all(isfinite, gfinal) &&
+                    (Optim.converged(opt) || _laplace_outer_converged(opt, nllhat, gfinal, θ̂, n, g_tol))
+        famname = _indep_famname(kind)
+        V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂);
+                               context = "Laplace $famname (independent random intercepts/slopes)")
+        labels = [c[4] for c in comps]
+        blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ]
+        names = Pair{Symbol,Vector{String}}[:mu => nmμ]
+        sigblock = _indep_sigma_block(kind)                # `:sigma`, or `:cutpoints` for the ordinal kind
+        has_sigma && (push!(blocks, sigblock => (pμ+1):(pμ+pσ)); push!(names, sigblock => nmσ))
+        nublock = _indep_nu_block(kind)                    # `:nu`, or `:zi` / `:hu` for the zero-mass kinds
+        has_nu && (push!(blocks, nublock => (pμ+pσ+1):k0); push!(names, nublock => nmν))
+        if has_sdreg                                       # one `:sd` block of all α_k, as the Gaussian multi route
+            sdnames = String[]
+            for k in 1:K
+                nmk = length(comps[k]) >= 6 ? comps[k][6] : ["(Intercept)"]
+                append!(sdnames, K > 1 ? string.(labels[k], ": ", nmk) : String.(nmk))
+            end
+            push!(blocks, :sd => (k0+1):(k0+nα)); push!(names, :sd => sdnames)
         else
-            scales[:cond_fit_failed] = [1.0]
+            push!(blocks, :resd => (k0+1):(k0+K)); push!(names, :resd => labels)
+        end
+        ημ̂ = _eta_with_offset(Xμ, θ̂[1:pμ], offset)
+        means = Dict(:mu => _indep_mean.(Ref(kind), ημ̂)); obs = Dict(:mu => _indep_obsval(kind, yv))   # population mean (b = 0)
+        scales = has_sigma ? Dict(:sigma => _indep_sigma_scale(kind, Xσ * θ̂[(pμ+1):(pμ+pσ)])) : Dict{Symbol,Vector{Float64}}()
+        if has_nu
+            ην_hat = Float64.(Xν * θ̂[(pμ+pσ+1):k0])
+            scales[nublock] = _indep_nu_scale(kind, ην_hat)
+            kind isa Val{:student} && (scales[:eta_nu] = ην_hat)
+        end
+        means, scales = _indep_post(kind, yv, means, scales, ημ̂, θ̂, pμ, pσ)
+        _record_clamps!(scales; _indep_clamps(kind)...)
+        kind isa Val{:binomial} && (scales[:trials] = Float64[t for (_, t) in yv])   # per-row trials, as every other Binomial route
+        if _indep_records_modes(kind)
+            # Conditional modes at θ̂ (a fresh inner solve from zero, the same solver as the objective),
+            # kept as the per-row contribution Z b̂ for `fitted(fit)` (conditional default).
+            ησ̂, ην̂ = _indep_aux_eta(kind, yv, has_sigma ? Xσ : nothing, has_nu ? Xν : nothing, θ̂, pμ, pσ, k0, Float64)
+            lsĝ = vcat([Zs[k] * θ̂[sdoffs[k]+1:sdoffs[k+1]] for k in 1:K]...)
+            b̂m, okm = inner_mode(ημ̂, ησ̂, ην̂, exp.(-2 .* lsĝ), zeros(q))
+            if okm && all(isfinite, b̂m)
+                _record_cond_fit!(scales, [sum(W[k][i] * b̂m[cols[k][i]] for k in 1:K) for i in 1:n])
+            else
+                scales[:cond_fit_failed] = [1.0]
+            end
+        end
+        lsg_hat = vcat([Zs[k] * θ̂[sdoffs[k]+1:sdoffs[k+1]] for k in 1:K]...)
+        if nllhat < 1e17 && minimum(lsg_hat) <= -(_INDEP_LOGSD_GUARD - _INDEP_WALL_TOL)
+            scales[:cond_logsd_wall] = [minimum(lsg_hat)]
+            @warn "A random-effect log SD reached the lower search bound ($(-_INDEP_LOGSD_GUARD)): the fitted SD is " *
+                  "effectively zero, so this is a boundary fit (`convergence_status(fit)` is `:boundary`) and " *
+                  "Wald standard errors are not reliable. To test that variance against zero use " *
+                  "`lrt_boundary(fit, reduced)` with a reduced fit that drops the term (50:50 chi-bar " *
+                  "mixture). Profile intervals may not converge at the wall."
+        end
+        fit = DrmFit(fam, blocks, names, θ̂, V, -nllhat, n, converged, means, obs, scales)
+        nll_out = _IndepReNll(nll, nll_cold)
+        return _withiterations(_withmarginal(_withnll(fit, nll_out), :Laplace), Optim.iterations(opt))
+    end
+    res = optimise_from(θ0)
+    # Student second start (#2159): on near-Gaussian data the start above can run to a zero SD,
+    # below the maximum. Only when that first fit is not `:converged` under `convergence_status`,
+    # try again from a near-Gaussian point (sigma at the full residual spread, nu = 102, same SDs)
+    # and keep the higher likelihood; a tie keeps the first fit. A `:converged` first fit is kept
+    # without a second run: on near-flat `nu` the second can run to a degenerate point whose
+    # pseudo-inverse covariance also reads as `:converged`.
+    if kind isa Val{:student} && start === nothing
+        b_first = copy(last_b)
+        if _unreported_status(() -> assemble(res)) !== :converged
+            θ1 = copy(θ0)
+            θ1[pμ+1] += log(2.0)
+            θ1[pμ+pσ+1] = log(100.0)
+            nll_first = nll(Optim.minimizer(res))
+            fill!(last_b, 0.0)                         # independent of the first run's modes
+            res1 = optimise_from(θ1)
+            if nll(Optim.minimizer(res1)) < nll_first - 1e-6
+                res = res1
+                b_first = copy(last_b)
+            end
+        end
+        last_b .= b_first                              # the kept run's warm start
+    end
+    return assemble(res)
+end
+
+# `convergence_status`, as a `drm` call reports it, of a candidate fit that may be discarded.
+# `build()` runs under its own guard records and a null logger, so nothing it flags or warns
+# reaches the user; the kept candidate is built again in the ordinary way.
+function _unreported_status(build)
+    recs = _GuardRecords()
+    outer = get(task_local_storage(), _GUARD_RECORDS_KEY, nothing)
+    outer isa _GuardRecords && append!(recs.designs, outer.designs)   # for the centred model (#936)
+    return Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+        _with_own_guard_records(recs) do
+            fit = build()
+            fit = _reconcile_guard_flags(fit, recs)
+            convergence_status(_note_status_centring(fit, recs, fit.vcov))
         end
     end
-    lsg_hat = vcat([Zs[k] * θ̂[sdoffs[k]+1:sdoffs[k+1]] for k in 1:K]...)
-    if nllhat < 1e17 && minimum(lsg_hat) <= -(_INDEP_LOGSD_GUARD - _INDEP_WALL_TOL)
-        scales[:cond_logsd_wall] = [minimum(lsg_hat)]
-        @warn "A random-effect log SD reached the lower search bound ($(-_INDEP_LOGSD_GUARD)): the fitted SD is " *
-              "effectively zero, so this is a boundary fit (`convergence_status(fit)` is `:boundary`) and " *
-              "Wald standard errors are not reliable. To test that variance against zero use " *
-              "`lrt_boundary(fit, reduced)` with a reduced fit that drops the term (50:50 chi-bar " *
-              "mixture). Profile intervals may not converge at the wall."
-    end
-    fit = DrmFit(fam, blocks, names, θ̂, V, -nllhat, n, converged, means, obs, scales)
-    nll_out = _IndepReNll(nll, nll_cold)
-    return _withiterations(_withmarginal(_withnll(fit, nll_out), :Laplace), Optim.iterations(res))
 end
 
 # Build `(w, gidx, G, label)` components for a mean made only of `(1 | g)` and
