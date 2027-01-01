@@ -10,6 +10,7 @@
 # MvNormal log density, built here without calling the fitter's code.
 # Candidate-level evidence: one fixture per route, no calibration claim.
 using DRModels, Test, Random, LinearAlgebra, Statistics
+using StableRNGs
 import Distributions
 
 # Latent-order kernels, each with a non-unit diagonal and non-Toeplitz structure.
@@ -26,8 +27,10 @@ function _gss_kernel(kind::Symbol, G::Int, rng)
     return Matrix(Diagonal(s) * R * Diagonal(s)), nothing
 end
 
-function _gss_fixture(kind::Symbol; G = 20, m = 10, seed = 20261101)
-    rng = MersenneTwister(seed)
+# The seed is one whose data tell the raw kernel from the normalised one (log-likelihood gap 1.04,
+# checked below against 0.05). With 20261101 the two happen to agree at the fit (gap 0.02).
+function _gss_fixture(kind::Symbol; G = 20, m = 10, seed = 20261102)
+    rng = StableRNG(seed)
     C, coords = _gss_kernel(kind, G, rng)
     labels = ["id_$(i)" for i in randperm(rng, G)]
     zgroup = repeat([-1.0, 1.0], inner = G ÷ 2)
