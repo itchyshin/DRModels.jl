@@ -47,12 +47,9 @@ end
     # an sd() formula on a correlated block: refused, naming drmTMB
     m1 = msg(bf(blk, s1, DRModels.@formula(sd(g, coef(x1)) ~ z)))
     @test occursin("together with `sd()` formulas", m1) && occursin("drmTMB refuses", m1)
-    # a sigma predictor with the block: refused with its own reason
-    m2 = msg(bf(blk, DRModels.@formula(sigma ~ x1)))
-    @test occursin("constant residual scale", m2)
-    # a block beside a random slope term
-    m3 = msg(bf(DRModels.@formula(y ~ x1 + (1 + x1 | g) + (0 + x2 | g2)), s1))
-    @test occursin("method = :REML is not implemented", m3) && occursin("INTERCEPTS", m3)
+    # a sigma predictor with the block, and a block beside a random slope term, fit since #2065
+    @test msg(bf(blk, DRModels.@formula(sigma ~ x1))) == ""
+    @test msg(bf(DRModels.@formula(y ~ x1 + (1 + x1 | g) + (0 + x2 | g2)), s1)) == ""
     # the bare spatial intercept: drmTMB's fixed median-distance kernel, so REML is admitted and is the
     # same model as the `sd(g, spatial) ~ 1` spelling
     sp, spdata = reml2_fit("spatial_sd1", 21)
