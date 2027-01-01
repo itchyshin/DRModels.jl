@@ -198,8 +198,9 @@ end
 (f::_IndepReNll)(θ) = f.warm(θ)
 
 function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol;
-                               start = nothing, offset = nothing)
+                               start = nothing, offset = nothing, prior_w = nothing)
     n = length(y); yv = _indep_response(kind, y)
+    # `prior_w` (#2169): prior weights, row log-likelihood multipliers as in drmTMB.
     has_nu = Xν !== nothing
     has_sigma = Xσ !== nothing                         # Poisson and Binomial have no dispersion
     pμ = size(Xμ, 2); pσ = has_sigma ? size(Xσ, 2) : 0; pν = has_nu ? size(Xν, 2) : 0
@@ -221,12 +222,16 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         T = promote_type(eltype(b), eltype(η0), eltype(ησ), eltype(ην), eltype(invs))
         H = zeros(T, q, q); grad = zeros(T, q); data = zero(T)
         @inbounds for i in 1:n
+            prior_w === nothing || !iszero(prior_w[i]) || continue   # weight 0: no term, even a non-finite one
             η = η0[i]
             for k in 1:K
                 η += W[k][i] * b[cols[k][i]]
             end
             v, g1, w, wE = _indep_obs_terms(kind, yv[i], η, ησ[i], ην[i])
             expected && (w = wE)
+            if prior_w !== nothing
+                v *= prior_w[i]; g1 *= prior_w[i]; w *= prior_w[i]
+            end
             data += v
             for k in 1:K
                 wk = W[k][i]; iszero(wk) && continue
