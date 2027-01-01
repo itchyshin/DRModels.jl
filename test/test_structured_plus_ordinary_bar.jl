@@ -8,6 +8,7 @@
 # lives in docs/dev-log/evidence/arc2-structured-ordinary-bar/ (committed
 # R + Julia scripts); these tests are in-process relationships (D-277).
 using DRModels
+using StableRNGs
 using Test, Random, LinearAlgebra
 
 # Independent dense Gaussian marginal log-likelihood, written out here from the
@@ -26,18 +27,18 @@ function _sob_dense_loglik(y, X, βμ, σ_resid, comps)
 end
 
 function _sob_phylo_fixture(seed; ntip = 16, nh = 6, σp = 0.8, σh = 0.7, σe = 0.5)
-    Random.seed!(seed)
+    rng = StableRNG(seed)
     phy = random_balanced_tree(ntip; branch_length = 0.3)
     C = DRModels._phylo_correlation(phy)
     species = repeat(phy.leaf_names, outer = nh)
     h = repeat(["h$k" for k in 1:nh], inner = ntip)
     n = length(species)
-    x = randn(n)
-    a = σp .* (cholesky(Symmetric(C)).L * randn(ntip))
-    b = σh .* randn(nh)
+    x = randn(rng, n)
+    a = σp .* (cholesky(Symmetric(C)).L * randn(rng, ntip))
+    b = σh .* randn(rng, nh)
     leaf = Dict(nm => i for (i, nm) in enumerate(phy.leaf_names))
     hix = Dict("h$k" => k for k in 1:nh)
-    y = [1.0 + 0.5 * x[i] + a[leaf[species[i]]] + b[hix[h[i]]] + σe * randn() for i in 1:n]
+    y = [1.0 + 0.5 * x[i] + a[leaf[species[i]]] + b[hix[h[i]]] + σe * randn(rng) for i in 1:n]
     return phy, C, (; y, x, species, h)
 end
 
@@ -89,7 +90,7 @@ end
     phy, C, full = _sob_phylo_fixture(20260925)
     keep = findall(!=(phy.leaf_names[3]), full.species)
     sub = map(v -> v[keep], full)
-    perm = randperm(Random.MersenneTwister(7), length(keep))
+    perm = randperm(StableRNG(7), length(keep))
     shuf = map(v -> v[perm], sub)
     @test unique(shuf.species) != filter(!=(phy.leaf_names[3]), phy.leaf_names)
     f = bf(@formula(y ~ x + phylo(1 | species) + (1 | h)), @formula(sigma ~ 1))
@@ -115,22 +116,22 @@ end
               Gaussian(); data = data, tree = phy)
     @test_throws ArgumentError DRModels._marginal_simulator(fit, data; tree = phy)
     @test_throws ArgumentError bootstrap_result(fit; data = data, tree = phy, B = 5)
-    Random.seed!(1); M = randn(6, 6); K = M * M' / 6 + I
+    rng = StableRNG(1); M = randn(rng, 6, 6); K = M * M' / 6 + I
     rfit = drm(bf(@formula(y ~ x + relmat(1 | h) + (1 | species)), @formula(sigma ~ 1)),
                Gaussian(); data = data, K = K)
     @test_throws ArgumentError DRModels._marginal_simulator(rfit, data; K = K)
 end
 
 @testset "relmat(K = I) + (1 | h) is the two-bar (1 | id) + (1 | h) model" begin
-    Random.seed!(924001)
+    rng = StableRNG(924001)
     nid, nh = 20, 5
     id = repeat(["i$k" for k in 1:nid], outer = nh)
     h = repeat(["h$k" for k in 1:nh], inner = nid)
     n = length(id)
-    x = randn(n)
-    u = 0.8 .* randn(nid); b = 0.6 .* randn(nh)
+    x = randn(rng, n)
+    u = 0.8 .* randn(rng, nid); b = 0.6 .* randn(rng, nh)
     idx = Dict("i$k" => k for k in 1:nid); hx = Dict("h$k" => k for k in 1:nh)
-    y = [1.0 + 0.5 * x[i] + u[idx[id[i]]] + b[hx[h[i]]] + exp(-0.6 + 0.3 * x[i]) * randn()
+    y = [1.0 + 0.5 * x[i] + u[idx[id[i]]] + b[hx[h[i]]] + exp(-0.6 + 0.3 * x[i]) * randn(rng)
          for i in 1:n]
     data = (; y, x, id, h)
     # heteroscedastic residual: the route honours `sigma ~ x` (D -> diag)
@@ -151,16 +152,16 @@ end
 end
 
 @testset "(1 | sp) + phylo(1 | sp) is the sd() router with intercept-only sd() parts" begin
-    Random.seed!(924002)
+    rng = StableRNG(924002)
     ntip, reps = 16, 6
     phy = random_balanced_tree(ntip; branch_length = 0.3)
     C = DRModels._phylo_correlation(phy)
     species = repeat(phy.leaf_names, inner = reps)
     n = length(species)
-    x = randn(n)
-    a = 0.8 .* (cholesky(Symmetric(C)).L * randn(ntip)); u = 0.5 .* randn(ntip)
+    x = randn(rng, n)
+    a = 0.8 .* (cholesky(Symmetric(C)).L * randn(rng, ntip)); u = 0.5 .* randn(rng, ntip)
     leaf = Dict(nm => i for (i, nm) in enumerate(phy.leaf_names))
-    y = [1.0 + 0.5 * x[i] + a[leaf[species[i]]] + u[leaf[species[i]]] + 0.5 * randn() for i in 1:n]
+    y = [1.0 + 0.5 * x[i] + a[leaf[species[i]]] + u[leaf[species[i]]] + 0.5 * randn(rng) for i in 1:n]
     data = (; y, x, species)
     fit = drm(bf(@formula(y ~ x + (1 | species) + phylo(1 | species)), @formula(sigma ~ 1)),
               Gaussian(); data = data, tree = phy)
@@ -183,7 +184,8 @@ end
     # add a real h-level slope and a real g effect, so neither SD sits on the
     # zero boundary (a boundary fit would weaken the objective check)
     hx = Dict("h$k" => k for k in 1:6)
-    bslope = 0.6 .* randn(6); ug = 0.6 .* randn(5)
+    rng = StableRNG(9240031)
+    bslope = 0.6 .* randn(rng, 6); ug = 0.6 .* randn(rng, 5)
     y = data0.y .+ [bslope[hx[data0.h[i]]] * data0.x[i] + ug[mod1(i, 5)] for i in 1:n]
     data = merge(data0, (; y, g))
     slope = drm(bf(@formula(y ~ x + phylo(1 | species) + (0 + x | h)), @formula(sigma ~ 1)),
@@ -223,8 +225,9 @@ end
     fit_err(f; kw...) = drm(f, Gaussian(); data = data, tree = phy, kw...)
     @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | species) + (1 + x | h)),
                                           @formula(sigma ~ 1)))
-    @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | species) + (1 | h)),
-                                          @formula(sigma ~ 1)); method = :REML)
+    # REML fits this shape since #2065 (dense check: test_aireml_general.jl)
+    @test estimation_method(fit_err(bf(@formula(y ~ x + phylo(1 | species) + (1 | h)),
+                                       @formula(sigma ~ 1)); method = :REML)) === :REML
     @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | species) + (1 | h)),
                                           @formula(sigma ~ 1)); algorithm = :sparse)
     # With `meta_V(v)` the combination is FITTED, not refused: #814's
@@ -235,7 +238,7 @@ end
     @test Dict(metafit.coefnames)[:resd] == ["h", "species"]
     @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | species) + (1 | h)),
                                           @formula(sigma ~ 1)); penalty = drm_phylo_penalty())
-    coords = randn(16, 2)
+    coords = randn(StableRNG(9240051), 16, 2)
     @test_throws ArgumentError drm(bf(@formula(y ~ x + spatial(1 | species) + (1 | h)),
                                       @formula(sigma ~ 1)), Gaussian(); data = data, coords = coords)
 end
@@ -255,7 +258,7 @@ end
         gphy, phy.n_leaves, phy_fit, nmμ, nmσ, :species, 1e-8; penalty = nothing, reml = false)
     @test coef(fit) == coef(direct) && loglik(fit) == loglik(direct)
     # relmat only -> the closed-form single-structured fitter, byte-identical
-    Random.seed!(1); M = randn(6, 6); K = M * M' / 6 + I
+    rng = StableRNG(1); M = randn(rng, 6, 6); K = M * M' / 6 + I
     fit = drm(bf(@formula(y ~ x + relmat(1 | h)), @formula(sigma ~ 1)), Gaussian(); data = data, K = K)
     gh, Gh = DRModels._group_index(data.h)
     direct = DRModels._fit_structured_gaussian(Gaussian(), Float64.(data.y), X, Xσ, gh, Gh, K,

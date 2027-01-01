@@ -226,6 +226,10 @@ Everything else about the call — the `bf(...)` formulas, the family, the data 
 stays the same; only how the random effects are integrated out changes.
 `method = :VA` on non-Gaussian families is rejected with a pointer to `marginal`.
 
+`fitted(fit)` and `residuals(fit)` of a VA fit include the group effects, as on the default route:
+the effect of group `g` is the mean `m` of its fitted `q`. `fit.means[:mu]` and
+`fitted(fit; re = :zero)` are the population values, with every group effect at zero.
+
 ## How to assess the approximation
 
 The Experimental `(1 | g)` path is checked against three mathematical
@@ -251,6 +255,9 @@ decrement, twice the ELBO gain still on offer, must be at most `1e-14`, or below
 the rounding error of the group ELBO when the solve cannot go further. If one is
 not, the reported ELBO is below the profiled ELBO and the optimiser did not follow
 its gradient, so the fit is marked `converged = false` with a warning.
+After the fit, `check_drm(fit).va_inner` gives the same check as numbers
+(`converged`, `groups_not_solved`, `max_ratio`), so you can tell an inner failure
+from an outer optimiser that stopped early.
 For example, in this small Poisson fit one group is all zeros:
 
 ```julia

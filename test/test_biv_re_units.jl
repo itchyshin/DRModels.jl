@@ -64,7 +64,7 @@ end
             @test DRModels.convergence_status(fit) === :converged
             # the stored objective is the negative log-likelihood in the units of the data
             @test (method === :REML ? fit.nll.objective : fit.nll)(fit.theta) ≈ -fit.loglik atol = 1e-8
-            @test fit.nll(fit.theta) ≈ -fit.ml_loglik atol = 1e-8
+            @test fit.nll(fit.theta) ≈ -fit.loglik atol = 1e-8
         end
     end
 end
@@ -82,6 +82,8 @@ end
             fit = _bru_quiet(() -> drm(_BRU_F, Gaussian(); data = merge(d, (y1 = a .* d.y1, y2 = b .* d.y2)), method = method))
             @test fit.converged
             @test DRModels.convergence_status(fit) === :converged
+            # nor does the printout, which said that the Hessian is not positive definite
+            @test !occursin("Wald SEs withheld", sprint(show, MIME"text/plain"(), fit))
             rg = DRModels._relative_objective_gradient(fit)
             @test rg <= 1e-4 && rg <= max(100 * rg0, 1e-7)       # the same size, not only below the limit
         end

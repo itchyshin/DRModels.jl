@@ -40,13 +40,13 @@
 const _BIV_RE_GROUP_BLOCK = :groupcov
 _biv_re_group_names() = ["Sigma_g:L11", "Sigma_g:L21", "Sigma_g:L22"]
 
-# Pull one `(1 | tag | group)` term out of mu1 and mu2. Returns `(rhs', spec)` with
+# Pull one `(1 | tag | group)` term out of the two `axes` (mu1 and mu2, or sigma1 and sigma2). Returns `(rhs', spec)` with
 # `spec = (tag, group)` or `nothing` (no ordinary term on either side). Anything
 # not exactly this shape is left in place so the existing refusal still fires.
-function _extract_ordinary_biv_re(rhs)
+function _extract_ordinary_biv_re(rhs, axes::Tuple{Symbol,Symbol} = (:mu1, :mu2))
     spec = Dict{Symbol,Any}()
     rhs2 = Dict{Symbol,Any}(rhs)
-    for p in (:mu1, :mu2)
+    for p in axes
         terms = rhs[p] isa Tuple ? collect(rhs[p]) : Any[rhs[p]]
         keep = Any[]
         for t in terms
@@ -63,11 +63,30 @@ function _extract_ordinary_biv_re(rhs)
             (rhs2[p] = isempty(keep) ? ConstantTerm(1) : length(keep) == 1 ? keep[1] : Tuple(keep))
     end
     isempty(spec) && return rhs, nothing
-    length(spec) == 2 && spec[:mu1] == spec[:mu2] || throw(ArgumentError(
-        "drm: the bivariate ordinary random effect must be written `(1 | p | g)` in BOTH mu1 and mu2 " *
+    length(spec) == 2 && spec[axes[1]] == spec[axes[2]] || throw(ArgumentError(
+        "drm: the bivariate ordinary random effect must be written `(1 | p | g)` in BOTH $(axes[1]) and $(axes[2]) " *
         "with the same label `p` and grouping factor `g` (a 2x2 group covariance). " *
         "One-sided or unlabelled `(1 | g)` terms are not supported in DRModels.jl yet."))
-    return rhs2, spec[:mu1]
+    return rhs2, spec[axes[1]]
+end
+
+# Does `f` have the one latent shape whose bivariate fitter reads prior `weights`: a labelled ordinary
+# `(1 | p | g)` pair on mu1 and mu2 and no other latent term? Used by `_ctl_preflight`; `_ctl_finish`
+# still refuses a fit that did not read them.
+function _ctl_weights_biv_re_ok(f, fam)
+    f isa BivariateDrmFormula && fam isa Gaussian || return false
+    try
+        rhs, spec = _extract_ordinary_biv_re(Dict(f.forms))
+        spec === nothing && return false
+        for (_, form) in rhs
+            _, re, mv, st = _split_ranef(form; allow_phylo_slope = true, allow_temporal = true)
+            (isempty(re) && mv === nothing && st === nothing) || return false
+        end
+        return true
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        return false
+    end
 end
 
 # Starting points for the group covariance, in the route's internal units (each response divided by the
@@ -145,13 +164,131 @@ function _biv_re_best_start(run, obj, x0::AbstractVector)
     return res0
 end
 
+# The unit of one response in the `(1 | p | g)` routes: the root mean square `s` of its seed-regression
+# residuals, with the coefficients `c` that put a constant on every row of its `sigma` design
+# (`Xs * c = 1`), so that log(s) can move between the unit and the log sigma coefficients.
+# Unit 1 when the design cannot hold a constant.
+_biv_re_rms(r) = sqrt(sum(abs2, r) / max(length(r), 1))
+function _biv_re_unit(resid, Xs)
+    s = _biv_re_rms(resid)
+    isfinite(s) && s > 0 || return 1.0, zeros(size(Xs, 2))
+    c = Xs \ ones(size(Xs, 1))
+    maximum(abs, Xs * c .- 1) <= 1e-8 || return 1.0, zeros(size(Xs, 2))
+    return s, c
+end
+
+function _biv_re_refuse_exact(resp, y, resid, (tag, grp))
+    _biv_re_rms(resid) <= 1e-12 * _biv_re_rms(y) || return nothing
+    throw(ArgumentError(
+        "drm: the mean model fits the response `$resp` exactly (its least-squares residuals are " *
+        "rounding error, as for a constant response), so the bivariate `(1 | $tag | $grp)` model has " *
+        "no residual or group variance to estimate for it. Check that column of the data."))
+end
+
+# Precision of the OBSERVED coordinates of one row, from 1 / sigma1, 1 / sigma2 and rho. A row with one
+# response missing (`miss_control(response = "include")`) gives the marginal precision of the other
+# response and zeros elsewhere; a row with neither gives zeros.
+function _biv_re_rowprec(o1::Bool, o2::Bool, e1::T, e2::T, ρ::T) where {T}
+    o1 && o2 && return [e1*e1 -ρ*e1*e2; -ρ*e1*e2 e2*e2] ./ (1 - ρ * ρ)
+    return [(o1 ? e1 * e1 : zero(T)) zero(T); zero(T) (o2 ? e2 * e2 : zero(T))]
+end
+
+# REML integrates the fixed effects out of the likelihood of the used cells, so it needs X_o, the
+# fixed-effect design on the rows that carry an observed, positively weighted cell of this response,
+# to have full column rank (the restricted likelihood contains logdet(X_o' V^-1 X_o)). X_o can lose rank
+# when a column is constant or aliased on those rows only (a covariate that varies only in rows whose
+# response is missing but kept by `miss_control(response = "include")`, or a factor level present
+# only in rows with weight 0). Refuse by name instead of failing in a factorisation. A response with
+# fewer observed cells than columns is refused earlier, for ML as well, in `_biv_residual_designs`.
+# The rank is judged after scaling every column to unit norm, so columns on very different scales
+# (1e9 next to 1e-9) are not mistaken for aliased ones; a zero column stays zero and is refused.
+function _unit_columns(M::AbstractMatrix)
+    S = Matrix{Float64}(M)
+    for j in axes(S, 2)
+        nj = norm(@view S[:, j])
+        nj > 0 && (S[:, j] ./= nj)
+    end
+    return S
+end
+_scaled_rank(M::AbstractMatrix) = size(M, 2) == 0 ? 0 : rank(_unit_columns(M))
+
+function _lost_index(M::AbstractMatrix)
+    S = _unit_columns(M)
+    return [j for j in 1:size(S, 2) if rank(S[:, 1:j]) == (j == 1 ? 0 : rank(S[:, 1:(j-1)]))]
+end
+
+_join_names(v) = join(string.("`", v, "`"), ", ")
+
+function _check_reml_observed_design(X::AbstractMatrix, names, obs, pw, resp::Symbol, yname)
+    # A row whose level of a factor occurs in no observed row has a NaN design row; it is not observed.
+    known = [all(isfinite, x) for x in eachrow(X)]
+    X, obs, pw = X[known, :], obs[known], pw[known]
+    used = obs .& (pw .> 0)
+    Xo = X[used, :]
+    p = size(Xo, 2)
+    r = _scaled_rank(Xo)
+    r == p && return nothing
+    kept = count(!, obs)
+    zero_w = count(obs .& (pw .<= 0))
+    full_deficient = _scaled_rank(X) < p            # rank already lost on every row used in the fit
+    obs_deficient = _scaled_rank(X[obs, :]) < p      # rank lost among the observed rows, whatever their weight
+    M = full_deficient ? X : Xo
+    lostj = _lost_index(M)
+    lost = names[lostj]
+    allzero(j, rows) = all(iszero, @view X[rows, j])
+    why, advice = if full_deficient
+        # Rank is already lost on every row, so removing rows with a missing response cannot help.
+        empty = [names[j] for j in lostj if allzero(j, :)]
+        const_ = [names[j] for j in lostj if !allzero(j, :) && allequal(@view X[:, j])]
+        alias = [names[j] for j in lostj if !allzero(j, :) && !allequal(@view X[:, j])]
+        parts = String[]
+        isempty(empty) || push!(parts, "$(_join_names(empty)) is zero on every row (a column of zeros, for example a " *
+                                       "covariate that is 0 everywhere or an interaction between factors with an empty cell)")
+        isempty(const_) || push!(parts, "$(_join_names(const_)) is constant on every row, so it repeats the intercept " *
+                                        "or another constant column")
+        isempty(alias) || push!(parts, "$(_join_names(alias)) equals a combination of other columns on every row")
+        adv = String[]
+        isempty(empty) || push!(adv, "remove or recode the term that is zero on every row")
+        isempty(const_) && isempty(alias) || push!(adv, "remove or recode the constant or aliased term")
+        push!(adv, "or use method = :ML")
+        (" The design of `$resp` is already rank deficient on all $(size(X, 1)) rows used in the fit, " *
+         "so taking rows with a missing response out of the data cannot help: " * join(parts, "; ") * ".",
+         uppercasefirst(join(adv, ", ")) * ".")
+    elseif obs_deficient && kept > 0
+        # Lost only among the observed rows: constant or aliased there, or independent there and lost only
+        # because rows with weight 0 are not used. (A factor level seen only in rows with a missing response
+        # is no column of the design, so it cannot be a cause.)
+        lost_obs = Set(_lost_index(X[obs, :]))
+        w0 = [j for j in lostj if zero_w > 0 && !(j in lost_obs)]
+        oth = [names[j] for j in lostj if !(j in w0)]
+        adv = String[]
+        isempty(oth) || push!(adv, "for $(_join_names(oth)) (constant or aliased on the rows that carry a `$yname` value), " *
+             "taking the rows with a missing response out of `data` does not help because the column stays constant or " *
+             "aliased on the rows that remain, so remove or recode the term")
+        isempty(w0) || push!(adv, "for $(_join_names(names[w0])) (lost only because rows with weight 0 are not used), " *
+             "give those rows a positive weight, or remove or recode the term")
+        push!(adv, "or use method = :ML")
+        (" The $kept rows with a missing `$yname` stay in the fit under " *
+         "`miss_control(response = \"include\")` but add no row to the design of `$resp`, so a column " *
+         "that varies in the data can still be constant or aliased on the rows that carry a `$yname` value." *
+         (zero_w > 0 ? " $zero_w rows with weight 0 are not used." : ""),
+         uppercasefirst(join(adv, "; ")) * ".")
+    else
+        (" $zero_w rows with weight 0 are not used, and the design is full rank only with them.",
+         "Remove or recode the term, give the rows of the aliased levels a positive weight, or use method = :ML.")
+    end
+    throw(ArgumentError("drm: method = :REML needs a full-rank fixed-effect design among the observed rows, " *
+        "but `$resp` has rank $r for $p columns on its $(size(Xo, 1)) observed rows " *
+        "(constant or aliased there: $(join(lost, ", "))).$why The restricted likelihood is not defined for it. $advice"))
+end
+
 function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data, fixed, spec;
                                     g_tol::Real, method::Symbol = :ML)
     tag, grp = spec
     d = _biv_residual_designs(f, fixed, data)
-    all(d.obs1) && all(d.obs2) || throw(ArgumentError(
-        "drm: the bivariate ordinary random-effect route needs both responses observed on every row; " *
-        "drop incomplete rows (the default `missing` policy does) or use the residual route."))
+    # Observed cells. A row with one response missing is here only under
+    # `miss_control(response = "include")`; it adds the marginal density of the observed response.
+    obs1, obs2 = d.obs1, d.obs2
     y1, X1, nm1, y2, X2, nm2 = d.y1, d.X1, d.nm1, d.y2, d.X2, d.nm2
     Xs1, nms1, Xs2, nms2, Xr, nmr = d.Xs1, d.nms1, d.Xs2, d.nms2, d.Xr, d.nmr
     n, offs = d.n, d.offs
@@ -162,6 +299,17 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     gidx, G = _group_index(getproperty(data, grp); col = grp)
     G >= 2 || throw(ArgumentError("drm: grouping factor `$grp` needs at least 2 levels"))
     rows_of = [findall(==(k), gidx) for k in 1:G]
+    # Prior weights, as in drmTMB: `pw[i]` multiplies the whole log density of row i given the group
+    # effects, the same as repeating the row `pw[i]` times; 0 drops it. So S_i^-1, log det S_i and the
+    # 2 pi term of the row are multiplied by `pw[i]`. Without weights every `pw[i]` is 1.0 and no number changes.
+    _ctl_refuse_cut_weights()
+    pw = _ctl_weights(n)
+    used1, used2 = obs1 .& (pw .> 0), obs2 .& (pw .> 0)        # cells that enter the likelihood
+    count(used1) >= p1 && count(used2) >= p2 || throw(ArgumentError(
+        "drm: fewer observed responses with a positive weight than mean coefficients " *
+        "($(count(used1)) for $p1 in mu1, $(count(used2)) for $p2 in mu2)."))
+    any(used1 .& used2) || throw(ArgumentError(
+        "drm: at least one row with a positive weight must observe both responses to estimate rho12"))
     # One row per group: row i is N(X_i b, Sigma_g + S_i), so only the sums Sigma_g + S_i are seen.
     # With the same S on every row only one sum is identified: any split of it has the same likelihood
     # (ML and REML) but gives different group effects and conditional fitted values. One of `sigma1`,
@@ -173,9 +321,13 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     # Sigma_g and the coefficients of the three). Both are needed, not always enough (the fit of a
     # `rho12` covariate whose true coefficient is 0 stays on a ridge); such a fit is not refused here
     # and `convergence_status` reports it.
-    _const_rows(X) = all(i -> view(X, i, :) == view(X, 1, :), axes(X, 1))
-    if all(r -> length(r) == 1, rows_of) && (count(!_const_rows, (Xs1, Xs2, Xr)) <= 1 ||
-            3 * length(unique(eachrow(hcat(Xs1, Xs2, Xr)))) < pφ0 + 3)
+    # Only used rows count, and a weight other than 1 is not one row (weight 2 is the row twice).
+    used = findall(used1 .| used2)
+    _const_rows(X) = all(i -> view(X, i, :) == view(X, first(used), :), used)
+    unit_w = all(==(1), view(pw, used))
+    _one_per_group(u) = unit_w && all(r -> count(view(u, r)) <= 1, rows_of)
+    if _one_per_group(used1 .| used2) && (count(!_const_rows, (Xs1, Xs2, Xr)) <= 1 ||
+            3 * length(unique(eachrow(hcat(Xs1, Xs2, Xr)[used, :]))) < pφ0 + 3)
         throw(ArgumentError(
             "drm: every level of `$grp` has one row, and fewer than two of `sigma1`, `sigma2` and `rho12` " *
             "change over rows (or their covariates take too few distinct values for the number of " *
@@ -183,6 +335,16 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
             "from the residual covariance (only their sum is identified; a covariate on one of the " *
             "three is not enough). Fit the model without the random effect, or use data with more " *
             "than one row in at least one level of `$grp`."))
+    end
+    # The same for one response alone (kept missing cells can leave it with one value per group while the
+    # other response has more): Sigma_g[k,k] + sigma_k^2 and rho12 * sigma_k are then all that is seen of
+    # its two variances, whatever the other response adds, unless sigma_k or rho12 changes over rows.
+    for (resp, u, Xs) in ((f.response1, used1, Xs1), (f.response2, used2, Xs2))
+        _one_per_group(u) && _const_rows(Xs) && _const_rows(Xr) && throw(ArgumentError(
+            "drm: `$resp` is observed at most once in every level of `$grp`, so its group variance in " *
+            "`(1 | $tag | $grp)` cannot be told apart from its residual variance (only their sum is " *
+            "identified). Fit the model without the random effect, or use data with more than one " *
+            "observed `$resp` in at least one level of `$grp`."))
     end
     # Internal units. The fit is done on Y = (y - X beta0) ./ s: each response centred on its seed
     # regression `beta0` (ordinary least squares, no group effect) and divided by its own unit `s`, the
@@ -195,7 +357,8 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     #   log sigma_k coefficients   shifted by log(s_k) along `c_k`, where Xs_k * c_k = 1 on every row
     #   rho12 coefficients         unchanged
     #   log-Cholesky of Sigma_g    logL11 + log(s1), L21 * s2, logL22 + log(s2)
-    # The log-likelihood changes by the Jacobian n (log s1 + log s2), and the REML term
+    # The log-likelihood changes by the Jacobian n (log s1 + log s2) (with weights or missing cells the
+    # summed weight of the observed cells of each response replaces n), and the REML term
     # 0.5 logdet(X'V^-1 X) by -(p1 log s1 + p2 log s2). Both are constants, added back below.
     # A `sigma` design that cannot hold a constant (no intercept and no set of columns summing to one)
     # has no such `c_k`: the model itself is then not unit-free, and that response keeps unit 1.
@@ -203,39 +366,37 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     # predictors) is refused: the residuals are then rounding error, which is not a unit (dividing by
     # it made `theta -> z` lose every digit, and a constant response under REML returned the
     # rejection value as its log-likelihood), and the likelihood has no finite optimum.
-    β1 = X1 \ Vector{Float64}(y1); β2 = X2 \ Vector{Float64}(y2)
+    # The seeds and units are computed on the used cells (observed, weight above 0).
+    if method === :REML
+        _check_reml_observed_design(X1, nm1, obs1, pw, :mu1, f.response1)
+        _check_reml_observed_design(X2, nm2, obs2, pw, :mu2, f.response2)
+    end
+    y1u, y2u = Vector{Float64}(y1[used1]), Vector{Float64}(y2[used2])
+    β1 = X1[used1, :] \ y1u; β2 = X2[used2, :] \ y2u
     β0 = vcat(β1, β2)
-    rms(r) = sqrt(sum(abs2, r) / max(length(r), 1))
-    function _unit(resid, Xs)
-        local su, cu                              # not the names the fitting function assigns
-        su = rms(resid)
-        isfinite(su) && su > 0 || return 1.0, zeros(size(Xs, 2))
-        cu = Xs \ ones(size(Xs, 1))
-        maximum(abs, Xs * cu .- 1) <= 1e-8 || return 1.0, zeros(size(Xs, 2))
-        return su, cu
-    end
-    for (resp, yk, rk) in ((f.response1, y1, y1 - X1 * β1), (f.response2, y2, y2 - X2 * β2))
-        rms(rk) <= 1e-12 * rms(yk) && throw(ArgumentError(
-            "drm: the mean model fits the response `$resp` exactly (its least-squares residuals are " *
-            "rounding error, as for a constant response), so the bivariate `(1 | $tag | $grp)` model has " *
-            "no residual or group variance to estimate for it. Check that column of the data."))
-    end
-    s1, c1 = _unit(y1 - X1 * β1, Xs1)
-    s2, c2 = _unit(y2 - X2 * β2, Xs2)
+    r1u = y1u - X1[used1, :] * β1; r2u = y2u - X2[used2, :] * β2
+    _biv_re_refuse_exact(f.response1, y1u, r1u, spec)
+    _biv_re_refuse_exact(f.response2, y2u, r2u, spec)
+    s1, c1 = _biv_re_unit(r1u, Xs1)
+    s2, c2 = _biv_re_unit(r2u, Xs2)
     lu1, lu2 = log(s1), log(s2)
     dT = vcat(fill(s1, p1), fill(s2, p2), ones(pφ0), [1.0, s2, 1.0])
     t0 = vcat(β0, lu1 .* c1, lu2 .* c2, zeros(size(Xr, 2)), [lu1, 0.0, lu2])
     to_internal(θ) = (θ .- t0) ./ dT
-    jac_ml = n * (lu1 + lu2)                      # -loglik(theta) = internal objective + jac_ml
+    W1, W2 = sum(pw[obs1]), sum(pw[obs2])         # both are n without weights and missing cells
+    jac_ml = W1 == W2 ? W1 * (lu1 + lu2) : W1 * lu1 + W2 * lu2   # -loglik(theta) = internal objective + jac_ml
     jac_reml = jac_ml - (p1 * lu1 + p2 * lu2)     # the same for the restricted objective
-    Y = hcat((y1 - X1 * β1) ./ s1, (y2 - X2 * β2) ./ s2)
+    # An unobserved cell is 0 here and its row and column of S_i^-1 are 0, so it never enters a sum.
+    # Its design row is left at 0 too: it is NaN when the row has a factor level that no observed row
+    # of that response has (such a level is not in the design).
+    Y = hcat(ifelse.(obs1, (y1 - X1 * β1) ./ s1, 0.0), ifelse.(obs2, (y2 - X2 * β2) ./ s2, 0.0))
     Xi = [begin
               M = zeros(2, pβ)
-              M[1, 1:p1] .= X1[i, :]
-              M[2, (p1+1):pβ] .= X2[i, :]
+              obs1[i] && (M[1, 1:p1] .= X1[i, :])
+              obs2[i] && (M[2, (p1+1):pβ] .= X2[i, :])
               M
           end for i in 1:n]
-    const_2pi = n * log(2π)
+    const_2pi = 0.5 * (W1 + W2) * log(2π)
 
     # Group-summed GLS pieces at variance parameters `φ` = (sigma1, sigma2, rho12 coefs, lc[3]).
     function pieces(φ)
@@ -256,8 +417,9 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
             for i in rows
                 ρ = RHO_GUARD * tanh(ηr[i]); om = 1 - ρ * ρ
                 e1 = exp(-ls1[i]); e2 = exp(-ls2[i])
-                Si = [e1*e1 -ρ*e1*e2; -ρ*e1*e2 e2*e2] ./ om      # S_i^-1
-                logdetS += 2 * ls1[i] + 2 * ls2[i] + log(om)
+                Si = pw[i] .* _biv_re_rowprec(obs1[i], obs2[i], e1, e2, ρ)      # w_i S_i^-1
+                logdetS += pw[i] * (obs1[i] && obs2[i] ? 2 * ls1[i] + 2 * ls2[i] + log(om) :
+                                    obs1[i] ? 2 * ls1[i] : obs2[i] ? 2 * ls2[i] : zero(T))
                 yi = @view Y[i, :]
                 Sy = Si * yi
                 yVy += dot(yi, Sy)
@@ -321,8 +483,8 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     # Starting values, in internal units: mean coefficients 0 (the seed regression), log sigma from the
     # seed residuals (0 for a response in its own unit), group SD 0.5 of that unit.
     φ0 = zeros(pφ0 + 3)
-    φ0[offs[3]-pβ+1] = _seed_ls(Y[:, 1], y1 ./ s1)
-    φ0[offs[4]-pβ+1] = _seed_ls(Y[:, 2], y2 ./ s2)
+    φ0[offs[3]-pβ+1] = _seed_ls(Y[used1, 1], y1u ./ s1)
+    φ0[offs[4]-pβ+1] = _seed_ls(Y[used2, 2], y2u ./ s2)
     φ0[(pφ0+1):(pφ0+3)] .= cov_to_lc(Matrix(Symmetric([0.25 0.02; 0.02 0.25])))
     function nll_reml(φ)
         # (local names differ from the enclosing scope's: a shared name would be captured, not local)
@@ -344,10 +506,31 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
 
     # Both branches work in internal units and end with the internal estimate `ẑ` and its covariance `Vz`.
     if method === :REML
-        res = _biv_re_best_start(nll_reml, φ0) do x
-            Optim.optimize(nll_reml, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+        function present(start)
+            r = _biv_re_best_start(nll_reml, something(start, φ0)) do x
+                Optim.optimize(nll_reml, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+            end
+            return (; theta = Optim.minimizer(r), converged = Optim.converged(r), steps = Optim.iterations(r))
         end
-        φz = Optim.minimizer(res)
+        # The two-response AI-REML engine (src/aireml.jl) with independent levels. It needs the same mean
+        # design for both responses, one number for each of sigma1, sigma2 and rho12, no missing cell and
+        # no weights; any other fit stays with the search above.
+        function fast()
+            X1 == X2 && all(A -> size(A, 2) == 1 && all(==(1), A), (Xs1, Xs2, Xr)) && all(obs1) && all(obs2) &&
+                unit_w || return nothing
+            # as `make_coevo_problem`, with the levels as nodes
+            f2 = _fit_q2_aireml(CoevoProblem(2, G, G, p1, gidx, Y, X1), sparse(1.0I, G, G), zeros(p1, 2),
+                                [std(Y[:, 1]), std(Y[:, 2])], clamp(cor(Y[:, 1], Y[:, 2]), -0.95, 0.95))
+            f2 === nothing && return nothing
+            z = [log.(f2.σ_res); atanh(f2.rho12 / RHO_GUARD); cov_to_lc(Matrix(f2.Λ))]
+            all(isfinite, z) || return nothing
+            # `nll_reml` loses its digits where a residual SD is tiny beside the group SD. An end point where
+            # it does not reproduce the engine's own value is not used: the fit would report a wrong one.
+            abs(nll_reml(z) + f2.reml_loglik) < 1e-5 || return nothing
+            return (; theta = z, converged = f2.converged, steps = f2.iterations)
+        end
+        found = _reml_fit(fast, present, nll_reml)
+        φz = found.theta
         pc = pieces(φz)
         ẑ = vcat(pc[4] \ pc[3], φz)                           # GLS mean coefficients, internal units
         Vφ = _vcov_from_hessian(ForwardDiff.hessian(nll_reml, φz);
@@ -362,6 +545,7 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
         res = _biv_re_best_start(nll_centred, vcat(zeros(pβ), φ0)) do x
             Optim.optimize(nll_centred, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
         end
+        found = (; converged = Optim.converged(res), steps = Optim.iterations(res))
         ẑ = Optim.minimizer(res)
         Vz = _vcov_from_hessian(ForwardDiff.hessian(nll_centred, ẑ);
                                 context = "bivariate Gaussian ordinary random-effect")
@@ -394,8 +578,8 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     for (k, rows) in enumerate(rows_of)
         A = zeros(2, 2); sy = zeros(2)
         for i in rows
-            e1 = s1 * exp(-ls1[i]); e2 = s2 * exp(-ls2[i]); om = 1 - ρv[i]^2     # 1 / internal sigma
-            Si = [e1*e1 -ρv[i]*e1*e2; -ρv[i]*e1*e2 e2*e2] ./ om
+            e1 = s1 * exp(-ls1[i]); e2 = s2 * exp(-ls2[i])                       # 1 / internal sigma
+            Si = pw[i] .* _biv_re_rowprec(obs1[i], obs2[i], e1, e2, ρv[i])
             A += Si; sy += Si * (Y[i, :] - Xi[i] * ẑ[1:pβ])
         end
         U[:, k] = [s1, s2] .* (Lz * (inv(Symmetric(I + Lz' * A * Lz)) * (Lz' * sy)))
@@ -409,7 +593,7 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
     scales = Dict(:sigma1 => exp.(ls1), :sigma2 => exp.(ls2), :rho12 => ρv)
     # Reorder to the public layout [b_mu1, b_mu2, sigma1, sigma2, rho12, lc] (already so).
-    fit = DrmFit(fam, blocks, names, θ̂, V, ll, n, Optim.converged(res), means, obs, scales)
+    fit = DrmFit(fam, blocks, names, θ̂, V, ll, d.n_like, found.converged, means, obs, scales)
     fit = method === :REML ? _withreml(fit, ll, ml_ll) : fit
     # `internal` is the change of units of this fit, `theta = shift .+ scale .* z`, and the constant
     # that the objective the optimiser minimised differs by. `convergence_status` judges the gradient
@@ -417,10 +601,8 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     re = (; effects = Dict(Symbol(grp) => U), Sigma_g = L * L', axes = (:mu1, :mu2),
           kind = :ordinary, tag = tag, group = grp, group_index = gidx,
           internal = (shift = t0, scale = dT, constant = method === :REML ? jac_reml : jac_ml))
-    # `fit.nll(theta)` is the ML objective on the full theta (profile and inference code call it). A REML fit
-    # minimised the restricted objective over the variance parameters, so the convergence status must read
-    # that objective and its score: the ML score is not zero at a REML optimum (its derivative along a
-    # common rescaling of all SDs is the number of mean coefficients). The profiled mean slots have score 0.
+    # `fit.nll(theta)` of a REML fit is the restricted objective at the mean coefficients in theta. The
+    # convergence status reads it with the mean profiled out, whose mean slots have score 0.
     stored = nll_full
     if method === :REML
         reml_full_nll(θ) = reml_theta(θ[(pβ+1):end])
@@ -429,9 +611,17 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
             g[(pβ+1):end] .= ForwardDiff.gradient(reml_theta, θ[(pβ+1):end])
             g
         end
-        stored = _FitObjectiveGradient(reml_full_nll, reml_full_grad!, nll_full)
+        function reml_joint(θ)
+            local z, v, F
+            z = to_internal(θ)
+            v = nll_centred(z)
+            v < _BIV_RE_REJECT || return v
+            F = cholesky(pieces(z[(pβ+1):end])[4]; check = false)
+            return issuccess(F) ? v + logdet(F) / 2 - 0.5 * pβ * log(2π) + jac_reml : oftype(v, 1e18)
+        end
+        stored = _FitObjectiveGradient(reml_full_nll, reml_full_grad!, reml_joint)
     end
-    return _withiterations(_withranef(_withformula(_withnll(fit, stored), f), re), Optim.iterations(res))
+    return _withiterations(_withranef(_withformula(_withnll(fit, stored), f), re), found.steps)
 end
 
 # Conditional fitted values for `fitted(fit)` (the default `re = :conditional`): the fixed-effect mean of
@@ -454,6 +644,22 @@ _is_biv_ordinary_re_fit(fit) =
     get(fit.ranef, :kind, nothing) === :ordinary && haskey(fit.ranef, :Sigma_g)
 
 function _biv_ordinary_re_simulator(fit::DrmFit, data)
+    gidx, G, Lg = _biv_re_redraw(fit, data)
+    mu1, mu2 = fit.means[:mu1], fit.means[:mu2]
+    σ1, σ2, ρ = fit.scales[:sigma1], fit.scales[:sigma2], fit.scales[:rho12]
+    n = length(mu1)
+    return function (rng)
+        u = Lg * randn(rng, 2, G)
+        z1 = randn(rng, n); z2 = randn(rng, n)
+        return Dict(:mu1 => mu1 .+ u[1, gidx] .+ σ1 .* z1,
+                    :mu2 => mu2 .+ u[2, gidx] .+ σ2 .* (ρ .* z1 .+ sqrt.(1 .- ρ .^ 2) .* z2))
+    end
+end
+
+# What a fresh draw of the group effects needs, for the pair on the means and the pair on the sigmas:
+# the group of each row, the number of groups and a square root of Sigma_g. Refuses a `data` that is
+# not the fitted table, row for row.
+function _biv_re_redraw(fit::DrmFit, data)
     re = fit.ranef
     grp = Symbol(re.group)
     (data !== nothing && hasproperty(data, grp)) || throw(ArgumentError(
@@ -473,11 +679,13 @@ function _biv_ordinary_re_simulator(fit::DrmFit, data)
     # The draw uses the fitted row values (means, sigmas, rho12) by position. Two rows of one group that
     # were swapped pass the group check above, and each draw would then sit beside the wrong predictors.
     # Rebuild the row values from `data` and require them to be the fitted ones, row for row.
-    rhs, _ = _extract_ordinary_biv_re(Dict(fit.formula.forms))
+    rhs, _ = _extract_ordinary_biv_re(Dict(fit.formula.forms), re.axes)
     fixed, _ = _bivariate_q4_marker(rhs)
     dd = _biv_residual_designs(fit.formula, fixed, data)
     cf(k) = fit.theta[last(first(b for b in fit.blocks if first(b) === k))]
-    same(a, b) = length(a) == length(b) && all(i -> abs(a[i] - b[i]) <= 1e-8 * max(1.0, abs(b[i])), eachindex(b))
+    same(a, b) = length(a) == length(b) && all(eachindex(b)) do i
+        isequal(a[i], b[i]) || abs(a[i] - b[i]) <= 1e-8 * max(1.0, abs(b[i]))   # NaN: no design row, see the fitter
+    end
     (same(dd.X1 * cf(:mu1), mu1) && same(dd.X2 * cf(:mu2), mu2) &&
      same(exp.(dd.Xs1 * cf(:sigma1)), σ1) && same(exp.(dd.Xs2 * cf(:sigma2)), σ2) &&
      same(RHO_GUARD .* tanh.(dd.Xr * cf(:rho12)), ρ)) || throw(ArgumentError(
@@ -486,10 +694,5 @@ function _biv_ordinary_re_simulator(fit::DrmFit, data)
         "that row). Pass the table the model was fitted to, in the same row order."))
     F = eigen(Symmetric(Matrix{Float64}(re.Sigma_g)))
     Lg = F.vectors * Diagonal(sqrt.(max.(F.values, 0.0)))     # Lg Lg' = Sigma_g, also on the boundary
-    return function (rng)
-        u = Lg * randn(rng, 2, G)
-        z1 = randn(rng, n); z2 = randn(rng, n)
-        return Dict(:mu1 => mu1 .+ u[1, gidx] .+ σ1 .* z1,
-                    :mu2 => mu2 .+ u[2, gidx] .+ σ2 .* (ρ .* z1 .+ sqrt.(1 .- ρ .^ 2) .* z2))
-    end
+    return gidx, G, Lg
 end
