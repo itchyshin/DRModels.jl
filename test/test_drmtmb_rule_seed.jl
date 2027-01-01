@@ -1,6 +1,6 @@
 using DRModels, Random, Test
 
-# Totoro, R 4.6.1, pkgload::load_all on drmTMB main fe68249fe0a67e2e74edbbe062f3e7ac61174790.
+# Totoro, R 4.6.1, pkgload::load_all on drmTMB main 58d51ecda9ef5fab266a06c7428e5373f7ddaa1b.
 # Same rows and formulas below, with the first missing row dropped by drmTMB.
 # residuals(fit, type="quantile", seed=42, nsim=2) and simulate(fit, seed=42, nsim=2).
 @testset "drmTMB residual and simulation streams" begin
@@ -64,13 +64,16 @@ using DRModels, Random, Test
         @test simulate(bl; opts...).sim_1 == [61,67,66,64,68,60,63,65]
         gauss = drm(bf(@formula(z ~ 1), @formula(sigma ~ 1)), Gaussian(); data)
         gamma = drm(bf(@formula(z ~ 1), @formula(sigma ~ 1)), Gamma(); data)
-        @test simulate(gauss; opts...).sim_1 ≈
+        gaussian_draws = simulate(gauss; opts...)
+        @test gaussian_draws.sim_1 ≈
             [4.03277814109232, 1.86864825098642, 2.90598990616072, 3.20756190256374,
              2.95198572585195, 2.38134918396851, 4.18993296790035, 2.39416797771035] atol=1e-7 rtol=0
+        @test gaussian_draws.sim_2[1] ≈ 4.75666631584073 atol=1e-7 rtol=0
         @test simulate(gamma; opts...).sim_2 ≈
             [1.14451595369283, 0.91000100503356, 3.95584381798778, 3.45963916949775,
              3.32376218041148, 2.78944023407155, 3.44198353348717, 1.37773871738324] atol=1e-6 rtol=0
         @test qr(gamma)[1, 1] ≈ -1.47065823881724 atol=1e-6
+        @test qr(gauss)[1, 1] ≈ -1.34164078648339 atol=1e-7 rtol=0
         @test qr(gauss)[:, 1] == qr(gauss)[:, 2]
         lognormal = drm(bf(@formula(z ~ 1), @formula(sigma ~ 1)), LogNormal(); data)
         nb = drm(bf(@formula(y ~ 1), @formula(sigma ~ 1)), NegBinomial2(); data=(; y=3 .* y))
