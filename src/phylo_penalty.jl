@@ -237,9 +237,11 @@ end
 # ---------------------------------------------------------------------------
 
 """
-    drm_phylo_penalty_sweep(f, fam; data, cor_sd = [0.25, 0.5, 1.0],
+    drm_phylo_penalty_sweep(f; data, family = Gaussian(), cor_sd = [0.25, 0.5, 1.0],
                             sd_u = 1.0, sd_alpha = 0.05,
-                            phylo_coupled = true, kwargs...)
+                            phylo_coupled = true, compat = :native, kwargs...)
+    drm_phylo_penalty_sweep(f, fam; data, kwargs...)
+    drm_phylo_penalty_sweep(f, data, family, cor_sd, sd_u, sd_alpha, control; kwargs...)
 
 Prior-sensitivity sweep over the phylogenetic-correlation penalty — the Julia
 twin of drmTMB's `drm_phylo_penalty_sweep()`. Refits the model once per `cor_sd`
@@ -258,6 +260,16 @@ block would produce identical rows and *look* like a sensitivity check while
 being a no-op. That case raises [`PhyloCorPenaltyNeedsTwoSD`](@ref) from a probe
 fit before any of the sweep runs, so the no-op is reported rather than sold.
 
+The family defaults to `Gaussian()`. In drmTMB argument order, you can supply
+the data second and name or omit trailing arguments.
+
+Use `compat = :drmtmb` for drmTMB's unit-height tree scale and return
+`(; summary, fits, fit_names)`. This requires an ultrametric tree.
+Fits and labels follow the input order, including duplicate names. Summary rows contain
+`cor_sd`, `convergence`, `pdHess`, `logLik` and `error`. The coupled Gaussian
+optimizer records only a Boolean, so the numeric code is `missing`. Read
+`fits[i].converged` for the flag. A failed row keeps its exception in `fits`.
+
 Extra `kwargs...` are forwarded to [`drm`](@ref) (`tree`, `g_tol`, …).
 
 # Example
@@ -265,25 +277,67 @@ Extra `kwargs...` are forwarded to [`drm`](@ref) (`tree`, `g_tol`, …).
 sw = drm_phylo_penalty_sweep(
         bf(@formula(y ~ x + phylo(1 | species)),
             @formula(sigma ~ 1 + phylo(1 | species))),
-        Gaussian(); data = dat, tree = tree, cor_sd = [0.25, 0.5, 1.0])
+        dat; tree = tree, cor_sd = [0.5, 0.25, 0.5], compat = :drmtmb)
 sw.summary          # one row per cor_sd
 ```
 """
-function drm_phylo_penalty_sweep(f, fam; data,
-                                 cor_sd = [0.25, 0.5, 1.0],
-                                 sd_u::Real = 1.0, sd_alpha::Real = 0.05,
-                                 phylo_coupled::Bool = true,
-                                 kwargs...)
-    cs = collect(cor_sd)
-    (!isempty(cs) && all(x -> isa(x, Real) && isfinite(x) && x > 0, cs)) ||
+function drm_phylo_penalty_sweep(f; data, family = Gaussian(), kwargs...)
+    return _phylo_sweep(f, family; data, kwargs...)
+end
+
+# With two arguments, the presence of keyword data distinguishes Julia's
+# (formula, family) from drmTMB's (formula, data).
+function drm_phylo_penalty_sweep(f, arg; data = nothing, family = nothing, kwargs...)
+    if data === nothing
+        return _phylo_sweep(f, something(family, Gaussian()); data = arg, kwargs...)
+    end
+    family === nothing || throw(ArgumentError("family was supplied twice"))
+    return _phylo_sweep(f, arg; data, kwargs...)
+end
+
+drm_phylo_penalty_sweep(f, data, fam; kwargs...) =
+    _phylo_sweep(f, fam; data, kwargs...)
+drm_phylo_penalty_sweep(f, data, fam, cor_sd; kwargs...) =
+    _phylo_sweep(f, fam; data, cor_sd, kwargs...)
+drm_phylo_penalty_sweep(f, data, fam, cor_sd, sd_u; kwargs...) =
+    _phylo_sweep(f, fam; data, cor_sd, sd_u, kwargs...)
+drm_phylo_penalty_sweep(f, data, fam, cor_sd, sd_u, sd_alpha; kwargs...) =
+    _phylo_sweep(f, fam; data, cor_sd, sd_u, sd_alpha, kwargs...)
+drm_phylo_penalty_sweep(f, data, fam, cor_sd, sd_u, sd_alpha, control; kwargs...) =
+    _phylo_sweep(f, fam; data, cor_sd, sd_u, sd_alpha, control, kwargs...)
+
+function _phylo_sweep(f, fam; data, tree = nothing, compat = :native,
+                      cor_sd = [0.25, 0.5, 1.0], sd_u = 1.0, sd_alpha = 0.05,
+                      phylo_coupled::Bool = true, kwargs...)
+    compat in (:native, :drmtmb) || throw(ArgumentError("compat must be :native or :drmtmb"))
+    sd_u isa Real && !(sd_u isa Bool) || throw(ArgumentError("sd_u must be a number"))
+    sd_alpha isa Real && !(sd_alpha isa Bool) || throw(ArgumentError("sd_alpha must be a number"))
+    cs = cor_sd isa Real || !applicable(iterate, cor_sd) ? [cor_sd] : collect(cor_sd)
+    (!isempty(cs) && all(x -> x isa Real && !(x isa Bool) && isfinite(x) && x > 0, cs)) ||
         throw(ArgumentError("drm_phylo_penalty_sweep: `cor_sd` must be a non-empty vector of " *
                             "positive finite numbers (got $cor_sd)"))
+
+    if compat === :drmtmb && tree !== nothing
+        phy = tree isa AbstractString ? augmented_phy(tree) : tree
+        lo, hi = extrema(_phylo_tip_depths(phy))
+        hi - lo <= sqrt(eps(Float64)) * hi ||
+            throw(ArgumentError("drm_phylo_penalty_sweep: tree must be ultrametric"))
+        tree, _ = _phylo_mean_correlation_tree(phy)
+    end
 
     # Probe first. A sweep whose every row is identical is worse than an error: it
     # reads as a passed sensitivity check. drmTMB probes for exactly this reason.
     probe = drm_phylo_penalty(sd_u = sd_u, sd_alpha = sd_alpha, cor_sd = cs[1])
     try
-        drm(f, fam; data = data, phylo_coupled = phylo_coupled, penalty = probe, kwargs...)
+        # A single phylo axis would otherwise trip the generic coupling guard
+        # before the fitter can diagnose the inert correlation penalty.
+        if fam isa Gaussian && f isa DrmFormula && phylo_coupled
+            n_axes = count(f.forms) do (dpar, rhs)
+                dpar in (:mu, :sigma) && any(t -> first(t) === :phylo, _collect_structured(rhs))
+            end
+            n_axes == 1 && _phylo_pen_refuse_cor()
+        end
+        drm(f, fam; data, tree, phylo_coupled, penalty = probe, kwargs...)
     catch e
         e isa PhyloCorPenaltyNeedsTwoSD && throw(PhyloCorPenaltyNeedsTwoSD(
             "drm_phylo_penalty_sweep: this model has no phylogenetic correlation to penalize, " *
@@ -294,24 +348,38 @@ function drm_phylo_penalty_sweep(f, fam; data,
 
     summary = NamedTuple[]
     fits = Dict{String,Any}()
+    ordered = Any[]
     for (i, s) in enumerate(cs)
         pen = drm_phylo_penalty(sd_u = sd_u, sd_alpha = sd_alpha, cor_sd = s)
-        k = count(==(s), view(cs, 1:i))            # one fit per entry, repeats included (#1797)
-        key = k == 1 ? "cor_sd=$(s)" : "cor_sd=$(s) ($(k))"
-        try
-            fit = drm(f, fam; data = data, phylo_coupled = phylo_coupled, penalty = pen, kwargs...)
-            fits[key] = fit
-            V = fit.vcov
-            pd = all(isfinite, V) && isposdef(Symmetric(V))
-            ρ = haskey(fit.scales, :lambda_cor) ? fit.scales[:lambda_cor][1] : NaN
-            push!(summary, (cor_sd = Float64(s), converged = fit.converged, vcov_posdef = pd,
-                            loglik = loglik(fit), cor = ρ, error = nothing))
+        fit = try
+            drm(f, fam; data, tree, phylo_coupled, penalty = pen, kwargs...)
         catch e
             e isa InterruptException && rethrow()
-            fits[key] = e
-            push!(summary, (cor_sd = Float64(s), converged = false, vcov_posdef = false,
-                            loglik = NaN, cor = NaN, error = sprint(showerror, e)))
+            e
         end
+        failed = fit isa Exception
+        err = failed ? sprint(showerror, fit) : nothing
+        pd = !failed && all(isfinite, fit.vcov) && isposdef(Symmetric(fit.vcov))
+        if compat === :drmtmb
+            push!(ordered, fit)
+            # DrmFit.converged cannot recover the optimizer's integer exit code.
+            push!(summary, (cor_sd = Float64(s), convergence = missing,
+                            pdHess = failed ? missing : pd,
+                            logLik = failed ? missing : loglik(fit),
+                            error = failed ? err : missing))
+        else
+            k = count(==(s), view(cs, 1:i))
+            key = k == 1 ? "cor_sd=$(s)" : "cor_sd=$(s) ($(k))"
+            fits[key] = fit
+            ρ = !failed && haskey(fit.scales, :lambda_cor) ? fit.scales[:lambda_cor][1] : NaN
+            push!(summary, (cor_sd = Float64(s), converged = !failed && fit.converged,
+                            vcov_posdef = pd, loglik = failed ? NaN : loglik(fit),
+                            cor = ρ, error = err))
+        end
+    end
+    if compat === :drmtmb
+        fit_names = ["cor_sd=" * _bridge_r_float_label(Float64(s)) for s in cs]
+        return (; summary, fits = ordered, fit_names)
     end
     return (; summary, fits)
 end
