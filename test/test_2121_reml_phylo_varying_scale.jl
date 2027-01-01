@@ -175,12 +175,14 @@ const T2121_REF = joinpath(@__DIR__, "fixtures", "reml_phylo_varying_scale_2121"
         @test loglik(fc) ≈ -dense_c(θc) atol = 1e-8
     end
 
-    @testset "neighbouring shapes still refuse under REML" begin
-        # no restricted objective is qualified for these
+    @testset "neighbouring shapes under REML" begin
+        # relmat(1 | id) with sigma ~ z is admitted under REML via AI-REML (#2065),
+        # while algorithm = :em still has no varying-scale REML objective and refuses.
         Kid = Matrix{Float64}(I, 12, 12)
         d_rel = (y = y, x = data.x, z = data.z, id = j)
-        @test_throws ArgumentError drm(bf(@formula(y ~ x + relmat(1 | id)), @formula(sigma ~ z)),
-                                       Gaussian(); data = d_rel, K = Kid, method = :REML)
+        frel = drm(bf(@formula(y ~ x + relmat(1 | id)), @formula(sigma ~ z)),
+                   Gaussian(); data = d_rel, K = Kid, method = :REML)
+        @test estimation_method(frel) === :REML && is_converged(frel) && isfinite(reml_loglik(frel))
         @test_throws ArgumentError drm(T2121_FORMULA, Gaussian(); data = data, tree = T2121_NEWICK,
                                        method = :REML, algorithm = :em)
     end

@@ -62,10 +62,17 @@ end
          1 / (1 + exp(-(0.2 + 0.5 * sin(3 * mod1(i, 20)) + 0.3 * x[i]))) + 0.06 * sin(7 * i)
          for i in 1:n]
     d = (; y, x, g, lev)
-    # The fixed-effect fit of these data does warn, so the start below hits the clamp.
-    @test_logs (:warn, r"log sigma at its lower clamp") match_mode = :any begin
-        drm(bf(@formula(y ~ lev), @formula(sigma ~ lev)), Beta(); data = d)
+    # Level "a" has no maximum in log sigma, and where the default fixed-effect fit stops
+    # depends on rounding (seen from about -13 to -18). So start past the clamp to check
+    # the warning, and that the wrapper used on the slope route's start silences it.
+    ffe = bf(@formula(y ~ lev), @formula(sigma ~ lev))
+    atclamp() = drm(ffe, Beta(); data = d,
+                    control = DRMControl(start = [0.0, 0.2, -20.0, 18.5]))
+    @test_logs (:warn, r"log sigma at its lower clamp") match_mode = :any atclamp()
+    quiet, _ = Test.collect_test_logs(; min_level = Logging.Warn) do
+        DRModels._without_boundary_warnings(atclamp)
     end
+    @test !any(l -> occursin("Beta fixed effects", string(l.message)), quiet)
     fm = bf(@formula(y ~ lev + (1 | g) + (0 + x | g)), @formula(sigma ~ lev))
     logs, _ = Test.collect_test_logs(; min_level = Logging.Warn) do
         drm(fm, Beta(); data = d)
