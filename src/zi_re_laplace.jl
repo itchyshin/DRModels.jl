@@ -63,10 +63,7 @@ end
 
 function _indep_obs_terms(::Val{:tnb}, y, η, lσ, ην)
     r = exp(-2 * clamp(lσ, -20, 20)); k = round(Int, y)
-    v = h -> begin
-        μ = exp(clamp(h, -20, 20))
-        -(_nb2_logpmf(r, μ, k) - _log1mexp(_nb2_logpmf(r, μ, 0)))
-    end
+    v = h -> -_truncnb2_logpmf(r, h, k)      # log mean as supplied (#1794)
     return _indep_ad_terms(v, η)
 end
 
@@ -78,10 +75,7 @@ function _indep_obs_terms(::Val{:hnb}, y, η, lσ, ηh)
         return -lπ + z, z, z, z
     end
     r = exp(-2 * clamp(lσ, -20, 20))
-    v = h -> begin
-        μ = exp(clamp(h, -20, 20))
-        -(l1mπ + _nb2_logpmf(r, μ, k) - _log1mexp(_nb2_logpmf(r, μ, 0)))
-    end
+    v = h -> -(l1mπ + _truncnb2_logpmf(r, h, k))
     return _indep_ad_terms(v, η)
 end
 

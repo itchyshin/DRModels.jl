@@ -407,6 +407,15 @@ not a bug. A fit that reaches any of these bands is at a dispersion boundary:
 the objective is flat there, the Wald SEs are untrustworthy, and the reported
 scale is honest about what was scored rather than a reliable estimate.
 
+## Deliberate difference — the intercept–slope correlation range
+
+For an ordinary correlated intercept and slope, such as `(1 + x | g)`, drmTMB
+bounds the correlation by `|rho| <= 0.99999999`. DRModels.jl estimates the
+covariance through a Cholesky factor with a positive diagonal, which admits any
+`|rho| < 1`, and keeps that wider range. The two twins can score different
+likelihoods, and report different optima, only when the correlation lies beyond
+drmTMB's bound, which is a fit on the boundary of the covariance matrix.
+
 ## Naming rules to remember
 
 - **Scale is `sigma`, never `tau`.** `bf(y ~ x, tau ~ x)` is rejected — use

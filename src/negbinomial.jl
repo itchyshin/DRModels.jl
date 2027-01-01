@@ -921,10 +921,7 @@ function _fit_negbin2_hu_sd_regression(fam::NegBinomial2, y, Xmu, Xsigma,
             log_pi = _log_hurdle(eta_hu[i])
             zero_y[i] && return log_pi
             log_one_minus_pi = _log1m_hurdle(eta_hu[i])
-            mu = exp(clamp(eta, -20.0, 20.0))
-            r = exp(-2 * eta_sigma[i])
-            log_nb = _nb2_logpmf(r, mu, yint[i])
-            return log_one_minus_pi + log_nb - _log1mexp(_nb2_logpmf(r, mu, 0))
+            return log_one_minus_pi + _truncnb2_logpmf(exp(-2 * eta_sigma[i]), eta, yint[i])
         end
         total = zero(eltype(theta))
         for gi in 1:G
@@ -966,7 +963,7 @@ function _fit_negbin2_hu_sd_regression(fam::NegBinomial2, y, Xmu, Xsigma,
                   :hu => _logistic.(Xhu * theta_hat[hu_range]),
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
-    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
+    _record_clamps!(scales; sigma = (-20.0, 20.0))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, theta_hat, V, -nll(theta_hat), n,
             Optim.converged(result), Dict(:mu => exp.(Xmu * theta_hat[1:pmu])),
@@ -1575,6 +1572,19 @@ function _nb2_logpmf(r, μ, k::Integer)
     return s
 end
 
+# #1794: the zero-truncated NB2 log-pmf at log mean η and size r, k ≥ 1, used by the truncated and
+# hurdle routes. η is used as supplied, with no ±20 cap (drmTMB's `drm_count_kernels.h` has none):
+# with x = η − log r and L = log1p(μ/r) = log(1 + eˣ), the terms are formed on the log scale, so
+# value and derivatives stay finite and agree at any finite η. log(1 − P(0)) = log(1 − e^{−rL});
+# below log(rL) = −37 it equals log(rL) to double precision, which also covers an underflowing eˣ.
+function _truncnb2_logpmf(r, η, k::Integer)
+    x = η - log(r); L = _log1pexp(x)
+    s = -r * L - loggamma(k + 1) + _nb2_loggammadiff(r, k) +
+        k * (x >= 0 ? -_log1pexp(-x) : x - L)
+    z = log(r) + (x < -37 ? x : log(L))
+    return s - (z < -37 ? z : _log1mexp(-exp(z)))
+end
+
 # Hurdle NB2: P(0) = π, P(k>0) = (1-π)·NB(k)/(1-NB(0)) [zero-truncated], with
 # π = logistic(Xhuᵀβ) the hurdle (zero) probability. Uses `_log1mexp` (poisson.jl).
 function _fit_negbin2_hu(fam::NegBinomial2, y, Xμ, Xσ, Xhu, nmμ, nmσ, nmhu, g_tol; offset = nothing)
@@ -1583,7 +1593,7 @@ function _fit_negbin2_hu(fam::NegBinomial2, y, Xμ, Xσ, Xhu, nmμ, nmσ, nmhu, 
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; βh = θ[pμ+pσ+1:pμ+pσ+ph]
-        ημ = clamp.(_eta_with_offset(Xμ, βμ, offset), -20.0, 20.0); ησ = clamp.(Xσ * βσ, -20.0, 20.0)
+        ημ = _eta_with_offset(Xμ, βμ, offset); ησ = clamp.(Xσ * βσ, -20.0, 20.0)
         ηh = Xhu * βh
         s = zero(eltype(θ))
         @inbounds for i in 1:n
@@ -1591,8 +1601,7 @@ function _fit_negbin2_hu(fam::NegBinomial2, y, Xμ, Xσ, Xhu, nmμ, nmσ, nmhu, 
             if iszero_y[i]
                 s -= w[i] * (lπ)
             else
-                μ = exp(ημ[i]); r = exp(-2 * ησ[i])
-                s -= w[i] * (l1mπ + _nb2_logpmf(r, μ, yint[i]) - _log1mexp(_nb2_logpmf(r, μ, 0)))
+                s -= w[i] * (l1mπ + _truncnb2_logpmf(exp(-2 * ησ[i]), ημ[i], yint[i]))
             end
         end
         return s
@@ -1611,7 +1620,7 @@ function _fit_negbin2_hu(fam::NegBinomial2, y, Xμ, Xσ, Xhu, nmμ, nmσ, nmhu, 
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -20.0, 20.0),
                   :hu => _logistic.(Xhu * θ̂[(pμ+pσ+1):(pμ+pσ+ph)]))
-    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
+    _record_clamps!(scales; sigma = (-20.0, 20.0))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
         Optim.iterations(res))
@@ -1853,12 +1862,7 @@ function _fit_truncated_negbin2_sd_regression(fam::TruncatedNegBinomial2,
         eta_sigma = _softclamp.(Xsigma * beta_sigma, -20.0, 20.0, 3.0)
         sdgroup = exp.(Zg * alpha)
         cache = bcache[Threads.threadid()]
-        ll = (i, eta) -> begin
-            mu = exp(clamp(eta, -20.0, 20.0))
-            size = exp(-2 * eta_sigma[i])
-            _nb2_logpmf(size, mu, yint[i]) -
-                _log1mexp(_nb2_logpmf(size, mu, 0))
-        end
+        ll = (i, eta) -> _truncnb2_logpmf(exp(-2 * eta_sigma[i]), eta, yint[i])
         total = zero(eltype(theta))
         for gi in 1:G
             Lg = reshape([sdgroup[gi]], 1, 1)
@@ -1887,7 +1891,7 @@ function _fit_truncated_negbin2_sd_regression(fam::TruncatedNegBinomial2,
     scales = Dict(:sigma => exp.(Xsigma * theta_hat[(pmu+1):(pmu+psigma)]),
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(nAGQ)])
-    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0, 3.0))
+    _record_clamps!(scales; sigma = (-20.0, 20.0, 3.0))
     return _withiterations(_withnll(DrmFit(fam, blocks, names, theta_hat,
         V, -nll(theta_hat), n, Optim.converged(res), means, obs, scales), nll),
         Optim.iterations(res))
@@ -1900,17 +1904,11 @@ function _fit_truncated_negbin2(fam::TruncatedNegBinomial2, y, Xμ, Xσ, nmμ, n
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
-        ημ = clamp.(_eta_with_offset(Xμ, βμ, offset), -20.0, 20.0); ησ = clamp.(Xσ * βσ, -20.0, 20.0)
+        ημ = _eta_with_offset(Xμ, βμ, offset); ησ = clamp.(Xσ * βσ, -20.0, 20.0)
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            μ = exp(ημ[i]); r = exp(-2 * ησ[i])
-            # `_nb2_logpmf` (not `logpdf(_nb2(r,p), ·)`): at extreme dispersion
-            # (log σ ≈ -20..-50, r ~ 1e17-1e43, #866) r + μ rounds to EXACTLY r
-            # and p rounds to EXACTLY 1.0, so `logpdf(·, 0)` is finite while
-            # `logpdf(·, k>0)` is -Inf; the zero-truncation divisor
-            # `_log1mexp(logpdf(d, 0))` then computed -Inf - (-Inf) = NaN. Same
-            # cancellation `_fit_negbin2_hu` fixed (#866; #871).
-            s -= w[i] * (_nb2_logpmf(r, μ, yint[i]) - _log1mexp(_nb2_logpmf(r, μ, 0)))   # divide out P(0): zero-truncated
+            # Log-scale kernel: finite at extreme dispersion (#866; #871) and extreme log mean (#1794).
+            s -= w[i] * _truncnb2_logpmf(exp(-2 * ησ[i]), ημ[i], yint[i])
         end
         return s
     end
@@ -1928,7 +1926,7 @@ function _fit_truncated_negbin2(fam::TruncatedNegBinomial2, y, Xμ, Xσ, nmμ, n
     names = [:mu => nmμ, :sigma => nmσ]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))  # untruncated NB mean μ̂
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -20.0, 20.0))
-    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
+    _record_clamps!(scales; sigma = (-20.0, 20.0))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
         Optim.iterations(res))

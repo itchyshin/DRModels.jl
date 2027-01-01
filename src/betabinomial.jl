@@ -327,7 +327,9 @@ function _fit_betabinomial_sigma_sd_regression(fam::BetaBinomial, successes, tri
         beta_sigma = @view theta[(pmu+1):(pmu+psigma)]
         alpha = @view theta[(pmu+psigma+1):(pmu+psigma+psd)]
         eta_mu = Xmu * beta_mu
-        eta_sigma = clamp.(Xsigma * beta_sigma, -15.0, 15.0)
+        # #1794: only the total log sigma (fixed part plus random effect) is guarded, as drmTMB
+        # guards the total; capping the fixed part first changed the likelihood when b offsets it.
+        eta_sigma = Xsigma * beta_sigma
         sd_group = exp.(Wsd * alpha)
         bcache = zeros(1, G) # local to each evaluation; profile workers cannot race
         ll = (i, eta) -> _betabinomial_logit_ll(
@@ -335,6 +337,15 @@ function _fit_betabinomial_sigma_sd_regression(fam::BetaBinomial, successes, tri
         total = zero(eltype(theta))
         for gi in 1:G
             Lg = reshape([sd_group[gi]], 1, 1)
+            # Beyond +-15 the guard is flat, so a mode search from b = 0 cannot move when the
+            # fixed part is outside it: offer the b that brings the total to 0 instead. The
+            # search keeps b = 0 if that is better (#1794).
+            rows = members[gi]
+            if any(i -> abs(_aghq_primal(eta_sigma[i])) > 15, rows)
+                zz = sum(i -> abs2(re_design[i]), rows)
+                zz > 0 && (bcache[1, gi] =
+                    -sum(i -> re_design[i] * _aghq_primal(eta_sigma[i]), rows) / zz)
+            end
             value, bhat = _aghq_group_logint(ll, members[gi], eta_sigma,
                 Zre, Lg, rule, @view(bcache[:, gi]))
             bcache[1, gi] = isfinite(_aghq_primal(bhat[1])) ? bhat[1] : 0.0
@@ -363,7 +374,7 @@ function _fit_betabinomial_sigma_sd_regression(fam::BetaBinomial, successes, tri
     sd_group = exp.(Wsd * theta_hat[(pmu+psigma+1):end])
     means = Dict(:mu => _logistic.(eta_mu))
     observed = Dict(:mu => successes ./ trials)
-    scales = Dict(:sigma => exp.(eta_sigma),
+    scales = Dict(:sigma => exp.(clamp.(eta_sigma, -15.0, 15.0)),   # the scored sigma
                   :sigma_fixed => exp.(eta_sigma_fixed),
                   :sigma_random_effect => mode_group,
                   :sigma_group_index => Float64.(gidx), :sd_group => sd_group,
