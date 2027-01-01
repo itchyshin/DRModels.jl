@@ -588,7 +588,8 @@ ratios) — so `repeatability(fit)` / `icc(fit)` / `heritability(fit)` **refuse*
 fits rather than pick one silently. Use the two-argument form: `newdata` is a
 column table holding every predictor of the `sd(g)` and `sigma` formulas
 (categorical predictors must contain all levels, in the training coding, so the
-design matches). It returns, per row of `newdata`,
+design matches). A grouping column is not used and its levels are not checked. It
+returns, per row of `newdata`,
 
 - `estimate` — `R(z)`;
 - `se_logit` — the Wald SE of `logit R(z) = 2(α'z − γ'z)`, which is LINEAR in the

@@ -29,7 +29,7 @@ docstring is the authoritative per-route list.
 |---|---|---|---|---|
 | **Marginal PIT** | Random effect integrated out of `F_i` | `(y − Xβ̂) / √(σ̂² + σ̂_b² C_ii)` on the exact Gaussian `phylo(1 \| g)` route | **Default** (`quantile_reference = :marginal`) | No |
 | **Conditional plug-in** | `F_i` at fitted modes | `(y − Xβ̂ − û) / σ̂` | `quantile_reference = :plugin` | **Default** |
-| Fixed-effect only (drmTMB help text, not its code) | No modes, no integration | `(y − Xβ̂) / σ̂` | Not offered | Documented only |
+| Fixed-effect only | No modes, no integration | `(y − Xβ̂) / σ̂` | Not offered | Not offered |
 
 Measured on the Gaussian `phylo(1 | species)` R↔Julia parity harness: the
 **fits** agree (logLik to about 6e-8), but the **residual vectors** can differ
@@ -87,4 +87,4 @@ Families: every response family except Tweedie. SkewNormal fits with `sd(g) ~ �
 - [Prediction, residuals & model comparison](prediction-and-postfit.md) — worked location–scale example and model comparison.
 - [`residuals`](@ref) — full per-route specification in the docstring.
 - [Rosetta (R ↔ Julia)](../rosetta.md) — verb mapping; deliberate parity differences.
-- Twin-track context: drmTMB issue drmTMB#1568 (help text vs conditional code).
+- Twin-track context: drmTMB issue drmTMB#1568. drmTMB's help used to describe the fixed-effect-only form; it now says the residuals are conditional on the random-effect modes, as its code has always computed them.

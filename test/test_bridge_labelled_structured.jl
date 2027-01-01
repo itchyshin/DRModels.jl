@@ -2,12 +2,13 @@
 # row order must give the same fit as the first-appearance order, and an
 # unalignable one must be refused, not fitted against the wrong rows.
 using DRModels
+using StableRNGs
 using Test
 using Random
 using LinearAlgebra
 
 @testset "drm_bridge labelled relmat K / animal A (drmTMB#1512)" begin
-    rng = MersenneTwister(1512)
+    rng = StableRNG(1512)
     G, nrep = 12, 4
     ids = ["id$(lpad(i, 2, '0'))" for i in 1:G]
     # first-appearance order is deliberately NOT sorted
@@ -60,7 +61,7 @@ end
     # R sends numeric ids as Float64 while its row names are strings: id 1 is
     # `1.0` here and "1" in R, and 100000 is `100000.0` here but "1e+05" under
     # R's as.character(). Both must match the plain-integer string.
-    rng = MersenneTwister(15121)
+    rng = StableRNG(15121)
     ids = [100000, 2, 7, 31, 4]
     G, nrep = length(ids), 3
     appear = ids[randperm(rng, G)]
@@ -96,7 +97,7 @@ end
     # The animal-models tutorial documents that `A` must follow the first
     # appearance of `id` in the data. A sorted-id A fitted unlabelled pairs the
     # wrong rows (silently different logLik); with A_labels it matches.
-    rng = MersenneTwister(957)
+    rng = StableRNG(957)
     G, nrep = 15, 4
     ids = ["a$(lpad(i, 2, '0'))" for i in 1:G]          # sorted order
     appear = ids[randperm(rng, G)]                      # first-appearance order
@@ -115,6 +116,15 @@ end
     ref = fit(A = Aappear)                                          # documented order
     lab = fit(A = Asorted, A_labels = ids, structured_group = "id") # sorted + labels
     @test lab["loglik"] ≈ ref["loglik"] atol = 1e-8
+    # A labelled, aligned A does not warn that it has no labels; an unlabelled one
+    # still does, and so does a label alignment to some other column.
+    nolabels(logs) = count(l -> occursin("`A` has no labels", string(l.message)), logs)
+    logged(; kw...) = nolabels(Test.collect_test_logs(() -> fit(; kw...))[1])
+    @test logged(A = Asorted, A_labels = ids, structured_group = "id") == 0
+    @test logged(A = Aappear) == 1
+    dat2 = merge(dat, (; other = id))
+    @test nolabels(Test.collect_test_logs(() -> drm_bridge(; formula = f, family = "gaussian",
+        data = dat2, A = Asorted, A_labels = ids, structured_group = "other"))[1]) == 1
     # Direct drm(): `ids =` labels the sorted A (the route the tutorial names).
     fd = bf(@formula(y ~ x + animal(1 | id)), @formula(sigma ~ 1))
     ll_direct(; kw...) = loglik(drm(fd, Gaussian(); data = dat, kw...))

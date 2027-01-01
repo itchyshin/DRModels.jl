@@ -54,6 +54,16 @@ Relative tolerance below which a Hessian eigenvalue counts as numerically zero.
 # is 0.73 orders, comfortable but not enormous.
 const _VCOV_RTOL = 3e-8
 
+# Check before symmetrising: broadcasting a singleton row against its transpose
+# can manufacture a square matrix from a nonsquare input.
+function _require_square_vcov_block(M::AbstractMatrix, label::AbstractString,
+                                    context::AbstractString = "")
+    m, n = size(M)
+    m == n && return nothing
+    ctx = isempty(context) ? "" : " ($(context))"
+    throw(DimensionMismatch("$label$ctx must be square; got a $(m)×$(n) matrix."))
+end
+
 """
     _vcov_from_hessian(H; context = "")
 
@@ -94,6 +104,7 @@ of the data (see `_flat_units_free`). That step can only remove flags and warnin
 """
 function _vcov_from_hessian(H::AbstractMatrix; context::AbstractString = "",
                             flag_flat::Bool = true)
+    _require_square_vcov_block(H, "Hessian", context)
     Hs = Matrix(H)
     Hs = Matrix(Symmetric(_sym_mid.(Hs, Hs')))
     isempty(Hs) && return Hs
@@ -247,6 +258,11 @@ const _CENTRING_RTOL = 1e-10
 # `_inverse_if_centred_regular`): below it fewer than four digits survive.
 const _CENTRING_MIN_SHARE = 1e-12
 
+# The same share for reading the status only (`_centred_vcov_usable`): rounding is then at most 2% of
+# a curvature. Measured on `year + year^2` near 2000: about 4e-15 over three years (covariance wrong
+# by 60% or more), 3e-14 over five (by up to 17%) and 1e-13 over seven (by up to 3%).
+const _STATUS_MIN_SHARE = 1e-14
+
 # The numeric predictors of the terms `ft.rhs` in `data`: the candidates for centring. `skip`
 # are columns that are left as they are: the response, and the argument of `poly`, whose
 # stored basis does not depend on the origin.
@@ -267,8 +283,9 @@ end
 
 # The design of the terms `ft.rhs` from `data` with each predictor in `vars` replaced by
 # itself minus its mean over the rows `used` (the rows the fit keeps), or `nothing` when the
-# terms cannot be evaluated there (`log(mass)` with `mass` centred).
-function _centred_design(ft, data, vars, used)
+# terms cannot be evaluated there (`log(mass)` with `mass` centred). For a pair `(v, w)` in
+# `squares`, `w` is replaced by the square of the centred `v` instead (#936).
+function _centred_design(ft, data, vars, used, squares = Tuple{Symbol,Symbol}[])
     try
         cols = Tables.columntable(data)
         shifted = Dict{Symbol,Vector{Float64}}()
@@ -278,6 +295,9 @@ function _centred_design(ft, data, vars, used)
             isempty(ok) && return nothing
             shifted[v] = x .- sum(ok) / length(ok)
         end
+        for (v, w) in squares
+            shifted[w] = shifted[v] .^ 2
+        end
         nms = keys(cols)
         X = modelcols(ft.rhs, NamedTuple{nms}(Tuple(get(shifted, k, getproperty(cols, k)) for k in nms)))
         return X isa AbstractMatrix ? Matrix{Float64}(X) : reshape(Float64.(collect(X)), :, 1)
@@ -285,6 +305,15 @@ function _centred_design(ft, data, vars, used)
         err isa InterruptException && rethrow()
         return nothing
     end
+end
+
+# The pairs `(v, w)` of the predictors `vars` in which the column `w` holds the square of `v`
+# (`year2 = year .^ 2`) in every row the fit keeps (#936).
+function _square_pairs(data, vars, used)
+    cols = Tables.columntable(data)
+    holds_square(z, x) = all(i -> !used[i] || z[i] == x[i]^2 || !(isfinite(x[i]) && isfinite(z[i])), eachindex(x))
+    return [(v, w) for v in vars for w in vars if v !== w &&
+            holds_square(Float64.(getproperty(cols, w)), Float64.(getproperty(cols, v)))]
 end
 
 # `B` with `Xc = X * B`, by least squares on the columns of `X` scaled to unit length, or
@@ -325,8 +354,9 @@ end
 # `fit.theta`; `nothing` when no block of coefficients has a centred form. A block is paired
 # with the design of the call that has its coefficient names. `CumulativeLogit` drops the
 # intercept column of the `mu` design and its first cutpoint takes that place, with the
-# opposite sign (`cutpoint - eta`), so the two blocks are solved together.
-function _centring_map(fit, idx::AbstractVector{<:Integer}, recs)
+# opposite sign (`cutpoint - eta`), so the two blocks are solved together. `squares` is
+# passed on to `_centring_of_design`.
+function _centring_map(fit, idx::AbstractVector{<:Integer}, recs; squares::Bool = false)
     A = Matrix{Float64}(I, length(idx), length(idx))
     found = false
     designs = lock(() -> copy(recs.designs), recs.lock)
@@ -343,7 +373,7 @@ function _centring_map(fit, idx::AbstractVector{<:Integer}, recs)
         for D in Iterators.reverse(designs)
             keep = cut === nothing ? collect(eachindex(D.names)) : findall(!=("(Intercept)"), D.names)
             D.names[keep] == names || continue
-            B = _centring_of_design(D, keep, cut !== nothing)
+            B = _centring_of_design(D, keep, cut !== nothing; squares)
             B === nothing && break
             A[coords, coords] = B[1:length(coords), :]
             cut === nothing || (A[cut, coords] = -B[end, :])
@@ -360,7 +390,13 @@ end
 # evaluated (`log(mass)`), is not finite, leaves the columns of `X` (`x^2` without `x`) or
 # loses one of them (`temp > 20`) stays as it is. Those that pass are centred together, and `B` is solved once more for
 # that design; `nothing` when none passes or the joint design leaves the columns of `X`.
-function _centring_of_design(D, keep::AbstractVector{Int}, constant::Bool)
+#
+# With `squares = true`, asked for by the status only (`_note_status_centring`), a column that
+# holds the square of another predictor becomes the square of the centred one, as `year^2` does
+# (#936). The terms must allow it: with `tr & year2` but no `tr & year`, `tr & (year - m)^2` is not in
+# the columns of `X`. So each such pair is tried in turn and kept only if the joint design stays
+# in the columns of `X`; otherwise the column is itself minus its mean, like any other predictor.
+function _centring_of_design(D, keep::AbstractVector{Int}, constant::Bool; squares::Bool = false)
     X = D.X[:, keep]
     passed = Symbol[]
     for v in D.candidates()
@@ -369,9 +405,116 @@ function _centring_of_design(D, keep::AbstractVector{Int}, constant::Bool)
         _centring_block(X, Xv[:, keep], constant) === nothing || push!(passed, v)
     end
     isempty(passed) && return nothing
-    Xc = D.centred(passed)
-    (Xc === nothing || size(Xc) != size(D.X)) && return nothing
-    return _centring_block(X, Xc[:, keep], constant)
+    function joint(pairs)
+        Xc = D.centred(passed, pairs)
+        (Xc === nothing || size(Xc) != size(D.X)) && return nothing
+        return _centring_block(X, Xc[:, keep], constant)
+    end
+    kept = Tuple{Symbol,Symbol}[]
+    B = joint(kept)
+    squares || return B
+    for pair in D.squares(passed)
+        Bs = joint([kept; pair])
+        Bs === nothing || (push!(kept, pair); B = Bs)
+    end
+    return B
+end
+
+# #936: `convergence_status` reads the size of standard errors, the positive definiteness of
+# the covariance and the size of the gradient, and all three depend on the origin of the
+# predictors: with `year` near 2000 and `year^2` the intercept, 2000 years from the data, has a
+# standard error near 1e4 in a fit whose curve is estimated as well as with a centred `year`.
+# And because the inflated-SE rule compares with the median, that intercept can hide two
+# predictors that are nearly the same. When a standard error is above the floor of that rule, or
+# the covariance is not positive definite as it is, the map to the coordinates of the same
+# model with every numeric predictor centred is kept with the fit, and the status is read there
+# (`_status_centring`). No standard error above the floor means no inflated one, so an ordinary
+# fit keeps nothing. Estimates, covariance and log-likelihood are not changed.
+function _note_status_centring(fit, recs, guard_vcov)
+    (fit isa DrmFit && fit.nll !== nothing) || return fit
+    V = fit.vcov
+    (size(V, 1) == size(V, 2) == length(fit.theta) && all(isfinite, V)) || return fit
+    needed = !_twin_vcov_positive_definite(_twin_vcov_for_pd_test(fit, V)) ||
+        any(>=(_TWIN_INFLATED_SE_FLOOR), _twin_standard_errors(V) ./ _twin_se_scales(fit))
+    needed || !fit.converged || return fit
+    A = _centring_map(fit, eachindex(fit.theta), recs; squares = true)
+    A === nothing && return fit
+    Vc = _centred_vcov(V, A)
+    # Rounding can use up the digits of `Vc`; the covariance is then judged as it is.
+    _twin_vcov_positive_definite(_twin_vcov_for_pd_test(fit, Vc)) || return fit
+    # An inflated error in the centred model is reported whatever its digits.
+    _twin_inflated_se(_twin_standard_errors(Vc) ./ _twin_se_scales(fit)) ||
+        _centred_vcov_usable(fit, A, recs, guard_vcov) || return fit
+    stalled = _stalled_at_optimum(fit, A, Vc)
+    needed || stalled || return fit
+    fit.scales[:centring_map] = vec(A)
+    return stalled ? _withoptimflag(fit, true) : fit
+end
+
+# With a column like `year^2` (4e6) rounding alone keeps the gradient above the optimiser's
+# absolute limit of 1e-8. At the optimum the line search then finds no better point, or the
+# default iteration limit is reached, and the route reports the fit as not converged. True when
+# the origin of a predictor is the likely cause (some standard error is at least 100 times that
+# of the centred model) and the Newton step of the centred model is within the tolerance of
+# `_unitfree_converged`. A limit the user set (`maxit`) and a scale that ran off are left alone.
+function _stalled_at_optimum(fit, A::AbstractMatrix, Vc::AbstractMatrix)
+    (fit.converged || fit.failed || fit.estim_method !== :ML || _scale_runoff(fit.scales)) && return false
+    report = fit.control_info
+    report isa DRMControlReport && report.control.maxit !== nothing && return false
+    se = sqrt.(diag(Vc))
+    any(sqrt.(diag(fit.vcov)) .>= 100 .* se) || return false
+    g = _fit_objective_gradient(fit)
+    g === nothing && return false
+    return all(abs.(Vc * (A' * g)) .<= _UNITFREE_SE_TOL .* se)
+end
+
+_withoptimflag(fit, converged::Bool) = DrmFit(fit.family, fit.blocks, fit.coefnames, fit.theta,
+    fit.vcov, fit.loglik, fit.nobs, converged, fit.means, fit.obs, fit.scales, fit.formula, fit.nll,
+    fit.nllgrad, fit.ranef, fit.estim_method, fit.reml_loglik, fit.ml_loglik, fit.marginal,
+    fit.phylo_penalty, fit.penalty, fit.iterations, fit.phylo_scale, fit.control_info,
+    fit.uncertainty, fit.geometry)
+
+# Covariance of the coefficients of the centred model, `b = A \ theta`.
+function _centred_vcov(V::AbstractMatrix, A::AbstractMatrix)
+    F = lu(A)
+    Vc = F \ V
+    Vc = Matrix((F \ Vc')')
+    return _sym_mid.(Vc, Vc')
+end
+
+# Whether the covariance of the fit can be judged in the centred coordinates `A`. The guard warns
+# and uses a pseudo-inverse when rounding leaves too few digits in the Hessian. With `year^2` over
+# seven years near 2000 that is within a few percent of the covariance; over three years it is
+# wrong by any factor, and such a fit must not read `:converged`. So a share `_STATUS_MIN_SHARE` of
+# each curvature must be left after centring, and the stored covariance must agree to 10% with the
+# inverse taken there. `guard_vcov` is the covariance before `_reconcile_guard_flags`, by which
+# the record is found; with no record the covariance is an ordinary inverse.
+function _centred_vcov_usable(fit, A, recs, guard_vcov)
+    rec, idx, builds = lock(() -> _find_guard_record(recs, guard_vcov, Int[]), recs.lock)
+    rec === nothing && return true
+    Ai = _centring_map(fit, idx, recs; squares = true)
+    V = Ai === nothing ? nothing :
+        _inverse_if_centred_regular(rec.H, Ai; min_share = _STATUS_MIN_SHARE, noise = 1)
+    V === nothing && return false
+    ref = _centred_vcov(foldl((v, build) -> build(v), builds; init = V), A)
+    s = sqrt.(abs.(diag(ref)))
+    return all(abs.(_centred_vcov(fit.vcov, A) .- ref) .<= 0.1 .* s .* s')
+end
+
+# The map kept by `_note_status_centring`, or `nothing`.
+function _status_centring(fit)
+    a = get(fit.scales, :centring_map, nothing)
+    a === nothing && return nothing
+    p = length(fit.theta)
+    return length(a) == p^2 ? reshape(a, p, p) : nothing
+end
+
+# The covariance that the status is read from: that of the centred model when the fit keeps the map,
+# else `fit.vcov`. The printout and `check_drm` read positive definiteness here too, so that they
+# do not contradict the status: the raw covariance of `year + year^2` can miss it by rounding alone.
+function _status_vcov(fit)
+    A = _status_centring(fit)
+    return A === nothing ? fit.vcov : _centred_vcov(fit.vcov, A)
 end
 
 # Inverse of `Hs` computed on `A' Hs A` at unit diagonal, the Hessian of the model with
@@ -382,18 +525,20 @@ end
 # curvature that is left, says how many digits survived: at most `_CENTRING_MIN_SHARE`
 # means none worth judging, and the rounding error that is left, about `eps / r` on the
 # unit-diagonal form, raises the tolerance so that noise is not read as a regular matrix.
-function _inverse_if_centred_regular(Hs::AbstractMatrix, A::AbstractMatrix)
+# `min_share` and `noise` are looser for the status (`_centred_vcov_usable`).
+function _inverse_if_centred_regular(Hs::AbstractMatrix, A::AbstractMatrix;
+                                     min_share::Real = _CENTRING_MIN_SHARE, noise::Real = 1e3)
     Hc = A' * Hs * A
     Hc = Matrix(Symmetric(_sym_mid.(Hc, Hc')))
     dc = diag(Hc)
     all(>(0), dc) || return nothing
     Aa = abs.(A)
     r = minimum(dc ./ diag(Aa' * abs.(Hs) * Aa))
-    r > _CENTRING_MIN_SHARE || return nothing
+    r > min_share || return nothing
     sc = 1 ./ sqrt.(dc)
     Cc = Symmetric(Hc .* sc .* sc')
     ev = eigvals(Cc)
-    minimum(ev) > max(_VCOV_RTOL, 1e3 * eps() / r) * maximum(ev) || return nothing
+    minimum(ev) > max(_VCOV_RTOL, noise * eps() / r) * maximum(ev) || return nothing
     V = A * (inv(Cc) .* sc .* sc') * A'
     return Matrix(Symmetric(_sym_mid.(V, V')))
 end
@@ -475,8 +620,8 @@ const _GuardItem = NamedTuple{(:H, :V, :flat, :context, :rcond, :warn),
 const _GuardLink = NamedTuple{(:from, :to, :idx, :build),
     Tuple{Matrix{Float64},Matrix{Float64},Vector{Int},Function}}
 
-const _GuardDesign = NamedTuple{(:names, :X, :candidates, :centred),
-    Tuple{Vector{String},Matrix{Float64},Function,Function}}
+const _GuardDesign = NamedTuple{(:names, :X, :candidates, :centred, :squares),
+    Tuple{Vector{String},Matrix{Float64},Function,Function,Function}}
 
 mutable struct _GuardRecords
     lock::ReentrantLock
@@ -486,8 +631,9 @@ mutable struct _GuardRecords
     # (the smallest when a name occurs more than once); see `_note_design_norms!`.
     norms::Dict{String,Float64}
     # The designs built during the call: coefficient names, the matrix, `candidates()`, its
-    # numeric predictors, and `centred(vars)`, the design of the same terms with the
-    # predictors `vars` centred (`_centring_of_design`).
+    # numeric predictors, `centred(vars, squares)`, the design of the same terms with the
+    # predictors `vars` centred, and `squares(vars)`, the pairs in which one predictor holds the
+    # square of another (`_centring_of_design`).
     designs::Vector{_GuardDesign}
 end
 _GuardRecords() = _GuardRecords(ReentrantLock(), _GuardItem[], _GuardLink[], Dict{String,Float64}(),
@@ -512,6 +658,11 @@ end
 # is held fixed: it adds nothing to the covariance of β̂, and its own row stays NaN.
 function _joint_vcov(Vβ::AbstractMatrix, J::AbstractMatrix, Vθ::AbstractMatrix)
     p, k = size(J)
+    # Singleton covariance blocks would otherwise broadcast across parameters.
+    size(Vβ) == (p, p) || throw(DimensionMismatch(
+        "Vβ must be $(p)×$(p) for a Jacobian with $p rows; got $(size(Vβ))."))
+    size(Vθ) == (k, k) || throw(DimensionMismatch(
+        "Vθ must be $(k)×$(k) for a Jacobian with $k columns; got $(size(Vθ))."))
     keep = setdiff(1:k, _flagged_coords(Vθ))
     all(isfinite, @view Vθ[keep, keep]) || (keep = collect(1:k))
     Jk = J[:, keep]
@@ -527,10 +678,11 @@ end
 # Called by `_design` for every design matrix it builds. Inside a `drm` call the squared
 # norm of each column is kept, so that the coefficient on a covariate can be judged
 # per unit of that covariate (`_flat_units_free`), and so is the design itself with
-# `candidates` and `centred`, which build its centred form when that is asked for
+# `candidates`, `centred` and `squares`, which build its centred form when that is asked for
 # (`_centring_of_design`). Elsewhere it does nothing.
 function _note_design_norms!(names, X::AbstractMatrix, candidates::Function = () -> Symbol[],
-                             centred::Function = vars -> nothing)
+                             centred::Function = (vars, squares = nothing) -> nothing,
+                             squares::Function = vars -> Tuple{Symbol,Symbol}[])
     r = get(task_local_storage(), _GUARD_RECORDS_KEY, nothing)
     r isa _GuardRecords || return nothing
     lock(r.lock) do
@@ -542,7 +694,7 @@ function _note_design_norms!(names, X::AbstractMatrix, candidates::Function = ()
         end
         length(names) == size(X, 2) && X isa Matrix{Float64} &&
             push!(r.designs, (names = [String(nm) for nm in names], X = X,
-                              candidates = candidates, centred = centred))
+                              candidates = candidates, centred = centred, squares = squares))
     end
     return nothing
 end
@@ -815,17 +967,19 @@ end
 function _find_guard_record(recs::_GuardRecords, V::AbstractMatrix, alias::AbstractVector{<:Integer})
     idx = collect(axes(V, 1))
     builds = Function[]
-    for _ in 0:length(recs.links)
-        k = findlast(r -> _same_except(r.V, V, alias), recs.items)
-        k === nothing || return recs.items[k], idx, builds
-        l = findlast(r -> _same_except(r.to, V, alias), recs.links)
-        l === nothing && break
-        link = recs.links[l]
+    # Each step is followed once, before the record is looked for: a step that rescales only
+    # withheld (NaN) rows gives the same matrix back, and must still be repeated.
+    links = recs.links
+    while (l = findlast(r -> _same_except(r.to, V, alias), links)) !== nothing
+        link = links[l]
         V = link.from
         alias = [j for j in eachindex(link.idx) if link.idx[j] in alias]
         idx = idx[link.idx]
         pushfirst!(builds, link.build)
+        links = links[1:(l - 1)]
     end
+    k = findlast(r -> _same_except(r.V, V, alias), recs.items)
+    k === nothing || return recs.items[k], idx, builds
     return nothing, Int[], Function[]
 end
 
@@ -849,6 +1003,9 @@ end
 # on a flagged coordinate gets NaN; a row that does not keeps its variance, because
 # `0 * NaN` must not remove it. With no flagged coordinate this is the plain product.
 function _delta_variances(X::AbstractMatrix, V::AbstractMatrix)
+    _require_square_vcov_block(V, "Delta-method covariance V")
+    size(X, 2) == size(V, 1) || throw(DimensionMismatch(
+        "Delta-method design X has $(size(X, 2)) columns but covariance V has $(size(V, 1)) coordinates."))
     flagged = _flagged_coords(V)
     isempty(flagged) && return vec(sum((X * V) .* X; dims = 2))
     keep = setdiff(axes(V, 1), flagged)
@@ -874,6 +1031,8 @@ throwing (owner decision 14: NaN-predictor fits rely on it).
 """
 function _vcov_from_hessian_checked(H::AbstractMatrix, data_finite::Bool;
                                     context::AbstractString = "")
+    # A malformed block is not a degenerate optimum, even when it contains NaN.
+    _require_square_vcov_block(H, "Hessian", context)
     hf = all(isfinite, H)
     (hf || !data_finite) && return (_vcov_from_hessian(H; context = context), hf)
     @warn "The Hessian is not finite at the optimum (a scale parameter has run off " *
@@ -893,6 +1052,7 @@ Only a matrix that is not numerically positive definite is passed to
 [`_vcov_from_hessian`](@ref), which warns and falls back.
 """
 function _vcov_from_gram(G::AbstractMatrix; context::AbstractString = "")
+    _require_square_vcov_block(G, "Gram matrix", context)
     Gm = Matrix(G); Gs = Matrix(Symmetric(_sym_mid.(Gm, Gm')))
     all(isfinite, Gs) || return _vcov_from_hessian(Gs; context = context)
     F = cholesky(Symmetric(Gs); check = false)
@@ -980,6 +1140,7 @@ NaN-vcov convention of the other guarded Hessian helpers) rather than crashing i
 Hessian (e.g. NaN in a predictor) must keep throwing.
 """
 function _vcov_from_fd_hessian(H::AbstractMatrix; context::AbstractString = "")
+    _require_square_vcov_block(H, "Finite-difference Hessian", context)
     all(isfinite, H) || return fill(NaN, size(H)...)
     return _vcov_from_hessian(H; context = context)
 end

@@ -1,10 +1,11 @@
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 using Distributions: Normal
 import Serialization
 
 @testset "Binomial related-matrix random-slope SD regression" begin
-    rng = MersenneTwister(20261028)
+    rng = StableRNG(20261028)
     G, n_each = 64, 32
     group_index = repeat(1:G; inner = n_each)
     group = ["g$(i)" for i in group_index]
@@ -46,8 +47,8 @@ import Serialization
 
     draw_seed = 202610281
     simulator = DRModels._marginal_simulator_build(fit, data; K)
-    actual_draw = simulator(MersenneTwister(draw_seed))
-    oracle_rng = MersenneTwister(draw_seed)
+    actual_draw = simulator(StableRNG(draw_seed))
+    oracle_rng = StableRNG(draw_seed)
     field = sd_group .* (cholesky(Symmetric(K)).L * randn(oracle_rng, G))
     eta_fixed = predict(fit, data; type = :link)
     expected_probability = Distributions.logistic.(
@@ -58,7 +59,7 @@ import Serialization
     @test actual_draw == expected_draw
 
     boot = bootstrap_result(fit; data, B = 1, K,
-        rng = MersenneTwister(202610282), failures = :error,
+        rng = StableRNG(202610282), failures = :error,
         check_converged = true)
     @test boot.attempted == 1
     @test boot.used == 1
@@ -67,7 +68,7 @@ end
 
 @testset "Binomial probit and cloglog related-matrix random-slope SD regression" begin
     for (link, seed_offset) in ((:probit, 0), (:cloglog, 1))
-        rng = MersenneTwister(20261050 + seed_offset)
+        rng = StableRNG(20261050 + seed_offset)
         G, n_each = 64, 32
         matrix_order = vcat(collect(7:G), 1:6)
         group_index = repeat(1:G; inner = n_each)
@@ -106,8 +107,8 @@ end
 
         draw_seed = 202610510 + seed_offset
         simulator = DRModels._marginal_simulator_build(fit, data; K)
-        actual_draw = simulator(MersenneTwister(draw_seed))
-        oracle_rng = MersenneTwister(draw_seed)
+        actual_draw = simulator(StableRNG(draw_seed))
+        oracle_rng = StableRNG(draw_seed)
         field = group_sd .* (cholesky(Symmetric(K)).L * randn(oracle_rng, G))
         eta_fixed = predict(fit, data; type = :link)
         eta_draw = eta_fixed .+ x .* field[group_index]

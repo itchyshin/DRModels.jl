@@ -20,6 +20,22 @@ using Distributions: TDist, logpdf
 # (ν+1)/2·log1p(z²/ν) = (1+r)/2 · z² · log1p(u)/u with u = z²r. As ην → ∞ this
 # tends exactly to the Normal logpdf. Below the switch, TDist is accurate (< 1e-12).
 function _student_logpdf_std(z, ην)
+    if abs(z) > sqrt(floatmax(Float64))
+        isinf(z) && return -Inf
+        # Form log(z²/ν) without squaring z or exponentiating a large ην.
+        logν = ην > 7 ? ην + log1p(2 * exp(-ην)) : log(2 + exp(ην))
+        a = 2 * log(abs(z)) - logν
+        if a > 0
+            # log1p(exp(a)) in the far tail. The normalising constant is
+            # the density at zero on the log scale.
+            halfν1 = exp(ην - log(2)) + 1.5
+            return _student_logpdf_std(zero(z), ην) - halfν1 * (a + log1p(exp(-a)))
+        end
+        # Here ν ≥ z² exceeds Float64 range. Half the square can still fit.
+        u = exp(a)
+        L = u < 1e-8 ? 1 - u / 2 : log1p(u) / u
+        return -(z / 2) * (z * L)
+    end
     ην > 7 || return logpdf(TDist(2 + exp(ην)), z)
     e = exp(-ην); r = e / (1 + 2e)                  # r = 1/ν, → 0 without overflow
     u = z^2 * r
@@ -82,9 +98,17 @@ end
 
 Student-t response family: identity link on the location `μ`, log link on the
 scale `σ`, and the degrees of freedom as `ν = 2 + exp(η)` (so `ν > 2` and the
-variance is always finite; `ν` coefficients act on `log(ν − 2)`). Note that `σ` is
+variance is always finite; `ν` coefficients act on `log(ν − 2)`). In `Float64`,
+`2 + exp(η)` rounds to `2.0` once `exp(η) <= 2^-52` (`η <= -52 * log(2) ≈ -36.04`);
+public fitted scales (`fit.scales[:nu]`, `sigma(fit)[:nu]`) and response-scale
+predictions (`predict_parameters`) floor the published `ν` at
+`nextfloat(2.0)` for finite working coordinates, so it stays strictly above `2`, while the working
+coordinate `η` (`coef(fit, :nu)`, `type = :link`) and likelihood evaluations remain
+unmodified. Note that `σ` is
 the scale, not the standard deviation: for `ν > 2`, `SD[y] = σ·sqrt(ν/(ν − 2))`
-(mirroring `drmTMB`). Robust sibling of [`Gaussian`](@ref) — heavy tails downweight
+(mirroring `drmTMB`). When a fit reaches the `ν → 2⁺` finite-variance boundary
+(`ν − 2 < 1e-6`), the response variance diverges and variance-dependent reports or
+Wald SEs for `nu` are not valid (`convergence_status` is `:boundary` only when every row is near this boundary). Robust sibling of [`Gaussian`](@ref) — heavy tails downweight
 outliers, and `ν → ∞` tends to Gaussian. Mirrors `drmTMB`'s `student` family.
 
 ```julia
@@ -136,6 +160,19 @@ struct Student end
     return _warn_student_nu_boundary(_withuncertainty(_drm_student_fit(f, fam; se = se, kwargs...), se))
 end
 
+# Response-scale degrees of freedom ν = 2 + exp(η) for Student() (Refs #2070).
+# In Float64, `2.0 + exp(η)` rounds to exact `2.0` once `exp(η) <= 2^-52`
+# (`η <= -52 * log(2) ≈ -36.0437`), collapsing a finite working coordinate onto the
+# infinite-variance boundary `ν = 2`. For every finite `η`, keep the published
+# response-scale value strictly above 2 by flooring at `nextfloat(2.0)` while leaving
+# the working coordinate `η` untouched for likelihood evaluation and diagnostics.
+# Non-finite `η` keeps plain `2.0 + exp(η)` (`2.0` at `-Inf`, `Inf` at `+Inf`, `NaN` at `NaN`).
+function _student_nu_response(η::Real)
+    ηf = Float64(η)
+    ν = 2.0 + exp(ηf)
+    return isfinite(ηf) && ν == 2.0 ? nextfloat(2.0) : ν
+end
+
 # #969: Student ν at the Gaussian limit. When the data have no heavy tails the ML
 # estimate runs to ν → ∞ (1/ν → 0): the likelihood is flat in the ν linear predictor,
 # the Hessian is singular there, and the pseudo-inverse can hand back a variance of
@@ -145,6 +182,8 @@ end
 # are NOT changed (how the ν SE should be reported is an owner decision; see #969).
 # `1/ν < 1e-3` is the cut the issue's harness uses.
 const _STUDENT_NU_BOUNDARY_INV = 1e-3
+# Refs #2070: Student ν at the lower finite-variance boundary (ν → 2⁺, η → −∞).
+const _STUDENT_NU_LOWER_BOUNDARY_EXCESS = 1e-6
 
 # Largest fitted ν over the rows, or `nothing` if the fit has no finite ν.
 function _student_nu_boundary(fit::DrmFit)
@@ -164,18 +203,81 @@ function _student_all_gaussian_limit(fit::DrmFit)
     return all(ν -> 1 / ν < _STUDENT_NU_BOUNDARY_INV, fit.scales[:nu])
 end
 
+# Published response-scale validity for Student `nu`: every used row must satisfy
+# `nu > 2` (not `<= 2` and not `NaN`). Checked separately from the working coordinate
+# so diagnostics distinguish a near-boundary fit (`nu == nextfloat(2.0)`, `η << 0`)
+# from an invalid response-scale parameter (`nu <= 2` or `NaN`).
+function _student_nu_response_valid(fit::DrmFit)
+    fit.family isa Student || return true
+    nu = get(fit.scales, :nu, nothing)
+    nu === nothing && return true
+    nu_used = _on_used_rows(fit, nu)
+    return !isempty(nu_used) && all(v -> !isnan(v) && v > 2.0, nu_used)
+end
+
+# Per-row excess `ν - 2 = exp(η)` for a Student() fit, preferring the retained
+# working coordinate `:eta_nu` when present and consistent with `scales[:nu]`, and
+# falling back to `scales[:nu] .- 2` otherwise. Returns `nothing` when not applicable
+# or when the published `scales[:nu]` is invalid (`<= 2` or `NaN`).
+function _student_nu_excess(fit::DrmFit)
+    fit.family isa Student || return nothing
+    nu = get(fit.scales, :nu, nothing)
+    nu === nothing && return nothing
+    nu_used = _on_used_rows(fit, nu)
+    (!isempty(nu_used) && all(v -> !isnan(v) && v > 2.0, nu_used)) || return nothing
+    eta = get(fit.scales, :eta_nu, nothing)
+    if eta !== nothing
+        eta_used = _on_used_rows(fit, eta)
+        if length(eta_used) == length(nu_used) &&
+           all(i -> isfinite(eta_used[i]) &&
+                    _student_nu_response(eta_used[i]) === Float64(nu_used[i]),
+               eachindex(nu_used))
+            return exp.(Float64.(eta_used))
+        end
+    end
+    return Float64.(nu_used) .- 2.0
+end
+
+# Smallest fitted excess `ν - 2` over the rows when any row is at the lower
+# finite-variance boundary (`ν - 2 < _STUDENT_NU_LOWER_BOUNDARY_EXCESS`), else `nothing`.
+function _student_nu_lower_boundary(fit::DrmFit)
+    ex = _student_nu_excess(fit)
+    ex === nothing && return nothing
+    exmin = minimum(ex)
+    return exmin < _STUDENT_NU_LOWER_BOUNDARY_EXCESS ? exmin : nothing
+end
+
+# Is the WHOLE fit at the lower finite-variance boundary (`ν → 2⁺`)?
+function _student_all_lower_boundary(fit::DrmFit)
+    ex = _student_nu_excess(fit)
+    ex === nothing && return false
+    return all(d -> d < _STUDENT_NU_LOWER_BOUNDARY_EXCESS, ex)
+end
+
 function _warn_student_nu_boundary(fit)
     fit isa DrmFit || return fit
-    νmax = _student_nu_boundary(fit)
-    νmax === nothing && return fit
     get(task_local_storage(), :drm_quiet_boundary, false) === true && return fit
-    @warn "drm: Student() degrees of freedom ν reached the Gaussian limit (fitted ν up to " *
-          "$(round(νmax; sigdigits = 3)), 1/ν < $(_STUDENT_NU_BOUNDARY_INV)): boundary (limit). " *
-          "The likelihood is flat in the `nu` coefficients, so their estimates are an arbitrary " *
-          "optimiser stop and their Wald SE / interval are NOT valid (a reported SE of 0 means " *
-          "'not computable', not 'precise'). The Gaussian family is the appropriate model; " *
-          "compare it by likelihood ratio with a 0.5χ²₀ + 0.5χ²₁ boundary mixture (DRModels.jl #969). " *
-          "`stderror` and `vcov` are unchanged; `convergence_status` is :boundary if every row is there."
+    νmax = _student_nu_boundary(fit)
+    if νmax !== nothing
+        @warn "drm: Student() degrees of freedom ν reached the Gaussian limit (fitted ν up to " *
+              "$(round(νmax; sigdigits = 3)), 1/ν < $(_STUDENT_NU_BOUNDARY_INV)): boundary (limit). " *
+              "The likelihood is flat in the `nu` coefficients, so their estimates are an arbitrary " *
+              "optimiser stop and their Wald SE / interval are NOT valid (a reported SE of 0 means " *
+              "'not computable', not 'precise'). The Gaussian family is the appropriate model; " *
+              "compare it by likelihood ratio with a 0.5χ²₀ + 0.5χ²₁ boundary mixture (DRModels.jl #969). " *
+              "`stderror` and `vcov` are unchanged; `convergence_status` is :boundary if every row is there."
+    end
+    exmin = _student_nu_lower_boundary(fit)
+    if exmin !== nothing
+        @warn "drm: Student() degrees of freedom ν reached the finite-variance lower boundary " *
+              "(ν → 2⁺, fitted ν − 2 down to $(round(exmin; sigdigits = 3)) < $(_STUDENT_NU_LOWER_BOUNDARY_EXCESS)): " *
+              "boundary (limit). Published response-scale ν values for finite working coordinates stay " *
+              "strictly above 2 (floored at nextfloat(2.0) when 2 + exp(η) rounds to 2.0), while the " *
+              "working coordinate η (`coef(fit, :nu)` / `type = :link`) is unchanged. Because ν is at " *
+              "the ν → 2⁺ boundary, the response variance σ²·ν/(ν − 2) diverges and variance-dependent " *
+              "summaries or Wald SEs for `nu` are not valid; `convergence_status` is :boundary if every " *
+              "row is there (Refs #2070)."
+    end
     return fit
 end
 
@@ -190,6 +292,9 @@ end
 function _drm_student_fit(f::DrmFormula, fam::Student; data, g_tol::Real = 1e-8,
              se::Bool = true, marginal::Symbol = :LA, coords = nothing)
     _drm_entry_guard(f, fam, data; coords = coords)   # #1027 #1022
+    # #1219: `maxit` / `start` / `multi_start` with a random intercept are honoured by the default
+    # `(1 | g)` fitter only.
+    _ctl_require_default_route(fam, marginal === :LA, "`marginal`")
     # `marginal = :Laplace` (opt-in, ordinary `(1 | g)` on the mean): the TMB-convention
     # Laplace integrator drmTMB uses; the default `:LA` is unchanged (adaptive GHQ).
     laplace = _scalar_laplace_requested(marginal)
@@ -244,7 +349,11 @@ function _drm_student_fit(f::DrmFormula, fam::Student; data, g_tol::Real = 1e-8,
     y, Xμ, nmμ = _design(f.response, fixed_mu, data)
     _, Xσ, nmσ = _design(f.response, get(rhs, :sigma, ConstantTerm(1)), data)
     _, Xν, nmν = _design(f.response, get(rhs, :nu, ConstantTerm(1)), data)
-    if laplace && !(length(re) == 1 && _re_kind(re[1][1])[1] in (:intercept, :slope))
+    # Independent intercepts and slopes `(1 | g) + (0 + x | g)` are fitted by this Laplace approximation
+    # already and the fit says so (`fit.marginal === :Laplace`), so naming it asks for the same fit.
+    # A bootstrap refit repeats the stored `marginal` and needs this.
+    if laplace && !(length(re) == 1 && _re_kind(re[1][1])[1] in (:intercept, :slope)) &&
+       !(length(re) > 1 && _has_indep_slopes(re))
         throw(ArgumentError("marginal = :Laplace is not available for Student() with " *
             (isempty(re) ? "no random effect (fixed-effects-only)" :
              length(re) > 1 ? "crossed/multiple random effects (already fitted by Laplace by default)" :
@@ -492,8 +601,10 @@ function _fit_student_sd_regression(fam::Student, y, Xmu, Xsigma, Xnu, Zre, Zg,
     sdgroup = exp.(Zg * theta_hat[(pmu+psigma+pnu+1):end])
     means = Dict(:mu => Xmu * theta_hat[1:pmu])
     obs = Dict(:mu => Vector{Float64}(y))
+    eta_nu_hat = Float64.(Xnu * theta_hat[(pmu+psigma+1):(pmu+psigma+pnu)])
     scales = Dict(:sigma => exp.(Xsigma * theta_hat[(pmu+1):(pmu+psigma)]),
-                  :nu => 2 .+ exp.(Xnu * theta_hat[(pmu+psigma+1):(pmu+psigma+pnu)]),
+                  :nu => _student_nu_response.(eta_nu_hat),
+                  :eta_nu => eta_nu_hat,
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
     return _withiterations(
@@ -528,11 +639,20 @@ function _fit_student_ranef(fam::Student, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     logs0 = log(std(yc - Xμ * βμ0) + eps()); θ0[pμ+1] = logs0   # σ init
     θ0[pμ+pσ+1] = log(10.0)                           # ν init (mildly heavy-tailed)
     θ0[pμ+pσ+pν+1] = log(0.5)                         # σ_b init
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     iν = (pμ+pσ+1):(pμ+pσ+pν)
     θ1 = copy(θ0); θ1[iν] = _student_nu_second_start(Xν)   # #937: second start at ν = 4 ...
     θ1[pμ+pσ+pν+1] = logs0 - log(2.0)                 # ... and σ_b = half the residual SD (crossed route)
-    res = _student_second_start(nll, res, θ1, Xν, iν, g_tol, bcache)
+    # control: maxit / start / multi_start (#1219). With `multi_start` alone the first start is the
+    # default fit, second start included; a requested `start` or `maxit` skips that second start.
+    second = r -> _student_second_start(nll, r, θ1, Xν, iν, g_tol, bcache)
+    s = _active_control_scope()
+    asked = s !== nothing && _ctl_starts_requested(s.control)
+    res = _ctl_optimize_nll(nll, θ0; g_tol = g_tol, cache = bcache,
+        first_run = (x0, opts, method) -> begin
+            r = Optim.optimize(nll, x0, method, opts; autodiff = :forward)
+            s.control.start === nothing && s.control.maxit === nothing ? second(r) : r
+        end)
+    asked || (res = second(res))
     θ̂ = Optim.minimizer(res)
     # #961: a non-finite Hessian on finite data is a degenerate fit, not a crash.
     H = ForwardDiff.hessian(nll, θ̂)
@@ -544,8 +664,10 @@ function _fit_student_ranef(fam::Student, y, Xμ, Xσ, Xν, gidx, G, nmμ, nmσ,
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):(pμ+pσ+pν), :resd => (pμ+pσ+pν+1):(pμ+pσ+pν+1)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [String(grp)]]
     means = Dict(:mu => _eta_with_offset(Xμ, θ̂[1:pμ], offset)); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
+    ην_hat = Float64.(Xν * θ̂[(pμ+pσ+1):(pμ+pσ+pν)])
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]),
-                  :nu => 2 .+ exp.(Xν * θ̂[(pμ+pσ+1):(pμ+pσ+pν)]))
+                  :nu => _student_nu_response.(ην_hat),
+                  :eta_nu => ην_hat)
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
@@ -597,8 +719,10 @@ function _fit_student_corr_ranef(fam::Student, y, Xμ, Xσ, Xν, xs, gidx, G, nm
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):(pμ+pσ+pν), :recov => (pμ+pσ+pν+1):(pμ+pσ+pν+3)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => Xμ * θ̂[1:pμ]); obs = Dict(:mu => Vector{Float64}(y))
+    ην_hat = Float64.(Xν * θ̂[(pμ+pσ+1):(pμ+pσ+pν)])
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]),
-                  :nu => 2 .+ exp.(Xν * θ̂[(pμ+pσ+1):(pμ+pσ+pν)]))
+                  :nu => _student_nu_response.(ην_hat),
+                  :eta_nu => ην_hat)
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales),
@@ -644,8 +768,10 @@ function _fit_student(fam::Student, y, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol; o
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):(pμ+pσ+pν)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν]
     means = Dict(:mu => _eta_with_offset(Xμ, θ̂[1:pμ], offset)); obs = Dict(:mu => Vector{Float64}(y))
+    ην_hat = Float64.(Xν * θ̂[(pμ+pσ+1):(pμ+pσ+pν)])
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]),
-                  :nu => 2 .+ exp.(Xν * θ̂[(pμ+pσ+1):(pμ+pσ+pν)]))
+                  :nu => _student_nu_response.(ην_hat),
+                  :eta_nu => ην_hat)
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged && !_scale_runoff(scales), means, obs, scales), nll),
         Optim.iterations(res))
@@ -847,8 +973,10 @@ function _fit_student_crossed_laplace(fam::Student, y, Xμ, Xσ, Xν, comps, nm�
                  sd_designs[4][1] => sd_designs[3][1], sd_designs[4][2] => sd_designs[3][2]]
     end
     means = Dict(:mu => Xμ * θ̂[1:pμ]); obs = Dict(:mu => yv)      # population μ (b = 0)
+    ην_hat = Float64.(Xν * θ̂[(pμ+pσ+1):k])
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]),
-                  :nu => 2 .+ exp.(Xν * θ̂[(pμ+pσ+1):k]))
+                  :nu => _student_nu_response.(ην_hat),
+                  :eta_nu => ην_hat)
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nllhat, n, converged, means, obs, scales), nll),
         Optim.iterations(res))
