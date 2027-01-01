@@ -225,8 +225,9 @@ end
     fit_err(f; kw...) = drm(f, Gaussian(); data = data, tree = phy, kw...)
     @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | species) + (1 + x | h)),
                                           @formula(sigma ~ 1)))
-    @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | species) + (1 | h)),
-                                          @formula(sigma ~ 1)); method = :REML)
+    # REML fits this shape since #2065 (dense check: test_aireml_general.jl)
+    @test estimation_method(fit_err(bf(@formula(y ~ x + phylo(1 | species) + (1 | h)),
+                                       @formula(sigma ~ 1)); method = :REML)) === :REML
     @test_throws ArgumentError fit_err(bf(@formula(y ~ x + phylo(1 | species) + (1 | h)),
                                           @formula(sigma ~ 1)); algorithm = :sparse)
     # With `meta_V(v)` the combination is FITTED, not refused: #814's

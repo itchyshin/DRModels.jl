@@ -82,7 +82,8 @@ univariate models — drmTMB's `associate_pairs()`.
 `kernel` must be given explicitly as [`latent_normal()`](@ref). `association`
 defaults to an intercept (`~ 1`); only the intercept-only form is implemented in
 this slice, matching drmTMB's boundary for every pair class except its one
-Bernoulli × NB2 exception.
+Bernoulli × NB2 exception. A formula that removes the intercept (`~ 0`,
+`~ 0 + x`) is refused: the association model must include an intercept.
 
 The margins are **frozen**: `fit_1` and `fit_2` are used as fitted and are never
 re-estimated. Reported uncertainty is therefore conditional on them.
@@ -223,7 +224,30 @@ end
 # Only `~ 1` in this slice. drmTMB allows a varying association formula for one
 # pair class only (literal-Bernoulli × ordinary-NB2), which is not implemented
 # here — so reject rather than silently fit an intercept.
+#
+# `@formula(alpha ~ 0)` is a `ConstantTerm`, so a bare `isa ConstantTerm` check
+# treated it as intercept-only and the scalar fit still estimated an intercept
+# (refs #1971). drmTMB refuses the same constant-zero formula. Detect a dropped
+# intercept (`~ 0`, `~ 0 + x`) before the intercept-only gate.
+function _assoc_omits_intercept(rhs)
+    terms = rhs isa Tuple ? rhs : (rhs,)
+    dropped = false
+    kept = false
+    for t in terms
+        t isa ConstantTerm || continue
+        if t.n <= 0
+            dropped = true
+        else
+            kept = true
+        end
+    end
+    return dropped && !kept
+end
+
 function _assoc_intercept_only(association)
+    if association isa FormulaTerm && _assoc_omits_intercept(association.rhs)
+        throw(ArgumentError("associate_pairs: association must include an intercept."))
+    end
     ok = association isa FormulaTerm && association.rhs isa ConstantTerm
     ok || throw(ArgumentError("associate_pairs: only an intercept-only " *
         "`association = @formula(association ~ 1)` is implemented. drmTMB admits a " *
@@ -616,7 +640,7 @@ two-element tuple or vector of families, for example `(Gaussian(), Binomial())`.
 
 - `data`: the table both margins are fitted to.
 - `kernel`: the association kernel, [`latent_normal()`](@ref) (default).
-- `association`: the association formula; only the intercept-only form (or `nothing`) is accepted.
+- `association`: the association formula; only the intercept-only form (or `nothing`) is accepted. A formula that removes the intercept is refused.
 - `control_1`, `control_2`: an optional `DRMControl` for the first and second margin fit.
 - `marginal`: passed to [`associate_pairs`](@ref); `:AGHQ` is refused.
 """
