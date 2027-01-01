@@ -38,3 +38,35 @@ fig = drm_figure(pc; kind = :profile)   # Confidence Eye on the profile interval
 worm_plot(fit; seed = 1, nsim = 20)         # residual adequacy; qq_plot takes the same arguments
 centile_chart(fit, data; covariate = :x)    # Gaussian and Student fits; `data` is the fitted table
 ```
+
+### Profile tables from drmTMB
+
+Two accepted differences concern raw profile tables
+([#2035](https://github.com/itchyshin/DRModels.jl/issues/2035),
+tracked in [#2138](https://github.com/itchyshin/DRModels.jl/issues/2138)).
+
+1. Match column names exactly. R can use `profile_source_extra` for a
+   caption when `profile_source` is absent. In Julia, only `profile_source`
+   supplies that label.
+2. Skip an interval when its `conf.status` is missing, even if both endpoints
+   are finite. Keep the curve points and any valid intervals. R keeps an
+   `NA` intercept in each interval layer for that missing status.
+
+This version of [`plot_profile`](@ref) takes a fit and coefficient index.
+The example shows how to apply the two decisions when inspecting an
+imported table separately. Only the first row supplies interval guides.
+
+```@example profile_table_2035
+function profile_guides(t)
+    source = get(t, :profile_source, missing)
+    bounds = zip(t.var"conf.low", t.var"conf.high", t.var"conf.status")
+    intervals = unique([(lo, hi) for (lo, hi, status) in bounds
+                        if isequal(status, "profile") && isfinite(lo) && isfinite(hi)])
+    return (; source, intervals)
+end
+
+table = (profile_source_extra = fill("unique source", 3),
+         var"conf.low" = fill(-0.8, 3), var"conf.high" = fill(0.9, 3),
+         var"conf.status" = ["profile", missing, missing])
+profile_guides(table)
+```
