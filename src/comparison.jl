@@ -161,7 +161,9 @@ J. W. (1994), Variance components testing in the longitudinal mixed effects mode
 each, and returns `(; statistic, dof, pvalue, nsim, seed, failed)`, with
 `pvalue = (1 + #{T* ≥ T}) / (1 + nsim - failed)`. A refit pair fails when a refit errors, does not
 converge, or has a non-finite log-likelihood; boundary refits are kept. `data` (the fitting table) is
-required, and `seed` makes the draws repeatable. The random stream is Julia's, so the
+required: both formulas are first refitted on it with default settings, and an
+`ArgumentError` is thrown if the response differs or either log-likelihood is not
+reproduced. `seed` makes the draws repeatable. The random stream is Julia's, so the
 draws differ from drmTMB's for the same seed. Only fixed-effect Gaussian ML fits without
 prior weights are supported, including `meta_V(v)` fits, whose draws use the total SD
 `sqrt(v + σ²)`.
@@ -255,6 +257,16 @@ function _lrt_bootstrap_admits(fit::DrmFit)
     end
 end
 
+# `obs[:mu]` may differ from the input column by rounding: a large response SD is
+# rescaled for the fit, and an offset is subtracted and added back.
+function _lrt_same_response(y, obs)
+    length(y) == length(obs) || return false
+    slack = 1e-8 * maximum(abs, obs)
+    return all(zip(y, obs)) do (a, b)
+        isequal(a, b) || (a isa Real && abs(a - b) <= slack)
+    end
+end
+
 # Parametric bootstrap under `reduced`: draw a response, refit both models, and
 # report the Davison–Hinkley p-value (1 + #{T* ≥ T}) / (1 + usable draws), as
 # drmTMB's `anova(..., test = "bootstrap")` does.
@@ -269,10 +281,20 @@ function _lrt_bootstrap(reduced::DrmFit, full::DrmFit, statistic;
         "(a fit does not keep it)"))
     table = Tables.columntable(data)
     response = reduced.formula.response
-    haskey(table, response) && isequal(table[response], reduced.obs[:mu]) &&
+    haskey(table, response) && _lrt_same_response(table[response], reduced.obs[:mu]) &&
         full.formula.response === response || throw(ArgumentError(
         "lrtest: `data` does not match the response the fits used; pass the same table, " *
         "with no rows dropped for missing values"))
+    # The response alone does not show that `data` is the fitting table: a changed
+    # predictor, offset or `meta_V` variance would move the null draws away from the
+    # observed statistic. Both formulas must reproduce their fit on `data`.
+    all((reduced, full)) do fit
+        again = drm(fit.formula, fit.family; data = table)
+        isapprox(again.loglik, fit.loglik; atol = 1e-4, rtol = 0)
+    end || throw(ArgumentError(
+        "lrtest: refitting on `data` does not reproduce the log-likelihoods of the " *
+        "fits; pass the table both models were fitted to, and fit them with " *
+        "`drm(formula, family; data)` and default settings"))
     rng = seed === nothing ? default_rng() : MersenneTwister(seed)
     used = exceed = 0
     for _ in 1:nsim
