@@ -200,6 +200,28 @@ end
         @test occursin("4", sprint(showerror, err)) && occursin("Lambda", sprint(showerror, err))
     end
 
+    # refs #1011: `options` is not used here, but a misspelled key is refused by name, as
+    # `drm_bridge` refuses it for the same payload.
+    @testset "(c) rejects an unknown option key" begin
+        at(options) = DRModels.drm_bridge_objective_at(BRIDGE_FORMULA, BRIDGE_FAMILY, DAT, TREE, options;
+                                                   beta = BETA_TMB, Lambda = LAMBDA_TMB, rho12 = RHO12_TMB)
+        for options in (Dict("methd" => "REML", "bogus_key" => 1), (methd = "REML", bogus_key = 1))
+            err = try
+                at(options)
+                nothing
+            catch e
+                e
+            end
+            @test err isa ArgumentError
+            msg = sprint(showerror, err)
+            @test occursin("drm_bridge_objective_at: unknown option key(s) `bogus_key`, `methd`", msg)
+            @test occursin("known keys are", msg)
+        end
+        # Every key `drm_bridge` accepts is still accepted.
+        ok = at(Dict("method" => "REML", "q4_g_tol" => 1e-3, "coef_labels" => nothing))
+        @test isapprox(ok["reml_loglik"], -219.620688; atol = 2e-4)
+    end
+
     @testset "(d) return shape" begin
         result = DRModels.drm_bridge_objective_at(BRIDGE_FORMULA, BRIDGE_FAMILY, DAT, TREE,
                                               BRIDGE_OPTIONS;

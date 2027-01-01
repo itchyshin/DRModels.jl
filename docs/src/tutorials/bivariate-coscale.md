@@ -134,8 +134,10 @@ range, rather than estimating it jointly. Without `spatial_range` the kernel is
 which is drmTMB's native kernel; `fit.ranef.spatial_range` records `m`. An
 explicit `spatial_range = ρ` builds `exp(-d / ρ) + 1e-8 I` instead. The same
 default applies to the q=2 `spatial(1 | site)` route on `mu1` and `mu2`. Before
-this default, these routes used the *mean* pairwise distance. `bootstrap_sigma_a` is available only for tree-based
-phylogenetic fits; calling it for the other structures raises an `ArgumentError`.
+this default, these routes used the *mean* pairwise distance. For this q=4 model `bootstrap_sigma_a` is
+available only for tree-based phylogenetic fits; the other structures raise an
+`ArgumentError`. With the structured term on `mu1` and `mu2` alone, all four
+structures can be bootstrapped.
 
 ```julia
 using DRModels, LinearAlgebra, Random
