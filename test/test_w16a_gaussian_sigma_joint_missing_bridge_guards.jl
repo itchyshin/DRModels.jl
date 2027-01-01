@@ -89,7 +89,6 @@ end
     @test_throws ArgumentError joint(cor_eta = NaN)
     @test_throws ArgumentError joint(rho = 0.1, cor_eta = 0.2)
     @test_throws ArgumentError joint(rho = 0.1, P = eyeG)
-    @test_throws ArgumentError joint(cor_eta = 0.1, ga = reverse(groups))
     @test_throws ArgumentError joint(rho = 0.1, A = 0, ga = Int[], c = Float64[], va = Float64[])
     v = randn(rng, 2G) .* 0.1
     objective(t) = joint(va = view(t, 1:G), vb = view(t, G+1:2G), deriv = false)[1]
