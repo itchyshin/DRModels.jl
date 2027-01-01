@@ -625,8 +625,10 @@ parity scoreboard (`tools/write-parity-scoreboard.R`) can read native Julia
 status from cited source and test files rather than leaving those cells
 `UNCITED`. Every status word uses this ledger's own five-word vocabulary
 (`implemented`, `experimental`, `rejected`, `planned`, `missing`) and cites the
-exact source file, include line in `src/DRModels.jl`, and default-suite test
-file (`test/test_*.jl`, auto-discovered by `test/runtests.jl`). These native
+exact source file and line plus default-suite test file (`test/test_*.jl`,
+auto-discovered by `test/runtests.jl`) where applicable; every cited `src/*.jl`
+file is included by `src/DRModels.jl`. The `## Snapshot` recount below retains
+the earlier 51-capability baseline prior to these 22 SD rows. These native
 statuses do not claim bridge parity or interval coverage; bridge receipts and
 pre-Julia refusals are tracked separately in
 `docs/dev-log/evidence/parity-classc.tsv`.
@@ -668,11 +670,11 @@ via `test/runtests.jl` auto-discovery):
   `docs/dev-log/evidence/parity-classc.tsv:19-21`.
 - `Gaussian ordinary correlated q3 and q4 blocks with one SD formula per coefficient (native only)`
   (`implemented`): `src/gaussian_ordinary_q34_sd.jl:23-63`, dispatched from
-  `src/gaussian_core.jl:1933,2617`, exercised by
+  `src/gaussian_core.jl:1933,1946-1949`, exercised by
   `test/test_gaussian_ordinary_q3_q4_sd.jl` and
   `test/test_q34_sd_objective_quadform_nonneg.jl`.
 - `Gaussian correlated q2, same-group, relmat/spatial, and mu + sigma joint predictor-dependent SDs (native only)`
-  (`implemented`): `src/gaussian_core.jl:1672`,
+  (`implemented`): `src/gaussian_core.jl:1944-1984`,
   `src/gaussian_corr_crossed_sd.jl:243`, `src/gaussian_structured.jl:1`, and
   `src/gaussian_sigma_sd_laplace.jl:225`; exercised by
   `test/test_gaussian_ordinary_q2_sd.jl`, `test/test_gaussian_sd_gaps.jl`,
@@ -691,7 +693,7 @@ via `test/runtests.jl` auto-discovery):
   intercept SD (`src/negbinomial.jl:373`, `test/test_nb2_relmat_sd_regression.jl`,
   `test/test_struct_sd_counts.jl`), `relmat` slope-only SD
   (`test/test_nb2_relmat_slope_sd_regression.jl`), and ordinary-plus-`relmat`
-  or `animal` intercept SD (`src/twofield_sd_laplace.jl:457`,
+  or `animal` intercept SD (`src/twofield_sd_laplace.jl:466-484`,
   `test/test_gamma_nb2_twofield_sd.jl`); `phylo` slope-only
   (`src/negbinomial.jl:631`, intercept-only guard) and ordinary-plus-`phylo` or
   `spatial` remain refused.
@@ -701,7 +703,7 @@ via `test/runtests.jl` auto-discovery):
   `src/phylo_interaction.jl:80` fits constant-SD Gaussian bipartite intercepts
   only; no Poisson `phylo_interaction()` SD route exists in `src/poisson.jl:501`.
 - `Gamma crossed (distinct groups) and ordinary + relmat intercept predictor-dependent SDs (native only)`
-  (`implemented`): `src/twofield_sd_laplace.jl:12-13,444-472`, dispatched from
+  (`implemented`): `src/twofield_sd_laplace.jl:12-13,454-484`, dispatched from
   `src/gamma.jl:510`, exercised by `test/test_gamma_nb2_twofield_sd.jl`;
   two-engine bridge receipts are recorded in
   `docs/dev-log/evidence/parity-classc.tsv:28-29`.
@@ -712,12 +714,12 @@ via `test/runtests.jl` auto-discovery):
   (`:labanimal`).
 - `Gamma ordinary + animal/phylo/spatial intercept predictor-dependent SDs (native only)`
   (`experimental`): partial subset implemented -- ordinary `(1 | g) + animal(1 | p)`
-  intercept SD in `src/twofield_sd_laplace.jl:457-472`
+  intercept SD in `src/twofield_sd_laplace.jl:466-484`
   (`test/test_gamma_nb2_twofield_sd.jl`); ordinary-plus-`phylo` and
-  ordinary-plus-`spatial` return `nothing` at `src/twofield_sd_laplace.jl:458`
+  ordinary-plus-`spatial` return `nothing` at `src/twofield_sd_laplace.jl:469`
   and stay refused.
 - Gamma and NB2 same-group intercept + slope with `coef`-selected SDs (native only)
-  (`implemented`): `src/twofield_sd_laplace.jl:11,425-443`, exercised by
+  (`implemented`): `src/twofield_sd_laplace.jl:11,439-452`, exercised by
   `test/test_gamma_nb2_twofield_sd.jl` and `test/test_nongauss_indep_routes.jl`;
   two-engine bridge receipts are recorded in
   `docs/dev-log/evidence/parity-classc.tsv:30-31`.
@@ -754,7 +756,7 @@ via `test/runtests.jl` auto-discovery):
   `test/test_gamma_structured_slope_sd_regression.jl`.
 - `Binomial phylo and spatial q2 with coefficient-specific SDs (native only)`
   (`implemented`): `src/structured_q2_phylo_spatial.jl:1` and
-  `src/binomial_sd_regression.jl:1002`, exercised by
+  `src/binomial_sd_regression.jl:1090,2130`, exercised by
   `test/test_binomial_phylo_spatial_q2_sd.jl`.
 - NB2 and Gamma joint ordinary `mu` plus `sigma` intercepts, each with an SD formula (native only)
   (`implemented`): `_drm_joint_sigma_sd_laplace` in
@@ -770,7 +772,7 @@ via `test/runtests.jl` auto-discovery):
   exercised by `test/test_labelled_rho_q2_sd.jl`.
 - Poisson, NB2 and Gamma ordinary `mu` SD regression with `miss_control(response = "include")` (native only)
   (`rejected`): explicitly refused by `ArgumentError` on incomplete responses in
-  `src/poisson.jl:582`, `src/negbinomial.jl:559`, and `src/gamma.jl:561`.
+  `src/poisson.jl:583`, `src/negbinomial.jl:559`, and `src/gamma.jl:561`.
 - Julia bridge: Poisson, NB2 and Gamma `relmat` slope-only SD, NB2 and Gamma coordinate `spatial` slope-only SD, and NB2 animal slope-only SD (supplied `A`); `K` used as supplied
   (`implemented`): `src/poisson.jl:630`, `src/negbinomial.jl:373`,
   `src/gamma.jl:656`, and `src/bridge.jl:1`, exercised by
