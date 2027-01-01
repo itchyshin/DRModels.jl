@@ -692,7 +692,6 @@ function _ls_inner_mode(kind, y, η0, ψ0, gidx, G, P,
     size(P) == (2G, 2G) || throw(ArgumentError("P must have size (2G, 2G)"))
     size(Zη, 1) == n || throw(ArgumentError("Zη must have one row per observation"))
     size(Zψ, 1) == n || throw(ArgumentError("Zψ must have one row per observation"))
-    isfinite(tol) && tol > 0 || throw(ArgumentError("tol must be finite and positive"))
     maxiter >= 0 || throw(ArgumentError("maxiter must be non-negative"))
     if a0 !== nothing
         length(a0) == 2G || throw(ArgumentError("a0 must have length 2G"))

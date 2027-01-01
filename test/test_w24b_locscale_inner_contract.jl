@@ -59,9 +59,17 @@ end
     for Q in (P[2:end, :], P[:, 2:end])
         @test_throws ArgumentError solve(kind, y, η0, ψ0, gidx, G, Q)
     end
-    for tol in (0.0, -1.0, NaN, Inf)
-        @test_throws ArgumentError solve(args...; tol = tol)
+    # The joint REML route scales `tol` with the size of `P`, so a failed optimiser
+    # trial (non-finite `P`) arrives here with a non-finite `tol`. It must stay a
+    # failed evaluation, not become an error.
+    for tol in (NaN, Inf)
+        @test !solve(args...; tol = tol)[3]
     end
+    Pbad = spdiagm(0 => [Inf; fill(10.0, 2G - 1)])
+    value = DRModels._glsp_joint_reml_nll(kind, y, ones(n, 1), ones(n, 1), gidx, G, Pbad,
+        DRModels._ls_canonical_Zeta(n), DRModels._ls_canonical_Zpsi(n),
+        zeros(2), zeros(2G); noise_floor = true)
+    @test value[1] == Inf && !value[end]
     @test_throws ArgumentError solve(args...; maxiter = -1)
     for start in (zeros(2G - 1), zeros(2G + 1))
         @test_throws ArgumentError solve(args...; a0 = start)
