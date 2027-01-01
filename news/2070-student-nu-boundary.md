@@ -1,0 +1,1 @@
+- **Published Student `nu` stays above 2 (Refs #2070).** Fitted scales and response-scale predictions floor the published `nu` at `nextfloat(2.0)`, and `convergence_status` reports and warns about `:boundary` when every row is near that boundary.

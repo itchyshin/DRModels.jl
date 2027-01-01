@@ -1,13 +1,15 @@
 # profile_sigma_a limits must be verified roots or honestly "not found" (issue: the lower
 # limit was returned equal to the point estimate, bounded = true, no warning).
 #
-# Two layers:
+# Three layers:
 #  (1) `_bisect_dev` on synthetic deviance curves: a non-straddling bracket is NaN, never an end
 #      point; a straddling one gives an evaluated end point within 1e-3 of the root; a failed
 #      (non-finite) midpoint is retried nearby.
 #  (2) A fixed small q=4 dataset (p = 24 species, 3 rows each; numbers pasted so the data do not
 #      depend on the Julia RNG stream) fitted at q4_g_tol = 1e-4, where the old code returned
 #      lower == estimate (0.3808) for sd_mu1. The checks are rules that hold for ANY data.
+#  (3) `_q4_profile_limits` on synthetic curves: the search is on log(sd), so it does not depend
+#      on the size of the SD, and lower = 0 needs a solved point (#1786).
 using DRModels, Test, LinearAlgebra
 
 @testset "profile_sigma_a limits (lower limit == estimate regression)" begin
@@ -117,5 +119,37 @@ using DRModels, Test, LinearAlgebra
         h(s) = 10 * s                                                     # increasing (upper-side shape)
         r3 = bis(h, 0.0, h(0.0), 1.0, h(1.0), thr, 14)
         @test abs(r3 - 0.27) < 1e-3
+    end
+
+    @testset "profile_sigma_a: the search does not depend on the size of the SD (refs #1786)" begin
+        thr = 3.84
+        limits(D, s_c) = DRModels._q4_profile_limits(l -> D(exp(l)), log(s_c), D(s_c), thr, 14)
+        # The curve of the issue. Its lower crossing, 9.04e-5, lies below the old floor of 1e-4,
+        # where the deviance is 1, so the lower limit was reported as 0.
+        for c in (1.0, 1e-8, 1e4)
+            D(s) = ((s / c - 1.1e-4) / 1e-5)^2
+            lower, upper, dfloor, bounded = limits(D, 1.1e-4 * c)
+            @test lower ≈ c * (1.1e-4 - 1e-5 * sqrt(thr)) rtol = 2e-3
+            @test upper ≈ c * (1.1e-4 + 1e-5 * sqrt(thr)) rtol = 2e-3
+            @test dfloor > thr
+            @test bounded
+        end
+        # An SD estimated at almost 0: below the threshold all the way down, so lower = 0, and
+        # the upper limit is found although it is six orders of magnitude above the estimate.
+        lower, upper, dfloor, bounded = limits(s -> (s / 0.1)^2, 1e-7)
+        @test lower == 0.0
+        @test dfloor < thr
+        @test upper ≈ 0.1 * sqrt(thr) rtol = 2e-3
+        @test bounded
+        # The profile cannot be solved at the tiny SD: the lower limit is not found, never 0.
+        lower, upper, _, bounded = limits(s -> s < 0.1 ? Inf : (s - 0.5)^2, 0.5)
+        @test isnan(lower)
+        @test upper ≈ 0.5 + sqrt(thr) rtol = 2e-3
+        @test !bounded
+        # No upper crossing: Inf, and not bounded.
+        lower, upper, _, bounded = limits(s -> 3 * log(s / 0.5)^2 / (1 + log(s / 0.5)^2), 0.5)
+        @test lower == 0.0
+        @test isinf(upper)
+        @test !bounded
     end
 end

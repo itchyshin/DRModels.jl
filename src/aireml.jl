@@ -2,7 +2,7 @@
 # structured effect and constant residual (co)variance, q = 1 or 2 responses (issue 2065).
 # Derivation and notation: docs/src/developer-notes/aireml-gaussian.md.
 # The working-variate form of the AI matrix follows HSquared.jl (MIT), src/likelihood.jl at 19ffdc37.
-# Internal: used only when a caller asks for it with `_with_reml_engine`.
+# The default for the models it covers; `algorithm = :lbfgs` asks for the L-BFGS search.
 
 struct _AIREMLProblem{F}
     q::Int
@@ -231,8 +231,14 @@ function _aireml_search(p, phi0::AbstractVector; lo = fill(-Inf, length(phi0)), 
         lam = max.(abs.(E.values), 1e-10 * maximum(abs, E.values))
         move = -s .* (E.vectors * ((E.vectors' * (s .* gf)) ./ lam)); gain = -0.5 * dot(gf, move)
         curved = E.values[1] > -1e-8 * maximum(abs, E.values)
-        gain <= max(tol, 1e-14 * abs(st.nll)) && return (; state = st, score = g, steps, ok = curved)
-        t = min(1.0, cap / maximum(abs, move)); noise = 1e-12 * (1 + abs(st.nll)); new = nothing
+        noise = 1e-12 * (1 + abs(st.nll))
+        if gain <= max(tol, 1e-14 * abs(st.nll))
+            # The gain is lost in the rounding of the objective, but the score still says where to go:
+            # take this last step too. `score` stays that of the point before it.
+            step = zeros(length(g)); step[free] = move; new = curved ? _aireml_try(p, clamp.(st.phi + step, lo, hi)) : nothing
+            return (; state = new !== nothing && new.nll <= st.nll + noise ? new : st, score = g, steps, ok = curved)
+        end
+        t = min(1.0, cap / maximum(abs, move)); new = nothing
         for _ in 1:30
             step = zeros(length(g)); step[free] = t .* move
             new = _aireml_try(p, clamp.(st.phi + step, lo, hi))
@@ -536,9 +542,11 @@ function _fit_relmat_decomposed(fam::Gaussian, y, X, Xσ, gidx, K, nmμ, nmσ, g
     modes = t2 .* (K[:, s.obs] * (s.rootN .* (s.U * (w .* (s.yb - s.Xb * th[1:p])))))
     scales = Dict(:sigma => exp.(Xσ * th[(p+1):(p+1)]))
     _record_cond_fit!(scales, modes[gidx])
-    fit = _withnll(DrmFit(fam, blocks, names, th, _vcov_from_hessian(H) .* (unit .* unit'), -nll_ml(th), length(y), converged,
+    # Noted for the guard, so that a coefficient flagged only for its units is judged again once it is named.
+    V = _derived_vcov(v -> v .* (unit .* unit'), _vcov_from_hessian(H), 1:length(unit))
+    fit = _withnll(DrmFit(fam, blocks, names, th, V, -nll_ml(th), length(y), converged,
                           Dict(:mu => X * th[1:p]), Dict(:mu => Vector{Float64}(y)), scales),
-                   _reml_fit_nll(nll_reml, nll_ml))
+                   _reml_fit_nll(nll_reml))
     return _withreml(fit, -nll_reml(th), -nll_ml(th))
 end
 

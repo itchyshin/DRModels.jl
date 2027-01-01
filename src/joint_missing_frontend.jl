@@ -65,8 +65,11 @@ struct JointImputeModel{F,L}
     levels::L
     # A predictor formula never passes through `bf`, so its `I(expr)` terms are
     # tagged here (i_term.jl); a formula without `I(...)` is stored as given.
-    JointImputeModel(formula::FormulaTerm, family::F, levels::L) where {F,L} =
-        new{F,L}(_i_mark(formula), family, levels)
+    function JointImputeModel(formula::FormulaTerm, family::F, levels::L) where {F,L}
+        family isa Binomial && family.link !== :logit && throw(ArgumentError(
+            "JointImputeModel: Binomial predictor models support only the :logit link; got :$(family.link)"))
+        return new{F,L}(_i_mark(formula), family, levels)
+    end
 end
 
 # Source compatibility for callers that constructed the original two-field
@@ -77,14 +80,16 @@ JointImputeModel(formula::FormulaTerm, family) = JointImputeModel(formula, famil
     impute_model(formula; family = Gaussian(), levels = nothing)
 
 Wrap a predictor model when its distribution is not the default Gaussian.
-The bounded frontend admits Gaussian, Bernoulli (`Binomial()`), ordinal
-(`CumulativeLogit()`), and categorical (`CategoricalLogit()`) predictors.
+The bounded frontend admits Gaussian, Bernoulli (`Binomial()`, logit link only),
+ordinal (`CumulativeLogit()`), and categorical (`CategoricalLogit()`) predictors.
 `levels` is required for textual ordinal data, recommended for categorical
 data, and rejected for Gaussian/Bernoulli predictors.
 """
 function impute_model(formula::FormulaTerm; family = Gaussian(), levels = nothing)
     family isa Gaussian || family isa Binomial || family isa CumulativeLogit || family isa CategoricalLogit ||
         throw(ArgumentError("impute_model: `family` must be Gaussian(), Binomial(), CumulativeLogit(), or CategoricalLogit()"))
+    family isa Binomial && family.link !== :logit &&
+        throw(ArgumentError("impute_model: Binomial predictor models support only the :logit link; got :$(family.link)"))
     (family isa Gaussian || family isa Binomial) && levels !== nothing &&
         throw(ArgumentError("impute_model: `levels` applies only to CumulativeLogit() or CategoricalLogit() predictor models"))
     if levels !== nothing
@@ -885,6 +890,10 @@ function _fit_joint_formula(f::DrmFormula, data;
     if _joint_finite_family(spec.family)
         return _fit_finite_joint_formula(f, data, variable, fixed_mu, rhs[:sigma], spec;
             missing = missing, g_tol = g_tol)
+    end
+    if spec.family isa Binomial && spec.family.link !== :logit
+        throw(ArgumentError(
+            "joint missing-predictor frontend: Binomial predictor models support only the :logit link; got :$(spec.family.link)"))
     end
     predictor = spec.family isa Gaussian ? :gaussian : spec.family isa Binomial ? :bernoulli :
         throw(ArgumentError("joint missing-predictor frontend: predictor family must be Gaussian() or Binomial()"))

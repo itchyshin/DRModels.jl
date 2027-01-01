@@ -1,0 +1,1 @@
+- **`residuals(fit; type = :quantile)` works again on `marginal = :VA` fits (refs #2163).** It threw `BoundsError` when there were fewer groups than rows, for the Poisson, Binomial, NegBinomial2, Gamma and Beta random-intercept fits: the per-group inner-solve record that `check_drm` reads was indexed by row. Test: `test/test_2163_va_quantile_residuals.jl`.
