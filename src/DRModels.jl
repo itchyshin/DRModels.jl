@@ -84,6 +84,7 @@ include("ci_args.jl")            # shared level / B checks and bootstrap complet
 include("meta_vcov_bivariate.jl")  # A8: known bivariate sampling covariance (drmTMB meta_vcov_bivariate)
 include("gaussian_bivariate.jl")
 include("gaussian_bivariate_re.jl")  # ordinary (1 | p | g) on mu1 and mu2, dense per group
+include("gaussian_bivariate_sigma_re.jl")  # ordinary (1 | p | g) on sigma1 and sigma2, Laplace
 include("gaussian_multi_re_sparse.jl")  # #977: sparse QR + selected inverse for (1|g)+(1|h)+…
 include("gaussian_ranef.jl")
 include("gaussian_rs_sigma_ranef.jl")  # #960: (1 + x | g) mean + sigma (1 | g), per-group 3-D Laplace
@@ -94,6 +95,8 @@ include("aghq_1d.jl")            # #448: 1-D Liu–Pierce AGHQ around `_gauss_he
 include("adaptive_ghq.jl")       # #834: per-group q-dim AGHQ for the (1 + x | g) routes
 include("gaussian_meta.jl")
 include("gaussian_structured.jl")
+include("aireml.jl")            # #2065: faster REML engine, internal switch (score, AI matrix, relatedness models)
+include("aireml_general.jl")    # #2065: the same loop for any set of random effects on the mean
 include("temporal.jl")          # D-310/D-311: temporal(1 | id, time, ar1|ou|homtoep) (+ paired phylo) on the Gaussian mean (twin of drmTMB)
 include("structured_markers.jl") # #1375: one membership list for structured / temporal formula markers
 include("gaussian_sparse_lss.jl")
@@ -176,6 +179,7 @@ include("chibar.jl")             # chi-bar-square boundary p-values for variance
 include("bridge.jl")
 include("introspection.jl")     # A4d-2: profile_targets + structured_effects (drmTMB post-fit inventories)
 include("missing_data.jl")       # #49: documented listwise-deletion preprocessing (no engine change)
+include("newdata_groups.jl")     # #1564: predict(fit, newdata) refuses a group that was not fitted
 include("joint_missing_predictor.jl") # #563: prepared exact joint-model prototypes
 include("joint_missing_uncertainty.jl") # #563: native-shaped imputation summaries
 include("joint_missing_two_predictor.jl") # #563: exact two-Gaussian prepared kernel
@@ -217,7 +221,7 @@ export @formula, poly, I, bf, drm_formula, drm, Gaussian, Student, SkewNormal, N
        worm_data, qq_data, centile_data, worm_plot, qq_plot, centile_chart,
        gaussian_locscale_phylo_sds,
        profile_sigma_a,
-       is_converged, converged, convergence_status, niterations, deviance, dof_residual,
+       is_converged, converged, convergence_status, convergence_info, niterations, deviance, dof_residual,
        lrtest, anova, aicc, weights, update,
        chibar_pvalue, lrt_boundary,
        bias_correct,
