@@ -58,10 +58,9 @@ const _REMLSE_FORMS = Dict(
         @test DRModels.convergence_status(fit) === :converged
         @test DRModels._relative_objective_gradient(fit) <=
               DRModels._TWIN_RELATIVE_GRADIENT_TOLERANCE
-        # The fit stores the REML convergence objective but remains callable as
-        # the ML objective used by profile inference.
+        # The fit stores the restricted objective.
         @test fit.nllgrad === nothing
-        @test fit.nll(fit.theta) ≈ -fit.ml_loglik
+        @test fit.nll(fit.theta) ≈ -fit.reml_loglik
         fit_score = DRModels._fit_objective_gradient(fit)
         check_score = DRModels._check_max_abs_grad(fit)
         @test check_score.source === :objective

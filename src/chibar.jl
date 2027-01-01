@@ -203,6 +203,11 @@ They warn (not refuse) when a compared fit did not pass the shared convergence c
 `1:(dof(fit_full) - dof(fit_reduced))`. It does not check that the formulas of
 `fit_reduced` are nested in those of `fit_full` (#1002).
 
+It warns when `q` differs from the number of standard deviations that `fit_full` adds
+(plus one for the `sigma` of `Poisson` in `NegBinomial2`). The values returned still use
+the `q` given. A pair that adds no standard deviation, two different families otherwise,
+and pairs that differ in a zero-inflation or hurdle block are not checked (#1002).
+
 # Finite-sample behaviour: Poisson vs NegBinomial2
 The 50:50 mixture is the asymptotic null law, and it is accepted as is for the
 family nest `lrt_boundary(nb, pois; q = 1)` (`Poisson` ⊂ `NegBinomial2`, where the
@@ -243,6 +248,7 @@ function lrt_boundary(fit_full::DrmFit, fit_reduced::DrmFit; q::Integer = 1)
         "did you pass the arguments as (fit_reduced, fit_full)?)"))
     q > 0 && q <= Δdof || throw(ArgumentError(
         "lrt_boundary: `q` must satisfy 1 <= q <= dof(full) - dof(reduced) = $Δdof (got q = $q)"))
+    _boundary_q_warn(fit_reduced, fit_full, q)
     statistic = 2 * (fit_full.loglik - fit_reduced.loglik)   # failed fits were refused above
     # r regular restrictions plus q boundary restrictions (Self & Liang).
     pvalue = _chibar_shifted_pvalue(statistic, q, Δdof - q)
