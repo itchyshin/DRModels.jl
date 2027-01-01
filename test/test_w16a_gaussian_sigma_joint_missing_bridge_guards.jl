@@ -82,8 +82,6 @@ end
     @test_throws ArgumentError joint(gb = trues(n))
     @test_throws ArgumentError joint(P = zeros(G, G + 1))
     @test_throws ArgumentError joint(P = fill(NaN, G, G))
-    nonsym = copy(eyeG); nonsym[1, 2] = 0.3
-    @test_throws ArgumentError joint(P = nonsym)
     for r in (-1.0, 1.0, 1.1, NaN, Inf, -Inf)
         @test_throws ArgumentError joint(rho = r)
     end

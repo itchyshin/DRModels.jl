@@ -153,6 +153,7 @@ end
 # Labels beyond the data's levels are dropped (the matrix may cover more
 # individuals than the data).
 function _align_labelled_matrix(M, labels, values, what::AbstractString)
+    M isa AbstractMatrix || throw(ArgumentError("drm_bridge: `$what` must be a numeric matrix"))
     # A length-1 character vector can arrive from R unboxed as a bare String.
     lab = _group_label.(labels isa AbstractString ? [labels] : collect(labels))
     size(M, 1) == size(M, 2) == length(lab) || throw(ArgumentError(

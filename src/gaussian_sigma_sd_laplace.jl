@@ -149,8 +149,8 @@ function _gsl_joint(fam, y, mu0, eta0, ga, c, gb, d, Pb, va, vb, Ga::Int, Gb::In
     if rho !== nothing || cor_eta !== nothing
         rho === nothing || cor_eta === nothing || throw(ArgumentError(
             "drm: specify only one of `rho` and `cor_eta`."))
-        Ga == Gb && ga == gb && Pb === nothing || throw(ArgumentError(
-            "drm: `rho` or `cor_eta` needs matching ga/gb groups, Ga == Gb and no Pb."))
+        Ga == Gb && Pb === nothing || throw(ArgumentError(
+            "drm: `rho` or `cor_eta` needs Ga == Gb and no Pb."))
         if rho !== nothing
             rho isa Real && isfinite(rho) && -1 < rho < 1 || throw(ArgumentError(
                 "drm: `rho` must be finite and strictly between -1 and 1."))
