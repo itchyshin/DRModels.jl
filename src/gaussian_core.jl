@@ -2288,17 +2288,26 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         obs_rows_cell = !phylo_mean_cell && structured !== nothing &&
             length(all_structured) == 1 && isempty(re) && isempty(sigma_re) &&
             metav === nothing && algorithm in (:auto, :gls, :lbfgs)
-        if phylo_mean_cell || obs_rows_cell
+        # #2046: one phylo / relmat / animal marker beside ordinary mean intercepts
+        # (`_drm_gaussian_structured_plus_ranef`), same drop rule. The ordinary bars
+        # need their columns, so every column is subset, not only the marker's.
+        # `response = "include"` stays refused: this route returns observed rows only.
+        mixed_rows_cell = structured !== nothing && structured[1] in (:phylo, :relmat, :animal) &&
+            length(all_structured) == 1 && structured_slope === nothing && isempty(sigma_re) &&
+            metav === nothing && !isempty(re) && all(t -> _re_kind(t[1])[1] === :intercept, re) &&
+            algorithm in (:auto, :gls, :lbfgs) &&
+            get(task_local_storage(), _INCLUDE_RESPONSE_KEY, false) !== true
+        if phylo_mean_cell || obs_rows_cell || mixed_rows_cell
             keep = collect(response_observed)
             n_obs = count(keep)
-            total_dof = size(Xμ, 2) + size(Xσ, 2) + 1   # + the phylo variance
+            total_dof = size(Xμ, 2) + size(Xσ, 2) + 1 + (mixed_rows_cell ? length(re) : 0)  # + the variances
             n_obs >= total_dof ||
                 error("drm (Gaussian $(obs_rows_cell ? "structured mean" : "mean-phylo")): only $(n_obs) observed responses for a model " *
                       "with $(total_dof) parameters — too few to fit.")
             grp_ms = structured[2]
             labels_all = getproperty(data, grp_ms)
             labels_kept = labels_all[keep]
-            if obs_rows_cell
+            if obs_rows_cell || mixed_rows_cell
                 @warn "drm: $(length(keep) - n_obs) of $(length(keep)) rows have a missing/NaN " *
                       "response and were dropped (observed-rows fit, like drmTMB's default " *
                       "`miss_control(response = \"drop\")`). Use `drm_listwise` to preprocess " *
@@ -2325,7 +2334,8 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 end
             end
             y = Float64.(y[keep]); Xμ = Xμ[keep, :]; Xσ = Xσ[keep, :]
-            data = NamedTuple{(grp_ms,)}((labels_kept,))
+            data = mixed_rows_cell ? _subset_rows_narrowed(Tables.columntable(data), keep) :
+                NamedTuple{(grp_ms,)}((labels_kept,))
             response_observed = trues(n_obs)
             has_missing_response = false
         elseif !(isempty(re) && isempty(sigma_re) && structured === nothing &&
@@ -2337,7 +2347,8 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 "`response = \"include\"`), and a single relmat/animal/spatial term or the dense " *
                 "phylo fallback (observed rows; a level with no observed row leaves the model); " *
                 "with a `(… | g)` random effect or `meta_V` and no " *
-                "structured term, those rows are dropped. This is a ROUTE-level restriction, not a " *
+                "structured term, those rows are dropped; one phylo/relmat/animal term beside " *
+                "`(1 | h)` intercepts also drops them under the default `response = \"drop\"`. This is a ROUTE-level restriction, not a " *
                 "family-level one — DRModels.jl's engine has no missing-response handling for a " *
                 "structured (phylo/relmat/animal/spatial) mean term beside another random " *
                 "effect, `meta_V` or a second structured term, or with an `algorithm` other " *
