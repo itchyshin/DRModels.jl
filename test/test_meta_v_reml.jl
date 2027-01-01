@@ -88,10 +88,23 @@ end
         catch e
             sprint(showerror, e)
         end
-        @test occursin("not implemented", msg(bf(@formula(yi ~ x1 + meta_V(vi)), @formula(sigma ~ x1))))
-        # `sigma ~ 0 + x1` has ONE column but is not a constant sigma
-        @test occursin("not implemented", msg(bf(@formula(yi ~ x1 + meta_V(vi)), @formula(sigma ~ 0 + x1))))
-        @test occursin("not implemented", msg(bf(@formula(yi ~ x1 + meta_V(vi) + (1 | g)), @formula(sigma ~ 0 + x1))))
+        # predictors of sigma fit since #2065, and give the restricted likelihood of a dense calculation
+        # (`sigma ~ 0 + x1` has ONE column but is not a constant sigma)
+        n = length(d.yi); X = [ones(n) d.x1]; Zg = [Float64(a == b) for a in d.g, b in unique(d.g)]
+        function dense(fit, Xs, re)
+            t = fit.theta; q = size(Xs, 2)
+            V = Matrix(Diagonal(d.vi .+ exp.(2 .* (Xs * t[3:(2+q)]))))
+            re && (V += exp(2t[end]) .* (Zg * Zg'))
+            r = d.yi - X * t[1:2]
+            return -(n * log(2π) + logdet(V) + r' * (V \ r) + logdet(Symmetric(X' * (V \ X))) - 2 * log(2π)) / 2
+        end
+        for (f, Xs, re) in ((bf(@formula(yi ~ x1 + meta_V(vi)), @formula(sigma ~ x1)), X, false),
+                            (bf(@formula(yi ~ x1 + meta_V(vi)), @formula(sigma ~ 0 + x1)), X[:, 2:2], false),
+                            (bf(@formula(yi ~ x1 + meta_V(vi) + (1 | g)), @formula(sigma ~ 0 + x1)), X[:, 2:2], true))
+            fit = drm(f, Gaussian(); data = d, method = :REML)
+            @test estimation_method(fit) === :REML
+            @test reml_loglik(fit) ≈ dense(fit, Xs, re) atol = 1e-6
+        end
         @test occursin("not implemented", msg(bf(@formula(yi ~ x1 + meta_V(vi) + (0 + x1 | g)), @formula(sigma ~ 1))))
     end
 end

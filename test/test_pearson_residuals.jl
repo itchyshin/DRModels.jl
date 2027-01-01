@@ -1,9 +1,9 @@
 # `residuals(fit; type = :pearson)`: (y - E[Y]) / sqrt(Var[Y]) from the fitted distribution of each
-# observation for fixed-effect Gaussian, Poisson, NegBinomial2, Gamma and Beta fits; for LogNormal()
-# drmTMB standardises on the log scale (log y - mu) / sigma, and for Binomial() on the proportion
-# scale (s / n - p) / sqrt(p (1 - p) / n). The values are
-# pinned from drmTMB 0.8.1 `residuals(fit, type = "pearson")` (generating script and data in
-# test/fixtures/pearson/). Other families and routes are refused by name.
+# observation, for fixed-effect fits of the families drmTMB defines it for, on drmTMB's scale per
+# family (log scale for LogNormal(), proportion scale for Binomial() and BetaBinomial(), t scale for
+# Student(), category score for CumulativeLogit()). The values are pinned from drmTMB
+# `residuals(fit, type = "pearson")` (generating scripts and data in test/fixtures/pearson/).
+# TruncatedPoisson(), random effects and the other routes are refused by name.
 using DRModels, Test, Random, DelimitedFiles
 
 const _PEARSON_DIR = joinpath(@__DIR__, "fixtures", "pearson")
@@ -33,6 +33,29 @@ _pmsg(f) = try; f(); ""; catch e; e isa ArgumentError ? e.msg : rethrow(); end
         @test length(r) == length(rr)
         @test maximum(abs.(r .- rr)) < 1e-6
     end
+end
+
+@testset "Pearson residuals match drmTMB 0.9.0 (1e-6): $name" for (name, spec) in [
+        ("student", () -> (bf(@formula(y ~ x), @formula(sigma ~ x), @formula(nu ~ 1)), Student())),
+        ("skewnormal", () -> (bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(nu ~ 1)), SkewNormal())),
+        ("tweedie", () -> (bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(nu ~ 1)), Tweedie())),
+        ("zeroonebeta", () -> (bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(zoi ~ x), @formula(coi ~ 1)), ZeroOneBeta())),
+        ("betabinomial", () -> (bf(@formula(cbind(s, fl) ~ x), @formula(sigma ~ 1)), DRModels.BetaBinomial())),
+        ("cumulativelogit", () -> (bf(@formula(y ~ x)), CumulativeLogit())),
+        ("zipoisson", () -> (bf(@formula(y ~ x), @formula(zi ~ x)), DRModels.Poisson())),
+        ("zinbinom2", () -> (bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(zi ~ 1)), NegBinomial2())),
+        ("truncnbinom2", () -> (bf(@formula(y ~ x), @formula(sigma ~ x)), TruncatedNegBinomial2())),
+        ("hurdlenbinom2", () -> (bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(hu ~ x)), NegBinomial2())),
+    ]
+    m, h = readdlm(joinpath(_PEARSON_DIR, "pearson_$name.csv"), ','; header = true)
+    cols = Tuple(Symbol.(vec(h)))
+    data = NamedTuple{cols}(Tuple(Float64.(m[:, j]) for j in eachindex(cols)))
+    f, fam = spec()
+    fit = drm(f, fam; data)
+    @test fit.converged
+    r = residuals(fit; type = :pearson)
+    @test length(r) == length(data.r_pearson)
+    @test maximum(abs.(r .- data.r_pearson)) < 1e-6
 end
 
 @testset "Pearson residuals: definition (y - mean) / sd of the fitted distribution" begin
@@ -104,10 +127,6 @@ end
     ycount = Float64.(rand(r, 0:6, n))
     s = Float64.(rand(r, 0:8, n))
     d = (; x, g, y = yc, yp = ypos, yn = ycount, s, f = 8.0 .- s)
-    student = drm(bf(@formula(y ~ x)), Student(); data = d)
-    msg = _pmsg(() -> residuals(student; type = :pearson))
-    @test occursin("not implemented for Student()", msg)
-    @test occursin("type = :quantile", msg)
     re = drm(bf(@formula(y ~ x + (1 | g))), DRModels.Gaussian(); data = d)
     msg = _pmsg(() -> residuals(re; type = :pearson))
     @test occursin("fixed-effect fits only", msg)
@@ -158,8 +177,8 @@ end
     d = (; x, g, v, yc, yz, ypos, s, f)
     fixed = ("fixed-effect fits only", "type = :quantile")
     cases = [
-        ("zero inflation", () -> drm(bf(@formula(yz ~ x), @formula(zi ~ 1)), DRModels.Poisson(); data = d)),
-        ("hurdle", () -> drm(bf(@formula(yz ~ x), @formula(hu ~ 1)), DRModels.NegBinomial2(); data = d)),
+        ("zero inflation with a random effect", () -> drm(bf(@formula(yz ~ x + (1 | g)), @formula(zi ~ 1)), DRModels.Poisson(); data = d)),
+        ("Student random intercept", () -> drm(bf(@formula(yc ~ x + (1 | g))), Student(); data = d)),
         ("scale random effect", () -> drm(bf(@formula(yc ~ x), @formula(sigma ~ 1 + (1 | g))), DRModels.Gaussian(); data = d)),
         ("meta_V with a random effect", () -> drm(bf(@formula(yc ~ x + meta_V(v) + (1 | g)), @formula(sigma ~ 1)), DRModels.Gaussian(); data = d)),
         ("mean random effect", () -> drm(bf(@formula(yc ~ x + (1 | g))), DRModels.Gaussian(); data = d)),
