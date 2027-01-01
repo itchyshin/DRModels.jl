@@ -20,7 +20,10 @@ function _modes_1581(nll, g, Lambda)
             H = Symmetric(ForwardDiff.hessian(obj, z))
             step = isposdef(H) ? H \ gr : gr
             t = 1.0
-            while obj(z .- t .* step) > obj(z) && t > 1e-10
+            # near the mode a Newton step changes `obj` by less than its rounding error, which
+            # must not count as an increase (the search would stall above the bound below)
+            slack = 1e-12 * (1 + abs(obj(z)))
+            while obj(z .- t .* step) > obj(z) + slack && t > 1e-10
                 t /= 2
             end
             z = z .- t .* step

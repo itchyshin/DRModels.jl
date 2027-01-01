@@ -6,6 +6,8 @@
 # sigma coefficient runs towards the soft clamp), while `multi_start = 5` reaches
 # 241.552. These `@test_broken` lines flip to an "Unexpected Pass" error the moment a
 # fix lands -- then change them to plain `@test`.
+# Note: this likelihood has no maximum (test_1225_beta_locscale_clamp_warning.jl), so
+# the 241.552 above is where a search stopped, not an optimum.
 #
 # Data frozen in test/fixtures/beta_locscale_1225 (Rdatasets agridat/wedderburn.barley;
 # y is percent leaf-blotch cover, squeezed to (0,1) with the Smithson-Verkuilen

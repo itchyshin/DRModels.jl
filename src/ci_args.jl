@@ -11,11 +11,18 @@ when a caller wants its own name in the message (`"confint: level must ..."`).
 """
 function _validate_ci_level(level; what::AbstractString="")
     prefix = isempty(what) ? "level" : "$(what): level"
-    value_ok = (level isa Real) && !(level isa Bool) && isfinite(float(level)) &&
-               (0 < float(level) < 1)
-    value_ok || throw(ArgumentError(
-        "$prefix must be one finite number in (0, 1), got $(repr(level))"))
-    return float(level)
+    invalid() = ArgumentError(
+        "$prefix must be one finite number in (0, 1), got $(repr(level))")
+    level isa Real && !(level isa Bool) || throw(invalid())
+    value = try
+        Float64(level)
+    catch err
+        err isa InterruptException && rethrow()
+        throw(invalid())
+    end
+    # A valid high-precision level can round to an unusable Float64 endpoint.
+    isfinite(value) && 0 < value < 1 || throw(invalid())
+    return value
 end
 
 """
@@ -25,11 +32,25 @@ Require `B` to be an integer ≥ 1 (a whole-valued real such as `1.0` counts).
 `Bool` is rejected: `true` would otherwise become `B = 1`.
 """
 function _validate_bootstrap_B(B)
-    value_ok = (B isa Real) && !(B isa Bool) && isfinite(float(B)) && isinteger(B) &&
-               (1 <= float(B) <= typemax(Int))
-    value_ok || throw(ArgumentError(
-        "B must be an integer ≥ 1, got $(repr(B))"))
-    return Int(B)
+    invalid() = ArgumentError("B must be an integer ≥ 1, got $(repr(B))")
+    B isa Real && !(B isa Bool) || throw(invalid())
+    # Do not round a wide integer through Float64 to check the Int limit.
+    # In particular, Float64(typemax(Int)) can itself be out of range.
+    count = _exact_bootstrap_count(B)
+    count !== nothing && count >= 1 || throw(invalid())
+    return count
+end
+
+# Conversion and equality can both fail for user-defined Real types.
+function _exact_bootstrap_count(value)
+    value isa Real && !(value isa Bool) || return nothing
+    try
+        count = Int(value)
+        return (value == count) === true ? count : nothing
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
+    end
 end
 
 # A percentile interval whose retained draws pile up on a bound is reporting
@@ -58,7 +79,7 @@ function _bootstrap_share_at_bound(values, pred)
     n = 0
     hits = 0
     for v in values
-        isfinite(v) || continue
+        v isa Real && !(v isa Bool) && isfinite(v) || continue
         n += 1
         pred(v) && (hits += 1)
     end
@@ -79,7 +100,9 @@ function _bootstrap_param_at_boundary(param::Symbol, values)
         return _bootstrap_share_at_bound(values, v -> v < _BOOTSTRAP_SD_BOUNDARY)
     end
     if startswith(name, "cor_")
-        return _bootstrap_share_at_bound(values, v -> abs(v) > _BOOTSTRAP_RHO_BOUNDARY)
+        # abs(typemin(Int)) overflows; compare the two tails directly.
+        return _bootstrap_share_at_bound(values,
+            v -> v < -_BOOTSTRAP_RHO_BOUNDARY || v > _BOOTSTRAP_RHO_BOUNDARY)
     end
     return false
 end
@@ -88,10 +111,33 @@ end
 # #1051): the limits are `NaN` and the status is `bootstrap_unavailable`. The rule of
 # drmTMB `bootstrap_retained_refit_floor` (drmTMB #2015). Every percentile route
 # reads it from here.
-_bootstrap_floor(attempted::Integer) = max(10, attempted ÷ 2)
+function _bootstrap_count(value, name)
+    count = _exact_bootstrap_count(value)
+    count !== nothing && count >= 0 || throw(ArgumentError(
+        "$name must be a nonnegative integer representable as Int, got $(repr(value))"))
+    return count
+end
+
+function _bootstrap_attempted(used, failed)
+    kept = _bootstrap_count(used, "used")
+    dropped = _bootstrap_count(failed, "failed")
+    dropped <= typemax(Int) - kept || throw(ArgumentError(
+        "bootstrap refit counts exceed typemax(Int)"))
+    return kept + dropped
+end
+
+function _bootstrap_check_used(used, attempted)
+    kept = _bootstrap_count(used, "used")
+    total = _bootstrap_count(attempted, "attempted")
+    kept <= total || throw(ArgumentError("used cannot exceed attempted bootstrap refits"))
+    return total
+end
+
+_bootstrap_floor(attempted::Integer) = max(10, _bootstrap_count(attempted, "attempted") ÷ 2)
 
 # `B` below the floor can never give an interval, so say it before the refits start.
 function _inform_small_bootstrap(B::Integer)
+    B = _validate_bootstrap_B(B)
     B < _bootstrap_floor(B) && @info "bootstrap: B = $B cannot give a bootstrap interval: at " *
         "least $(_bootstrap_floor(B)) successful refits are needed, so the limits will be NaN. " *
         "Increase `B`; the default of the `bootstrap_*` functions is 300."
@@ -99,7 +145,8 @@ function _inform_small_bootstrap(B::Integer)
 end
 
 function _bootstrap_status(used::Integer, failed::Integer, at_boundary::Bool)
-    used >= _bootstrap_floor(used + failed) || return "bootstrap_unavailable"
+    attempted = _bootstrap_attempted(used, failed)
+    used >= _bootstrap_floor(attempted) || return "bootstrap_unavailable"
     at_boundary && return "bootstrap_at_boundary"
     failed > 0 && return "bootstrap_incomplete"
     return "bootstrap"
@@ -113,8 +160,17 @@ end
 
 # A row whose estimate is outside its own percentile interval, or whose SD is itself below the
 # boundary cutoff. `sd` maps the row's scale to an SD (`exp` for a log SD). A NaN limit never flags.
-_bootstrap_estimate_outside(row, sd) =
-    row.estimate < row.lower || row.estimate > row.upper || sd(row.estimate) < _BOOTSTRAP_SD_BOUNDARY
+function _bootstrap_estimate_outside(row, sd)
+    estimate, lower, upper = row.estimate, row.lower, row.upper
+    for value in (estimate, lower, upper)
+        value isa Real && !(value isa Bool) && isfinite(value) || return false
+    end
+    lower <= upper || return false
+    (estimate < lower || estimate > upper) && return true
+    scale = sd(estimate)
+    return scale isa Real && !(scale isa Bool) && isfinite(scale) &&
+        scale < _BOOTSTRAP_SD_BOUNDARY
+end
 
 function _warn_bootstrap_estimate_outside(names)
     isempty(names) && return nothing
@@ -124,6 +180,9 @@ end
 
 function _warn_bootstrap_incomplete(; status::AbstractString, failed::Integer,
                                     used::Integer, attempted::Integer)
+    total = _bootstrap_check_used(used, attempted)
+    _bootstrap_attempted(used, failed) == total || throw(ArgumentError(
+        "used and failed must sum to attempted bootstrap refits"))
     report = failed > 0 &&
         (status == "bootstrap_incomplete" || status == "bootstrap_at_boundary")
     report || return nothing
@@ -133,6 +192,7 @@ end
 
 # Silent when `B` itself was below the floor: `_inform_small_bootstrap` has said so.
 function _warn_bootstrap_unavailable(used::Integer, attempted::Integer)
+    _bootstrap_check_used(used, attempted)
     attempted < _bootstrap_floor(attempted) && return nothing
     @warn "No bootstrap interval: only $used of $attempted refits succeeded and at least " *
         "$(_bootstrap_floor(attempted)) are needed (the larger of 10 and half of the refits). " *
@@ -142,19 +202,21 @@ end
 
 # The one-line count the R bridge ships with a bootstrap row.
 function _bootstrap_refit_message(used::Integer, attempted::Integer)
+    _bootstrap_check_used(used, attempted)
     counts = "$used/$attempted successful refits"
     used >= _bootstrap_floor(attempted) && return counts
     return "$counts; need at least $(_bootstrap_floor(attempted)) for an interval"
 end
 
 function _finish_bootstrap_status(used::Integer, failed::Integer, boundary_params)
+    attempted = _bootstrap_attempted(used, failed)
     status = _bootstrap_status(used, failed, !isempty(boundary_params))
     if status == "bootstrap_unavailable"
-        _warn_bootstrap_unavailable(used, used + failed)
+        _warn_bootstrap_unavailable(used, attempted)
         return status
     end
     _warn_bootstrap_boundary(boundary_params)
-    _warn_bootstrap_incomplete(; status, failed, used, attempted = used + failed)
+    _warn_bootstrap_incomplete(; status, failed, used, attempted)
     return status
 end
 
@@ -170,6 +232,6 @@ function _bridge_bootstrap_status(result, param=nothing, coef=nothing)
         bare = string(param)
         any(n -> n == key || n == bare, bounds)
     end
-    failed = hasproperty(result, :failed) ? Int(result.failed) : 0
-    return _bootstrap_status(Int(result.used), failed, at_boundary)
+    failed = hasproperty(result, :failed) ? _bootstrap_count(result.failed, "failed") : 0
+    return _bootstrap_status(_bootstrap_count(result.used, "used"), failed, at_boundary)
 end

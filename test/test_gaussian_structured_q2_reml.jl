@@ -18,6 +18,7 @@
 #   perturbations of the variance parameters (stationarity from outside the package).
 # Tolerances fixed before the first run: 1e-6 on log-likelihoods, 1e-6 on coefficients.
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 const _RQ2_BITS = 5   # 32 tips
@@ -42,7 +43,7 @@ function _rq2_grid(G)
 end
 
 function _rq2_fixture(C, ids; m = 10, seed = 20261108, rho = 0.0, sig_slope = 0.0)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     G = length(ids)
     z0 = repeat([-1.0, 1.0], G ÷ 2)
     z1 = collect(range(-1.0, 1.0; length = G))[randperm(rng, G)]
@@ -111,9 +112,11 @@ end
                   kind === :animal ? (; A = Cani, ids = ids) :
                   (; K = Cani[first_order(d), first_order(d)])
 
-    # (kind, labelled, heteroscedastic sigma) cells native drmTMB admits under REML
+    # (kind, labelled, heteroscedastic sigma) cells: the first six are those native drmTMB admits under
+    # REML; the others are fitted since #2065 and checked against the same oracle
     admitted = [(:phylo, false, false), (:spatial, false, false), (:animal, false, false),
-                (:relmat, false, false), (:phylo, true, false), (:phylo, false, true)]
+                (:relmat, false, false), (:phylo, true, false), (:phylo, false, true),
+                (:animal, true, false), (:animal, false, true), (:relmat, false, true), (:spatial, false, true)]
     for (kind, lab, sigx) in admitted
         @testset "$kind labelled=$lab sigma~x=$sigx" begin
             C = Cmap[kind]
@@ -136,7 +139,7 @@ end
             @test all(isfinite, stderror(fit))
             # Stationarity from outside the package: no perturbation of the variance
             # parameters improves the hand-built restricted likelihood.
-            rng = MersenneTwister(99)
+            rng = StableRNG(99)
             for _ in 1:6
                 s = 0.05
                 p = (sigc .+ s .* randn(rng, length(sigc)), a0 .+ s .* randn(rng, 2),
@@ -152,19 +155,9 @@ end
         end
     end
 
-    @testset "refusals mirror native drmTMB" begin
+    @testset "refusals" begin
         fx = _rq2_fixture(Cani, ids)
         d = fx.data
-        # labelled non-phylo block: native REML refuses it
-        @test_throws r"labelled \(correlated\)" drm(_rq2_formula(:animal, true, false), Gaussian();
-            data = d, method = :REML, kw(:animal, d)...)
-        # heteroscedastic sigma with a non-phylo provider: native REML refuses it
-        for kind in (:animal, :relmat, :spatial)
-            C = Cmap[kind]
-            fxk = _rq2_fixture(C, ids)
-            @test_throws r"constant residual scale" drm(_rq2_formula(kind, false, true), Gaussian();
-                data = fxk.data, method = :REML, kw(kind, fxk.data)...)
-        end
         # rank-deficient mean design
         dd = merge(d, (; x2 = 2 .* d.x))
         f = bf(@formula(y ~ x + x2 + animal(1 + x | id)), @formula(sigma ~ 1),
