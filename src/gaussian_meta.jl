@@ -20,8 +20,8 @@ Random intercepts on the mean combine with `meta_V`, e.g.
 `bf(y ~ x + meta_V(v) + phylo(1 | species) + (1 | study), sigma ~ 1)` (with
 `tree = …`); `relmat` / `animal` take `K = …` / `A = …`. The marginal is
 `N(Xβ, diag(v + σ²) + Σₖ sₖ² Zₖ Cₖ Zₖᵀ)`, drmTMB's model. Each random component
-needs its own grouping column; slopes and `spatial` are not implemented. `method = :REML` is available for `meta_V` alone
-or with ordinary `(1 | g)` intercepts and a constant `σ`.
+needs its own grouping column; slopes and `spatial` are not implemented. `method = :REML` is available for
+all of these models, with predictors of `σ` too.
 """
 meta_V(v) = v     # identity stub; the marker is intercepted during formula parsing
 
@@ -119,7 +119,7 @@ function _fit_meta_gaussian(fam::Gaussian, y, Xμ, Xσ, vv, nmμ, nmσ, g_tol; r
     obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => sqrt.(vv .+ exp.(2 .* (Xσ * θ̂[(pμ+1):(pμ+pσ)]))))  # √(v + σ²)
     fit = _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales),
-                   reml ? _reml_fit_nll(nll_reml, nll) : nll)
+                   reml ? _reml_fit_nll(nll_reml) : nll)
     return reml ? _withreml(fit, -nll_reml(θ̂), -nll(θ̂)) : fit
 end
 
@@ -270,12 +270,12 @@ function _fit_meta_gaussian_re(fam::Gaussian, y, Xμ, Xσ, vv, comps, nmμ, nmσ
     θ0[1:pμ] .= βμ0
     θ0[pμ+1] = log(s0 + eps())
     θ0[(pμ+pσ+1):end] .= log(s0 + eps())
-    res = Optim.optimize(nll_opt, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll_opt, θ̂)
-    V = _vcov_from_hessian(H)
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
-    opt_converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll_opt, θ̂))
+    present(start) = _present_search(nll_opt, something(start, θ0), g_tol)
+    terms() = [_AITerm(c[1], c[2], ones(n), c[3] === nothing ? nothing : c[3] * c[3]') for c in comps]
+    found = reml ? _reml_fit(() -> _fit_aireml_general(y, Xμ, Xσ, terms(); v = vv), present, nll_reml) : present(nothing)
+    θ̂, H, opt_converged = found.theta, found.H, found.converged
+    V = _vcov_from_hessian(H)
 
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+K)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(c[4]) for c in comps]]
@@ -297,6 +297,6 @@ function _fit_meta_gaussian_re(fam::Gaussian, y, Xμ, Xσ, vv, comps, nmμ, nmσ
     # x/f/g criteria can report a flat-but-unfinished run as converged), in SE units (#1050).
     converged = opt_converged
     fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged,
-        means, obs, scales), reml ? _reml_fit_nll(nll_reml, nll) : nll), blup)
+        means, obs, scales), reml ? _reml_fit_nll(nll_reml) : nll), blup)
     return reml ? _withreml(fit, -nll_reml(θ̂), -nll(θ̂)) : fit
 end

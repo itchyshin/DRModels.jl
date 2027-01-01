@@ -65,7 +65,12 @@ Fit a bivariate **Student-t** scatter-correlation model — drmTMB's
 parameters (log link) — not standard deviations; for `ν > 2` the marginal
 `SD = σ·sqrt(ν/(ν−2))` — `rho12` is the **scatter** correlation (guarded
 `atanh` link), and `nu` is the shared degrees of freedom on the `logm2` scale
-`ν = 2 + exp(η)`, so `ν > 2` and the variance is finite.
+`ν = 2 + exp(η)`, so `ν > 2` and the variance is finite. In `Float64`, `2 + exp(η)`
+rounds to `2.0` once `exp(η) <= 2^-52`; public fitted scales and response-scale
+predictions floor the published `ν` at `nextfloat(2.0)` for finite working coordinates, so published `ν`
+stays strictly above `2`, while the working coordinate `η` and likelihood evaluation
+remain unmodified. Near the `ν → 2⁺` boundary (`ν − 2 < 1e-6`), marginal variances
+`σ²·ν/(ν − 2)` diverge and `convergence_status` is `:boundary`.
 
 `nu` is shared across both responses by construction, and **zero `rho12` does
 not mean independent margins** at finite `ν`.
@@ -149,7 +154,7 @@ weighted_fit = drm(f, Student(); data = dat, weights = dat.w)  # dat.w holds pri
             "0.7.0). Use `Gaussian()` for the structured bivariate engines, or " *
             "`LogNormal()` if the response is lognormal (it delegates to the same " *
             "verified Gaussian machinery on log(y))."))
-    return _fit_bivariate_residual(f, fam, data, rhs, g_tol)
+    return _warn_student_nu_boundary(_fit_bivariate_residual(f, fam, data, rhs, g_tol))
 end
 
 function _check_bivariate_student_design(y1, y2, designs::NamedTuple)
@@ -293,9 +298,11 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
              :nu => nmν, :rho12 => nmr]
     means = Dict(:mu1 => X1 * θ̂[rng(1)], :mu2 => X2 * θ̂[rng(2)])
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
+    ην_hat = Float64.(Xν * θ̂[rng(5)])
     scales = Dict(:sigma1 => exp.(Xs1 * θ̂[rng(3)]),
                   :sigma2 => exp.(Xs2 * θ̂[rng(4)]),
-                  :nu => 2 .+ exp.(Xν * θ̂[rng(5)]),
+                  :nu => _student_nu_response.(ην_hat),
+                  :eta_nu => ην_hat,
                   :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(6)]),
                   :eta_rho12 => Xr * θ̂[rng(6)])
     return _withiterations(
