@@ -295,7 +295,7 @@ end
         end
         @test err isa ErrorException && occursin("all 3 bootstrap replicates failed", err.msg)
         @test count(r -> occursin("separation", string(r.message)), logger.logs) == 1
-        @test count(r -> occursin("seed fit has (quasi-)complete binomial separation", string(r.message)), logger.logs) == 1
+        @test count(r -> occursin("seed fit has (quasi-)complete separation", string(r.message)), logger.logs) == 1
         @test !any(r -> haskey(r.kwargs, :separation), logger.logs)
     end
 end

@@ -143,10 +143,16 @@ end
         @test loglik(drm(bf(f), Gaussian(); data = sleep)) ≈ lm_ml.ll atol = 1e-4
 
         # Gaussian random-INTERCEPT REML must be unchanged (pre-change literals, 1e-10).
-        fri = drm(bf(@formula(Reaction ~ Days + (1 | Subject))), Gaussian(); data = sleep, method = :REML)
+        # These literals belong to the L-BFGS search. The default search (#2065) stops at another point of
+        # the same flat top, checked below.
+        fri = drm(bf(@formula(Reaction ~ Days + (1 | Subject))), Gaussian(); data = sleep, method = :REML,
+                  algorithm = :lbfgs)
         @test loglik(fri) ≈ -893.2325426974637 atol = 1e-10
         @test coef(fri, :mu) ≈ [251.40510484848465, 10.467285959595994] atol = 1e-10
         @test coef(fri, :sigma)[1] ≈ 3.4337043872235142 atol = 1e-10
         @test re_sd(fri)[:Subject] ≈ 37.12382669423763 atol = 1e-10
+        fai = drm(bf(@formula(Reaction ~ Days + (1 | Subject))), Gaussian(); data = sleep, method = :REML)
+        @test loglik(fai) >= -893.2325426974637 - 1e-10
+        @test re_sd(fai)[:Subject] ≈ re_sd(fri)[:Subject] rtol = 1e-5
     end
 end

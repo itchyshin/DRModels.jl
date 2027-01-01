@@ -1,6 +1,6 @@
 # A non-unit-height tree makes accidental covariance rescaling visible.
 # B=2 is a deterministic integration check, not interval-coverage evidence. Limits need at least
-# 10 used refits, so both routes must return NaN limits here. Some refits of this model take many
+# 10 used refits, so both routes must return NaN limits here. Some refits of this model take
 # minutes in the refinement step after a stalled trust-region solve, so B stays small.
 using DRModels, Test, Random, LinearAlgebra
 import Distributions

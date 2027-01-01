@@ -23,6 +23,7 @@
 #     end-to-end sanity check that the masked engine fits, not just differentiates.
 
 using DRModels
+using StableRNGs
 using Test, LinearAlgebra, Random, Statistics
 
 # Reach the un-exported leaf kernel + masked make_problem internals.
@@ -64,7 +65,7 @@ const _leaf_nll = DRModels.leaf_nll
     end
 
     @testset "FD-vs-exact gradient ≤ 1e-6 WITH missing cells" begin
-        Random.seed!(7)
+        rng = StableRNG(7)
         p = 8; n = p
         phy = random_balanced_tree(p; branch_length = 0.2)
         Σ_phy = sigma_phy_dense(phy; σ²_phy = 1.0)
@@ -72,17 +73,17 @@ const _leaf_nll = DRModels.leaf_nll
         Λt = [0.25 0.10 0.05 0.0; 0.10 0.25 0.0 0.04; 0.05 0.0 0.09 0.02; 0.0 0.04 0.02 0.09]
         Λt = (Λt + Λt') / 2
 
-        x1 = randn(n)
+        x1 = randn(rng, n)
         X1 = hcat(ones(n), x1); X2 = hcat(ones(n), x1)
         Xs1 = reshape(ones(n), n, 1); Xs2 = reshape(ones(n), n, 1); Xr = reshape(ones(n), n, 1)
 
-        U = cholesky(Λt).L * randn(4, p) * cholesky(Symmetric(Σ_phy)).U
+        U = cholesky(Λt).L * randn(rng, 4, p) * cholesky(Symmetric(Σ_phy)).U
         y1 = zeros(n); y2 = zeros(n)
         for i in 1:n
             m1 = (X1[i, :]' * βt.mu1) + U[1, i]; m2 = (X2[i, :]' * βt.mu2) + U[2, i]
             s1 = exp((Xs1[i, :]' * βt.s1) + U[3, i]); s2 = exp((Xs2[i, :]' * βt.s2) + U[4, i])
             ρ = 0.99999999 * tanh(Xr[i, :]' * βt.rho)
-            e = cholesky([s1^2 ρ*s1*s2; ρ*s1*s2 s2^2]).L * randn(2)
+            e = cholesky([s1^2 ρ*s1*s2; ρ*s1*s2 s2^2]).L * randn(rng, 2)
             y1[i] = m1 + e[1]; y2[i] = m2 + e[2]
         end
 
@@ -120,7 +121,7 @@ const _leaf_nll = DRModels.leaf_nll
     end
 
     @testset "MAR recovery (mean fixed effects)" begin
-        Random.seed!(20)
+        rng = StableRNG(20)
         p = 60; n = p
         phy = random_balanced_tree(p; branch_length = 0.2)
         Σ_phy = sigma_phy_dense(phy; σ²_phy = 1.0)
@@ -128,24 +129,24 @@ const _leaf_nll = DRModels.leaf_nll
         Λt = [0.25 0.10 0.05 0.0; 0.10 0.25 0.0 0.04; 0.05 0.0 0.09 0.02; 0.0 0.04 0.02 0.09]
         Λt = (Λt + Λt') / 2
 
-        x1 = randn(n)
+        x1 = randn(rng, n)
         X1 = hcat(ones(n), x1); X2 = hcat(ones(n), x1)
         Xs1 = reshape(ones(n), n, 1); Xs2 = reshape(ones(n), n, 1); Xr = reshape(ones(n), n, 1)
 
-        U = cholesky(Λt).L * randn(4, p) * cholesky(Symmetric(Σ_phy)).U
+        U = cholesky(Λt).L * randn(rng, 4, p) * cholesky(Symmetric(Σ_phy)).U
         y1 = zeros(n); y2 = zeros(n)
         for i in 1:n
             m1 = (X1[i, :]' * βt.mu1) + U[1, i]; m2 = (X2[i, :]' * βt.mu2) + U[2, i]
             s1 = exp((Xs1[i, :]' * βt.s1) + U[3, i]); s2 = exp((Xs2[i, :]' * βt.s2) + U[4, i])
             ρ = 0.99999999 * tanh(Xr[i, :]' * βt.rho)
-            e = cholesky([s1^2 ρ*s1*s2; ρ*s1*s2 s2^2]).L * randn(2)
+            e = cholesky([s1^2 ρ*s1*s2; ρ*s1*s2 s2^2]).L * randn(rng, 2)
             y1[i] = m1 + e[1]; y2[i] = m2 + e[2]
         end
 
         # ~15% MAR: knock out random cells, but never both at the same leaf and
         # never so many that a mean coefficient loses identifiability.
-        miss1 = randperm(MersenneTwister(1), n)[1:round(Int, 0.15n)]
-        miss2 = randperm(MersenneTwister(2), n)[1:round(Int, 0.15n)]
+        miss1 = randperm(StableRNG(1), n)[1:round(Int, 0.15n)]
+        miss2 = randperm(StableRNG(2), n)[1:round(Int, 0.15n)]
         y1[miss1] .= NaN
         y2[setdiff(miss2, miss1)] .= NaN
 
@@ -167,24 +168,24 @@ const _leaf_nll = DRModels.leaf_nll
     end
 
     @testset "drm() front-end fits with missing cells (end-to-end)" begin
-        Random.seed!(31)
+        rng = StableRNG(31)
         p = 12; nrep = 4
         phy = random_balanced_tree(p; branch_length = 0.2)
         Σ_phy = sigma_phy_dense(phy; σ²_phy = 1.0)
         βt = (mu1 = [1.0, 0.5], mu2 = [-0.3, 0.4], s1 = [-0.4], s2 = [-0.5], rho = [0.3])
         Λt = [0.25 0.10 0.05 0.0; 0.10 0.25 0.0 0.04; 0.05 0.0 0.09 0.02; 0.0 0.04 0.02 0.09]
         Λt = (Λt + Λt') / 2
-        U = cholesky(Λt).L * randn(4, p) * cholesky(Symmetric(Σ_phy)).U   # 4×p per-leaf REs
+        U = cholesky(Λt).L * randn(rng, 4, p) * cholesky(Symmetric(Σ_phy)).U   # 4×p per-leaf REs
 
         sp_idx = repeat(1:p, inner = nrep); n = length(sp_idx)
-        x = randn(n)
+        x = randn(rng, n)
         y1 = zeros(n); y2 = zeros(n)
         for i in 1:n
             k = sp_idx[i]; u = U[:, k]
             m1 = βt.mu1[1] + βt.mu1[2]*x[i] + u[1]; m2 = βt.mu2[1] + βt.mu2[2]*x[i] + u[2]
             s1 = exp(βt.s1[1] + u[3]); s2 = exp(βt.s2[1] + u[4])
             ρ = 0.99999999 * tanh(βt.rho[1])
-            e = cholesky([s1^2 ρ*s1*s2; ρ*s1*s2 s2^2]).L * randn(2)
+            e = cholesky([s1^2 ρ*s1*s2; ρ*s1*s2 s2^2]).L * randn(rng, 2)
             y1[i] = m1 + e[1]; y2[i] = m2 + e[2]
         end
         species = phy.leaf_names[sp_idx]

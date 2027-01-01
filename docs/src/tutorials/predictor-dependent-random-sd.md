@@ -95,7 +95,7 @@ marginal_sd = s_group .* sqrt.(diag(K))
 
 Both outputs describe latent group variation. Neither is the Gamma response SD. Repeated rows for the same group have the same SD multiplier because `z` is constant within that group.
 
-To compare two specified predictor values, supply the grouping column as well as the model predictors. Each group in a prediction table must have one SD-design row. `predict_parameters` evaluates the fitted SD regression; it does not estimate a new latent group effect.
+To compare two specified predictor values, give the model predictors and leave the grouping column out: each row is then its own group. If you supply the grouping column, use fitted groups, with one SD-design row per group. `predict_parameters` evaluates the fitted SD regression; it does not estimate a new latent group effect.
 
 ## Know which response prediction you requested
 
