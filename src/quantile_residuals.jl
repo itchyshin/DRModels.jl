@@ -213,8 +213,11 @@ _fitted_link(::Tweedie) = (μ -> log(max(μ, floatmin())), exp)   # no floor at 
 
 # A single length-n Dict sliced down to a length-1 Dict at row `i`, so the
 # per-family `_conditional_dist(fam, 1; μ, scales, obs, …)` builder can be
-# reused unchanged to construct one quadrature node's conditional distribution.
-_at_index(d::Dict, i) = Dict(k => (v isa AbstractVector ? [v[i]] : v) for (k, v) in d)
+# reused unchanged to construct one quadrature node's conditional distribution. Bookkeeping
+# entries are left out: some have no value per row (clamp bands, the failed-mode flag, the
+# per-group `:va_inner_ratio`) and no builder reads any of them but `:trials`.
+_at_index(d::Dict, i) = Dict(k => (v isa AbstractVector ? [v[i]] : v) for (k, v) in d
+                             if !(_scales_bookkeeping_key(k) && k !== :trials))
 
 # The single ordinary `(1 | g)` block and the axis its intercept is on (`:mu`,
 # or `:sigma` for a `<g>_logsigma` block that the sigma formula actually puts
@@ -697,10 +700,12 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
     return Distributions.quantile.(std_normal, u)
 end
 
-# Pearson residuals `(y - E[Y]) / sqrt(Var[Y])` from the fitted per-observation distribution
-# (`_conditional_dist`), for fixed-effect fits of the families whose drmTMB Pearson residual
-# is the same quantity. Everything else is refused by name.
-const _PEARSON_FAMILIES = (Gaussian, Poisson, NegBinomial2, Gamma, Beta, LogNormal)
+# Pearson residuals for fixed-effect fits of the families drmTMB defines them for, on drmTMB's
+# scale for each family (its `residuals(type = "pearson")` help page). Mostly that is
+# `(y - E[Y]) / sqrt(Var[Y])` of the fitted distribution; the exceptions are in
+# `_pearson_residual`. Everything else is refused by name.
+const _PEARSON_FAMILIES = Union{Gaussian,Student,SkewNormal,LogNormal,Gamma,Tweedie,Beta,ZeroOneBeta,
+    Binomial,BetaBinomial,CumulativeLogit,Poisson,NegBinomial2,TruncatedNegBinomial2}
 
 function _pearson_residuals(fit::DrmFit)
     fam = fit.family
@@ -708,40 +713,92 @@ function _pearson_residuals(fit::DrmFit)
     haskey(fit.means, :mu) && !haskey(fit.scales, :sigma1) ||
         throw(ArgumentError("residuals(type = :pearson) is univariate only; $fname with a " *
             "bivariate response is not supported"))
-    (any(fam isa F for F in _PEARSON_FAMILIES) || fam isa Binomial) ||
-        throw(ArgumentError("residuals(type = :pearson) is not implemented for $fname " *
-            "(supported: Gaussian, Poisson, NegBinomial2, Gamma, Beta, LogNormal, Binomial, fixed-effect fits). " *
-            "drmTMB defines its Pearson residual differently for some other families, " *
-            "so no number is returned. Use type = :quantile or type = :response."))
-    (any(cn -> first(cn) === :resd, fit.coefnames) || any(p -> first(p) in
+    fam isa _PEARSON_FAMILIES ||
+        throw(ArgumentError("residuals(type = :pearson) is not implemented for $fname, because " *
+            "drmTMB defines no Pearson residual for it. Use type = :quantile or type = :response."))
+    random_part = fit.formula isa DrmFormula &&
+        any(p -> _rhs_has_random_term(last(p)), fit.formula.forms)
+    (random_part || any(cn -> first(cn) === :resd, fit.coefnames) || any(p -> first(p) in
         (:range, :temporal_phi, :temporal_decay, :temporal_pac), fit.blocks) ||
-        haskey(fit.scales, :zi) || haskey(fit.scales, :hu) || haskey(fit.scales, :nu) ||
         fit.ranef !== nothing || _wald_withheld(fit) || _is_temporal_fit(fit) ||
         _fit_mean_has_random_term(fit)) &&
         throw(ArgumentError("residuals(type = :pearson) is implemented for fixed-effect fits " *
-            "only; this $fname fit has a random effect, a structured or temporal term, a " *
-            "zero-inflation or hurdle part, or a dense known sampling covariance or `meta_V` with a " *
-            "random effect. " *
+            "only; this $fname fit has a random effect, a structured or temporal term, or a " *
+            "dense known sampling covariance or `meta_V` with a random effect. " *
             "Use type = :quantile or type = :response."))
     y = fit.obs[:mu]
-    μ = fit.means[:mu]
-    gsis = _gamma_sigma_is_shape(fit)
-    return map(eachindex(y)) do i
-        if fam isa LogNormal
-            # drmTMB standardises on the log scale: (log y − μ̂) / σ̂ with μ̂ the fitted
-            # log-median (η_μ); not (y − E[Y]) / √Var[Y]) on the response scale.
-            return (log(y[i]) - _lognormal_meanlog(μ[i])) / fit.scales[:sigma][i]
-        elseif fam isa Binomial
-            # drmTMB standardises on the proportion scale (successes / trials), not counts.
-            ntri = fit.scales[:trials][i]
-            p = clamp(μ[i], eps(), 1 - eps())
-            yprop = y[i]
-            return (yprop - p) / sqrt(p * (1 - p) / ntri)
-        end
-        d = _conditional_dist(fam, i; μ = μ, scales = fit.scales, obs = fit.obs,
-                              gamma_sigma_is_shape = gsis)
-        (y[i] - Distributions.mean(d)) / sqrt(Distributions.var(d))
+    residual = haskey(fit.scales, :zi) ? _pearson_zero_inflated :
+               haskey(fit.scales, :hu) || fam isa TruncatedNegBinomial2 ? _pearson_truncated_nb2 :
+               _pearson_residual
+    return [residual(fam, fit, i, y[i], fit.means[:mu][i]) for i in eachindex(y)]
+end
+
+# `y` and `mu` are row `i` of `fit.obs[:mu]` and `fit.means[:mu]`.
+function _pearson_residual(fam, fit::DrmFit, i, y, mu)
+    d = _conditional_dist(fam, i; μ = fit.means[:mu], scales = fit.scales, obs = fit.obs,
+                          gamma_sigma_is_shape = _gamma_sigma_is_shape(fit))
+    return (y - Distributions.mean(d)) / sqrt(Distributions.var(d))
+end
+
+# Student-t: divided by the t scale sigma, not by the SD sigma * sqrt(nu / (nu - 2)).
+# SkewNormal: `mu` and `sigma` are the mean and the SD of the response.
+_pearson_residual(::Union{Student,SkewNormal}, fit::DrmFit, i, y, mu) = (y - mu) / fit.scales[:sigma][i]
+
+# On the log scale: (log y - mu) / sigma, with mu the fitted log-median.
+_pearson_residual(::LogNormal, fit::DrmFit, i, y, mu) =
+    (log(y) - _lognormal_meanlog(mu)) / fit.scales[:sigma][i]
+
+# Var[Y] = phi mu^p with phi = sigma^2 and power p = nu.
+_pearson_residual(::Tweedie, fit::DrmFit, i, y, mu) =
+    (y - mu) / sqrt(fit.scales[:sigma][i]^2 * mu^fit.scales[:nu][i])
+
+# On the proportion scale, where `y` is successes / trials.
+function _pearson_residual(::Binomial, fit::DrmFit, i, y, mu)
+    p = clamp(mu, eps(), 1 - eps())
+    return (y - p) / sqrt(p * (1 - p) / fit.scales[:trials][i])
+end
+function _pearson_residual(::BetaBinomial, fit::DrmFit, i, y, mu)
+    p, n, s2 = clamp(mu, eps(), 1 - eps()), fit.scales[:trials][i], fit.scales[:sigma][i]^2
+    return (y - p) / sqrt(p * (1 - p) * (1 + n * s2) / (n * (1 + s2)))
+end
+
+# Y is 1 with probability zoi coi, 0 with probability zoi (1 - coi), and Beta otherwise.
+function _pearson_residual(::ZeroOneBeta, fit::DrmFit, i, y, _)
+    m, zoi, coi = fit.scales[:beta_mu][i], fit.scales[:zoi][i], fit.scales[:coi][i]
+    s2 = fit.scales[:sigma][i]^2
+    ey = (1 - zoi) * m + zoi * coi
+    ey2 = (1 - zoi) * (m * (1 - m) * s2 / (1 + s2) + m^2) + zoi * coi
+    return (y - ey) / sqrt(max(ey2 - ey^2, eps()))
+end
+
+# The category number 1, ..., K is the score: its mean and SD under the fitted probabilities.
+function _pearson_residual(::CumulativeLogit, fit::DrmFit, i, y, _)
+    cuts = fit.scales[:ordinal_cuts]
+    # P(Y > k) summed over k gives E[Y] - 1; (2k + 1) P(Y > k) summed gives E[Y^2] - 1.
+    above = [_logistic(fit.scales[:ordinal_eta][i] - c) for c in cuts]
+    ey = 1 + sum(above)
+    ey2 = 1 + sum((2k + 1) * above[k] for k in eachindex(above))
+    return (y - ey) / sqrt(max(ey2 - ey^2, eps()))
+end
+
+# Zero-truncated NB2 count with an optional hurdle: Y = 0 with probability hu.
+function _pearson_truncated_nb2(_, fit::DrmFit, i, y, mu)
+    s2 = fit.scales[:sigma][i]^2
+    positive = -expm1(-log1p(mu * s2) / s2)                 # 1 - P(0) of the untruncated NB2
+    m = mu / positive
+    v = max((mu + (1 + s2) * mu^2) / positive - m^2, eps())
+    if haskey(fit.scales, :hu)
+        hu = fit.scales[:hu][i]
+        m, v = (1 - hu) * m, max((1 - hu) * v + hu * (1 - hu) * m^2, eps())
     end
+    return (y - m) / sqrt(v)
+end
+
+# Zero-inflated Poisson / NB2: Y = 0 with probability zi, else the count with mean mu.
+function _pearson_zero_inflated(fam, fit::DrmFit, i, y, mu)
+    zi = fit.scales[:zi][i]
+    count_var = fam isa NegBinomial2 ? mu + fit.scales[:sigma][i]^2 * mu^2 : mu
+    return (y - (1 - zi) * mu) / sqrt((1 - zi) * count_var + zi * (1 - zi) * mu^2)
 end
 
 # ZeroOneBeta atomic driver. Mixture: P(0) = zoi(1−coi) at the atom 0, P(1) = zoi·coi

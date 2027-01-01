@@ -1,0 +1,650 @@
+{
+  "scope": "Gaussian fixed-effect stopping diagnostic only",
+  "substitution_allowed": false,
+  "input": "/home/snakagaw/hsq_work/build-1225/ri-dr-small/s10out/prediction-20261225.json",
+  "input_sha256": "0c6d808759758006bb2b1e46f137a49e43ea9303d99f6b445ce30b56a6615715",
+  "native_methods_sha256": "8fff782bca3d5cc184362ddae17950a4f281379927981dbd9e199f3e10b15d5c",
+  "native_control_sha256": "c0541e54817a936ea91ba9a958eb0ece1df2b765f60b3645c023616727b1de75",
+  "runner_sha256": "73ab1ccc70fdfde20e61a90a978668bb0c8227f76db3a4666e299caaa0236874",
+  "R": "R version 4.6.1 (2026-06-24)",
+  "R_checkout": "/home/snakagaw/hsq_work/build-1225/ri-dr-small/drmTMB-5adfdaf9b",
+  "package_version": "0.9.0",
+  "tight_diagnostic_control": {
+    "rel.tol": 9.9999999999999998e-13,
+    "x.tol": 9.9999999999999998e-13,
+    "iter.max": 1000,
+    "eval.max": 1000
+  },
+  "parity_tolerance_unchanged": 3.9999999999999998e-06,
+  "fd_step": 9.9999999999999995e-07,
+  "oracle_tolerance": 9.9999999999999995e-07,
+  "default_reproduction_tolerance": 9.9999999999999998e-13,
+  "cases": {
+    "numeric": {
+      "status": "PASS",
+      "default_reproduced": true,
+      "results": {
+        "default": {
+          "coefficient_names": {
+            "mu": ["(Intercept)", "x"],
+            "sigma": ["(Intercept)", "x"]
+          },
+          "coefficients": [0.38607390752103787, 0.60326931393338645, -0.3924711445643142, 0.14066185667115971],
+          "convergence": 0,
+          "message": "converged (Newton polish; max |gradient| = 1.39e-09)",
+          "objective": 163.62435827052479,
+          "TMB_objective_error": 2.5579538487363607e-13,
+          "gradient": [-1.3943051158094022e-09, 2.3983659502846422e-10, -1.3695924394596659e-09, 3.1927349652960402e-11],
+          "max_abs_gradient": 1.3943051158094022e-09,
+          "TMB_gradient_error": 7.4384942649885488e-15,
+          "FD_gradient_error": 1.2841262275742338e-08,
+          "default_coefficient_reproduction_error": 0,
+          "comparisons": {
+            "stored/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 8.5774720659514969e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "stored/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 8.5774720659514969e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "stored/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 5.6692428529458994e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "stored/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 3.3285596501286818e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 7.4935405103282449e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 7.4935405103282449e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 5.3300142077716828e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 3.26227933555856e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            }
+          }
+        },
+        "tight_diagnostic": {
+          "coefficient_names": {
+            "mu": ["(Intercept)", "x"],
+            "sigma": ["(Intercept)", "x"]
+          },
+          "coefficients": [0.38607390752103787, 0.60326931393338645, -0.3924711445643142, 0.14066185667115971],
+          "convergence": 0,
+          "message": "converged (Newton polish; max |gradient| = 1.39e-09)",
+          "objective": 163.62435827052479,
+          "TMB_objective_error": 2.5579538487363607e-13,
+          "gradient": [-1.3943051158094022e-09, 2.3983659502846422e-10, -1.3695924394596659e-09, 3.1927349652960402e-11],
+          "max_abs_gradient": 1.3943051158094022e-09,
+          "TMB_gradient_error": 7.4384942649885488e-15,
+          "FD_gradient_error": 1.2841262275742338e-08,
+          "default_coefficient_reproduction_error": null,
+          "comparisons": {
+            "stored/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 8.5774720659514969e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "stored/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 8.5774720659514969e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "stored/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 5.6692428529458994e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "stored/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 3.3285596501286818e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 7.4935405103282449e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 7.4935405103282449e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 5.3300142077716828e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 3.26227933555856e-12,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            }
+          }
+        }
+      },
+      "refinement": [
+        {
+          "provider": "analytic",
+          "convergence": 0,
+          "message": "relative convergence (4)",
+          "iterations": 1,
+          "coefficients": [0.38607390752103787, 0.60326931393338645, -0.3924711445643142, 0.14066185667115971],
+          "objective": 163.62435827052479,
+          "objective_improvement": 0,
+          "gradient": [-1.3943051158094022e-09, 2.3983659502846422e-10, -1.3695924394596659e-09, 3.1927349652960402e-11],
+          "max_abs_gradient": 1.3943051158094022e-09,
+          "max_abs_coefficient_difference_from_frozen_Julia": 4.9254489375982757e-12
+        },
+        {
+          "provider": "native_TMB",
+          "convergence": 0,
+          "message": "relative convergence (4)",
+          "iterations": 1,
+          "coefficients": [0.38607390752103787, 0.60326931393338645, -0.3924711445643142, 0.14066185667115971],
+          "objective": 163.62435827052479,
+          "objective_improvement": 0,
+          "gradient": [-1.3943051158094022e-09, 2.3983659502846422e-10, -1.3695924394596659e-09, 3.1927349652960402e-11],
+          "max_abs_gradient": 1.3943051158094022e-09,
+          "max_abs_coefficient_difference_from_frozen_Julia": 4.9254489375982757e-12
+        }
+      ],
+      "Julia_recorded": {
+        "coefficients_recovered_from_link_predictions": [0.38607390752596332, 0.60326931392971783, -0.39247114455978788, 0.1406618566700116],
+        "projection_error": 1.1102230246251565e-16,
+        "objective": 163.62435827052479,
+        "gradient": [5.3045567938170279e-10, -4.1534420347488776e-10, 8.879830204477912e-11, -7.8368200817635625e-11],
+        "max_abs_gradient": 5.3045567938170279e-10
+      }
+    },
+    "factors": {
+      "status": "PASS",
+      "default_reproduced": true,
+      "results": {
+        "default": {
+          "coefficient_names": {
+            "mu": ["(Intercept)", "x", "gb"],
+            "sigma": ["(Intercept)", "x", "gb"]
+          },
+          "coefficients": [0.23778755600686893, 0.57055920028690799, 0.29190630885681701, -0.32679080730926879, 0.18735616664486887, -0.19413494125838329],
+          "convergence": 0,
+          "message": "converged (Newton polish; max |gradient| = 8.23e-09)",
+          "objective": 158.39977974398289,
+          "TMB_objective_error": 3.4106051316484809e-13,
+          "gradient": [5.1780944254620209e-09, -1.7250831874093819e-09, 2.3357689116210167e-09, -8.227139081107282e-09, 4.3944708982834868e-10, -5.5917332986155088e-09],
+          "max_abs_gradient": 8.227139081107282e-09,
+          "TMB_gradient_error": 8.7707618945387367e-15,
+          "FD_gradient_error": 9.0327602897399828e-09,
+          "default_coefficient_reproduction_error": 0,
+          "comparisons": {
+            "stored/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 3.5546621202087181e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "stored/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 3.5546621202087181e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "stored/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 7.3014927437498045e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "stored/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 4.8994697188220471e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 2.5293489525068935e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 2.5293489525068935e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 4.9785037203875504e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 4.1712744369704069e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            }
+          }
+        },
+        "tight_diagnostic": {
+          "coefficient_names": {
+            "mu": ["(Intercept)", "x", "gb"],
+            "sigma": ["(Intercept)", "x", "gb"]
+          },
+          "coefficients": [0.23778755600686893, 0.57055920028690799, 0.29190630885681701, -0.32679080730926879, 0.18735616664486887, -0.19413494125838329],
+          "convergence": 0,
+          "message": "converged (Newton polish; max |gradient| = 8.23e-09)",
+          "objective": 158.39977974398289,
+          "TMB_objective_error": 3.4106051316484809e-13,
+          "gradient": [5.1780944254620209e-09, -1.7250831874093819e-09, 2.3357689116210167e-09, -8.227139081107282e-09, 4.3944708982834868e-10, -5.5917332986155088e-09],
+          "max_abs_gradient": 8.227139081107282e-09,
+          "TMB_gradient_error": 8.7707618945387367e-15,
+          "FD_gradient_error": 9.0327602897399828e-09,
+          "default_coefficient_reproduction_error": null,
+          "comparisons": {
+            "stored/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 3.5546621202087181e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "stored/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 3.5546621202087181e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "stored/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 7.3014927437498045e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "stored/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 4.8994697188220471e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 2.5293489525068935e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 2.5293489525068935e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 4.9785037203875504e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 4.1712744369704069e-11,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            }
+          }
+        }
+      },
+      "refinement": [
+        {
+          "provider": "analytic",
+          "convergence": 0,
+          "message": "relative convergence (4)",
+          "iterations": 1,
+          "coefficients": [0.23778755600686893, 0.57055920028690799, 0.29190630885681701, -0.32679080730926879, 0.18735616664486887, -0.19413494125838329],
+          "objective": 158.39977974398289,
+          "objective_improvement": 0,
+          "gradient": [5.1780944254620209e-09, -1.7250831874093819e-09, 2.3357689116210167e-09, -8.227139081107282e-09, 4.3944708982834868e-10, -5.5917332986155088e-09],
+          "max_abs_gradient": 8.227139081107282e-09,
+          "max_abs_coefficient_difference_from_frozen_Julia": 5.7363364058815591e-11
+        },
+        {
+          "provider": "native_TMB",
+          "convergence": 0,
+          "message": "relative convergence (4)",
+          "iterations": 2,
+          "coefficients": [0.23778755082877276, 0.5705592020119884, 0.29190630652104566, -0.32679079908213482, 0.18735616620542361, -0.19413493566665876],
+          "objective": 158.39977974398289,
+          "objective_improvement": 0,
+          "gradient": [-2.6608906886771422e-06, 5.302238035298501e-07, -1.7635594335985161e-06, 3.5229456802898795e-06, -1.0813047385260788e-07, 2.1826195717444818e-06],
+          "max_abs_gradient": 3.5229456802898795e-06,
+          "max_abs_coefficient_difference_from_frozen_Julia": 8.2475263285530787e-09
+        }
+      ],
+      "Julia_recorded": {
+        "coefficients_recovered_from_link_predictions": [0.23778755599378298, 0.57055920030434748, 0.2919063088514649, -0.32679080732966115, 0.18735616660812809, -0.19413494120101993],
+        "projection_error": 4.4408920985006262e-16,
+        "objective": 158.39977974398289,
+        "gradient": [-2.1727772359092512e-09, 1.6563879157160954e-09, -1.8841124216351091e-09, -5.2556725638197577e-09, -3.7091188453963753e-09, -3.0628832803358819e-11],
+        "max_abs_gradient": 5.2556725638197577e-09
+      }
+    },
+    "default_scale": {
+      "status": "PASS",
+      "default_reproduced": true,
+      "results": {
+        "default": {
+          "coefficient_names": {
+            "mu": ["(Intercept)", "x"],
+            "sigma": "(Intercept)"
+          },
+          "coefficients": [0.38464532994723027, 0.58411484772444788, -0.38952151712995947],
+          "convergence": 0,
+          "message": "converged (Newton polish; max |gradient| = 7.78e-12)",
+          "objective": 164.70672257195801,
+          "TMB_objective_error": 9.0949470177292824e-13,
+          "gradient": [-1.0658141036401503e-14, 8.8817841970012523e-16, -7.8106410228429013e-12],
+          "max_abs_gradient": 7.8106410228429013e-12,
+          "TMB_gradient_error": 3.1030733538273125e-14,
+          "FD_gradient_error": 1.4218665356224847e-08,
+          "default_coefficient_reproduction_error": 0,
+          "comparisons": {
+            "stored/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 1.1102230246251565e-16,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "stored/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 1.1102230246251565e-16,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "stored/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 2.4369395390522186e-14,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "stored/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 1.6431300764452317e-14,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 5.5511151231257827e-17,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 5.5511151231257827e-17,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 2.4369395390522186e-14,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 1.6431300764452317e-14,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            }
+          }
+        },
+        "tight_diagnostic": {
+          "coefficient_names": {
+            "mu": ["(Intercept)", "x"],
+            "sigma": "(Intercept)"
+          },
+          "coefficients": [0.38464532994723027, 0.58411484772444788, -0.38952151712995947],
+          "convergence": 0,
+          "message": "converged (Newton polish; max |gradient| = 7.78e-12)",
+          "objective": 164.70672257195801,
+          "TMB_objective_error": 9.0949470177292824e-13,
+          "gradient": [-1.0658141036401503e-14, 8.8817841970012523e-16, -7.8106410228429013e-12],
+          "max_abs_gradient": 7.8106410228429013e-12,
+          "TMB_gradient_error": 3.1030733538273125e-14,
+          "FD_gradient_error": 1.4218665356224847e-08,
+          "default_coefficient_reproduction_error": null,
+          "comparisons": {
+            "stored/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 1.1102230246251565e-16,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "stored/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 1.1102230246251565e-16,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "stored/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 2.4369395390522186e-14,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "stored/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 1.6431300764452317e-14,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 5.5511151231257827e-17,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 5.5511151231257827e-17,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 2.4369395390522186e-14,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 1.6431300764452317e-14,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            }
+          }
+        }
+      },
+      "refinement": [
+        {
+          "provider": "analytic",
+          "convergence": 0,
+          "message": "relative convergence (4)",
+          "iterations": 1,
+          "coefficients": [0.38464532994723027, 0.58411484772444788, -0.38952151712995947],
+          "objective": 164.70672257195801,
+          "objective_improvement": 0,
+          "gradient": [-1.0658141036401503e-14, 8.8817841970012523e-16, -7.8106410228429013e-12],
+          "max_abs_gradient": 7.8106410228429013e-12,
+          "max_abs_coefficient_difference_from_frozen_Julia": 2.4480417692984702e-14
+        },
+        {
+          "provider": "native_TMB",
+          "convergence": 0,
+          "message": "relative convergence (4)",
+          "iterations": 1,
+          "coefficients": [0.38464532994723027, 0.58411484772444788, -0.38952151712995947],
+          "objective": 164.70672257195801,
+          "objective_improvement": 0,
+          "gradient": [-1.0658141036401503e-14, 8.8817841970012523e-16, -7.8106410228429013e-12],
+          "max_abs_gradient": 7.8106410228429013e-12,
+          "max_abs_coefficient_difference_from_frozen_Julia": 2.4480417692984702e-14
+        }
+      ],
+      "Julia_recorded": {
+        "coefficients_recovered_from_link_predictions": [0.38464532994723033, 0.58411484772444811, -0.38952151712993499],
+        "projection_error": 2.2204460492503131e-16,
+        "objective": 164.70672257195801,
+        "gradient": [2.1316282072803006e-14, 3.1086244689504383e-14, 3.730349362740526e-14],
+        "max_abs_gradient": 3.730349362740526e-14
+      }
+    },
+    "known_variance": {
+      "status": "PASS",
+      "default_reproduced": true,
+      "results": {
+        "default": {
+          "coefficient_names": {
+            "mu": ["(Intercept)", "x"],
+            "sigma": "(Intercept)"
+          },
+          "coefficients": [0.38464532994723033, 0.58411484772444788, -0.41180461551005015],
+          "convergence": 0,
+          "message": "converged (Newton polish; max |gradient| = 2.36e-12)",
+          "objective": 164.70672257195801,
+          "TMB_objective_error": 1.0800249583553523e-12,
+          "gradient": [3.5527136788005009e-15, -1.7763568394002505e-15, -2.3696600237599341e-12],
+          "max_abs_gradient": 2.3696600237599341e-12,
+          "TMB_gradient_error": 5.440092820663267e-15,
+          "FD_gradient_error": 2.3696600237599341e-12,
+          "default_coefficient_reproduction_error": 0,
+          "comparisons": {
+            "stored/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 1.1102230246251565e-16,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "stored/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 1.1102230246251565e-16,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "stored/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 8.1046280797636427e-15,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "stored/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 5.3290705182007514e-15,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 5.5511151231257827e-17,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 5.5511151231257827e-17,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 8.1046280797636427e-15,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            },
+            "newdata/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 5.3290705182007514e-15,
+              "within_original_tolerance": true,
+              "default_reproduction_error": 0
+            }
+          }
+        },
+        "tight_diagnostic": {
+          "coefficient_names": {
+            "mu": ["(Intercept)", "x"],
+            "sigma": "(Intercept)"
+          },
+          "coefficients": [0.38464532994723033, 0.58411484772444788, -0.41180461551005015],
+          "convergence": 0,
+          "message": "converged (Newton polish; max |gradient| = 2.36e-12)",
+          "objective": 164.70672257195801,
+          "TMB_objective_error": 1.0800249583553523e-12,
+          "gradient": [3.5527136788005009e-15, -1.7763568394002505e-15, -2.3696600237599341e-12],
+          "max_abs_gradient": 2.3696600237599341e-12,
+          "TMB_gradient_error": 5.440092820663267e-15,
+          "FD_gradient_error": 2.3696600237599341e-12,
+          "default_coefficient_reproduction_error": null,
+          "comparisons": {
+            "stored/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 1.1102230246251565e-16,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "stored/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 1.1102230246251565e-16,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "stored/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 8.1046280797636427e-15,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "stored/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 5.3290705182007514e-15,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/mu/link": {
+              "max_abs_diff_from_frozen_Julia": 5.5511151231257827e-17,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/mu/response": {
+              "max_abs_diff_from_frozen_Julia": 5.5511151231257827e-17,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/sigma/link": {
+              "max_abs_diff_from_frozen_Julia": 8.1046280797636427e-15,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            },
+            "newdata/sigma/response": {
+              "max_abs_diff_from_frozen_Julia": 5.3290705182007514e-15,
+              "within_original_tolerance": true,
+              "default_reproduction_error": null
+            }
+          }
+        }
+      },
+      "refinement": [
+        {
+          "provider": "analytic",
+          "convergence": 0,
+          "message": "relative convergence (4)",
+          "iterations": 1,
+          "coefficients": [0.38464532994723033, 0.58411484772444788, -0.41180461551005015],
+          "objective": 164.70672257195801,
+          "objective_improvement": 0,
+          "gradient": [3.5527136788005009e-15, -1.7763568394002505e-15, -2.3696600237599341e-12],
+          "max_abs_gradient": 2.3696600237599341e-12,
+          "max_abs_coefficient_difference_from_frozen_Julia": 8.1046280797636427e-15
+        },
+        {
+          "provider": "native_TMB",
+          "convergence": 0,
+          "message": "relative convergence (4)",
+          "iterations": 2,
+          "coefficients": [0.38464532994722878, 0.58411484772444888, -0.41180461550768593],
+          "objective": 164.70672257195801,
+          "objective_improvement": 0,
+          "gradient": [-5.3290705182007514e-13, 1.3233858453531866e-13, 6.8966876654030784e-10],
+          "max_abs_gradient": 6.8966876654030784e-10,
+          "max_abs_coefficient_difference_from_frozen_Julia": 2.3561153028595072e-12
+        }
+      ],
+      "Julia_recorded": {
+        "coefficients_recovered_from_link_predictions": [0.38464532994723022, 0.58411484772444799, -0.41180461551004205],
+        "projection_error": 1.6653345369377348e-16,
+        "objective": 164.70672257195801,
+        "gradient": [-1.7763568394002505e-14, 1.7763568394002505e-14, -5.3290705182007514e-15],
+        "max_abs_gradient": 1.7763568394002505e-14
+      }
+    }
+  },
+  "native_DLL": {
+    "path": "/tmp/Rtmp9WH06H/pkgloadb3da614758471/drmTMB.so",
+    "sha256": "b656440320952d95c13d3dad44944a002eae4854bdd4574dbb0f067020418a41"
+  },
+  "seconds": 4.0750000000000002,
+  "status": "PASS"
+}
