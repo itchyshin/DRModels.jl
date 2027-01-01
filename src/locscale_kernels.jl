@@ -280,25 +280,24 @@ end
 # σ-phylo route (gaussian_locscale_phylo.jl) dispatches on via Val(:gaussian_mean).
 # Hoisted here from the branch's rich_bivariate.jl (a separate ⑤b subsystem not
 # part of this merge) — these 3 methods are all the σ-phylo Gaussian route needs.
+# ψ is used as supplied, with no ±LS_CLAMP clip, as in the `:lognormal` leaf (#1770): the
+# clip made the value flat beyond it while the reported score stayed the unclipped one.
 function _ls_nll(::Val{:gaussian_mean}, y, η, ψ)
-    σ = exp(clamp(ψ, -LS_CLAMP, LS_CLAMP))
     r = y - η
-    return 0.5 * (r^2 / σ^2 + log(2π * σ^2))
+    return ψ + 0.5 * r^2 * exp(-2 * ψ) + 0.5 * log(2π)
 end
 
 function _ls_grad(::Val{:gaussian_mean}, y, η, ψ)
-    σ = exp(clamp(ψ, -LS_CLAMP, LS_CLAMP))
     r = y - η
-    gη = -r / σ^2
-    gψ = 1.0 - r^2 / σ^2                # d/d(log σ)[½ r²/σ² + ½ log(2π σ²)]
-    return gη, gψ
+    e = exp(-2 * ψ)
+    return -r * e, 1 - r^2 * e          # (∂nll/∂η, ∂nll/∂ψ)
 end
 
 function _ls_hess(::Val{:gaussian_mean}, y, η, ψ)
-    σ = exp(clamp(ψ, -LS_CLAMP, LS_CLAMP))
     r = y - η
-    hηη = 1.0 / σ^2
-    hηψ = 2.0 * r / σ^2
-    hψψ = 2.0 * r^2 / σ^2
+    e = exp(-2 * ψ)
+    hηη = e
+    hηψ = 2 * r * e
+    hψψ = 2 * r^2 * e
     return hηη, hηψ, hψψ
 end

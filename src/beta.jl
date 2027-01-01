@@ -754,6 +754,8 @@ function _fit_beta(fam::Beta, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset = nothing)
     means = Dict(:mu => _logistic.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))  # response-scale μ̂
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0, 3.0))
     _record_clamps!(scales; sigma = (-15.0, 15.0, 3.0))
+    # #1225: a level whose rows the mean fits exactly has no maximum in log σ; say so (#959).
+    _warn_at_clamp("Beta fixed effects", ["log sigma" => (Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0)])
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),
         Optim.iterations(res))
