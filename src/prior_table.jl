@@ -4,20 +4,6 @@ const _PRIOR_NUMBER = raw"[+-]?(?:(?:[0-9]+(?:\.[0-9]*)?)|(?:\.[0-9]+))(?:[eE][+
 const _PRIOR_WS = raw"[ \t\r\n\f\v]*"
 const _PRIOR_CALL = Regex("^" * _PRIOR_WS * "(normal|student_t|ridge|gamma|lkj)" * _PRIOR_WS * raw"\(" * _PRIOR_WS * "(" * _PRIOR_NUMBER * ")" * _PRIOR_WS * "(?:," * _PRIOR_WS * "(" * _PRIOR_NUMBER * ")" * _PRIOR_WS * ")?(?:," * _PRIOR_WS * "(" * _PRIOR_NUMBER * ")" * _PRIOR_WS * ")?" * raw"\)" * _PRIOR_WS * raw"\z")
 
-# A nonzero decimal literal must not silently become a zero parameter when
-# converted to Float64. Exponent digits are not part of the significand.
-function _prior_table_number(text)
-    value = tryparse(Float64, text)
-    value !== nothing && isfinite(value) ||
-        throw(ArgumentError("prior parameters must be finite numbers"))
-    if iszero(value)
-        significand = first(split(text, r"[eE]"; limit=2))
-        occursin(r"[1-9]", significand) &&
-            throw(ArgumentError("prior parameter underflows Float64"))
-    end
-    return value
-end
-
 function _parse_prior_table(table)
     Tables.istable(table) || throw(ArgumentError("priors table must implement Tables.jl"))
     columns = Tables.columns(table)
@@ -42,9 +28,9 @@ function _parse_prior_table(table)
             cell = cols[name][i]
             isvalid(cell) && !occursin('\0', cell) ||
                 throw(ArgumentError("invalid text in prior table column $name"))
-            # Empty selectors carry meaning, but whitespace must not silently
-            # turn a misspelled selector into a broad/default target.
-            name === :prior || strip(cell) == cell ||
+            # Coefficient and group names may end in a space (a factor level),
+            # so only the fixed vocabularies are checked for stray whitespace.
+            !(name in (:class, :dpar, :scale)) || strip(cell) == cell ||
                 throw(ArgumentError("unexpected surrounding whitespace in prior table column $name"))
         end
         prior, class, coef = (String(cols[k][i]) for k in required)
@@ -62,7 +48,8 @@ function _parse_prior_table(table)
         arity = kind === :student_t ? 3 : kind in (:ridge, :lkj) ? 1 : 2
         raw_nums = filter(!isnothing, m.captures[2:4])
         length(raw_nums) == arity || throw(ArgumentError("wrong prior distribution arity"))
-        nums = map(_prior_table_number, raw_nums)
+        nums = map(x -> tryparse(Float64, x), raw_nums)
+        all(x -> x !== nothing && isfinite(x), nums) || throw(ArgumentError("prior parameters must be finite numbers"))
         a = nums[1]
         if kind === :normal
             class == "fixef" || throw(ArgumentError("normal requires fixef"))

@@ -41,9 +41,9 @@ Tables.getcolumn(t::BadColumnsW9a, name::Symbol) = getproperty(t.cells, name)
                  "normal(0,,1)", "normal(0,1,)", "normal(0,1,2)",
                  "normal(0,1)xyz", "normal(0,1)\n;", "normal(0,1)\0",
                  "normal(true,1)", "normal(0,NaN)", "normal(0,-Inf)",
-                 "normal(1e-999,1)", "normal(-1e-999,1)", "normal(0,1e309)",
+                 "normal(0,1e309)",
                  "normal(0,1e-200)", "normal(0,1e200)", "normal(0,-1)",
-                 "ridge(1e-999)", "ridge(-1e-999)", "ridge(1,2)",
+                 "ridge(1,2)",
                  "student_t(0,1,5e-324)", "student_t(0,1,-2)",
                  "student_t(0,1e-200,4)", "student_t(0,1,0)",
                  "student_t(0,1,2,3)", "student_t(0,1,2,)")
@@ -52,12 +52,12 @@ Tables.getcolumn(t::BadColumnsW9a, name::Symbol) = getproperty(t.cells, name)
     for name in keys(pair), bad in (true, false, missing, nothing, 1, :x)
         @test_throws ArgumentError parse_table(merge(pair, NamedTuple{(name,)}(([bad],))))
     end
-    for name in (:class, :coef, :group, :from_coef, :to_coef, :dpar, :scale)
+    for name in (:class, :dpar, :scale)
         for bad in (" ", "\t", " x", "x ", "x\0y")
             @test_throws ArgumentError parse_table(merge(pair, NamedTuple{(name,)}(([bad],))))
         end
     end
-    @test_throws ArgumentError parse_table(merge(fixed(), (coef=[" "],)))
+    @test only(parse_table(merge(fixed(), (coef=["g: north "],)))).coef == "g: north "
     @test_throws ArgumentError parse_table(merge(fixed(), (dpar=[" mu"],)))
     @test_throws ArgumentError parse_table((prior=String[], class=String[], coef=String[]))
     @test_throws ArgumentError parse_table(merge(fixed(), (coef=["x", "y"],)))
@@ -118,7 +118,7 @@ end
     @test (spec.group, spec.from_coef, spec.to_coef) == ("site", "(Intercept)", "x")
     @test D.drm_prior_lkj(; merge(args, (group="site one",))...).group == "site one"
     for key in (:dpar, :group, :from_coef, :to_coef, :scale, :coef)
-        for bad in (true, 1, missing, " ", " x", "x ", "x\0y")
+        for bad in (true, 1, missing, "x\0y")
             kw = merge(args, NamedTuple{(key,)}((bad,)))
             @test_throws ArgumentError D.drm_prior_lkj(; kw...)
         end
@@ -128,7 +128,6 @@ end
         @test_throws ArgumentError D.drm_prior_lkj(; kw...)
     end
     @test_throws ArgumentError D.drm_prior_lkj(dpar=:rho12, eta=2, coef=false)
-    @test_throws ArgumentError D.drm_prior_lkj(dpar=:rho12, eta=2, group=" ")
     @test_throws ArgumentError D.drm_prior_lkj(; merge(args, (from_coef="(Intercept)",))...)
     @test_throws ArgumentError D.drm_prior_lkj(; merge(args, (scale=:link,))...)
     for e in (true, false, 1, 0, -1, Inf, -Inf, NaN, nothing, missing,

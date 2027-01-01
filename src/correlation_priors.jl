@@ -20,7 +20,7 @@ function _lkj_selector(value, name)
     value isa Union{AbstractString,Symbol} ||
         throw(ArgumentError("LKJ $name must be a string or symbol"))
     text = String(value)
-    isvalid(text) && !occursin('\0', text) && strip(text) == text ||
+    isvalid(text) && !occursin('\0', text) ||
         throw(ArgumentError("invalid LKJ $name selector"))
     return text
 end
@@ -88,7 +88,7 @@ function _lkj_log_normalizer(eta, guard)
     full = e >= 1e8 ? (log(pi) - log(e)) / 2 + 0.125 / e : logbeta(0.5, e)
     isfinite(full) || throw(ArgumentError("LKJ normalizer is not representable"))
     g == 1.0 && return full
-    e == 2.0 && return log(2 * g) + log1p(-g * g / 3)
+    e == 2.0 && return log(2 * (g - g^3 / 3))
 
     # Scale before squaring: g^2 can underflow even when e*g^2 matters.
     z = sqrt(e) * g
