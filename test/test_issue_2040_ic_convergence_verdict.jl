@@ -11,7 +11,7 @@ const _Q4_SPLIT_FORM = bf(
     rho12 = @formula(rho12 ~ 1),
 )
 
-function _split_tag_q4_fit(; seed = 2040)
+function _split_tag_q4_fit(; seed = 2040, method = :ML)
     rng = MersenneTwister(seed)
     p, nrep = 40, 6
     phy = random_balanced_tree(p; branch_length = 0.2)
@@ -34,6 +34,7 @@ function _split_tag_q4_fit(; seed = 2040)
         q4_f_reltol = 1e-13,
         q4_iterations = 500,
         q4_vcov = false,
+        method = method,
     )
     return fit
 end
@@ -56,4 +57,9 @@ end
         @test isfinite(v)
         @test isfinite(@test_logs f(fit; rule = :drmtmb))
     end
+end
+@testset "the engine diagnostic is not applied to REML fits (#2040)" begin
+    fit = _split_tag_q4_fit(; method = :REML)
+    @test fit.estim_method === :REML
+    @test convergence_status(fit; rule = :drmtmb) == convergence_status(fit)
 end

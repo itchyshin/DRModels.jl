@@ -645,7 +645,7 @@ end
 Classify a fitted model as `:converged`, `:not_converged`, `:boundary`, or
 `:degenerate` using optimizer completion, the Newton step in standard errors (at most
 `0.001`), parameter boundaries, fit geometry, and Hessian-based uncertainty checks.
-With `rule = :drmtmb`, q=4 structured bivariate fits use the engine diagnostic
+With `rule = :drmtmb`, q=4 structured bivariate ML fits use the engine diagnostic
 (the same rule as [`fit_q4_sparse_tmb`](@ref)'s `status` field), excluding
 pinned log-Cholesky coordinates; all other routes match the `:native` verdict.
 [`convergence_info`](@ref) returns the status with the values behind it. When a prior is
@@ -674,9 +674,12 @@ end
 
 # drmTMB parity (#2040): q=4 structured bivariate fits use the engine diagnostic
 # (`_q4_fit_status`, pins excluded) rather than the twin Hessian on full `theta`.
+# The engine diagnostic differentiates the ML marginal likelihood, so it applies to ML fits
+# only; REML and penalized fits keep the native verdict.
 function _drmtmb_convergence_status(fit::DrmFit)
     re = fit.ranef
-    if re isa NamedTuple && hasproperty(re, :prob) && re.prob !== nothing && hasproperty(re, :Q_cond)
+    if fit.estim_method === :ML && re isa NamedTuple && hasproperty(re, :prob) &&
+       re.prob !== nothing && hasproperty(re, :Q_cond)
         lc_zero = hasproperty(re, :lc_zero) ? Vector{Int}(re.lc_zero) : Int[]
         n_newton = hasproperty(re, :n_newton) ? Int(re.n_newton) : 40
         k1, k2, ks1, ks2, kr = beta_widths(re.prob)
