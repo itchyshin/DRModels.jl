@@ -383,15 +383,12 @@ function _centile(d::NamedTuple; kwargs...)
     _no_drawing_options(:centile, kwargs)
     isempty(d.prob) && throw(ArgumentError(
         "drm_figure(kind = :centile): no centiles to draw (`prob` is empty)"))
-    ref = d.reference
-    caption = isempty(keys(ref)) ? "No other covariates in the model." :
-        "Other covariates held at reference values: " *
-        join(["$k = $(v isa Real ? @sprintf("%.3g", v) : string(v))" for (k, v) in pairs(ref)], ", ") * "."
+    caption = DRModels._centile_caption(d.reference)
     fig = Figure(; size=(720, 480))
     ax = Axis(
         fig[1, 1];
         title="Model-conditional centile chart",
-        subtitle="Plug-in centiles at θ̂, not a population reference standard. " * caption,
+        subtitle="Plug-in centiles at θ̂, not a population reference standard.",
         xlabel=string(d.covariate),
         ylabel="Fitted response quantile",
     )
@@ -399,6 +396,16 @@ function _centile(d::NamedTuple; kwargs...)
         lines!(ax, curve.x, curve.value; linewidth=1.5, label=@sprintf("%g%%", 100 * curve.prob))
     end
     axislegend(ax, "Centile"; position=:lt)
+    Label(
+        fig[2, 1],
+        caption;
+        word_wrap=true,
+        tellwidth=false,
+        justification=:left,
+        fontsize=12,
+        color=:gray35,
+    )
+    rowgap!(fig.layout, 10)
     return fig
 end
 
