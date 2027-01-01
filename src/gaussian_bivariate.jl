@@ -168,8 +168,8 @@ missing says nothing more about it). With `method = :REML` the fit is then the r
 likelihood of the observed values, which drmTMB 0.8.1 does not offer. REML needs a
 full-rank mean design on the used rows of each response and refuses by name otherwise.
 Compare REML log-likelihoods only between fits with the same mean design and the same used
-values. `confint(fit; method = :profile)` is refused on a REML fit of this route, because
-the stored objective is the ML likelihood. `V`, `priors`, and a second pair on
+values. `confint(fit; method = :profile)` on a REML fit profiles the restricted likelihood.
+`V`, `priors`, and a second pair on
 `sigma1`/`sigma2` are refused. So are data with one row in
 every group unless at least two of `sigma1`, `sigma2` and `rho12` change over rows:
 only the sum of the group covariance and the residual covariance is identified
@@ -325,8 +325,8 @@ fit = drm(
         end
         sigma_re === nothing || return _fit_bivariate_sigma_re(f, fam, data, fixed, sigma_re;
                                                                g_tol = Float64(g_tol), method = method)
-        return _fit_bivariate_ordinary_re(f, fam, data, fixed, ordinary_re;
-                                          g_tol = Float64(g_tol), method = method)
+        run() = _fit_bivariate_ordinary_re(f, fam, data, fixed, ordinary_re; g_tol = Float64(g_tol), method = method)
+        return algorithm === :lbfgs ? _with_reml_engine(run, _REMLEngine(:lbfgs)) : run()
     end
     (structured_marker !== nothing && structured_marker[1] in (:structured_q2, :structured_q4) &&
      structured_marker[2] === :spatial && K !== nothing && coords !== nothing) &&
@@ -837,8 +837,7 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
         return _ml_nll(β, a, b, c, logdetS) + 0.5 * logdet(F) - 0.5 * pβ * log(2π)
     end
 
-    # Keep the full ML closure for profile inference, and report stationarity
-    # against the restricted objective over the profiled mean and scale blocks.
+    # Stationarity is reported against the restricted objective with the mean profiled out.
     reml_full_nll(θ) = nll_reml(view(θ, (pβ + 1):length(θ)))
     function reml_full_grad!(g, θ)
         fill!(g, 0.0)
@@ -887,11 +886,13 @@ function _fit_bivariate_residual_reml(f::BivariateDrmFormula, fam::Gaussian, dat
                   :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(5)]),
                   :eta_rho12 => Xr * θ̂[rng(5)])
 
-    # Full-theta PLAIN ML objective for profile intervals, in the same theta
-    # layout the ML fitter uses (so downstream inference code sees one layout).
+    # The restricted objective at the mean coefficients in theta, for derivatives and
+    # profile intervals, in the same theta layout the ML fitter uses.
     function nll_full(θ)
         a, b, c, logdetS = _weights(θ[(pβ+1):(pβ+pφ)])
-        return _ml_nll(θ[1:pβ], a, b, c, logdetS)
+        F = cholesky(Symmetric(_hessian_rhs(a, b, c)[1]); check = false)
+        issuccess(F) || return oftype(logdetS, Inf)
+        return _ml_nll(θ[1:pβ], a, b, c, logdetS) + 0.5 * logdet(F) - 0.5 * pβ * log(2π)
     end
 
     fit = DrmFit(fam, blocks, names, θ̂, V, reml_ll, n_like, Optim.converged(res), means, obs, scales)
@@ -1203,7 +1204,7 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         :phylocov => _q2_phylocov_names(),
     ]
     θ̂ = _q2_structured_theta(fit_q2, k, method)
-    nll = function (θ)
+    objective = function (θ, gls)
         β = hcat(θ[blocks[1].second], θ[blocks[2].second])
         # Build the Λ factor straight from θ (never `L L'`): #857 site K
         # follow-up (draft #862) -- `lc_to_cov` here would form Λ in Float64
@@ -1215,8 +1216,15 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         ρ = RHO_GUARD * tanh(θ[blocks[5].second][1])
         D = Matrix(Symmetric([σ1^2 ρ * σ1 * σ2; ρ * σ1 * σ2 σ2^2]))
         ℓ, = coevo_marginal_cov(prob, Q_cond, β, chΛ, D)
-        return -ℓ
+        method === :ML && return -ℓ
+        # REML (D-342): the objective that was minimised, -(ML log-likelihood at beta) + log|X'V^-1 X| / 2.
+        # It is smallest over beta at the GLS coefficients, where it equals minus the REML log-likelihood.
+        fix = _q2_profile_and_schur(prob, Q_cond, chΛ, D, β)
+        fix.ok || return Inf
+        gls && (ℓ = first(coevo_marginal_cov(prob, Q_cond, fix.β̂, chΛ, D)))
+        return -ℓ + 0.5 * logdet(fix.ch_S) - k * log(2π)
     end
+    nll = method === :REML ? _Q2REMLObjective(objective) : θ -> objective(θ, false)
     # Observed-information vcov by finite differences of the marginal ML NLL.
     # ForwardDiff is not available on this route: `coevo_marginal_cov` factorises a
     # sparse H_uu through CHOLMOD (coevolution_q.jl), which accepts Float64 and
@@ -1233,10 +1241,9 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     # gives 1.17e-9 max relative error against 5.54e-9 for the n step (ML arm);
     # below 400 rows both clamp to 1e-4 and are bit-identical.
     #
-    # ESTIMATOR: under method = :REML this is the ML curvature evaluated at the
-    # REML point -- the restricted-penalty curvature is omitted, exactly as the q=4
-    # sibling documents at its `_q4_fd_vcov` call site below. REML Wald intervals
-    # on this route are therefore mildly anti-conservative.
+    # ESTIMATOR: under method = :REML this is the curvature of the REML objective, as in
+    # drmTMB, from exact first derivatives (`_q2_reml_hessian`, src/aireml.jl). The q=4
+    # sibling still uses the ML curvature at its REML point.
     #
     # KNOWN WART: `_finite_hessian` hardcodes the prefix "sparse-Laplace vcov:" on
     # its own FD-quality warnings (sparse_laplace_glmm.jl). On this route that label
@@ -1244,9 +1251,11 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
     # singularity warning; correcting the helper's prefix needs a shared file that
     # is out of scope for this change.
     V = if isfinite(fit_q2.loglik)
-        _vcov_from_fd_hessian(_finite_hessian(nll, θ̂; h = _fd_hessian_step(2 * length(y1)));
+        H = method === :REML ? _q2_reml_hessian(prob, Q_cond, θ̂) :
+            _finite_hessian(nll, θ̂; h = _fd_hessian_step(2 * length(y1)))
+        _vcov_from_fd_hessian(H;
                            context = "bivariate Gaussian q=2 structured ($kind) " *
-                                     "finite-difference Hessian")
+                                     (method === :REML ? "REML Hessian" : "finite-difference Hessian"))
     else
         # No curvature exists at a rejected final state. Preserve the failed
         # fit and its convergence flag without attempting an Inf/NaN Hessian.

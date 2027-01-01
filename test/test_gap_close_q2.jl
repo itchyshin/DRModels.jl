@@ -18,6 +18,7 @@
 # Fixtures: test/fixtures/q2_stable/psq2_{gaussian,poisson}_{phylo,spatial}.tsv (existing)
 # and test/fixtures/gap_close/gamma_{phylo,spatial}.tsv (committed by `_gc_generate`).
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions, ForwardDiff
 using SpecialFunctions: loggamma
 
@@ -270,7 +271,7 @@ end
         @test_throws ArgumentError drm(one, Gamma(); data = fx.data, tree = nwk)
         # marginal simulation of the fitted Gamma q2 (bootstrap path) runs and is positive
         fit = drm(f, Gamma(); data = fx.data, tree = nwk)
-        sim = simulate(fit; data = fx.data, tree = nwk, rng = MersenneTwister(1))
+        sim = simulate(fit; data = fx.data, tree = nwk, rng = StableRNG(1))
         @test length(sim) == length(fx.data.y) && all(>(0), sim)
     end
 end

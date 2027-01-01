@@ -218,9 +218,17 @@ The packages differ in these additional ways:
   conditional on the fitted random-effect modes.
 
 For non-temporal fits, `simulate(fit; newdata)` stays population level (random
-effects at zero) in DRModels.jl, whatever `re` says. This `newdata` simulation
+effects at zero) in DRModels.jl, whatever `re` says, and does not check the levels of a
+grouping column (`predict` does). This `newdata` simulation
 route is Julia-only; drmTMB does not accept `newdata` for simulation. Temporal
 fits in DRModels.jl reject `newdata`.
+
+`predict(fit, newdata)` refuses a missing or unfitted group in both packages. One case
+differs: a level that is in the matrix of an `animal()` or `relmat()` term but has no data
+is refused by DRModels.jl, which fits only the levels with data, and accepted by drmTMB,
+whose fit keeps every row of the matrix. Leave the grouping column out to predict for such
+a level. `repeatability(fit, newdata)`, `icc(fit, newdata)` and `heritability(fit, newdata)`
+do not use a grouping column and do not check its levels.
 
 ## Performance
 
