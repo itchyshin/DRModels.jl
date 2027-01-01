@@ -21,8 +21,9 @@
 #   Val(:hnb)   hurdle NB2 (truncated NB2 + hu)  mu + sigma + hu         :hu
 #   Val(:skew)  SkewNormal  mu (mean) + sigma (SD) + nu (slant)          :nu
 #
-# Scope. Exactly one `(1 | g)` on `mu`; maximum likelihood; no `offset(...)`; no random
-# effect on `sigma`/`zi`/`hu`/`nu`; no structured marker; no `meta_V`. Everything else is
+# Scope. Exactly one `(1 | g)` on `mu`; maximum likelihood; `offset(...)` in the mean with
+# `zi` only (drmTMB refuses it for truncated NB2, so it is refused for that, the hurdle and
+# SkewNormal); no random effect on `sigma`/`zi`/`hu`/`nu`; no structured marker; no `meta_V`. Everything else is
 # refused by name, never rerouted. The fit is tagged `marginal = :Laplace`, because
 # Laplace is the only integrator on this route (`:LA` is not a different integrator here, and
 # `:AGHQ` / `:VA` are refused).
@@ -170,8 +171,8 @@ function _drm_zi_re_laplace(f::DrmFormula, fam; data, g_tol::Real = 1e-8, start 
     mv === nothing || _zi_re_reject(fam, "a `meta_V` marker")
     st === nothing || _zi_re_reject(fam, "a structured (phylo/relmat/animal/spatial) random effect")
     fixed_mu, offset_term = _extract_offset(fixed_mu)
-    offset_term === nothing ||
-        _zi_re_reject(fam, "`offset(...)` (its combination with this random-effect route is not verified against drmTMB)")
+    offset_term === nothing || (haskey(rhs, :zi) && (fam isa Poisson || fam isa NegBinomial2)) ||
+        _zi_re_reject(fam, "`offset(...)` (verified against drmTMB only with `zi`)")
     length(re) == 1 || _zi_re_reject(fam, "crossed or multiple random effects")
     _re_kind(re[1][1])[1] === :intercept ||
         _zi_re_reject(fam, "a random slope or a correlated block (only `(1 | g)`)")
@@ -179,6 +180,7 @@ function _drm_zi_re_laplace(f::DrmFormula, fam; data, g_tol::Real = 1e-8, start 
     gidx, G = _group_index(getproperty(data, grp); col = grp)
     y, Xμ, nmμ = _design(f.response, fixed_mu, data)
     n = length(y)
+    off = _offset_for_fit(fam, offset_term, data, n)     # #940: coefficient fixed at 1
     _dense_laplace_guard(fam, G)
     comps = [(ones(n), gidx, G, String(grp))]
     has_sigma = !(fam isa Poisson)
@@ -207,13 +209,16 @@ function _drm_zi_re_laplace(f::DrmFormula, fam; data, g_tol::Real = 1e-8, start 
     # The truncated-NB2 + hu spelling is the NegBinomial2 hurdle (see the fixed-effects entry).
     fitfam = (fam isa TruncatedNegBinomial2 && haskey(rhs, :hu)) ? NegBinomial2() : fam
     pν = Xν === nothing ? 0 : size(Xν, 2)
-    run = st -> _fit_indep_re_laplace(fitfam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol; start = st)
+    # Prior `weights` (#2169): admitted for Poisson + `zi` only (`_ctl_weights_latent_ok`); every
+    # fit and restart below minimises the same weighted objective.
+    pw = fam isa Poisson ? _ctl_weights_or_nothing(n) : nothing
+    run = st -> _fit_indep_re_laplace(fitfam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol; start = st, offset = off, prior_w = pw)
     run_sharp = kind isa Val{:zip} && pν >= 2 ?
-        (st -> _fit_indep_re_laplace(fitfam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, min(g_tol, 1e-10); start = st)) :
+        (st -> _fit_indep_re_laplace(fitfam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, min(g_tol, 1e-10); start = st, offset = off, prior_w = pw)) :
         run
     fit = run(start)
     start === nothing && kind isa Union{Val{:zip},Val{:zinb},Val{:tnb},Val{:hnb}} &&
-        (fit = _zi_re_restarts(fit, run, run_sharp, kind, fitfam, y, Xμ, Xσ, Xν, nmμ, nmν, g_tol))
+        (fit = _zi_re_restarts(fit, run, run_sharp, kind, fitfam, y, Xμ, Xσ, Xν, nmμ, nmν, g_tol, off))
     start === nothing && kind isa Val{:skew} && (fit = _skew_re_slant_restarts(fit, run, size(Xμ, 2) + size(Xσ, 2) + 1, pν))
     return _withformula(fit, f)
 end
@@ -258,7 +263,8 @@ end
 # 0, -1, 1, random-effect log SD log(0.3). Refits run only on default starts.
 # A refit replaces the first fit only if its log-likelihood is higher (or equal and it converged).
 # If restarts find no valid candidate, `converged` is cleared so a spike with non-PD vcov is not
-# returned as converged.
+# returned as converged. One exception (#1470): a fit whose only fault is the zero-mass predictor
+# at 15 or beyond keeps the optimiser flag and is marked as a boundary fit (`:boundary`).
 # Zero-inflated Poisson with `zi ~ x` on `(1 | g)` can converge at a worse mode (DRModels.jl#1371);
 # restarts run whenever the default fit fails the validity gate (including converged defaults with
 # non-PD vcov); an interior probe can also expose a higher plateau on multi-covariate `zi`.
@@ -351,17 +357,20 @@ function _zi_re_try_start!(starts, seen, st)
     return nothing
 end
 
-function _zi_re_restarts(fit::DrmFit, run, run_sharp, kind::Val, fam, y, Xμ, Xσ, Xν, nmμ, nmν, g_tol)
+function _zi_re_restarts(fit::DrmFit, run, run_sharp, kind::Val, fam, y, Xμ, Xσ, Xν, nmμ, nmν, g_tol, off = nothing)
     pμ = size(Xμ, 2); pσ = Xσ === nothing ? 0 : size(Xσ, 2); pν = Xν === nothing ? 0 : size(Xν, 2)
     νr = (pμ + pσ + 1):(pμ + pσ + pν)
     at_boundary(ft) = pν > 0 && maximum(abs, Xν * ft.theta[νr]) >= _ZI_RE_BOUNDARY_ETA
     ok(ft) = ft.converged && isfinite(ft.loglik) && ft.loglik > -1e17 && !at_boundary(ft)
     valid(ft) = _zi_re_restart_valid(ft, ok)
-    βμ = Xμ \ log.(Float64.(y) .+ 0.5)
+    z = log.(Float64.(y) .+ 0.5)
+    off === nothing || (z .-= off)
+    βμ = Xμ \ z
     needs = !valid(fit) || (pν >= 2 && kind isa Val{:zip} && _zi_re_zip2_plateau_suspect(fit, run, pμ, pσ, pν, βμ))
     needs || return fit
     yv = _indep_response(kind, y)
     θ_fe = _starting_fit(() -> _indep_fixed_start(kind, fam, yv, Xμ, Xσ, Xν, nmμ, String[], nmν, g_tol))
+    off === nothing || (θ_fe[1:pμ] .= _offset_start(θ_fe[1:pμ], Xμ, off))
     μ_bases = (βμ, θ_fe[1:pμ])
     starts = Vector{Vector{Float64}}(); seen = Set{NTuple{length(fit.theta), Float64}}()
     for μ0 in μ_bases, (σ0, z0) in _ZI_RE_RESTART_STARTS
@@ -398,7 +407,13 @@ function _zi_re_restarts(fit::DrmFit, run, run_sharp, kind::Val, fam, y, Xμ, X�
         best = _zi_re_pick_best(best, cand, valid)
     end
     kind isa Val{:zip} && (best = _zi_re_refine_zip!(best, run_work, pμ, pσ, pν, valid))
-    if best.converged && !valid(best)
+    # #1470: a fit whose only fault is the zero-mass predictor at 15 or beyond (optimiser
+    # finished, covariance finite and positive definite, log-likelihood reproduced) keeps
+    # the optimiser flag and is marked, so `convergence_status` reads `:boundary`.
+    if best.converged && !valid(best) && at_boundary(best) &&
+            _zi_re_restart_valid(best, ft -> ft.converged && isfinite(ft.loglik) && ft.loglik > -1e17)
+        best.scales[:zi_eta_boundary] = [maximum(abs, Xν * best.theta[νr])]
+    elseif best.converged && !valid(best)
         best = DrmFit(best.family, best.blocks, best.coefnames, best.theta,
             best.vcov, best.loglik, best.nobs, false, best.means, best.obs, best.scales, best.formula,
             best.nll, best.nllgrad, best.ranef, best.estim_method, best.reml_loglik, best.ml_loglik,

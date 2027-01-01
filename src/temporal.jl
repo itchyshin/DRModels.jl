@@ -261,6 +261,7 @@ function _temporal_layout(tt, data; has_ordinary::Bool, paired::Bool = false,
             "`$(tt.time)` cannot be fractional for `homtoep`. Use an integer occasion; " *
             "homogeneous Toeplitz is defined by discrete lag."))
     gidx, S = _group_index(ids)
+    levels = unique(_group_key.(ids))                  # `_group_index` order
     rows = [Int[] for _ in 1:S]
     for i in 1:n
         push!(rows[gidx[i]], i)
@@ -288,7 +289,8 @@ function _temporal_layout(tt, data; has_ordinary::Bool, paired::Bool = false,
     # equally spaced occasions, every series observing all of them.
     occasions = nothing
     if tt.structure === :homtoep
-        occasions = sort(unique(tv))
+        # Julia's unique distinguishes signed zeros, but R pools them.
+        occasions = sort(unique(iszero(t) ? 0.0 : t for t in tv))
         K = length(occasions)
         K <= 12 ||
             throw(ArgumentError("drm: Temporal HOMTOEP supports at most 12 common occasions; found " *
@@ -305,7 +307,7 @@ function _temporal_layout(tt, data; has_ordinary::Bool, paired::Bool = false,
         isempty(incomplete) ||
             throw(ArgumentError("drm: Temporal HOMTOEP requires every ID to retain the complete " *
                 "retained schedule; incomplete series: " *
-                "$(join(string.(unique(ids)[incomplete[1:min(end, 10)]]), ", "))" *
+                "$(join(string.(levels[incomplete[1:min(end, 10)]]), ", "))" *
                 (length(incomplete) > 10 ? ", … ($(length(incomplete)) in all)" : "") *
                 ". Use OU or AR1 for incomplete repeated records, or retain a common complete panel."))
         # drmTMB #1449: the K − 1 free lag correlations need at least K series
@@ -327,7 +329,7 @@ function _temporal_layout(tt, data; has_ordinary::Bool, paired::Bool = false,
         isempty(short) ||
             throw(ArgumentError("drm: Each species in the paired phylogenetic-temporal OU model " *
                 "needs at least two distinct times; insufficient time variation for " *
-                "$(join(string.(unique(ids)[short]), ", "))."))
+                "$(join(string.(levels[short]), ", "))."))
     end
     # drmTMB's identifiability check on the distinct positive within-series
     # lags (all pairs, not only consecutive gaps): at least 2 (3 with an
@@ -367,7 +369,7 @@ function _temporal_layout(tt, data; has_ordinary::Bool, paired::Bool = false,
         throw(ArgumentError("drm: a temporal $sname model with an ordinary random intercept " *
             "requires multiple series; fit the temporal process without `(1 | $(tt.group))` " *
             "for one series, or provide observations from at least two ids."))
-    return (rows = rows, gap = gap, nseries = S, gidx = gidx, levels = unique(ids),
+    return (rows = rows, gap = gap, nseries = S, gidx = gidx, levels = levels,
             occasions = occasions)
 end
 
@@ -389,7 +391,9 @@ using Printf: @sprintf
                 term *= φ2
                 acc += term
             end
-            return a, acc / cosh(ψ)^2
+            # Invert before squaring so cosh² cannot overflow.
+            s = sech(ψ)
+            return a, acc * s * s
         end
         # Large gap: φ^g and 1 − φ^{2g} from log tanh|θ| = log1p(−e^{−2|θ|}) −
         # log1p(e^{−2|θ|}), which stays accurate where tanh θ itself rounds to ±1
@@ -1092,7 +1096,7 @@ end
 
 The fitted temporal process of a `temporal(...)` Gaussian fit, on natural
 scales: `label` (drmTMB's term label), `structure` (`:ar1` / `:ou`), `sd`
-(process SD σ_t; drmTMB `sdpars\$mu["temporal_sd: <label>"]`), `phi` (AR1
+(process SD `σ_t`; drmTMB `sdpars\$mu["temporal_sd: <label>"]`), `phi` (AR1
 persistence, one occasion apart; drmTMB `corpars\$temporal`) or `decay` (OU
 rate λ in the units of `time`; drmTMB `decaypars\$temporal`) — the other is
 `nothing` — `sd_iid` (the ordinary `(1 | id)` SD, or `nothing`), `sd_phylo`
@@ -1102,7 +1106,7 @@ fit, on the tip-correlation scale; drmTMB `sdpars\$mu["sd_phylo_stable"]`, or
 process SD `sd_temporal` and the rate `decay_temporal`. For a homogeneous
 Toeplitz fit (`homtoep`) `sigma` is the TOTAL within-series SD, `sd`, `phi`,
 `decay`, `sd_iid` and `sd_phylo` are `nothing`, `cor` holds the lag
-correlations ρ_1…ρ_{K−1} (drmTMB `corpars\$temporal`, `cor_lag1…`) and `pac`
+correlations `ρ_1…ρ_{K−1}` (drmTMB `corpars\$temporal`, `cor_lag1…`) and `pac`
 the partial autocorrelations; both are `nothing` for the other structures.
 Errors on a fit without a temporal term.
 """

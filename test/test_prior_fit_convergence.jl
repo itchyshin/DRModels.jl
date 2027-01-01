@@ -139,7 +139,7 @@ end
     good = (
         optimizer_ok=true,
         objective_ok=true,
-        relative_gradient=0.0,
+        stationary=true,
         geometry_ok=true,
         at_boundary=false,
         hessian_pd=true,
@@ -149,12 +149,11 @@ end
     classify(x) = DRModels._fit_convergence_status(; x...)
     @test classify(good) === :converged
     @test classify(merge(good, (optimizer_ok=false,))) === :not_converged
-    @test classify(merge(good, (relative_gradient=Inf,))) === :not_converged
-    @test classify(merge(good, (relative_gradient=2e-4,))) === :not_converged
+    @test classify(merge(good, (stationary=false,))) === :not_converged
     @test classify(merge(good, (geometry_ok=false,))) === :degenerate
     @test classify(merge(good, (at_boundary=true, boundary_kkt_valid=true,))) === :boundary
     @test classify(merge(good, (at_boundary=true, boundary_kkt_valid=true,
-                                relative_gradient=2e-4,))) === :not_converged
+                                stationary=false,))) === :not_converged
     @test classify(merge(good, (at_boundary=true, boundary_kkt_valid=false,))) === :not_converged
     @test classify(merge(good, (at_boundary=true, boundary_kkt_valid=nothing,))) === :degenerate
     @test classify(merge(good, (at_boundary=true, optimizer_ok=false,))) === :not_converged
@@ -176,14 +175,14 @@ end
 end
 
 @testset "near-boundary transformed correlations require full stationarity" begin
-    good = (optimizer_ok=true, objective_ok=true, relative_gradient=0.0,
+    good = (optimizer_ok=true, objective_ok=true, stationary=true,
             geometry_ok=true, at_boundary=true, boundary_kkt_valid=true,
             hessian_pd=true, standard_errors_ok=true, inflated_se=false)
     classify(x) = DRModels._fit_convergence_status(; x...)
     # A near-boundary correlation is a threshold diagnostic on an atanh/logit
     # transformed parameter, not an optimizer box constraint to project away.
     @test classify(good) === :boundary
-    @test classify(merge(good, (relative_gradient=2e-4,))) === :not_converged
+    @test classify(merge(good, (stationary=false,))) === :not_converged
     @test DRModels._projected_kkt_gradient([2.0], Int[], Int[]) == [2.0]
 end
 

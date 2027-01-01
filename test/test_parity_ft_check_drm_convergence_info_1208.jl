@@ -6,12 +6,11 @@
 # Which Julia function is the twin of `convergence_info(fit)`:
 #   `control_info(fit)` is NOT. It returns the `DRMControlReport` of the
 #   `control =` / `weights =` keywords (multi-start logliks, `se = false`) and is
-#   `nothing` for an ordinary fit; drmTMB has no such object. The R fields of
-#   `convergence_info` (converged, convergence_status, boundary_params,
-#   pd_hessian, max_gradient, optimizer_code) correspond to Julia
-#   `convergence_status(fit)` / `is_converged(fit)` / `fit.converged` and to the
-#   `check_drm(fit)` fields of the same names. The test pins those, and asserts
-#   only that `control_info` is `nothing` here.
+#   `nothing` for an ordinary fit; drmTMB has no such object. `convergence_info(fit)`
+#   is (#1432), with the same field names. The test pins its status, code, boundary count
+#   and step cut, the accessors `convergence_status(fit)` / `is_converged(fit)` /
+#   `fit.converged`, and the `check_drm(fit)` fields of the same names. It asserts only
+#   that `control_info` is `nothing` here.
 #
 # Where the R values live: the R flag is `attr(check_drm(fit), "ok")`, not
 # `$ok`; each named check is a row of the `check_drm` data frame
@@ -164,6 +163,13 @@ end
             @test flag(m, "convergence_info:max_gradient_below_1e-3") ===
                   (isfinite(ck.max_abs_grad) && ck.max_abs_grad <= 1e-3)
             interior && @test ck.vcov_posdef === flag(m, "convergence_info:pd_hessian")
+            info = convergence_info(fit)
+            @test String(info.convergence_status) == ref[(m, "convergence_info:status")]
+            @test info.converged === flag(m, "convergence_info:converged")
+            @test info.optimizer_code == parse(Int, ref[(m, "convergence_info:optimizer_code")])
+            @test length(info.boundary_params) == parse(Int, ref[(m, "convergence_info:n_boundary_params")])
+            @test (info.max_gradient <= 1e-3) === flag(m, "convergence_info:max_gradient_below_1e-3")
+            interior && @test info.pd_hessian === flag(m, "convergence_info:pd_hessian")
             @test control_info(fit) === nothing   # not the twin; see header
 
             # ---- counts, exact
