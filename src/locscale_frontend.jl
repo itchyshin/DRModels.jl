@@ -81,6 +81,12 @@ function _ls_coupled_re(rhs_mu, rhs_sigma)
     return (group = cμ[2], structkind = cμ[3], fixed_mu = fμ, fixed_sigma = fσ)
 end
 
+# Band of the `:sigma` predictor ψ in the kernels (`_ls_nll`, #1796): `-2ψ` is clamped to
+# ±LS_CLAMP for NB2, ψ itself to ±LS_CLAMP for Gamma and to ±LS_PSI_CLAMP for Beta / BetaBinomial.
+_ls_sigma_clamp(::Val{:nb2}) = (-LS_CLAMP / 2, LS_CLAMP / 2)
+_ls_sigma_clamp(::Val{:gamma}) = (-LS_CLAMP, LS_CLAMP)
+_ls_sigma_clamp(::Union{Val{:beta},Val{:betabinomial}}) = (-LS_PSI_CLAMP, LS_PSI_CLAMP)
+
 # Build a `DrmFit` from a `_fit_locscale` result. The engine packs
 # λ = [log L11, L21, log L22]; the package's `:recov` block (reused for summary /
 # `vc`) expects [log L11, log L22, L21], so we permute the last three entries of
@@ -105,6 +111,7 @@ function _build_locscale_drmfit(kind, fam, fitres, y, Xμ, Xψ, nmμ, nmσ, grp:
     means = Dict(:mu => logit_link ? _logistic.(Xμ * βμ) : exp.(Xμ * βμ))
     obs = Dict(:mu => obs_prop === nothing ? Float64.(y) : Float64.(obs_prop))
     scales = Dict(:sigma => exp.(Xψ * βψ))
+    _record_clamps!(scales; sigma = _ls_sigma_clamp(kind))
     trials === nothing || (scales[:trials] = Float64.(trials))
     return DrmFit(fam, blocks, names, theta, V, -fitres.nll, n, fitres.converged,
                   means, obs, scales)
@@ -123,10 +130,10 @@ function _ls_frontend_design(kind, f, lc, data)
                   "bf(cbind(successes, failures) ~ … (1|tag|g), sigma ~ … (1|tag|g))")
         _require_finite_inputs(; response=(_table_column(data, f.response), string(f.response)),
                                response_allow_missing=false)
-        _require_finite_inputs(; response=(_table_column(data, f.response2), string(f.response2)),
+        _require_finite_inputs(; response=(_response_column(data, f.response2), string(f.response2)),
                                response_allow_missing=false)
         s = Float64.(getproperty(data, f.response))
-        fl = Float64.(getproperty(data, f.response2))
+        fl = Float64.(_response_column(data, f.response2))
         (all(si -> si ≥ 0 && isinteger(si), s) && all(fi -> fi ≥ 0 && isinteger(fi), fl)) ||
             error("BetaBinomial() requires non-negative integer successes and failures")
         ntr = s .+ fl
@@ -192,8 +199,30 @@ function _fit_locscale_frontend(kind, fam, f, rhs, lc, data; g_tol, se,
     )
     fit = _build_locscale_drmfit(kind, fam, fitres, y, Xμ, Xψ, nmμ, nmσ, String(lc.group);
                                  obs_prop = obs_prop, trials = trials)
+    # Per-row conditional mean modes for `fitted(fit)` / `residuals(fit)` (#1581).
+    _record_locscale_cond_fit!(fit.scales, kind, y, Xμ, Xψ, gidx, G, Q, fitres.θ)
     # Carry the structured design so `confint(:profile)` can route to the robust
     # location–scale profiler. The objective uses the engine packing; the DrmFit
     # `theta` is in `:recov` order, so the profile router permutes between them.
     return _withnll(fit, LocScaleObjective(kind, y, Xμ, Xψ, gidx, G, Q; whitened=true))
+end
+
+# Record `scales[:cond_fit_eta_re]` at the converged location–scale θ using the
+# same whitened inner-mode solve as `_fit_locscale(...; whitened = true)`.
+function _record_locscale_cond_fit!(scales, kind, y, Xμ, Xψ, gidx, G, Q, θ)
+    n = length(y)
+    Zη = _ls_canonical_Zeta(n)
+    Zψ = _ls_canonical_Zpsi(n)
+    θ64 = collect(Float64, θ)
+    result = _ls_whitened_eval(kind, y, Xμ, Xψ, gidx, G, Q, θ64, Zη, Zψ; gradient = false)
+    if !result.status.ok || result.seed === nothing
+        scales[:cond_fit_failed] = [1.0]
+        return scales
+    end
+    z = result.seed.z
+    L = _ls_whitened_L(θ64, size(Xμ, 2), size(Xψ, 2))
+    L === nothing && (scales[:cond_fit_failed] = [1.0]; return scales)
+    Wη = Matrix{Float64}(Zη * L)
+    eta = [dot(view(Wη, i, :), view(z, 2gidx[i]-1:2gidx[i])) for i in 1:n]
+    return _record_cond_fit!(scales, eta)
 end

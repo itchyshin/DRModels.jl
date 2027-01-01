@@ -68,7 +68,8 @@ end
 
 Fit the Gaussian bipartite two-tree interaction model by maximum likelihood.
 `C_A` (n_A×n_A) and `C_B` (n_B×n_B) are the host/parasite phylo correlation
-matrices; observations are in Kronecker order (cell `(a, b)` at row
+matrices. Each partner clade needs at least two observed levels.
+Observations are in Kronecker order (cell `(a, b)` at row
 `(a−1)·n_B + b`), so `length(y) == n_A·n_B`. Returns a [`DrmFit`](@ref) whose
 `loglik` is the marginal log-likelihood; the interaction SD σ and the residual
 SD σ_e are recovered via `re_sd(fit)[group]` and `exp(coef(fit, :sigma)[1])`.
@@ -94,6 +95,9 @@ function fit_phylo_interaction(y::AbstractVector, X::AbstractMatrix,
               "($nA × $nB); observations must cover the full host × parasite grid")
     size(X, 1) == n ||
         error("phylo_interaction: X has $(size(X, 1)) rows but needs n = $n")
+    min(nA, nB) >= 2 ||
+        error("phylo_interaction needs at least two observed levels in each partner clade " *
+              "(got $nA × $nB)")
     CAB = kron(Matrix{Float64}(C_A), Matrix{Float64}(C_B))   # C_A ⊗ C_B, dense n×n
 
     nll(θ) = phylo_interaction_nll(θ, y, X, CAB; pμ = pμ)
@@ -108,13 +112,21 @@ function fit_phylo_interaction(y::AbstractVector, X::AbstractMatrix,
     res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol);
                          autodiff = :forward)
     θ̂ = Optim.minimizer(res)
-    V = try
-        _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂);
-                           context = "phylo interaction")
+    H = try
+        ForwardDiff.hessian(nll, θ̂)
     catch _e
         _e isa InterruptException && rethrow()
         fill(NaN, pμ + 2, pμ + 2)
     end
+    V = try
+        _vcov_from_hessian(H; context = "phylo interaction")
+    catch _e
+        _e isa InterruptException && rethrow()
+        fill(NaN, pμ + 2, pμ + 2)
+    end
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    opt_converged = all(isfinite, H) && !_optim_capped(res) &&
+        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
 
     # Blocks: μ; residual log σ_e under :sigma; interaction log σ under :resd so
     # `re_sd` reports it as a named variance component for `group`.
@@ -124,5 +136,5 @@ function fit_phylo_interaction(y::AbstractVector, X::AbstractMatrix,
     obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => fill(exp(θ̂[pμ+1]), n))
     return _withnll(DrmFit(Gaussian(), blocks, names, θ̂, V, -nll(θ̂), n,
-                           drm_optim_converged(res), means, obs, scales), nll)
+                           opt_converged, means, obs, scales), nll)
 end

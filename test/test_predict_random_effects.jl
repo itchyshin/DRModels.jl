@@ -2,7 +2,7 @@
 # with every random effect set to zero, `g⁻¹(Xβ̂)`. It is NOT the marginal mean
 # averaged over the random-effect distribution, which differs under a nonlinear
 # link. These checks pin the behaviour the `predict` docstring documents: the
-# b = 0 identity, that grouping columns in `newdata` are ignored, the in-sample
+# b = 0 identity, that a fitted group gets the same value as no group, the in-sample
 # agreement with `fitted` on the ordinary `(1 | g)` route, and the log-link
 # marginal-mean recipe `predict .* exp(σ_b²/2)` against an independent quadrature.
 using DRModels
@@ -27,10 +27,10 @@ import Distributions
 
         @test predict(fit, (; x = xn); type = :link) ≈ η rtol = 1e-12
         @test p ≈ exp.(η) rtol = 1e-12                           # g⁻¹(Xβ̂) at b = 0
-        # The grouping column is not used: fitted levels, unseen levels and no
-        # column at all give the same prediction.
+        # Fitted levels and no grouping column give the same prediction; an unseen
+        # level is refused (#1564).
         @test predict(fit, (; x = xn, g = [1, 2, 3])) == p
-        @test predict(fit, (; x = xn, g = [997, 998, 999])) == p
+        @test_throws "997, 998, 999 not seen" predict(fit, (; x = xn, g = [997, 998, 999]))
         # This route stores the b = 0 value as `fitted`, so in-sample they agree.
         @test predict(fit, (; y, x, g)) ≈ fitted(fit; re = :zero) rtol = 1e-10
 
@@ -40,6 +40,25 @@ import Distributions
         marg = [enorm(z -> exp(ηi + σb * z)) for ηi in η]
         @test p .* exp(σb^2 / 2) ≈ marg rtol = 1e-8
         @test all(marg .> p)
+    end
+
+    # Refs #1564: a known group and no grouping column both get the population-level value,
+    # without a warning; an unseen group is refused.
+    @testset "Gaussian (1 | site): an unseen group is refused" begin
+        rng = StableRNG(1564)
+        site = repeat(["A", "B", "C", "D", "E", "F"], inner = 10); x = randn(rng, 60)
+        b = repeat([-1.0, -0.6, -0.2, 0.2, 0.6, 1.0], inner = 10)
+        y = 0.5 .+ 0.7 .* x .+ b .+ 0.3 .* randn(rng, 60)
+        fit = drm(bf(@formula(y ~ x + (1 | site)), @formula(sigma ~ 1)), DRModels.Gaussian();
+                  data = (; y, x, site))
+        p = @test_logs predict(fit, (; x = [0.0]))
+        @test p ≈ coef(fit, :mu)[1:1] rtol = 1e-12
+        @test @test_logs(predict(fit, (; x = [0.0], site = ["A"]))) == p
+        @test @test_logs(predict_parameters(fit, (; x = [0.0], site = ["A"])))[:mu] == p
+        @test_throws "level(s) Z not seen" predict(fit, (; x = [0.0], site = ["Z"]))
+        @test_throws "level(s) Z not seen" predict_parameters(fit, (; x = [0.0], site = ["Z"]))
+        # The group-specific values are what `predict(fit)` gives for the fitted rows.
+        @test !(predict(fit) ≈ predict(fit, (; x, site)))
     end
 
     @testset "Binomial (1 | g), 0/1 response: logit link" begin
@@ -54,7 +73,8 @@ import Distributions
         p = predict(fit, (; x = xn))
 
         @test p ≈ 1 ./ (1 .+ exp.(-η)) rtol = 1e-12               # logistic(Xβ̂) at b = 0
-        @test predict(fit, (; x = xn, g = [998, 999])) == p
+        @test predict(fit, (; x = xn, g = [1, 2])) == p
+        @test_throws "998, 999 not seen" predict(fit, (; x = xn, g = [998, 999]))
         @test predict(fit, (; y, x, g)) ≈ fitted(fit; re = :zero) rtol = 1e-10
 
         # The logit marginal mean has no closed form; for η ≠ 0 and σ_b > 0 it

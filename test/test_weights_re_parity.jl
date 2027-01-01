@@ -137,15 +137,14 @@ _wr_rep(d, w) = (idx = reduce(vcat, [fill(i, Int(w[i])) for i in eachindex(w)]);
         @test drm(f, Gaussian(); data = d, weights = ones(length(d.yi))).theta ≈ base.theta rtol = 1e-10
         rf = drm(f, Gaussian(); data = _wr_rep(d, d.wi))
         @test loglikelihood(drm(f, Gaussian(); data = d, weights = d.wi)) ≈ loglikelihood(rf) atol = 1e-8
-        # a meta model with a random effect is still refused, as is REML
+        # a meta model with a random effect is still refused (REML with meta_V alone: test_meta_v_reml_weights.jl)
         @test_throws ArgumentError drm(bf(@formula(yi ~ x1 + meta_V(vi) + (1 | g)), @formula(sigma ~ 1)),
                                        Gaussian(); data = d, weights = d.w)
-        # `weights` with `meta_V` and REML is refused by name (a weighted restriction term is not
-        # implemented), whether or not `meta_V` REML exists. `meta_V` beside a random intercept is
-        # refused earlier, as a weighted latent-term shape that has no weighted fitter.
-        err = try drm(f, Gaussian(); data = d, weights = d.w, method = :REML); nothing catch e; e end
-        @test err isa ArgumentError
-        @test err isa Exception && occursin("`weights` together with `meta_V` and method = :REML", sprint(showerror, err))
+        # `weights` with `meta_V` and REML fits (pinned to drmTMB in test_meta_v_reml_weights.jl).
+        # `meta_V` beside a random intercept is refused, as a weighted latent-term shape that has
+        # no weighted fitter.
+        wreml = drm(f, Gaussian(); data = d, weights = d.w, method = :REML)
+        @test wreml.estim_method === :REML && wreml.converged
         err = try drm(bf(@formula(yi ~ x1 + meta_V(vi) + (1 | g)), @formula(sigma ~ 1)), Gaussian();
                       data = d, weights = d.w, method = :REML); nothing catch e; e end
         @test err isa ArgumentError
@@ -171,13 +170,20 @@ _wr_rep(d, w) = (idx = reduce(vcat, [fill(i, Int(w[i])) for i in eachindex(w)]);
         @test_throws ArgumentError drm(f, Gaussian(); data = d, weights = vcat(-1.0, d.w[2:end]))   # negative
         @test_throws ArgumentError drm(f, Gaussian(); data = d, weights = vcat(NaN, d.w[2:end]))    # non-finite
         @test_throws DimensionMismatch drm(f, Gaussian(); data = d, weights = d.w[1:end-1])         # wrong length
-        # random slope, crossed intercepts and the optimiser fields keep the original refusal
+        # random slope and crossed intercepts keep the original refusal, with or without optimiser fields
         @test_throws ArgumentError drm(bf(@formula(y_g ~ x1 + (1 + x1 | g)), @formula(sigma ~ 1)), Gaussian();
                                        data = d, weights = d.w)
-        @test_throws ArgumentError drm(f, Gaussian(); data = d, weights = d.w, control = DRMControl(multi_start = 2))
-        # bivariate with a random effect: refused (the ordinary-random-effect bivariate route is not available)
-        fb = bf(mu1 = @formula(y1 ~ x1 + (1 | p | g)), mu2 = @formula(y2 ~ x2 + (1 | p | g)),
-                sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
+        @test_throws ArgumentError drm(bf(@formula(y_g ~ x1 + (1 + x1 | g)), @formula(sigma ~ 1)), Gaussian();
+                                       data = d, weights = d.w, control = DRMControl(multi_start = 2))
+        # one `(1 | g)`: every start of `multi_start` minimises the weighted objective (#1508)
+        wms = drm(f, Gaussian(); data = d, weights = d.w, control = DRMControl(multi_start = 2))
+        @test control_info(wms).weights == d.w
+        @test control_info(wms).start_logliks[1] == loglikelihood(drm(f, Gaussian(); data = d, weights = d.w))
+        # bivariate with a random-effect pair on the sigmas: refused (the pair on the means takes
+        # weights, test_biv_re_weights.jl)
+        fb = bf(mu1 = @formula(y1 ~ x1), mu2 = @formula(y2 ~ x2),
+                sigma1 = @formula(sigma1 ~ 1 + (1 | p | g)), sigma2 = @formula(sigma2 ~ 1 + (1 | p | g)),
+                rho12 = @formula(rho12 ~ 1))
         @test_throws ArgumentError drm(fb, Gaussian(); data = d, weights = d.w)
     end
 end
@@ -195,8 +201,9 @@ end
         bs(fit) = bootstrap_result(fit; data = d, B = 6, rng = MersenneTwister(5), check_converged = false).summary
         f0 = drm(fb, Gaussian(); data = d)
         f1 = drm(fb, Gaussian(); data = d, weights = ones(n))
-        @test bs(f1) == bs(f0)            # unit weights = no weights, same seed
-        @test bs(fw) != bs(f0)            # real weights change the refits
+        # `isequal`: 6 refits are below the floor for an interval, so the limits are NaN (#1650).
+        @test isequal(bs(f1), bs(f0))     # unit weights = no weights, same seed
+        @test !isequal(bs(fw), bs(f0))    # real weights change the refits
         # Sensitive to the refit closure: replay the two replicates by hand (same seeds, same simulated
         # data) and refit WITH and WITHOUT the weights. The bootstrap std_error of the first coefficient
         # must equal the weighted replay, and the unweighted replay must differ from it.

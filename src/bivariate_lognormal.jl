@@ -35,10 +35,21 @@ const _BRIDGE_BIVARIATE_LOGNORMAL_PARTIAL_PAIRS_V1 = true
 # A weighted lognormal fit uses the residual Gaussian route on logged data.
 _ctl_weights_latent_ok(f::BivariateDrmFormula, ::LogNormal) = _ctl_weights_latent_ok(f, Gaussian())
 
+# The Gaussian dispatcher this family delegates to fits an ordinary `(1 | p | g)` pair, but the
+# lognormal post-fit code (simulate, bootstrap, fitted, median) does not know that fit: it would
+# leave out the group effects or read log-scale values as response-scale ones. Refuse it by name
+# (`drm` below, and `drm_bridge_inference` before its own target check).
+_refuse_biv_lognormal_ordinary_re(f::BivariateDrmFormula) =
+    _extract_ordinary_biv_re(Dict(f.forms))[2] === nothing || throw(ArgumentError(
+        "drm: an ordinary `(1 | p | g)` random effect in `mu1` and `mu2` is not supported for the " *
+        "bivariate LogNormal family; it is fitted for the bivariate Gaussian family only. " *
+        "Log-transform both responses and fit `Gaussian()` to get the same model on the log scale, " *
+        "or remove the random effect."))
+
 """
     drm(f::BivariateDrmFormula, ::LogNormal; data, tree = nothing, K = nothing,
         A = nothing, coords = nothing, spatial_range = nothing, g_tol = 1e-8,
-        q4_g_tol = 1e-4, q4_f_reltol = 1e-7, q4_iterations = 300, q4_n_newton = 40,
+        q4_g_tol = nothing, q4_f_reltol = 1e-12, q4_iterations = 300, q4_n_newton = 40,
         q4_vcov = true, method = :ML, weights = nothing)
 
 Fit a bivariate **lognormal** residual-correlation model — drmTMB's
@@ -77,6 +88,10 @@ mirroring the fixed-effect `sigma1`/`sigma2` convention above. `ranef(fit)` and
 `vc(fit)` inherit this without change because they are the untouched Gaussian
 output on `log(y)`.
 
+An ordinary `(1 | p | g)` random effect in `mu1` and `mu2` is refused for this
+family (it is fitted for `Gaussian()` only): log-transform both responses and
+fit the Gaussian model to get it on the log scale.
+
 Matching drmTMB, `method = :REML` is not implemented for this
 family: the residual-only cell has no random effects to integrate out, and
 REML is also unavailable for the structured models; use `method = :ML`
@@ -94,13 +109,15 @@ corpairs(fit)  # log-residual rho12
 """
 @drm_entry function drm(f::BivariateDrmFormula, fam::LogNormal; data, tree = nothing,
              K = nothing, A = nothing, coords = nothing, spatial_range = nothing,
-             g_tol::Real = 1e-8, q4_g_tol::Real = 1e-4, q4_f_reltol::Real = 1e-7,
+             g_tol::Real = 1e-8, q4_g_tol::Union{Nothing,Real} = nothing,
+             q4_f_reltol::Real = _Q4_F_RELTOL,
              q4_iterations::Int = 300,
              q4_n_newton::Int = 40, q4_vcov::Bool = true, method::Symbol = :ML,
              missing = nothing)
     _require_no_r_minus_one(f)   # #1349: R's `x - 1` is not 'no intercept' here
     _require_simple_bar_groups(f)   # nested `g / h` and other compound groupings: a named refusal
     _require_formula_column_lengths(f, data)   # #1022: no ragged columns under @inbounds
+    _refuse_biv_lognormal_ordinary_re(f)
     method === :ML ||
         throw(ArgumentError("drm: the bivariate lognormal route implements ML only " *
             "(got method = :$method). drmTMB's `biv_lognormal()` first slice has no " *
@@ -196,7 +213,7 @@ end
 # Bivariate lognormal: the stored `means` are the log-scale locations (the fit is the
 # bivariate Gaussian on `log y`), but drmTMB's `fitted()` is `E[Y_k] = exp(mu_k + sigma_k^2 / 2)`
 # per response, the same rule as the univariate `LogNormal` row above.
-function fitted(fit::DrmFit{LogNormal}; re::Symbol = :conditional)
+function fitted(fit::DrmFit{F}; re::Symbol = :conditional) where {F <: LogNormal}
     haskey(fit.means, :mu1) && haskey(fit.scales, :sigma1) || return invoke(fitted, Tuple{DrmFit}, fit; re)
     _check_fitted_re(re, :fitted)
     re === :conditional && _fit_mean_has_random_term(fit) &&
@@ -253,7 +270,7 @@ end
 # diag(sigma) * Z`, `Z ~ N(0, R)`, using the SAME log-scale `mu1`/`mu2` this
 # family's docstring documents), then exponentiate — the inverse of
 # `_with_logged_responses`.
-function _simulate_once(fit::DrmFit{LogNormal}, rng; mu = nothing, sigma = nothing)
+function _simulate_once(fit::DrmFit{F}, rng; mu = nothing, sigma = nothing) where {F <: LogNormal}
     if haskey(fit.scales, :sigma1)   # bivariate biv_lognormal() fit
         μ1, μ2 = fit.means[:mu1], fit.means[:mu2]   # log-scale means
         σ1, σ2, ρ = fit.scales[:sigma1], fit.scales[:sigma2], fit.scales[:rho12]

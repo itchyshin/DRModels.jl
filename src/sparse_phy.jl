@@ -743,7 +743,8 @@ const _PHYLO_HEIGHT_WARNED = Set{UInt64}()
 function _warn_if_tree_not_unit_height(phy::AugmentedPhy)
     h = try
         phylo_tree_height(phy)
-    catch
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         return nothing       # a diagnostic must never break a fit
     end
     (isfinite(h) && h > 0) || return nothing
