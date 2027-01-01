@@ -61,10 +61,11 @@ fit_slope_sd = drm(bf(@formula(y ~ x + (0 + x | site)), @formula(sigma ~ 1),
     therefore also runs from four fixed extra starts (the default start with the
     slant sign reversed, the first optimum with the slant coefficients negated,
     and slant intercepts of +8 and -8). An extra start replaces the fit so far only
-    if all three hold: Optim reports convergence and every estimate is finite; its
-    log-likelihood, from a plain evaluation at the estimate, is higher by more than
-    1e-5; and the estimate is an interior optimum (positive definite Hessian, finite
-    standard errors, none inflated out of proportion). So a restart never gives a
+    if all three hold: the run is not iteration-capped and every estimate is finite;
+    its log-likelihood, from a plain evaluation at the estimate, is higher by more
+    than 1e-5; and the estimate passes the unit-free convergence test and is an
+    interior optimum (positive definite Hessian, finite standard errors, none
+    inflated out of proportion). So a restart never gives a
     lower log-likelihood, an unconverged fit or a degenerate one, whether or not
     the default fit converged, and a fit whose default start is already best is
     returned unchanged. There are no random numbers. The extra starts multiply the
@@ -302,13 +303,14 @@ end
 #
 # Rule (`_skewnormal_slant_restarts`). A restart replaces the incumbent (the default fit, then the
 # best restart so far) only if ALL of these hold, checked in this order:
-#   1. Optim reports convergence and every estimate is finite;
+#   1. the run is not iteration-capped and every estimate is finite;
 #   2. its objective, evaluated by a plain call of `nll` at the returned estimate, is lower than
 #      the incumbent's by more than `_SKEWNORMAL_RESTART_GAIN` (1e-5). The plain call is used
 #      because the objective Optim stores comes from dual numbers and is not trustworthy on a
 #      ridge to infinity (it can differ by thousands of nats there);
-#   3. the estimate is an interior optimum (`_skewnormal_interior_ok`: positive definite Hessian,
-#      finite standard errors, none inflated out of proportion).
+#   3. the estimate passes unit-free stationarity and is an interior optimum
+#      (`_skewnormal_interior_ok`: positive definite Hessian, finite standard errors,
+#      none inflated out of proportion).
 # So a restart never replaces a fit by an unconverged or degenerate one, and never by one with a
 # lower log-likelihood, whether or not the default fit itself converged. The runs this keeps out
 # push the slant to 1e3 .. 1e14 (the half-normal limit): a higher objective, but coefficients and
@@ -320,7 +322,7 @@ const _SKEWNORMAL_RESTART_SLANT = 8.0
 const _SKEWNORMAL_RESTART_GAIN = 1e-5
 
 # Interior optimum: rules 3 to 5 of `convergence_status` (a positive definite Hessian, finite
-# standard errors, none inflated out of proportion).
+# standard errors, none inflated out of proportion). Stationarity is checked separately.
 function _skewnormal_interior_ok(nll, θ; se_scale = 1.0)
     H = try
         ForwardDiff.hessian(nll, θ)
@@ -328,6 +330,10 @@ function _skewnormal_interior_ok(nll, θ; se_scale = 1.0)
         e isa InterruptException && rethrow()
         return false
     end
+    return _skewnormal_interior_ok(H; se_scale)
+end
+
+function _skewnormal_interior_ok(H; se_scale = 1.0)
     all(isfinite, H) || return false
     F = cholesky(Symmetric(Matrix(H)); check = false)
     issuccess(F) || return false
@@ -341,6 +347,18 @@ end
 # default fit, k = k-th of `_SKEWNORMAL_RESTARTS`), the objective gain of the winner over the
 # default fit (plain `nll` calls), and whether the converged status changed.
 function _skewnormal_slant_restarts(nll, res0, θ0, iα, g_tol; se_scale = 1.0)
+    # #1050: positive curvature alone does not establish stationarity at a kink.
+    # Check uncapped runs for both conditions, sharing the Hessian between them.
+    function stationary_interior(θ)
+        H, g = try
+            ForwardDiff.hessian(nll, θ), ForwardDiff.gradient(nll, θ)
+        catch e
+            e isa InterruptException && rethrow()
+            return false
+        end
+        return _unitfree_converged(H, g) && _skewnormal_interior_ok(H; se_scale)
+    end
+
     best, winner = res0, 0
     f0 = nll(Optim.minimizer(res0))
     f_best = isfinite(f0) ? f0 : Inf
@@ -361,14 +379,16 @@ function _skewnormal_slant_restarts(nll, res0, θ0, iα, g_tol; se_scale = 1.0)
         end
         r === nothing && continue
         θr = Optim.minimizer(r)
-        (drm_optim_converged(r) && all(isfinite, θr)) || continue
+        (!_optim_capped(r) && all(isfinite, θr)) || continue
         f = nll(θr)
         f_best - f > _SKEWNORMAL_RESTART_GAIN || continue     # also false for NaN
-        _skewnormal_interior_ok(nll, θr; se_scale) || continue
+        stationary_interior(θr) || continue
         best, f_best, winner = r, f, k
     end
     winner == 0 && return (res0, 0, 0.0, false)
-    first_ok = drm_optim_converged(res0) && _skewnormal_interior_ok(nll, Optim.minimizer(res0); se_scale)
+    θfirst = Optim.minimizer(res0)
+    first_ok = !_optim_capped(res0) && all(isfinite, θfirst) &&
+        stationary_interior(θfirst)
     return (best, winner, f0 - f_best, !first_ok)
 end
 
