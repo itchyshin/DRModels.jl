@@ -4,6 +4,10 @@ All notable changes are recorded here. The live work ledger is
 [GitHub Issues](https://github.com/itchyshin/DRModels.jl/issues); this file is the
 human-readable changelog.
 
+## Unreleased
+
+- **The R bridge no longer warns that a labelled `A` has no labels (refs #2150).** `drm_bridge` with `A_labels` and `structured_group` set to the `animal()` grouping column matches `A` by label and then fits without the order warning. An unlabelled `A` still warns. Estimates are unchanged.
+
 ## v0.9.0: Generalised prior table release (2026-12-01)
 
 - **Some Gaussian and Binomial `(1 | g)` fits beside an uncentred quadratic stopped short of the optimum and read `:converged` (refs #936).** Where it stopped depended on the CPU (OpenBLAS kernel): a Gaussian `y ~ year + year^2 + (1 | g)` was 0.058 log-likelihood units low on one, a Binomial one half a standard error short on another. These two fitters now finish with Newton steps, so estimates, standard errors and log-likelihood of such a fit can change. `DRMControl(multi_start)` scores each start after that step; a `maxit` that the optimiser reaches still stops the work there.
