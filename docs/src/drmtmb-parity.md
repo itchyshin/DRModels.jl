@@ -230,6 +230,39 @@ whose fit keeps every row of the matrix. Leave the grouping column out to predic
 a level. `repeatability(fit, newdata)`, `icc(fit, newdata)` and `heritability(fit, newdata)`
 do not use a grouping column and do not check its levels.
 
+## Intraclass correlation (ICC)
+
+For a Gaussian random-intercept fit, `icc(fit)` gives the same ratio as
+`repeatability(fit)`. With two grouping factors, choose one with
+`icc(fit; component = :g)`. The denominator includes the variance of
+`g` and the residual variance. It leaves out the other group's variance.
+In the crossed ML example in `test/test_2138_icc_drmtmb.jl`, the ICC is
+0.353 for `g` and 0.154 for `h`.
+
+The tests compare direct Julia with native drmTMB at the same likelihood.
+They check the log likelihood, estimate, delta-method standard error and
+both 95% Wald limits. The ML and REML examples cover one ordinary group,
+two crossed groups, a single `animal`, `relmat`, `phylo` or `spatial`
+effect, and an ordinary group alongside `relmat` or `phylo`.
+
+When both the mean and log SD contain `(1 | g)`, the ML results agree.
+Julia refuses the REML fit. Switching to ML changes the likelihood.
+With the shared label `(1 | p | g)`, the numbers agree under both methods.
+In that REML example the optimizer finishes, but Julia's
+`convergence_status(fit)` reports `:not_converged`. Check the diagnostic
+before interpreting the ICC.
+
+With a random intercept on log SD, the residual term is the marginal
+variance `E[σ²]`. The comparison assumes drmTMB's soft limits leave the
+log SD unchanged. When a limit alters the predictor or the check is
+unavailable, drmTMB refuses this ICC. Julia does not apply that check.
+
+Both packages refuse a scalar ICC for `sigma ~ x` or a fit without a
+mean random effect. With known sampling variances that varied by row
+(`meta_V`), drmTMB refused the ICC while Julia used the fitted residual
+variance alone for the residual term. Profile intervals and
+covariate-specific ICCs are outside this comparison.
+
 ## Performance
 
 - **Retained single-fit comparison:** on the real q4_p100 dataset, using the
