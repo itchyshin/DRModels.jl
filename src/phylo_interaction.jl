@@ -68,7 +68,8 @@ end
 
 Fit the Gaussian bipartite two-tree interaction model by maximum likelihood.
 `C_A` (n_A×n_A) and `C_B` (n_B×n_B) are the host/parasite phylo correlation
-matrices; observations are in Kronecker order (cell `(a, b)` at row
+matrices. Each partner clade needs at least two observed levels.
+Observations are in Kronecker order (cell `(a, b)` at row
 `(a−1)·n_B + b`), so `length(y) == n_A·n_B`. Returns a [`DrmFit`](@ref) whose
 `loglik` is the marginal log-likelihood; the interaction SD σ and the residual
 SD σ_e are recovered via `re_sd(fit)[group]` and `exp(coef(fit, :sigma)[1])`.
@@ -94,6 +95,9 @@ function fit_phylo_interaction(y::AbstractVector, X::AbstractMatrix,
               "($nA × $nB); observations must cover the full host × parasite grid")
     size(X, 1) == n ||
         error("phylo_interaction: X has $(size(X, 1)) rows but needs n = $n")
+    min(nA, nB) >= 2 ||
+        error("phylo_interaction needs at least two observed levels in each partner clade " *
+              "(got $nA × $nB)")
     CAB = kron(Matrix{Float64}(C_A), Matrix{Float64}(C_B))   # C_A ⊗ C_B, dense n×n
 
     nll(θ) = phylo_interaction_nll(θ, y, X, CAB; pμ = pμ)

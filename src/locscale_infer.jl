@@ -7,6 +7,12 @@
 
 using LinearAlgebra: Symmetric, diag, SingularException
 
+@inline function _ls_check_fd_step(h)
+    h isa Real && isfinite(h) && h > 0 ||
+        throw(ArgumentError("location-scale finite-difference step h must be finite and positive"))
+    return nothing
+end
+
 """
     _ls_obs_information(kind, y, Xμ, Xψ, gidx, G, Q, θ; h=1e-5) -> Symmetric
 
@@ -16,6 +22,7 @@ central finite-difference Jacobian of the exact gradient `_ls_marginal_grad`.
 function _ls_obs_information(kind, y, Xμ, Xψ, gidx, G, Q, θ,
                             Zη = _ls_canonical_Zeta(length(y)),
                             Zψ = _ls_canonical_Zpsi(length(y)); h = 1e-5, a0 = nothing)
+    _ls_check_fd_step(h)
     p = length(θ)
     H = zeros(p, p)
     @inbounds for k in 1:p
@@ -51,6 +58,11 @@ function _ls_vcov(kind, y, Xμ, Xψ, gidx, G, Q, θ,
     end
     return try
         V = inv(Hm)
+        # Even finite information can overflow on inversion near a boundary.
+        if !all(isfinite, V)
+            @warn "location-scale Wald vcov: inverse information is not finite -- returning no vcov/SEs for this fit."
+            return nothing
+        end
         # A finite but indefinite information (a negative variance on the diagonal) is a
         # saddle / non-converged point, not a covariance: report no vcov rather than garbage.
         if any(d -> !(d > 0), diag(V))
@@ -71,8 +83,8 @@ function _ls_vcov(kind, y, Xμ, Xψ, gidx, G, Q, θ,
     end
 end
 
-# Standard errors from a covariance matrix; NaN where the variance is non-positive.
-_ls_se(V) = V === nothing ? nothing : [d > 0 ? sqrt(d) : NaN for d in diag(V)]
+# Standard errors are undefined for non-finite or non-positive variances.
+_ls_se(V) = V === nothing ? nothing : [isfinite(d) && d > 0 ? sqrt(d) : NaN for d in diag(V)]
 
 """
     _ls_components(Λ) -> NamedTuple

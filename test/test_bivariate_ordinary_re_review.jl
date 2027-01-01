@@ -97,7 +97,7 @@ using StableRNGs, Statistics
         end
 
         @testset "q4_* tuning keywords are refused by name" begin
-            for (kw, v) in (:q4_g_tol => 1e-5, :q4_f_reltol => 1e-12, :q4_iterations => 10,
+            for (kw, v) in (:q4_g_tol => 1e-5, :q4_f_reltol => 1e-10, :q4_iterations => 10,
                             :q4_n_newton => 5, :q4_vcov => false)
                 err = try
                     drm(_BRE_F0, Gaussian(); data = dbal, NamedTuple{(kw,)}((v,))...)
