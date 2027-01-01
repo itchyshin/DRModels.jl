@@ -157,7 +157,7 @@ function _corr_fixed_cone_score(x, G, scale)
     0.0
 end
 
-function _corr_minimize(d, initial, scale, lo, hi)
+function _corr_minimize(d, initial, scale, lo, hi; fixed_correlation = lo[3] == hi[3])
     tol = 1e-6
     x = clamp.(initial ./ scale, lo, hi)
     eval(x) = _corr_score(d, x .* scale)
@@ -172,7 +172,7 @@ function _corr_minimize(d, initial, scale, lo, hi)
         score = norm(pg,Inf)
         if score <= tol
             cone = _corr_cone_score(x, matrices[2], scale, 4)
-            structure = if lo[3] == hi[3]
+            structure = if fixed_correlation
                 _corr_fixed_cone_score(x,matrices[1],scale)
             else
                 _corr_cone_score(x,matrices[1],scale,1)
@@ -255,6 +255,31 @@ function corr_fit(d; rho=nothing, starts=())
     end
     (best === nothing || best.nll > reached + 1e-8) &&
         return unavailable(:unresolved_fit)
+    # A small positive optimizer coordinate can represent an exact zero
+    # variance. Refit the feasible zero faces and require both a qualified
+    # covariance score and a likelihood tie before calling it zero.
+    weak = findall(best.w[1:2] ./ scale[1:2] .<= 8sqrt(eps(Float64)))
+    if !isempty(weak)
+        faces = [[i] for i in weak]
+        length(weak) == 2 && pushfirst!(faces, weak)
+        face_best = nothing
+        allowance = 128eps(Float64) * max(1.0, abs(best.nll))
+        for zero in faces
+            face_lo, face_hi = copy(lo), copy(hi)
+            face_hi[zero] .= 0
+            if rho === nothing
+                face_lo[3] = face_hi[3] = 0.0
+            end
+            face = _corr_minimize(d, best.w, scale, face_lo, face_hi;
+                                  fixed_correlation=rho !== nothing).best
+            if face !== nothing && face.nll <= best.nll + allowance &&
+               (face_best === nothing || face.nll < face_best.nll)
+                face_best = face
+            end
+        end
+        face_best === nothing && return unavailable(:unresolved_weak_variance)
+        best = face_best
+    end
     undefined = best.w[1] == 0 || best.w[2] == 0
     status = undefined ? (rho === nothing ? :undefined_target : :undefined_constraint) : :ok
     (; status, best...)
