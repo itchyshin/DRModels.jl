@@ -103,8 +103,8 @@ function prepared_joint_betabinomial_model(y, successes, trials, Xmu, Xsigma, Xp
             xx[i] = missing
             continue
         end
-        v isa Real && isfinite(v) && abs(v - round(v)) <= tol && 0 <= round(v) <= nn[i] ||
-            throw(ArgumentError("observed successes must be integers between 0 and the trial count"))
+        v isa Real && isfinite(v) && abs(v - round(v)) <= tol && 0 <= v <= nn[i] ||
+            throw(ArgumentError("Beta-binomial missing-predictor models require observed success counts between 0 and the trial count"))
         kk[i] = Int(round(v))
         xx[i] = kk[i] / nn[i]
     end
@@ -484,8 +484,8 @@ function _fit_betabinomial_joint_formula(f::DrmFormula, data, variable::Symbol, 
     success_sym !== f.response || throw(ArgumentError(
         "joint missing-predictor frontend: the BetaBinomial() success-count column cannot be the response"))
     for term in _joint_frontend_terms(spec.formula.rhs), name in _joint_term_symbols(term)
-        (name === success_sym || name === trials_sym) && throw(ArgumentError(
-            "joint missing-predictor frontend: the BetaBinomial() predictor design cannot use its own success or trials column (`$name`)"))
+        name === success_sym && throw(ArgumentError(
+            "joint missing-predictor frontend: the BetaBinomial() predictor design cannot use its own success column (`$name`)"))
     end
 
     raw_k = _bbj_column(data, success_sym, "success-count")
@@ -515,8 +515,8 @@ function _fit_betabinomial_joint_formula(f::DrmFormula, data, variable::Symbol, 
             successes[i] = Base.missing
             continue
         end
-        v isa Real && isfinite(v) && abs(v - round(v)) <= tol && 0 <= round(v) <= trials[i] || throw(ArgumentError(
-            "joint missing-predictor frontend: observed BetaBinomial() success counts in `$success_sym` must be integers between 0 and the trial count"))
+        v isa Real && isfinite(v) && abs(v - round(v)) <= tol && 0 <= v <= trials[i] || throw(ArgumentError(
+            "joint missing-predictor frontend: Beta-binomial missing-predictor models require observed success counts between 0 and the trial count; success column `$success_sym` contains invalid observed counts"))
         successes[i] = Int(round(v))
     end
     for i in 1:n

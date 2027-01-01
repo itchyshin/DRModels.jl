@@ -8,9 +8,10 @@
 #      (BetaBinomial pmf + Normal density, log-sum-exp over k = 0:trials), compared with
 #      the joint log-likelihood at the fitted parameters AND at a perturbed parameter
 #      vector, row by row; plus the conditional success-proportion means;
-#   3. a drmTMB reference block.  The R_REF_* constants are PLACEHOLDERS (NaN) until the
-#      script in NOTES-r-reference.md has been run on Totoro; until then the R
-#      comparisons are reported as skipped, never silently passed.
+#   3. drmTMB 0.9.0 reference checks computed on Totoro (drmTMB main 58d51ecda9,
+#      R 4.6.1): all 86 responses observed, 83 observed responses (rows 11, 36, 64
+#      masked, with row 36 missing both response and count), and `trials` used as a
+#      predictor inside the imputation formula (`success ~ z + trials`).
 using DRModels, Test
 import Distributions
 
@@ -108,19 +109,38 @@ function _bbmi_direct_xhat(data, theta)
     return out
 end
 
-# --- drmTMB reference (PLACEHOLDERS: fill from NOTES-r-reference.md, run on Totoro) ----
-# Dataset: _bbmi_data() with the default five missing success counts, `miss_control(predictor = "model")`.
-const R_REF_NOBS = 86                                  # nobs(fit)
-const R_REF_SUM_SUCCESS = 449                           # sum(dat$success, na.rm = TRUE): data identity check
-const R_REF_SUM_Y = 71.2744106074736                                 # sum(dat$y): data identity check
-const R_REF_LOGLIK = -19.8061902025628                                # as.numeric(logLik(fit))
-const R_REF_COEF_MU = [0.297517870991384, -0.237063192595207, 1.16125461112159]                      # coef(fit, "mu"): (Intercept), z, mi(cover)
-const R_REF_COEF_SIGMA = [-3.36642911881892]                   # coef(fit, "sigma"): log residual SD
-const R_REF_COEF_MI_COVER = [-0.218341112564385, 0.849829827259102]                # coef(fit, "mi_cover"): logit-mean (Intercept), z
-const R_REF_SIGMA_MI_COVER = 0.403387271137742                        # coef(fit, "sigma_mi_cover"): beta-binomial SD (phi = 1 / sigma^2)
-const R_REF_IMPUTED = [0.471342160625940, 0.422163958486340, 0.112698412702917, 0.368424551953567, 0.378859313575854]                      # imputed(fit)$estimate, rows 8, 20, 36, 55, 73
-const _BBMI_R_READY = !any(isnan, vcat(R_REF_NOBS, R_REF_SUM_SUCCESS, R_REF_SUM_Y, R_REF_LOGLIK, R_REF_COEF_MU,
-                                       R_REF_COEF_SIGMA, R_REF_COEF_MI_COVER, R_REF_SIGMA_MI_COVER, R_REF_IMPUTED))
+# --- drmTMB 0.9.0 references (computed on Totoro, drmTMB main 58d51ecda9, R 4.6.1) ----
+# Case 1: _bbmi_data() with all 86 responses observed and five missing success counts.
+const R_REF_NOBS = 86
+const R_REF_SUM_SUCCESS = 449
+const R_REF_SUM_Y = 71.274410607473584
+const R_REF_LOGLIK = -19.806190202562796
+const R_REF_COEF_MU = [0.29751787099138421, -0.23706319259520733, 1.1612546111215891]
+const R_REF_COEF_SIGMA = [-3.3664291188189202]
+const R_REF_COEF_MI_COVER = [-0.21834111256438526, 0.8498298272591025]
+const R_REF_SIGMA_MI_COVER = 0.40338727113774248
+const R_REF_IMPUTED = [0.47134216062594009, 0.42216395848633992, 0.11269841270291686, 0.36842455195356694, 0.3788593135758539]
+const R_REF_IMPUTED_SE = [0.025559642827704336, 0.04448877616180888, 0.028749687983614911, 0.027905266778231144, 0.021622595672229895]
+
+# Case 2: _bbmi_data(; miss_y = (11, 36, 64)), 83 observed responses (row 36 missing both y and success).
+const R_REF_MASK_NOBS = 83
+const R_REF_MASK_LOGLIK = -24.340881341684813
+const R_REF_MASK_COEF_MU = [0.29738420900803397, -0.23724885596309894, 1.1626996670734551]
+const R_REF_MASK_COEF_SIGMA = [-3.3577017048119444]
+const R_REF_MASK_COEF_MI_COVER = [-0.20082922481726415, 0.84345775281433222]
+const R_REF_MASK_SIGMA_MI_COVER = 0.39912880600614042
+const R_REF_MASK_IMPUTED = [0.4708251427304217, 0.42058193607000333, 0.38491188423348499, 0.36806785657129371, 0.37901267474723843]
+const R_REF_MASK_IMPUTED_SE = [0.025737127520202737, 0.045629365695951239, 0.21283115043872017, 0.028608999183097301, 0.02203414668514822]
+
+# Case 3: trials used as a predictor in the imputation model (`success ~ z + trials`).
+const R_REF_TRIALS_NOBS = 86
+const R_REF_TRIALS_LOGLIK = -19.751482052087354
+const R_REF_TRIALS_COEF_MU = [0.29752527735260903, -0.23706127762832241, 1.1612355695976566]
+const R_REF_TRIALS_COEF_SIGMA = [-3.3664690257318699]
+const R_REF_TRIALS_COEF_MI_COVER = [-0.048597742683526915, 0.85064315151840775, -0.014042979290576432]
+const R_REF_TRIALS_SIGMA_MI_COVER = 0.40347763381251378
+const R_REF_TRIALS_IMPUTED = [0.47126778509793704, 0.42245814944893273, 0.11232246404077725, 0.36859242136783832, 0.37894421067871187]
+const R_REF_TRIALS_IMPUTED_SE = [0.025534783897033331, 0.044267225759383695, 0.02889518624583878, 0.027566282828453567, 0.021851450602459268]
 
 @testset "impute_model BetaBinomial: constructor" begin
     f = @formula(success ~ z)
@@ -169,6 +189,10 @@ end
     mk(k, n) = DRModels.prepared_joint_betabinomial_model([0.1, 0.2, 0.3], k, n, X, X, X)
     @test mk([1, missing, 2], [4, 4, 4]) isa DRModels.PreparedJointBetaBinomialModel
     @test occursin("between 0 and the trial count", _bbmi_argmsg(() -> mk([1, 5, 2], [4, 4, 4])))
+    # Both bounds are checked on the raw count before rounding (matching drmTMB).
+    @test occursin("between 0 and the trial count", _bbmi_argmsg(() -> mk([-1e-10, missing, 2.0], [4, 4, 4])))
+    @test occursin("between 0 and the trial count", _bbmi_argmsg(() -> mk([4.0 + 1e-10, missing, 2.0], [4, 4, 4])))
+    @test isequal(mk([1e-10, missing, 4.0 - 1e-10], [4, 4, 4]).successes, Union{Missing,Int}[0, missing, 4])
     @test occursin("positive integers", _bbmi_argmsg(() -> mk([1, 2, 2], [4, 0, 4])))
     @test occursin("positive integers", _bbmi_argmsg(() -> mk([1, 2, 2], [4, 2.5, 4])))
     @test occursin("at most", _bbmi_argmsg(() -> mk([1, 2, 2], [4, 2001, 4])))
@@ -185,9 +209,21 @@ end
     msg = _bbmi_argmsg(() -> _bbmi_fit(d; spec = DRModels.impute_model(@formula(cover ~ z);
         family = DRModels.BetaBinomial(), trials = :trials)))
     @test occursin("success-count", msg)
-    # Observed success above its trial count.
+    # Observed success above its trial count or outside raw [0, trials] before rounding.
     bad = Union{Missing,Int}[d.success...]; bad[1] = d.trials[1] + 1
     @test occursin("between 0 and the trial count", _bbmi_argmsg(() -> _bbmi_fit(merge(d, (; success = bad)))))
+    neg_k = Union{Missing,Float64}[ismissing(v) ? missing : Float64(v) for v in d.success]
+    neg_k[1] = -1e-10
+    neg_cv = Union{Missing,Float64}[d.cover...]; neg_cv[1] = 0.0
+    @test occursin("between 0 and the trial count", _bbmi_argmsg(() -> _bbmi_fit(merge(d, (; success = neg_k, cover = neg_cv)))))
+    hi_k = Union{Missing,Float64}[ismissing(v) ? missing : Float64(v) for v in d.success]
+    hi_k[1] = d.trials[1] + 1e-10
+    hi_cv = Union{Missing,Float64}[d.cover...]; hi_cv[1] = 1.0
+    @test occursin("between 0 and the trial count", _bbmi_argmsg(() -> _bbmi_fit(merge(d, (; success = hi_k, cover = hi_cv)))))
+    # Success count cannot be its own predictor (trials IS allowed as a predictor; tested below).
+    msg = _bbmi_argmsg(() -> _bbmi_fit(d; spec = DRModels.impute_model(@formula(success ~ z + success);
+        family = DRModels.BetaBinomial(), trials = :trials)))
+    @test occursin("success", msg)
     # Non-integer trials.
     @test occursin("trial column", _bbmi_argmsg(() -> _bbmi_fit(merge(d, (; trials = d.trials .+ 0.5)))))
     # Observed proportion that disagrees with success / trials.
@@ -260,26 +296,55 @@ end
     end
 end
 
-@testset "impute_model BetaBinomial: drmTMB reference (R_REF_* placeholders)" begin
-    data = _bbmi_data()
-    fit = _bbmi_fit(data)
-    if _BBMI_R_READY
+@testset "impute_model BetaBinomial: drmTMB 0.9.0 (58d51ecda9) references on Totoro" begin
+    @testset "all 86 responses observed" begin
+        data = _bbmi_data()
+        fit = _bbmi_fit(data)
+        imp = imputed(fit)
         # Data identity first: a mismatch here means the R and Julia datasets differ.
         @test sum(skipmissing(data.success)) == R_REF_SUM_SUCCESS
         @test sum(data.y) ≈ R_REF_SUM_Y rtol = 1e-12
         @test nobs(fit) == R_REF_NOBS
-        # Both optimisers stop at the same maximum; allow for their different stopping rules.
-        @test loglik(fit) ≈ R_REF_LOGLIK rtol = 1e-5
-        @test coef(fit, :mu) ≈ R_REF_COEF_MU atol = 5e-3
-        @test coef(fit, :sigma) ≈ R_REF_COEF_SIGMA atol = 5e-3
-        @test coef(fit, :mi_cover) ≈ R_REF_COEF_MI_COVER atol = 2e-2
-        @test coef(fit, :sigma_mi_cover)[1] ≈ R_REF_SIGMA_MI_COVER atol = 2e-2
-        @test imputed(fit; se = false).estimate ≈ R_REF_IMPUTED atol = 5e-3
-    else
-        @info "impute_model BetaBinomial: R_REF_* are placeholders; run the script in NOTES-r-reference.md on Totoro and fill them in"
-        @test_skip loglik(fit) ≈ R_REF_LOGLIK
-        @test_skip coef(fit, :mu) ≈ R_REF_COEF_MU
-        @test_skip coef(fit, :mi_cover) ≈ R_REF_COEF_MI_COVER
-        @test_skip imputed(fit; se = false).estimate ≈ R_REF_IMPUTED
+        @test loglik(fit) ≈ R_REF_LOGLIK atol = 1e-6
+        @test coef(fit, :mu) ≈ R_REF_COEF_MU atol = 1e-5
+        @test coef(fit, :sigma) ≈ R_REF_COEF_SIGMA atol = 1e-5
+        @test coef(fit, :mi_cover) ≈ R_REF_COEF_MI_COVER atol = 1e-5
+        @test only(coef(fit, :sigma_mi_cover)) ≈ R_REF_SIGMA_MI_COVER atol = 1e-5
+        @test imp.model_row == [8, 20, 36, 55, 73]
+        @test imp.estimate ≈ R_REF_IMPUTED atol = 1e-5
+        @test Float64.(imp.std_error) ≈ R_REF_IMPUTED_SE atol = 1e-5
+    end
+
+    @testset "83 responses observed (rows 11, 36 and 64 missing)" begin
+        data = _bbmi_data(; miss_y = (11, 36, 64))
+        fit = _bbmi_fit(data; response = "include")
+        imp = imputed(fit)
+        @test nobs(fit) == R_REF_MASK_NOBS
+        @test loglik(fit) ≈ R_REF_MASK_LOGLIK atol = 1e-6
+        @test coef(fit, :mu) ≈ R_REF_MASK_COEF_MU atol = 1e-5
+        @test coef(fit, :sigma) ≈ R_REF_MASK_COEF_SIGMA atol = 1e-5
+        @test coef(fit, :mi_cover) ≈ R_REF_MASK_COEF_MI_COVER atol = 1e-5
+        @test only(coef(fit, :sigma_mi_cover)) ≈ R_REF_MASK_SIGMA_MI_COVER atol = 1e-5
+        @test imp.model_row == [8, 20, 36, 55, 73]
+        @test imp.estimate ≈ R_REF_MASK_IMPUTED atol = 1e-5
+        @test Float64.(imp.std_error) ≈ R_REF_MASK_IMPUTED_SE atol = 1e-5
+    end
+
+    @testset "trials used as a predictor in impute_model (success ~ z + trials)" begin
+        data = _bbmi_data()
+        spec = DRModels.impute_model(@formula(success ~ z + trials);
+                                     family = DRModels.BetaBinomial(), trials = :trials)
+        fit = _bbmi_fit(data; spec = spec)
+        imp = imputed(fit)
+        @test is_converged(fit)
+        @test nobs(fit) == R_REF_TRIALS_NOBS
+        @test loglik(fit) ≈ R_REF_TRIALS_LOGLIK atol = 1e-6
+        @test coef(fit, :mu) ≈ R_REF_TRIALS_COEF_MU atol = 1e-5
+        @test coef(fit, :sigma) ≈ R_REF_TRIALS_COEF_SIGMA atol = 1e-5
+        @test coef(fit, :mi_cover) ≈ R_REF_TRIALS_COEF_MI_COVER atol = 1e-5
+        @test only(coef(fit, :sigma_mi_cover)) ≈ R_REF_TRIALS_SIGMA_MI_COVER atol = 1e-5
+        @test imp.model_row == [8, 20, 36, 55, 73]
+        @test imp.estimate ≈ R_REF_TRIALS_IMPUTED atol = 1e-5
+        @test Float64.(imp.std_error) ≈ R_REF_TRIALS_IMPUTED_SE atol = 1e-5
     end
 end
