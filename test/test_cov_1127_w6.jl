@@ -50,7 +50,15 @@ end
         @test occursin("`weights`", msg_w)
         @test occursin("refused before it started", msg_w)
 
-        msg_ctl = _argmsg(() -> drm(f_re, Beta(); data = d,
+        # One `(1 | g)` on the mean accepts `maxit` since #1219 and #1508; a random slope and
+        # two random intercepts are still refused.
+        f_slope = bf(@formula(y ~ 1 + x + (1 + x | g)), @formula(sigma ~ 1))
+        msg_slope = _argmsg(() -> drm(f_slope, Beta(); data = d,
+                                      control = DRMControl(maxit = 5)))
+        @test occursin("maxit", msg_slope) || occursin("control = DRMControl", msg_slope)
+        f_two = bf(@formula(y ~ 1 + x + (1 | g) + (1 | h)), @formula(sigma ~ 1))
+        d_two = merge(d, (h = repeat(1:3, outer = 4),))
+        msg_ctl = _argmsg(() -> drm(f_two, Beta(); data = d_two,
                                    control = DRMControl(maxit = 5)))
         @test occursin("maxit", msg_ctl) || occursin("control = DRMControl", msg_ctl)
 

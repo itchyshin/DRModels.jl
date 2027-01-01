@@ -185,6 +185,11 @@ function _warn_at_clamp(route::AbstractString, checks)
     return hits
 end
 
+# The Gamma and Beta Laplace routes for `sd(...)` formulas that keep the scalar `sigma ~ 1`
+# coefficient in [-4, 4] (a clamp in the objective, a refusal outside it, and the optimiser's box).
+_warn_sd_route_clamp(route::AbstractString, logsigma::Real) =
+    _warn_at_clamp(route, ["log sigma" => ([Float64(logsigma)], -4.0, 4.0)])
+
 # #1072: NB2 with no overdispersion. The likelihood increases in the size
 # r = 1/sigma^2 without bound, so the MLE is the Poisson limit and the reported
 # log sigma is an optimiser-stopping value, not an estimate. `converged` is left as
@@ -223,7 +228,7 @@ function _warn_nb2_poisson_limit(fit; logsigma = nothing, clamp::Union{Nothing,R
               "caps the size at exp($(round(-2 * clamp; sigdigits = 4))) through a clamp at log sigma = " *
               "$(clamp) inside the likelihood, and the dispersion ran to that clamp on every row " *
               "(fitted log sigma $(fitted)): this route's Poisson limit. Past the clamp the objective " *
-              "is flat but its dispersion gradient is not, so the reported sigma is wherever the " *
+              "is flat, so the log sigma coefficient is wherever the " *
               "optimiser stopped at or beyond the clamp, not an estimate; the other estimates and the " *
               "logLik approximate those of NB2 at the capped size (not those of a `Poisson()` fit) and " *
               "can stop short of them (`converged` may be false); and Wald standard errors can be NaN " *
@@ -236,8 +241,9 @@ end
 # The sparse-Laplace (`marginal = :LA`) structured / crossed routes clamp every
 # random-effect log-SD (`:resd`) to [-8, 3] and the dispersion through
 # `clamp(-2 log σ, -8, 8)`, i.e. log σ in [-4, 4]. `logsigma` is the fitted
-# log-σ (the coefficient, or the per-row linear predictor `Xσ β̂σ`).
-function _warn_laplace_clamp(fit::DrmFit; logsigma = nothing)
+# log-σ (the coefficient, or the per-row linear predictor `Xσ β̂σ`), and `bound` its limit:
+# 8 on the crossed Tweedie route, which uses log σ as it is (`_dispersion_clamp`).
+function _warn_laplace_clamp(fit::DrmFit; logsigma = nothing, bound::Real = 4.0)
     checks = Pair{String,Tuple{Vector{Float64},Float64,Float64}}[]
     if any(p -> first(p) === :resd, fit.blocks)
         push!(checks, "random-effect log SD" =>
@@ -249,7 +255,7 @@ function _warn_laplace_clamp(fit::DrmFit; logsigma = nothing)
     nb2_limit = logsigma !== nothing && fit.family isa NegBinomial2 &&
                 _nb2_at_poisson_limit(collect(Float64, logsigma); limit = _nb2_laplace_poisson_limit())
     (logsigma === nothing || nb2_limit) ||
-        push!(checks, "dispersion log sigma" => (collect(Float64, logsigma), -4.0, 4.0))
+        push!(checks, "dispersion log sigma" => (collect(Float64, logsigma), -Float64(bound), Float64(bound)))
     hits = _warn_at_clamp("sparse Laplace", checks)
     if any(hit -> startswith(hit, "random-effect log SD at its "), hits)
         r = _block_range(fit, :resd)

@@ -2,6 +2,8 @@ using Test
 using Random: Xoshiro
 using DRModels: @formula, Gaussian, Poisson, bf, bootstrap_result, bootstrap_summary, drm
 
+# Rows are compared with `isequal`, not `==`: fewer than 10 kept refits give NaN
+# limits (#1650), and `NaN == NaN` is false.
 @testset "bootstrap_summary extracts stored bootstrap_result summaries" begin
     # Deterministic location-scale data with a categorical mean predictor.
     i = collect(1:72)
@@ -20,14 +22,14 @@ using DRModels: @formula, Gaussian, Poisson, bf, bootstrap_result, bootstrap_sum
         @test res.attempted == 10
         @test !isempty(res.summary)
         @test bootstrap_summary(res) === res.summary
-        @test bootstrap_summary(res) == res.summary
+        @test isequal(bootstrap_summary(res), res.summary)
 
         # Replaying the same seed through the existing API must give the same rows.
         rows = bootstrap_summary(
             formula, Gaussian(); data = d, B = 10, rng = Xoshiro(20261223)
         )
-        @test rows == res.summary
-        @test rows == bootstrap_summary(res)
+        @test isequal(rows, res.summary)
+        @test isequal(rows, bootstrap_summary(res))
     end
 
     @testset "Gaussian fit result and existing fit API" begin
@@ -35,12 +37,15 @@ using DRModels: @formula, Gaussian, Poisson, bf, bootstrap_result, bootstrap_sum
         res = bootstrap_result(fit; data = d, B = 8, rng = Xoshiro(20261224))
         @test res.attempted == 8
         @test !isempty(res.summary)
+        # Below the floor: no limits, but the standard error stays.
+        @test all(r -> isnan(r.lower) && isnan(r.upper), res.summary)
+        @test all(r -> isfinite(r.std_error), res.summary)
         @test bootstrap_summary(res) === res.summary
-        @test bootstrap_summary(res) == res.summary
+        @test isequal(bootstrap_summary(res), res.summary)
 
         rows = bootstrap_summary(fit; data = d, B = 8, rng = Xoshiro(20261224))
-        @test rows == res.summary
-        @test rows == bootstrap_summary(res)
+        @test isequal(rows, res.summary)
+        @test isequal(rows, bootstrap_summary(res))
     end
 
     @testset "Poisson result" begin
@@ -52,11 +57,15 @@ using DRModels: @formula, Gaussian, Poisson, bf, bootstrap_result, bootstrap_sum
         )
         @test res.attempted == 6
         @test !isempty(res.summary)
+        # Below the floor: no limits, but the standard error stays.
+        @test all(r -> isnan(r.lower) && isnan(r.upper), res.summary)
+        @test all(r -> isfinite(r.std_error), res.summary)
         @test bootstrap_summary(res) === res.summary
-        @test bootstrap_summary(res) == res.summary
-        @test bootstrap_summary(
+        @test isequal(bootstrap_summary(res), res.summary)
+        rows = bootstrap_summary(
             poisson_formula, Poisson(); data = dp, B = 6, rng = Xoshiro(20261225)
-        ) == res.summary
+        )
+        @test isequal(rows, res.summary)
     end
 
     @testset "NamedTuple validation" begin
