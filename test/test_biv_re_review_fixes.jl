@@ -23,17 +23,15 @@ _rf_quiet(f) = with_logger(f, NullLogger())
         @test DRModels.convergence_status(fit) === :converged      # was :not_converged
         @test DRModels.is_converged(fit)
         @test all(isfinite, fit.vcov)
-        # the stored objective: calling it gives the ML objective (profile code), its `.objective`
-        # the restricted one, and the restricted score is zero at the fit
+        # the stored objective is the restricted one, with the mean from theta when called and
+        # profiled out in `.objective`, and its score is zero at the fit
         @test fit.nll isa DRModels._FitObjectiveGradient
-        @test fit.nll(fit.theta) ≈ -fit.ml_loglik atol = 1e-8
+        @test fit.nll(fit.theta) ≈ -fit.reml_loglik atol = 1e-8
         @test fit.nll.objective(fit.theta) ≈ -fit.reml_loglik atol = 1e-8
         g = DRModels._fit_objective_gradient(fit)
         @test g[1:4] == zeros(4)                                    # the profiled mean coefficients
         @test maximum(abs, g) < 1e-3
-        # the ML score at the REML fit is not zero, which is what the status used to read
-        gml = ForwardDiff.gradient(fit.nll, fit.theta)
-        @test maximum(abs, gml) > 0.1
+        @test maximum(abs, ForwardDiff.gradient(fit.nll, fit.theta)) < 1e-3
         # an ML fit keeps the plain closure
         fml = _rf_quiet(() -> drm(_BRE_F0, Gaussian(); data = d, method = :ML))
         @test !(fml.nll isa DRModels._FitObjectiveGradient)

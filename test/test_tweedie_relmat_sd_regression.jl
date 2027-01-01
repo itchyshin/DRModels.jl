@@ -1,5 +1,6 @@
 # Predictor-dependent SD regression for a Tweedie relmat mean intercept.
 using DRModels, Test, Random, LinearAlgebra, Serialization
+using StableRNGs
 using DRModels: Optim
 import Distributions
 import ForwardDiff
@@ -33,7 +34,7 @@ end
 
 function _tweedie_relmat_sd_fixture(; alpha = [-0.6, 0.4], G = 32, m = 8,
                                      seed = 20261026)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     order = randperm(rng, G)
     group_labels = ["group_$(i)" for i in order]
     group_index = repeat(1:G; inner = m)
@@ -188,10 +189,10 @@ end
     simulator = DRModels._marginal_simulator_build(fit, data; K)
     @test simulator !== nothing
     simulation_seed = 20261028
-    simulated = simulator(MersenneTwister(simulation_seed))
+    simulated = simulator(StableRNG(simulation_seed))
     @test length(simulated) == length(data.y)
     @test all(isfinite, simulated)
-    oracle_rng = MersenneTwister(simulation_seed)
+    oracle_rng = StableRNG(simulation_seed)
     latent_z = randn(oracle_rng, length(fixture.z_group))
     eta_fixed = predict(fit, data; type = :link)
     latent_effect = group_sd .* (cholesky(Symmetric(K)).L * latent_z)
@@ -204,7 +205,7 @@ end
 
     # A constant-SD simulator is a deliberately wrong control. This fixture
     # has enough SD contrast for the independent oracle to detect that error.
-    wrong_rng = MersenneTwister(simulation_seed)
+    wrong_rng = StableRNG(simulation_seed)
     wrong_latent_z = randn(wrong_rng, length(fixture.z_group))
     constant_sd = fill(sum(group_sd) / length(group_sd), length(group_sd))
     wrong_effect = constant_sd .* (cholesky(Symmetric(K)).L * wrong_latent_z)
@@ -214,7 +215,7 @@ end
     @test maximum(abs.(simulated .- wrong)) > 1e-6
 
     boot = bootstrap_result(fit; data, K, B = 1, g_tol = 1e-5,
-        rng = MersenneTwister(20261029),
+        rng = StableRNG(20261029),
         check_converged = true)
     @test boot.attempted == 1
     @test boot.used == 1
