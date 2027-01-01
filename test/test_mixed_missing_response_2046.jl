@@ -25,19 +25,19 @@ end
     masked(rows) = merge(data, (; y = [j in rows ? missing : data.y[j] for j in eachindex(data.y)]))
     complete(d) = (keep = .!ismissing.(d.y); map(v -> collect(skipmissing(v[keep])), d))
     sig = @formula(sigma ~ 1)
-    phylo = bf(@formula(y ~ x + (1 | h) + phylo(1 | g)), sig)
-    relmat = bf(@formula(y ~ x + (1 | h) + relmat(1 | g)), sig)
-    animal = bf(@formula(y ~ x + (1 | h) + animal(1 | g)), sig)
+    pform = bf(@formula(y ~ x + (1 | h) + phylo(1 | g)), sig)
+    rform = bf(@formula(y ~ x + (1 | h) + relmat(1 | g)), sig)
+    aform = bf(@formula(y ~ x + (1 | h) + animal(1 | g)), sig)
     two_rows = masked([4, 132])                       # two scattered rows
     no_h7 = masked(findall(==("7"), data.h))          # an ordinary level lost
     no_g1 = masked(findall(==("1"), data.g))          # a relatedness level lost
     # case: formula, data, keywords, nobs, logLik, mu intercept, mu slope, log sigma
     cases = (
-        (phylo, two_rows, (; tree), 222, -53.449257693364927, 1.0049896178981994, 0.47598281518496666, -1.3436187911432202),
-        (phylo, no_h7, (; tree), 192, -51.092737839855133, 0.94624080936084021, 0.47614775918724067, -1.3295062778622531),
-        (phylo, no_g1, (; tree), 196, -47.198325379853912, 1.1398669291359438, 0.47049114466825709, -1.3441332522800169),
-        (relmat, no_g1, (; K), 196, -47.198325379853841, 1.1398669291359436, 0.47049114466825714, -1.3441332522800171),
-        (animal, no_g1, (; A = K, ids), 196, -47.198325379853841, 1.1398669291359436, 0.47049114466825714, -1.3441332522800171),
+        (pform, two_rows, (; tree), 222, -53.449257693364927, 1.0049896178981994, 0.47598281518496666, -1.3436187911432202),
+        (pform, no_h7, (; tree), 192, -51.092737839855133, 0.94624080936084021, 0.47614775918724067, -1.3295062778622531),
+        (pform, no_g1, (; tree), 196, -47.198325379853912, 1.1398669291359438, 0.47049114466825709, -1.3441332522800169),
+        (rform, no_g1, (; K), 196, -47.198325379853841, 1.1398669291359436, 0.47049114466825714, -1.3441332522800171),
+        (aform, no_g1, (; A = K, ids), 196, -47.198325379853841, 1.1398669291359436, 0.47049114466825714, -1.3441332522800171),
     )
     for (form, rows, kw, n, ll, b0, b1, logσ) in cases
         fit = drm(form, Gaussian(); data = rows, method = :REML, kw...)
@@ -49,11 +49,11 @@ end
         @test only(coef(fit, :sigma)) ≈ logσ atol = 1e-5
     end
     # A level with no observed row leaves the model (the single-marker rule).
-    lost = drm(relmat, Gaussian(); data = no_g1, K, method = :REML)
+    lost = drm(rform, Gaussian(); data = no_g1, K, method = :REML)
     @test length(ranef(lost)[:g]) == 7
     # ML too: the same fit as dropping the rows by hand.
-    ml = drm(phylo, Gaussian(); data = two_rows, tree)
-    byhand = drm(phylo, Gaussian(); data = complete(two_rows), tree)
+    ml = drm(pform, Gaussian(); data = two_rows, tree)
+    byhand = drm(pform, Gaussian(); data = complete(two_rows), tree)
     @test loglik(ml) ≈ loglik(byhand) atol = 1e-10
     @test coef(ml) ≈ coef(byhand) atol = 1e-8
     # Shuffled rows change the order levels first appear once rows drop; `K`
@@ -63,14 +63,14 @@ end
     first_g = findall(==(mixed.g[1]), mixed.g)[1:3]
     shuffled = merge(mixed, (; y = [j in first_g ? missing : mixed.y[j] for j in 1:224]))
     order = [6, 3, 8, 2, 5, 7, 1, 4]
-    want = drm(phylo, Gaussian(); data = complete(shuffled), tree, method = :REML)
+    want = drm(pform, Gaussian(); data = complete(shuffled), tree, method = :REML)
     seen = unique(mixed.g)
     positions = [parse(Int, l) for l in seen]
-    got_K = drm(relmat, Gaussian(); data = shuffled, K = K[positions, positions], method = :REML)
-    got_A = drm(animal, Gaussian(); data = shuffled, A = K[order, order], ids = ids[order], method = :REML)
+    got_K = drm(rform, Gaussian(); data = shuffled, K = K[positions, positions], method = :REML)
+    got_A = drm(aform, Gaussian(); data = shuffled, A = K[order, order], ids = ids[order], method = :REML)
     @test loglik(got_K) ≈ loglik(want) atol = 1e-7
     @test loglik(got_A) ≈ loglik(want) atol = 1e-7
     # `response = "include"` is not available on this route.
-    @test_throws ArgumentError drm(phylo, Gaussian(); data = two_rows, tree, method = :REML,
+    @test_throws ArgumentError drm(pform, Gaussian(); data = two_rows, tree, method = :REML,
                                    missing = miss_control(response = "include"))
 end
