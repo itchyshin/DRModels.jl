@@ -347,19 +347,43 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     # BFGS first: on the near-flat slope-variance ridge L-BFGS stalled at a 1e18 line-search
     # probe (simulated growth data) while BFGS reaches drmTMB's optimum in 5–25 iterations.
     opts = Optim.Options(g_tol = g_tol, iterations = 1000, f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
-    res = Optim.optimize(nll, θ0, Optim.BFGS(), opts; autodiff = :forward)
-    for k in 1:8                                       # bounded restarts (see student.jl #827)
-        (Optim.converged(res) && nll(Optim.minimizer(res)) < 1e17) && break
-        res2 = Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
-                              opts; autodiff = :forward)
-        nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
-        res = res2
+    function solve(θstart)
+        local res, θ̂, nllhat, gfinal, converged
+        fill!(last_b, 0.0)                             # no inner-mode memory between starts
+        res = Optim.optimize(nll, θstart, Optim.BFGS(), opts; autodiff = :forward)
+        for k in 1:8                                   # bounded restarts (see student.jl #827)
+            (Optim.converged(res) && nll(Optim.minimizer(res)) < 1e17) && break
+            res2 = Optim.optimize(nll, Optim.minimizer(res), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
+                                  opts; autodiff = :forward)
+            nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
+            res = res2
+        end
+        θ̂ = Optim.minimizer(res)
+        nllhat = nll(θ̂)
+        gfinal = ForwardDiff.gradient(nll, θ̂)
+        converged = nllhat < 1e17 && all(isfinite, gfinal) &&
+                    (Optim.converged(res) || _laplace_outer_converged(res, nllhat, gfinal, θ̂, n, g_tol))
+        return (; res, θ̂, nllhat, converged)
     end
-    θ̂ = Optim.minimizer(res)
-    nllhat = nll(θ̂)
-    gfinal = ForwardDiff.gradient(nll, θ̂)
-    converged = nllhat < 1e17 && all(isfinite, gfinal) &&
-                (Optim.converged(res) || _laplace_outer_converged(res, nllhat, gfinal, θ̂, n, g_tol))
+    best = solve(θ0)
+    # #2049: a random effect on an identity-link mean is in the units of y. From log(0.3) a small
+    # response ran to the -30 wall and a large one never moved, so SkewNormal is also started at
+    # 0.3 times the residual SD. Neither start wins everywhere (with a steep `sigma ~ x` the
+    # residual SD is far too large), so the second result is kept only when it is strictly better.
+    if kind isa Val{:skew} && start === nothing
+        θ1 = copy(θ0)
+        spread = log(std(yv - _eta_with_offset(Xμ, θ0[1:pμ], offset)) + eps())
+        for k in 1:K
+            θ1[sdoffs[k]+1] += spread
+        end
+        other = solve(θ1)
+        better = isfinite(other.nllhat) && !(other.nllhat >= best.nllhat - 1e-6) &&
+                 (other.converged || !best.converged)
+        better && (best = other)
+        fill!(last_b, 0.0)
+        nll(best.θ̂)                                    # leave `last_b` at the kept estimate
+    end
+    (; res, θ̂, nllhat, converged) = best
     famname = _indep_famname(kind)
     V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂);
                            context = "Laplace $famname (independent random intercepts/slopes)")
