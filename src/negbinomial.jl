@@ -967,11 +967,12 @@ function _fit_negbin2_hu_sd_regression(fam::NegBinomial2, y, Xmu, Xsigma,
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
     _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
-    return _withiterations(
+    fit = _withiterations(
         _withnll(DrmFit(fam, blocks, names, theta_hat, V, -nll(theta_hat), n,
             Optim.converged(result), Dict(:mu => exp.(Xmu * theta_hat[1:pmu])),
             Dict(:mu => Vector{Float64}(y)), scales), nll),
         Optim.iterations(result))
+    return _warn_nb2_dispersion_limit(fit, Xsigma * theta_hat[(pmu+1):(pmu+psigma)]; hi = 20.0)   # #959
 end
 
 # NB2 animal-intercept SD regression. The supplied animal covariance is first
@@ -1242,10 +1243,11 @@ function _fit_negbin2_sd_regression(fam::NegBinomial2, y, Xmu, Xsigma, Zg,
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
     _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0, 3.0))
-    return _withiterations(
+    fit = _withiterations(
         _withnll(DrmFit(fam, blocks, names, theta_hat, V, -nll(theta_hat), n,
                         Optim.converged(res), means, obs, scales), nll),
         Optim.iterations(res))
+    return _warn_nb2_dispersion_limit(fit, Xsigma * theta_hat[(pmu+1):(pmu+psigma)]; hi = 20.0)   # #959
 end
 
 # ---------------------------------------------------------------------------
@@ -1453,9 +1455,10 @@ function _fit_negbin2_corr_ranef(fam::NegBinomial2, y, Xμ, Xσ, xs, gidx, G, nm
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -20.0, 20.0, 3.0))
     _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0, 3.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
-    return _withiterations(
+    fit = _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
         Optim.iterations(res))
+    return _warn_nb2_dispersion_limit(fit, Xσ * θ̂[(pμ+1):(pμ+pσ)]; hi = 20.0)   # #959
 end
 
 # Zero-inflated NB2: P(0) = π + (1-π)·NB(0), P(k>0) = (1-π)·NB(k), with

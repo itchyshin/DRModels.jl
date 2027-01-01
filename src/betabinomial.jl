@@ -195,6 +195,19 @@ function _drm_betabinomial_fit(f::DrmFormula, fam::BetaBinomial; data, tree = no
         return _withformula(_fit_betabinomial_phylo_laplace(fam, s, ntr, Xμ, labels, tree, nmμ, nmσ, grp, g_tol; se = se), f)
     end
     if !isempty(re)                    # random effect on the logit mean → GHQ/Laplace
+        # Independent random slopes `(0 + x | g)`, alone or with intercepts: the dense Laplace
+        # route of the other families, which is drmTMB's objective (#2160).
+        if any(r -> _re_kind(r[1])[1] === :slope, re) &&
+           all(r -> _re_kind(r[1])[1] in (:intercept, :slope), re)
+            isaghq && _aghq_reject(fam, "independent random slopes `(0 + x | g)` (Laplace only)")
+            for r in re
+                kind, var = _re_kind(r[1])
+                kind === :slope && _require_finite_data_column(data, var)
+            end
+            return _withformula(_fit_indep_re_laplace(fam, Val(:betabinomial),
+                collect(zip(round.(Int, s), round.(Int, ntr))), Xμ, Xσ, nothing,
+                _indep_term_comps(re, data, length(s)), nmμ, nmσ, String[], g_tol), f)
+        end
         if length(re) > 1
             all(_re_kind(r[1])[1] === :intercept for r in re) ||
                 error("BetaBinomial() supports multiple random effects only as crossed/nested intercepts, e.g. `(1 | g) + (1 | h)`")
@@ -217,10 +230,21 @@ function _drm_betabinomial_fit(f::DrmFormula, fam::BetaBinomial; data, tree = no
             xs = Float64.(getproperty(data, var))
             return _withformula(_fit_betabinomial_corr_ranef(fam, s, ntr, Xμ, Xσ, xs, gidx, G, nmμ, nmσ, grp, g_tol), f)
         else
-            error("BetaBinomial() supports `(1 | g)` or `(1 + x | g)` random effects on the mean")
+            error("BetaBinomial() supports `(1 | g)`, `(0 + x | g)` or `(1 + x | g)` random effects on the mean")
         end
     end
     return _withformula(_fit_betabinomial(fam, s, ntr, Xμ, Xσ, nmμ, nmσ, g_tol; offset = _offset_for_fit(fam, offset_term, data, size(Xμ, 1))), f)
+end
+
+# #2160: independent slopes have no fresh random-effect draw, so `bootstrap_summary` /
+# `bootstrap_result` / `bootstrap_ci` and the default `simulate(fit; data)` refuse them by name,
+# as for Binomial (`_no_fresh_draw_message`).
+function _no_fresh_draw_bars(fit::DrmFit{BetaBinomial})
+    fit.formula isa DrmFormula || return nothing
+    _, re, _, st = _split_ranef(Dict(fit.formula.forms)[:mu]; allow_phylo_slope = true)
+    st === nothing || return nothing
+    kinds = [first(_re_kind_or_other(lhs)) for (lhs, _) in re]
+    return :slope in kinds && all(in((:intercept, :slope)), kinds) ? re : nothing
 end
 
 # Predictor-dependent SD for one ordinary random coefficient on the log-sigma

@@ -263,7 +263,9 @@ intervals have regular package-test coverage.
     blocks profiles this restricted likelihood. Earlier versions profiled the ML
     likelihood from the REML estimate, which gave neither an ML nor a REML
     interval. A REML fit whose phylogenetic standard deviation is estimated at
-    zero is reported as converged, with no Wald covariance. On the scale-only
+    zero converges on the boundary, with no Wald covariance for that SD. A
+    scale-only fit of this kind reads `:boundary` from `convergence_status`, under
+    ML or REML, and keeps the fixed-effect standard errors. On the scale-only
     and separate blocks, `profile_ci = true` gives its `[0, upper]` interval.
     The coupled block computes no profile interval, under ML or REML, and
     currently ignores `profile_ci = true`. For other Gaussian formulas, passing

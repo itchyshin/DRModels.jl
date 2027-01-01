@@ -100,15 +100,37 @@ function _indep_obs_terms(::Val{:tweedie}, y, η, lσ, ην)
     return -_logpdf_tweedie(y, μ, φ, p), (b - y * a) / φ, ((2 - p) * b - (1 - p) * y * a) / φ, b / φ
 end
 
+# BetaBinomial (logit link, `yi = (successes, trials)`, precision φ = exp(−2 lσ) as the other
+# BetaBinomial routes). The digamma / trigamma differences over an integer count are written as
+# their finite sums, which do not cancel at large φ. E is a positive stand-in for the fallback
+# Newton direction: the Binomial information divided by the beta-binomial variance inflation.
+function _indep_obs_terms(::Val{:betabinomial}, ys, η, lσ, ην)
+    s, n = ys
+    ηc = _indep_clampη(η); μ = _indep_logistic(ηc); ν = _indep_logistic(-ηc)
+    φ = exp(-2 * clamp(lσ, -15, 15)); a = μ * φ; b = ν * φ
+    val = -_betabinomial_logit_ll(n, s, ηc, φ)
+    D = zero(a); T = zero(a)          # D = ψ(a+s)−ψ(a) − [ψ(b+f)−ψ(b)], T the sum of the ψ′ differences
+    for k in 0:(s - 1)
+        D += 1 / (a + k); T -= 1 / (a + k)^2
+    end
+    for k in 0:(n - s - 1)
+        D -= 1 / (b + k); T -= 1 / (b + k)^2
+    end
+    v = μ * ν; vp = v * (ν - μ)
+    return val, -φ * D * v, -(φ^2 * T * v^2 + φ * D * vp), n * v / (1 + (n - 1) / (1 + φ))
+end
+
 # Response container, mean map, start values and labels per family.
 _indep_response(::Val, y) = Float64.(y)
 _indep_response(::Val{:binomial}, y) = y                      # vector of (successes, trials)
+_indep_response(::Val{:betabinomial}, y) = y
 _indep_mean(::Val{:gamma}, η) = exp(η)
 _indep_mean(::Val{:student}, η) = η
 _indep_mean(::Val{:poisson}, η) = exp(η)
 _indep_mean(::Val{:nb2}, η) = exp(η)
 _indep_mean(::Val{:binomial}, η) = _indep_logistic(η)
 _indep_mean(::Val{:beta}, η) = _indep_logistic(η)
+_indep_mean(::Val{:betabinomial}, η) = _indep_logistic(η)
 _indep_mean(::Val{:tweedie}, η) = exp(η)
 _indep_nu_scale(::Val{:student}, ην) = _student_nu_response.(ην)
 _indep_nu_scale(::Val{:tweedie}, ην) = _reported_tweedie_power(ην)
@@ -118,7 +140,7 @@ _indep_sigma_scale(::Val{:tweedie}, ησ) = _reported_sigma(ησ, -15.0, 15.0)  
 # use the raw log sigma.
 _indep_clamps(::Val) = (;)
 _indep_clamps(::Val{:nb2}) = (; sigma = (-10.0, 10.0))
-_indep_clamps(::Union{Val{:beta},Val{:tweedie}}) = (; sigma = (-15.0, 15.0))
+_indep_clamps(::Union{Val{:beta},Val{:betabinomial},Val{:tweedie}}) = (; sigma = (-15.0, 15.0))
 _indep_clamps(::Union{Val{:zinb},Val{:tnb},Val{:hnb}}) = (; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
 _indep_obsval(::Val, yv) = yv
 _indep_nu_block(::Val) = :nu
@@ -136,14 +158,16 @@ _indep_post(kind::Val, yv, means, scales, ημ̂, θ̂, pμ, pσ) = (means, scal
 # Kinds whose fit keeps the conditional modes for `fitted()`: the zero-inflated, hurdle and
 # zero-truncated count routes and the ordinal route (the other kinds keep their own, older behaviour).
 _indep_records_modes(::Val) = false
-_indep_records_modes(::Union{Val{:zip},Val{:zinb},Val{:tnb},Val{:hnb},Val{:cumlogit}}) = true
-_indep_obsval(::Val{:binomial}, yv) = [s / n for (s, n) in yv]
+_indep_records_modes(::Union{Val{:zip},Val{:zinb},Val{:tnb},Val{:hnb},Val{:cumlogit},
+                             Val{:betabinomial}}) = true
+_indep_obsval(::Union{Val{:binomial},Val{:betabinomial}}, yv) = [s / n for (s, n) in yv]
 _indep_famname(::Val{:gamma}) = "Gamma"
 _indep_famname(::Val{:student}) = "Student"
 _indep_famname(::Val{:poisson}) = "Poisson"
 _indep_famname(::Val{:nb2}) = "NegBinomial2"
 _indep_famname(::Val{:binomial}) = "Binomial"
 _indep_famname(::Val{:beta}) = "Beta"
+_indep_famname(::Val{:betabinomial}) = "BetaBinomial"
 _indep_famname(::Val{:tweedie}) = "Tweedie"
 
 # Fixed-effects start for the leading (β_μ; β_σ) block. Interior and well behaved.
@@ -161,6 +185,10 @@ end
 function _indep_fixed_start(::Val{:binomial}, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol)
     s = [t[1] for t in yv]; n = [t[2] for t in yv]
     return _fit_binomial(fam, s, n, Xμ, nmμ, g_tol).theta
+end
+function _indep_fixed_start(::Val{:betabinomial}, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol)
+    s = [t[1] for t in yv]; n = [t[2] for t in yv]
+    return _without_boundary_warnings(() -> _fit_betabinomial(fam, s, n, Xμ, Xσ, nmμ, nmσ, g_tol)).theta
 end
 function _indep_fixed_start(::Val{:tweedie}, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol)
     return _fit_tweedie(fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol).theta
@@ -355,6 +383,26 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res)) || break
         res = res2
     end
+    # #2159: the second Student start of #937. One start can slide to the Gaussian limit in nu
+    # and stop with a slope SD at zero; a restart at nu = 4 is run then (or when the first run
+    # did not converge) and the lower of the two fresh objectives is kept.
+    if kind isa Val{:student} && start === nothing
+        iν = (pμ+pσ+1):k0
+        runoff = _student_nu_runoff(2 .+ exp.(Xν * Optim.minimizer(res)[iν]))
+        if runoff || !Optim.converged(res)
+            θ1 = copy(θ0); θ1[iν] = _student_nu_second_start(Xν)
+            last_b .= 0.0
+            res2 = try
+                Optim.optimize(nll, θ1, Optim.BFGS(), opts; autodiff = :forward)
+            catch err
+                err isa Union{ErrorException,AssertionError} || rethrow()
+                nothing
+            end
+            res2 !== nothing && nll_cold(Optim.minimizer(res2)) < nll_cold(Optim.minimizer(res)) &&
+                (res = res2)
+            last_b .= 0.0
+        end
+    end
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)
     gfinal = ForwardDiff.gradient(nll, θ̂)
@@ -390,7 +438,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     end
     means, scales = _indep_post(kind, yv, means, scales, ημ̂, θ̂, pμ, pσ)
     _record_clamps!(scales; _indep_clamps(kind)...)
-    kind isa Val{:binomial} && (scales[:trials] = Float64[t for (_, t) in yv])   # per-row trials, as every other Binomial route
+    kind isa Union{Val{:binomial},Val{:betabinomial}} && (scales[:trials] = Float64[t for (_, t) in yv])   # per-row trials, as every other Binomial route
     if _indep_records_modes(kind)
         # Conditional modes at θ̂ (a fresh inner solve from zero, the same solver as the objective),
         # kept as the per-row contribution Z b̂ for `fitted(fit)` (conditional default).
@@ -414,6 +462,7 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     end
     fit = DrmFit(fam, blocks, names, θ̂, V, -nllhat, n, converged, means, obs, scales)
     nll_out = _IndepReNll(nll, nll_cold)
+    kind isa Val{:nb2} && _warn_nb2_dispersion_limit(fit, Xσ * θ̂[(pμ+1):(pμ+pσ)]; hi = 10.0)   # #959
     return _withiterations(_withmarginal(_withnll(fit, nll_out), :Laplace), Optim.iterations(res))
 end
 

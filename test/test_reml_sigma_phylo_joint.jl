@@ -450,11 +450,11 @@ end
         n = length(data.y)
         fit = drm(_ARC2_FORMS["sigma_only"][1], Gaussian(); data = data, tree = phy,
                   method = :REML)
-        # FX3b: on the boundary the covariance has no Wald curvature (NaN, tested
-        # below), so the twin status is :degenerate. This checks what
-        # `is_converged` checked before FX3b: the optimiser flag and no sentinel.
+        # #2168: a sigma-only SD at zero is a boundary, as drmTMB reads it. The SD's row of the
+        # covariance stays NaN (tested below). `_converged_nondegenerate` checks the optimiser
+        # flag and no sentinel.
         @test DRModels._converged_nondegenerate(fit)
-        @test convergence_status(fit) === :degenerate
+        @test convergence_status(fit) === :boundary
         @test exp(coef(fit, :resd_sigma)[1]) < 1e-3
         Zη, Zψ = _D._glsp_asym_loadings(n)
         sup = -_arc2_nllR(data, phy, _D._glsp_asym_Λ(-20.0), Zη, Zψ)

@@ -584,14 +584,19 @@ function _projected_kkt_gradient(g::AbstractVector, lower::AbstractVector{<:Inte
     return pg
 end
 
+# #2168: the coordinate of a sigma-only phylogenetic SD that the fitter found at zero.
+_collapsed_sigma_phylo_coords(fit::DrmFit) = haskey(fit.scales, :cond_sigma_phylo_collapsed) ?
+    collect(_block_range(fit, :resd_sigma)) : Int[]
+
 function _boundary_constraint_indices(fit::DrmFit)
     bounds = _twin_active_logsd_bounds(fit)
+    lower = vcat(bounds.lower, _collapsed_sigma_phylo_coords(fit))
     # `cond_logsd_wall` records an inner conditional-mode clamp. It is a true
     # active constraint, but it does not identify an outer theta coordinate;
     # do not mistake a separate :resd optimizer bound for a map of this wall.
     cond_wall_unmapped = haskey(fit.scales, :cond_logsd_wall)
-    return (lower=bounds.lower, upper=bounds.upper,
-            active=!isempty(bounds.lower) || !isempty(bounds.upper),
+    return (lower=lower, upper=bounds.upper,
+            active=!isempty(lower) || !isempty(bounds.upper),
             known=!cond_wall_unmapped)
 end
 
@@ -679,6 +684,7 @@ function _status_boundary_params(fit::DrmFit, active_bounds, geometry_ok::Bool)
         foreach(k -> add(names[k - first(r) + 1], :re_sd), at_bound)
     end
     foreach(nm -> add(nm, :re_sd), _twin_small_re_sds(fit))
+    haskey(fit.scales, :cond_sigma_phylo_collapsed) && add("sigma phylogenetic SD", :re_sd)   # #2168
     for item in _twin_temporal_boundary(fit)
         key = first(split(item, "="))
         add(key, key == "sigma_ratio" ? :heywood : :temporal)
