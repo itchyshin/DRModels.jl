@@ -85,8 +85,13 @@ function drm_bridge(; formula, family::AbstractString, data, tree = nothing,
         throw(ArgumentError("drm_bridge: prior_expected requires priors"))
     end
     coef_labels = get(opts, :coef_labels, nothing)
-    fit = _bridge_fit(bundle, fam, dat; tree = tree, K = K, A = A,
-                      Ainv = Ainv, coords = coords, options = opts)
+    # `A` was matched to `structured_group` by label above, so the fitter must not
+    # warn that its order could not be checked (it only sees the aligned matrix).
+    aligned = A_labels === nothing ? nothing : Symbol(structured_group)
+    fit = task_local_storage(:drm_labels_aligned_A, aligned) do
+        _bridge_fit(bundle, fam, dat; tree = tree, K = K, A = A,
+                    Ainv = Ainv, coords = coords, options = opts)
+    end
     out = _bridge_flatten(fit; family = String(family), newdata = newdata,
                           labels = labels, coef_labels = coef_labels,
                           prior_contract_version=version)
@@ -1829,8 +1834,8 @@ end
 """Actionable refusal text for a zero-inflated / hurdle family SPELLING.
 
 Zero-inflation (`zi`) and hurdle (`hu`) are FORMULA parts here, not families:
-the count family stays `poisson` / `nbinom2` and a keyed `zi ~ …` or (`nbinom2` only)
-`hu ~ …` entry adds the mixture (see `_bridge_formula` above, `test_zi.jl`,
+the count family stays `poisson` / `nbinom2` and a keyed `zi ~ …` or (`nbinom2` and
+`truncated_poisson` only) `hu ~ …` entry adds the mixture (see `_bridge_formula` above, `test_zi.jl`,
 `test_hurdle.jl`). drmTMB spells them the same way -- its `drm_family_type()`
 returns `"poisson"` for a zero-inflated Poisson, and `"zi_poisson"` is only its
 post-fit `model_type` -- so the R bridge never sends these tags. A caller
