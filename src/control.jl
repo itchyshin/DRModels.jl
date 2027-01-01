@@ -89,8 +89,9 @@ start, so the vectors of a `multi_start` fit can be replayed as explicit starts.
   `(1 | g)` on the mean** and no other random term, for `Gaussian` (ML or REML),
   `Poisson` (ML), `NegBinomial2`, `Gamma`, `Beta`, `LogNormal`, `Student` and
   `Binomial`, on the default fitting route (#1219). There
-  the first start of `multi_start` is the default fit itself, and the other
-  starts are compared with it. A Gaussian ML fit of a response whose SD is
+  the first start of `multi_start` is the default fit itself (under REML, the fit
+  with `algorithm = :lbfgs`, since these options belong to that search), and the
+  other starts are compared with it. A Gaussian ML fit of a response whose SD is
   outside 0.01 to 100 runs on the rescaled response there, as the default fit
   does; `start` stays on the scale of the data. Any other model with random, structured
   (`phylo`, `relmat`, `spatial`, …) or `meta_V` terms, a bivariate model, and a

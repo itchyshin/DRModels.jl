@@ -613,9 +613,11 @@ if _aireml_run("GS")
             inside += 1; se = 1 ./ s; C = se .* inv(Symmetric(H ./ (s * s'))) .* se'
             @test maximum(abs, (f.vcov - C) ./ sqrt.(diag(C) * diag(C)')) < 1e-5
             # the old search gives the same standard errors at its own end point
-            # (it fails on the responses in very different units)
-            old, _ = _q2_fit(d); @test old.converged == (c.seed != 4)
-            old.converged && @test sqrt.(diag(old.vcov)) ≈ sqrt.(diag(C)) rtol = 1e-2
+            # (with the responses in very different units it can stop at a worse point, for example at a
+            # correlation of 1, and which point depends on the Julia version)
+            old, _ = _q2_fit(d); same = old.converged && f.nll(old.theta) < f.nll(th) + 1e-5
+            @test same || c.seed == 4
+            same && @test sqrt.(diag(old.vcov)) ≈ sqrt.(diag(C)) rtol = 1e-2
             # not the ML curvature at the same point, which these fits reported before
             ml = t -> _q2_dense_theta_nll(t, j) - 0.5 * logdet(Symmetric(let V = _aireml_dense_V(_q2_theta_phi(t), j), X = kron(j.X, Matrix(1.0I, 2, 2)); X' * (Symmetric(V) \ X) end))
             old_se = sqrt.(diag(inv(Symmetric(ForwardDiff.hessian(ml, th)))))

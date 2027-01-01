@@ -47,7 +47,7 @@ function _record_group_levels!(f, data)
         cols = Tables.columntable(data)
         groups = unique(Symbol[g for (p, rhs) in f.forms for g in _group_columns(f, p, rhs) if haskey(cols, g)])
         isempty(groups) && return nothing
-        levels(rows) = Dict{Symbol,Any}(g => unique(cols[g][rows]) for g in groups)
+        levels(rows) = Dict{Symbol,Any}(g => unique(_group_key.(cols[g][rows])) for g in groups)
         f.schema_cache[][_GROUP_LEVELS_KEY] = map(levels, _used_row_masks(f, cols))
     catch err
         err isa InterruptException && rethrow()

@@ -258,7 +258,7 @@ function _fit_twofield_sd_laplace(fam::Union{Gamma,NegBinomial2,Beta}, y, Xmu, X
         push!(block_list, :recov => length(theta):length(theta))
         push!(name_list, :recov => [String(rho_name)])
     end
-    scales = Dict{Symbol,Vector{Float64}}(:sigma => fill(exp(theta[pmu + 1]), length(y)))
+    scales = Dict{Symbol,Vector{Float64}}(:sigma => fill(_sparse_scored_sigma(theta[pmu + 1]), length(y)))   # the scored value (#1770)
     _record_clamps!(scales; sigma = (-4.0, 4.0))
     correlated && (scales[:correlation] = [tanh(theta[end])])
     ri = restart_info[]
@@ -637,7 +637,7 @@ function _twofield_sd_marginal_simulator(fit::DrmFit, data; K = nothing, A = not
         ch
     end
     rho = b.correlated ? tanh(only(coef(fit, :recov))) : 0.0
-    sigma = fill(exp(only(coef(fit, :sigma))), length(b.y))
+    sigma = fill(_sparse_scored_sigma(only(coef(fit, :sigma))), length(b.y))   # as the fit scored it
     G = [size(fk.Q, 1) for fk in b.fields]
     return function (rng)
         z1 = facs[1].U \ randn(rng, G[1])
