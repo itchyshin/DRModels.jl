@@ -325,8 +325,8 @@ fit = drm(
         end
         sigma_re === nothing || return _fit_bivariate_sigma_re(f, fam, data, fixed, sigma_re;
                                                                g_tol = Float64(g_tol), method = method)
-        return _fit_bivariate_ordinary_re(f, fam, data, fixed, ordinary_re;
-                                          g_tol = Float64(g_tol), method = method)
+        run() = _fit_bivariate_ordinary_re(f, fam, data, fixed, ordinary_re; g_tol = Float64(g_tol), method = method)
+        return algorithm === :lbfgs ? _with_reml_engine(run, _REMLEngine(:lbfgs)) : run()
     end
     (structured_marker !== nothing && structured_marker[1] in (:structured_q2, :structured_q4) &&
      structured_marker[2] === :spatial && K !== nothing && coords !== nothing) &&
@@ -1217,6 +1217,7 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         D = Matrix(Symmetric([σ1^2 ρ * σ1 * σ2; ρ * σ1 * σ2 σ2^2]))
         ℓ, = coevo_marginal_cov(prob, Q_cond, β, chΛ, D)
         method === :ML && return -ℓ
+        isfinite(ℓ) || return Inf
         # REML (D-342): the objective that was minimised, -(ML log-likelihood at beta) + log|X'V^-1 X| / 2.
         # It is smallest over beta at the GLS coefficients, where it equals minus the REML log-likelihood.
         fix = _q2_profile_and_schur(prob, Q_cond, chΛ, D, β)
