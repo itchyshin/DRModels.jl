@@ -477,6 +477,7 @@ function _fit_gamma_animal_intercept_slope_laplace(fam, y, Xmu, Xsigma,
     sd0 = exp.(Zgs[1] * theta[ranges[1]])
     sd1 = exp.(Zgs[2] * theta[ranges[2]])
     scales = Dict{Symbol,Vector{Float64}}(:sigma => fill(exp(theta[pmu + 1]), length(y)))
+    _record_clamps!(scales; sigma = (-4.0, 4.0))
     scales[blocks[1]] = sd0[gidx]
     scales[blocks[2]] = sd1[gidx]
     scales[Symbol(string(blocks[1]), "_group")] = sd0
@@ -495,6 +496,7 @@ function _fit_gamma_animal_intercept_slope_laplace(fam, y, Xmu, Xsigma,
         length(y), _laplace_outer_converged(result, nll_hat, gf, theta,
         length(y), g_tol), Dict(:mu => exp.(Xmu * theta[1:pmu])),
         Dict(:mu => Vector{Float64}(y)), scales)
+    _warn_sd_route_clamp("Gamma animal intercept-and-slope SD regression", theta[pmu + 1])   # #959
     return _withiterations(_withnll(fit, _nll_pinned(nll, theta, nll_hat)), Optim.iterations(result))
 end
 
@@ -990,6 +992,7 @@ function _fit_gamma_structured_sd_laplace(fam, y, Xmu, Xsigma, Zobs, Zg, gidx,
     scales = Dict(:sigma => fill(exp(theta_hat[pmu + 1]), length(y)),
                   group_key => sdgroup, scale_key => sdgroup[sd_group_index],
                   index_key => Float64.(sd_group_index))
+    _record_clamps!(scales; sigma = (-4.0, 4.0))
     scale_key === :sd_phylo && (scales[:tree_tip_index] = Float64.(sd_group_index))
     # b34: record the conditional field at theta_hat (fresh inner solve; `last_b`
     # was moved by the finite-difference stencils above). Phylogenetic fields are
@@ -1008,6 +1011,7 @@ function _fit_gamma_structured_sd_laplace(fam, y, Xmu, Xsigma, Zobs, Zg, gidx,
     end
     fit = DrmFit(fam, blocks, names, theta_hat, Matrix(V), -nll_hat, length(y),
                  converged, means, obs, scales)
+    _warn_sd_route_clamp("Gamma structured SD regression", theta_hat[sigma_index])   # #959
     return _withiterations(_withnll(fit, _nll_pinned(nll, theta_hat, nll_hat)), Optim.iterations(result))
 end
 
@@ -1095,6 +1099,7 @@ function _fit_gamma_sd_regression(fam::Gamma, y, Xmu, Xsigma, Zg, gidx, G,
     scales = Dict(:sigma => exp.(Xsigma * theta_hat[(pmu+1):(pmu+psigma)]),
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, theta_hat, V, -nll(theta_hat), n,
                         Optim.converged(res), means, obs, scales), nll),
@@ -1166,6 +1171,7 @@ function _fit_gamma_sigma_sd_regression(fam::Gamma, y, Xmu, Xsigma, Wsd,
                   :sd_group => sd_group, :sd => sd_group[gidx],
                   :sd_group_index => Float64.(gidx),
                   :aghq_nodes => [Float64(K)])
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     fit = _withiterations(_withnll(DrmFit(fam, blocks, names, theta_hat, V,
         -nll(theta_hat), n, Optim.converged(result), means, observed, scales), nll),
         Optim.iterations(result))
@@ -1199,6 +1205,7 @@ function _fit_gamma_ranef(fam::Gamma, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_t
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
@@ -1238,6 +1245,7 @@ function _fit_gamma_corr_ranef(fam::Gamma, y, Xμ, Xσ, xs, gidx, G, nmμ, nmσ,
     names = [:mu => nmμ, :sigma => nmσ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales),
@@ -1274,6 +1282,7 @@ function _fit_gamma(fam::Gamma, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset = nothing
     names = [:mu => nmμ, :sigma => nmσ]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))  # response-scale μ̂
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0, 3.0))
+    _record_clamps!(scales; sigma = (-15.0, 15.0, 3.0))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
         Optim.iterations(res))
