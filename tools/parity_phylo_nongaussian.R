@@ -93,7 +93,7 @@ cells <- list(
   list(id = "phylo_binomial", resp = "y_binom", rfam = "stats::binomial()",
        jfam = "DRModels.Binomial()", mu_only = TRUE,
        label = "binomial() with phylo(1 | species)"),
-  list(id = "phylo_beta",     resp = "y_beta",  rfam = "drmTMB::beta()",
+  list(id = "phylo_beta",     resp = "y_beta",  rfam = "drmTMB::beta_family()",
        jfam = "DRModels.Beta()",     label = "beta() with phylo(1 | species)")
 )
 
@@ -101,6 +101,7 @@ fx <- make_fixture()
 tree <- fx$tree
 
 drmTMB:::drm_julia_setup()
+JuliaCall::julia_command("using DRModels")
 JuliaCall::julia_assign("pn_x", as.numeric(fx$data$x))
 JuliaCall::julia_assign("pn_sp", fx$species_chr)
 JuliaCall::julia_assign("pn_newick", fx$newick)

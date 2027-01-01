@@ -145,14 +145,25 @@ and quietly fit `phylo(1 | g)` instead. The R-side bridge
 receipt (coef labels for the two-row `resd` block, design 258) is the drmTMB
 lane's, after this lands.
 
-`Non-Gaussian phylogenetic random intercept (mean)` is `implemented` via the
-sparse augmented-state Laplace engine (`src/sparse_laplace_glmm.jl`) for
-Poisson, NegBinomial2, Gamma, Binomial, Beta, CumulativeLogit, and
-BetaBinomial, plus `src/zeroonebeta.jl` for ZeroOneBeta, each with its own
-`test/test_*_phylo*.jl` test file and gradient gate. This is a genuine R <-> Julia
-gap and taxonomy difference: drmTMB reports this row `scope-limited` (8 of 16
-non-Gaussian families fitted, with LogNormal fitted only in R and BetaBinomial
-fitted only in Julia).
+`Non-Gaussian phylogenetic random intercept (mean)` is `implemented` across 10
+of the 16 shared non-Gaussian families: via the sparse augmented-state Laplace
+engine (`src/sparse_laplace_glmm.jl`) for Poisson, NegBinomial2, Gamma,
+Binomial, Beta, CumulativeLogit, and BetaBinomial (`docs/dev-log/evidence/parity-phylo-nongaussian.tsv`,
+`docs/dev-log/evidence/parity-classc.tsv`), plus `src/zeroonebeta.jl` for
+ZeroOneBeta (`test/test_twin_gap_739.jl`, `test/test_zeroonebeta_phylo_se.jl`),
+`src/lognormal.jl` for LogNormal (`test/test_lognormal_structured_mean.jl`,
+`test/test_lognormal_phylo_se_parity.jl`), and `src/tweedie.jl` for Tweedie,
+each with dedicated tests and same-target parity against drmTMB 0.9.0. Both
+engines refuse the remaining 6 shared non-Gaussian families on `phylo(1 | g)`
+(Student on `mu`, SkewNormal, TruncatedNegBinomial2, HurdleNegBinomial2,
+ZI-Poisson, and ZI-NegBinomial2; `TruncatedPoisson` also has no phylo route).
+The status-word difference against drmTMB (`implemented` here vs
+`scope-limited` in drmTMB) reflects both the 6 unimplemented families on both
+sides and the two status ladders: DRModels.jl's five-word ladder has no
+`scope-limited` word, whereas drmTMB reserves `implemented` for capabilities
+covering every family in a multi-family census row (and three runtime-admitted
+families, `mc-0037` `beta_binomial`, `mc-0063` `binomial`, and `mc-0544`
+`tweedie`, still lag as `rejected_by_design` in drmTMB's `cells.tsv`).
 
 `cumulative_logit()`'s unlabelled, intercept-only `phylo(1 | species)` on `mu`
 (#563 S8 follow-on) reuses the same sparse-Laplace engine — the ordinal
@@ -171,12 +182,18 @@ there either).
 
 `Non-Gaussian phylogenetic location-scale (μ + log σ)` is `implemented`
 (`closes #202`): shared structured RE on mean **and** scale via grammar B
-`(1 | p | phylo(species))` on both axes, routed through `src/locscale_*.jl`.
+`(1 | p | phylo(species))` on both axes for 2 of the 16 shared non-Gaussian
+families (NegBinomial2 in `src/negbinomial.jl` and Gamma in `src/gamma.jl`,
+routed through `src/locscale_frontend.jl`), alongside standalone structured
+`sigma` Laplace routes for NegBinomial2 and Gamma
+(`src/sigma_structured_laplace.jl`); the remaining 14 non-Gaussian families are
+not wired on this route.
 Public evidence: `test/test_public_phylo_locscale.jl` (NB2 recovery + Gamma
 smoke; dual issue-text `phylo(1|sp)` on both axes still rejected). Private
 Gamma recovery + FD ≤1e-6 already in `test/test_phylo_locscale.jl` (#253).
-**D-94 honesty:** drmTMB still skips coupled `(1|p|species)` for nbinom2 in
-our parity generator; R q=1 NB2 structured-σ covers scale-axis existence.
+**D-94 honesty:** native drmTMB (`scope-limited`) implements single-axis
+`sigma` phylo for `nbinom2` (`mc-0421`) and `zero_one_beta` (`mc-0593`) only,
+with coupled non-Gaussian `mu + sigma` phylo still `not_implemented` (`mc-0426`).
 No `nbinom2-locscale` R fixture in this closeout.
 
 `Tweedie random intercept (mean)` is `implemented` (#563 S8): an ordinary
@@ -265,8 +282,8 @@ file's stated bar. Flagged because a row can meet the bar and still leave a read
 believing something false — and the fix for that is prose, not a status change.
 
 `Chi-bar-square boundary LRT p-value` is `implemented`: `src/chibar.jl` is
-included (`src/DRModels.jl:161`), exports `chibar_pvalue`/`lrt_boundary`
-(`src/DRModels.jl:160`), and `test/test_chibar.jl` is in the default suite
+included (`src/DRModels.jl:178`), `src/DRModels.jl` exports `chibar_pvalue`/`lrt_boundary`,
+and `test/test_chibar.jl` is in the default suite
 (`test/runtests.jl`). The current public capabilities page lists chi-bar-square
 boundary inference as tested.
 
@@ -410,9 +427,15 @@ method also refuses a `marginal =` keyword other than the default `:LA` with an
 `Bivariate structured random effect on all four axes (q4 PLSM)` is the
 flagship verified engine (`src/sparse_phy.jl`, `src/takahashi_selinv.jl`,
 `src/sparse_aug_plsm.jl`, `src/fit_q4_sparse_tmb.jl`), with `Sigma_a` stored
-on the fit. Providers: phylo tree (`test/test_gaussian_bivariate_phylo.jl`) and
-level-indexed `relmat` / `animal` / fixed-range `spatial` via
-`make_problem_from_Q` (`test/test_gaussian_bivariate_q4_structured.jl`, #189).
+on the fit (also reused for bivariate `LogNormal()` on `log(y)` via
+`src/bivariate_lognormal.jl`, #471). Providers: phylo tree
+(`test/test_gaussian_bivariate_phylo.jl`) and level-indexed `relmat` /
+`animal` / fixed-range `spatial` via `make_problem_from_Q`
+(`test/test_gaussian_bivariate_q4_structured.jl`, #189). Native drmTMB remains
+`point-fit-recovery` because its ML `phylo` (`mc-0093..0096`) and `spatial`
+(`mc-0115..0118`) `q4` slices stay `diagnostic_only` without calibrated
+`vcov()` intervals, whereas `animal` (`mc-0137..0140`) and `relmat`
+(`mc-0159..0162`) reach `interval_feasible`.
 `Cross-family bivariate` is `experimental`, not `missing`: `src/mixed_family.jl`
 (shared-latent GHQ across two different families) and
 `src/mixed_family_postfit.jl` are included by the module, and the formula front
@@ -428,32 +451,36 @@ parity, interval calibration, or broader random-effect support. The related
 `docs/src/capabilities.md` is stale and should be reconciled separately.
 
 `Missing-response handling (native, per fitted route)` stays `missing`, with
-two citation corrections. First, `src/missing_data.jl` is included at
-`src/DRModels.jl:131`, not `:101` (`:101` is `mixed_family.jl`, above). Second,
+updated citations and route accounting. First, `src/missing_data.jl` is included at
+`src/DRModels.jl:181`. Second,
 "explicit listwise (complete-case) deletion only" undersells what exists:
-`_fit_observed_response_rows` (`src/gaussian_core.jl:740`) is a shared helper
-used by twelve family files (`beta.jl`, `betabinomial.jl`, `binomial.jl`,
+`_fit_observed_response_rows` (`src/gaussian_core.jl`) is a shared helper
+used across univariate family files (`beta.jl`, `betabinomial.jl`, `binomial.jl`,
 `cumulative.jl`, `gamma.jl`, `gaussian_core.jl`, `lognormal.jl`,
 `negbinomial.jl`, `poisson.jl`, `tweedie.jl`, `student.jl`,
 `zeroonebeta.jl`) that auto-drops missing/NaN-response rows inside `drm()`
-itself, with a warning, for every one of those families -- no separate
-`drm_listwise` call needed. Separately, `leaf_nll` in `src/sparse_aug_plsm.jl:37`
+itself, with a warning, without a separate
+`drm_listwise` call. Separately, `leaf_nll` in `src/sparse_aug_plsm.jl:37`
 (the flagship q4 bivariate phylo engine, wired via `src/fit_q4_sparse_tmb.jl`
-at `src/DRModels.jl:40`) takes per-cell `o1`/`o2` observed flags and evaluates the
-correct univariate marginal when only one axis is observed -- a genuine
-masked partial likelihood, not row deletion. Registered tests:
+at `src/DRModels.jl:38`) takes per-cell `o1`/`o2` observed flags and evaluates the
+correct univariate marginal when only one axis is observed, and
+`missing = miss_control(response = "include")` evaluates native masked or
+partial-pair likelihoods for all three bivariate families (`Gaussian`,
+`LogNormal`, and `Student`, #1409; `test/test_bivariate_missing_default.jl`) and
+for univariate `Gaussian()` (#517, #559; `test/test_w33_missing_data_parity.jl`,
+`docs/dev-log/evidence/parity-fixtures.tsv:35`). Registered tests also include
 `test/test_missing_response.jl`, `test/test_missing_response_nongaussian.jl`
 (fourteen families), and `test/test_missing_response_bivariate.jl` (FD-vs-exact
 gradient with masked cells, plus a missing-at-random fit check)
-(`test/runtests.jl`). This is still short of drmTMB's named row --
-a native masked likelihood across 18 fitted routes -- because outside the q4
-bivariate engine the native mechanism is auto-triggered listwise deletion,
+(`test/runtests.jl`). This is still short of drmTMB's named row (a native
+`miss_control(response = "include")` masked likelihood across all 18 fitted
+routes) because on the 13 univariate non-Gaussian `drm()` routes the native
+mechanism is auto-triggered listwise deletion,
 the same underlying operation as `drm_listwise`, not a masked likelihood;
 issue #49 remains open and its own file header states FIML for missing
 responses is explicitly out of scope. This audit leaves the chip as `missing`
 given #49 is parked and the owner's 2026-08-24 authorization did not name
-this row, but corrects the stale citations and the "listwise deletion only"
-undercount above. `Missing-predictor imputation (mi())` was `missing` before
+this row, while recording the bivariate and univariate-Gaussian masked routes. `Missing-predictor imputation (mi())` was `missing` before
 2026-08-30 (#563); that is now stale. Real code exists AND is exported AND is
 tested: `mi`, `JointDrmFit`, `JointTwoDrmFit`, `JointFiniteDrmFit`, `imputed`,
 `miss_control`, `impute_model` are exported from `src/DRModels.jl:193-197`, backed

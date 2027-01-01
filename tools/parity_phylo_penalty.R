@@ -85,6 +85,7 @@ fx <- make_fixture()
 tree <- fx$tree
 
 drmTMB:::drm_julia_setup()
+JuliaCall::julia_command("using DRModels")
 JuliaCall::julia_assign("pp_y", as.numeric(fx$data$y))
 JuliaCall::julia_assign("pp_x", as.numeric(fx$data$x))
 JuliaCall::julia_assign("pp_sp", as.integer(fx$species_code))

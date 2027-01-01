@@ -67,6 +67,7 @@ julia_margin <- function(resp, fam) {
 }
 
 drmTMB:::drm_julia_setup()
+JuliaCall::julia_command("using DRModels")
 d <- make_data(4)
 JuliaCall::julia_assign("pa_df", as.list(d))
 JuliaCall::julia_command("pa_d = (; (Symbol(k) => Float64.(v) for (k,v) in pa_df)...)")
