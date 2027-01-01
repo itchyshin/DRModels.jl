@@ -38,11 +38,11 @@ end
     catch e
         sprint(showerror, e)
     end
-    # REML: ML only on every new shape (the generic gate or the route's own message, both name REML)
+    # REML: a block beside a slope term and two blocks fit since #2065; a sigma intercept with sd() does not
     reml_refused(m) = occursin("REML", m) &&
         (occursin("not implemented", m) || occursin("maximum likelihood only", m))
-    @test reml_refused(msg(f("(1 + x1 | g) + (0 + x2 | g2)"); method = :REML))
-    @test reml_refused(msg(f("(1 + x1 | g) + (1 + x2 | g2)"); method = :REML))
+    @test msg(f("(1 + x1 | g) + (0 + x2 | g2)"); method = :REML) == ""
+    @test msg(f("(1 + x1 | g) + (1 + x2 | g2)"); method = :REML) == ""
     @test reml_refused(msg(f("(1 | g)"; resp = "yf ~ x1", sigma = "sigma ~ 1 + (1 | g)",
                              extra = (gsd_formula("sd(g) ~ z"),)); method = :REML))
     # drmTMB refuses an sd() formula on a grouping that carries a block and another term
