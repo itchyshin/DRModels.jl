@@ -33,6 +33,9 @@ function _laplace_re_design(comps, n::Int)
     return sparse(rows, cols, vals, n, q), compid, Gks
 end
 
+# #1770: the Poisson routes in this file score the log mean as supplied, with no ±30 clip (as
+# drmTMB does), so the value, its slope and the curvature belong to one function. A trial
+# state whose mean overflows gives a non-finite joint value, which the line searches reject.
 function _poisson_laplace_mode(y, η0, Z, compid, logσ; b0 = nothing,
                                maxiter::Int = 60, tol::Real = 1e-8)
     q = size(Z, 2)
@@ -41,7 +44,7 @@ function _poisson_laplace_mode(y, η0, Z, compid, logσ; b0 = nothing,
     Pdiag = invvar
 
     function joint_no_const(bb)
-        η = clamp.(η0 .+ Z * bb, -30.0, 30.0)
+        η = η0 .+ Z * bb
         s = zero(eltype(bb))
         @inbounds for i in eachindex(y)
             s += exp(η[i]) - y[i] * η[i]
@@ -53,7 +56,7 @@ function _poisson_laplace_mode(y, η0, Z, compid, logσ; b0 = nothing,
     iters = 0
     for iter in 1:maxiter
         iters = iter
-        η = clamp.(η0 .+ Z * b, -30.0, 30.0)
+        η = η0 .+ Z * b
         μ = exp.(η)
         grad = Vector(Z' * (μ .- y)) .+ Pdiag .* b
         # Keep H sparse so the factor is a CHOLMOD.Factor and the K-component
@@ -262,6 +265,9 @@ _dispersion_clamp(::Val{:tweedie_fixed}) = 8.0
 _dispersion_clamp(::Val{:nb2_hetero}) = 4.0
 _dispersion_clamp(::Val{:gamma_hetero}) = 4.0
 _dispersion_clamp(::Val{:beta_hetero}) = 4.0
+# The σ these routes score, and so the σ they store (D-268; #1770, W12D-05-F3): `aux_from`
+# holds `-2 log σ` in [-8, 8]. The coefficient itself is reported as the optimiser left it.
+_sparse_scored_sigma(logσ) = exp(clamp(logσ, -4.0, 4.0))
 # The same band as a `(lo, hi)` record for `_record_clamps!` (#1796).
 _kind_sigma_clamp(k::Val) = (-_dispersion_clamp(k), _dispersion_clamp(k))
 _kind_sigma_clamp(::Val{:zeroonebeta_fixed}) = (-4.0, 4.0)
@@ -691,7 +697,7 @@ function _poisson_phylo_mode(y, η0, leaf_node, Q, logσ; b0 = nothing,
     function joint_no_const(bb)
         s = zero(eltype(bb))
         @inbounds for i in eachindex(y)
-            η = clamp(η0[i] + bb[leaf_node[i]], -30.0, 30.0)
+            η = η0[i] + bb[leaf_node[i]]
             s += (weights === nothing ? 1.0 : weights[i]) * (exp(η) - y[i] * η)
         end
         return s + 0.5 * invσ2 * dot(bb, Q * bb)
@@ -706,7 +712,7 @@ function _poisson_phylo_mode(y, η0, leaf_node, Q, logσ; b0 = nothing,
         diagH = zeros(Float64, q)
         @inbounds for i in eachindex(y)
             li = leaf_node[i]
-            η = clamp(η0[i] + b[li], -30.0, 30.0)
+            η = η0[i] + b[li]
             μ = exp(η)
             wi = weights === nothing ? 1.0 : weights[i]      # prior weight: row log-lik multiplier
             grad[li] += wi * (μ - y[i])
@@ -815,7 +821,7 @@ function _poisson_phylo_laplace_fg(y, Xμ, leaf_node, Q, logdetQ, lf, θ;
     gradβ_raw = zeros(eltype(θ), pμ)
     μstore = Vector{eltype(θ)}(undef, n)
     @inbounds for i in eachindex(y)
-        η = clamp(η0[i] + b[leaf_node[i]], -30.0, 30.0)
+        η = η0[i] + b[leaf_node[i]]
         μ = exp(η)
         wi = weights === nothing ? 1.0 : weights[i]          # prior weight (drmTMB `weights`)
         μstore[i] = wi * μ                                   # weighted data curvature (d²ℓ = d³ℓ = w·μ)
@@ -1770,7 +1776,7 @@ function _fit_nb2_phylo_laplace(fam, y, Xμ, Xσ, labels, tree, nmμ, nmσ, grp,
         return _fit_phylo_mean_laplace_nuisance(
             fam, Val(:nb2_fixed), aux_from, length(y), Xμ, labels, tree, nmμ, nmσ,
             grp, g_tol; θβ0 = θβ0, θσ0 = θσ0,
-            sigma_scale = exp, se = se, polish_iterations = polish_iterations,
+            sigma_scale = _sparse_scored_sigma, se = se, polish_iterations = polish_iterations,
             record_modes = true
         )
     end
@@ -1790,7 +1796,7 @@ function _fit_nb2_phylo_laplace(fam, y, Xμ, Xσ, labels, tree, nmμ, nmσ, grp,
     return _fit_phylo_mean_laplace_hetero(
         fam, Val(:nb2_hetero), aux_from_hetero, length(y), Xμ, Xσ, labels, tree,
         nmμ, nmσ, grp, g_tol; θβ0 = _poisson_fixed_start(y, Xμ), θσ0 = θσ0,
-        sigma_scale = exp, se = se, polish_iterations = polish_iterations,
+        sigma_scale = _sparse_scored_sigma, se = se, polish_iterations = polish_iterations,
         record_modes = true
     )
 end
@@ -1817,7 +1823,7 @@ function _fit_nb2_relmat_laplace(fam, y, Xμ, Xσ, C, labels, nmμ, nmσ, grp,
     return _fit_general_mean_laplace_nuisance(
         fam, Val(:nb2_fixed), aux_from, length(y), Xμ, Q, leaf_node, nmμ, nmσ,
         grp, g_tol; θβ0 = θβ0, θσ0 = θσ0,
-        sigma_scale = exp, se = se, polish_iterations = polish_iterations
+        sigma_scale = _sparse_scored_sigma, se = se, polish_iterations = polish_iterations
     )
 end
 
@@ -2305,7 +2311,7 @@ function _fit_gamma_phylo_laplace(fam, y, Xμ, Xσ, labels, tree, nmμ, nmσ, gr
         aux_from, θβ0, θσ0 = _gamma_laplace_setup(y, Xμ)
         return _fit_phylo_mean_laplace_nuisance(
             fam, Val(:gamma_fixed), aux_from, length(y), Xμ, labels, tree, nmμ, nmσ,
-            grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = exp,
+            grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = _sparse_scored_sigma,
             se = se, polish_iterations = polish_iterations, record_modes = true
         )
     end
@@ -2327,7 +2333,7 @@ function _fit_gamma_phylo_laplace(fam, y, Xμ, Xσ, labels, tree, nmμ, nmσ, gr
     θσ0[1] = -0.5 * log(α0)                   # intercept; slopes 0
     return _fit_phylo_mean_laplace_hetero(
         fam, Val(:gamma_hetero), aux_from_hetero, length(yv), Xμ, Xσ, labels, tree,
-        nmμ, nmσ, grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = exp,
+        nmμ, nmσ, grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = _sparse_scored_sigma,
         se = se, polish_iterations = polish_iterations, record_modes = true
     )
 end
@@ -2353,7 +2359,7 @@ function _fit_gamma_relmat_laplace(fam, y, Xμ, Xσ, C, labels, nmμ, nmσ, grp,
     aux_from, θβ0, θσ0 = _gamma_laplace_setup(y, Xμ)
     return _fit_general_mean_laplace_nuisance(
         fam, Val(:gamma_fixed), aux_from, length(y), Xμ, Q, leaf_node, nmμ, nmσ,
-        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = exp,
+        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = _sparse_scored_sigma,
         se = se, polish_iterations = polish_iterations
     )
 end
@@ -2387,7 +2393,7 @@ function _fit_beta_phylo_laplace(fam, y, Xμ, Xσ, labels, tree, nmμ, nmσ, grp
         aux_from, θβ0, θσ0 = _beta_laplace_setup(y, Xμ)
         return _fit_phylo_mean_laplace_nuisance(
             fam, Val(:beta_fixed), aux_from, length(y), Xμ, labels, tree, nmμ, nmσ,
-            grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = exp,
+            grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = _sparse_scored_sigma,
             se = se, polish_iterations = polish_iterations, record_modes = true
         )
     end
@@ -2410,7 +2416,7 @@ function _fit_beta_phylo_laplace(fam, y, Xμ, Xσ, labels, tree, nmμ, nmσ, grp
     θσ0[1] = -0.5 * log(φ0)                   # intercept; slopes 0
     return _fit_phylo_mean_laplace_hetero(
         fam, Val(:beta_hetero), aux_from_hetero, length(yv), Xμ, Xσ, labels, tree,
-        nmμ, nmσ, grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = exp,
+        nmμ, nmσ, grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = _sparse_scored_sigma,
         se = se, polish_iterations = polish_iterations, record_modes = true
     )
 end
@@ -2437,7 +2443,7 @@ function _fit_beta_relmat_laplace(fam, y, Xμ, Xσ, C, labels, nmμ, nmσ, grp,
     aux_from, θβ0, θσ0 = _beta_laplace_setup(y, Xμ)
     return _fit_general_mean_laplace_nuisance(
         fam, Val(:beta_fixed), aux_from, length(y), Xμ, Q, leaf_node, nmμ, nmσ,
-        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = exp,
+        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = _sparse_scored_sigma,
         se = se, polish_iterations = polish_iterations
     )
 end
@@ -2482,7 +2488,7 @@ function _fit_betabinomial_phylo_laplace(fam, s, ntr, Xμ, labels, tree, nmμ, n
     nint = round.(Int, ntr)
     return _fit_phylo_mean_laplace_nuisance(
         fam, Val(:betabinomial_fixed), aux_from, length(s), Xμ, labels, tree, nmμ, nmσ,
-        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = exp,
+        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = _sparse_scored_sigma,
         se = se, polish_iterations = polish_iterations,
         extra_scales = Dict(:trials => Float64.(nint)), record_modes = true
     )
@@ -2569,7 +2575,7 @@ function _poisson_crossed_mode(y, η0, gidx, G, hidx, Hh, logσ; b0 = nothing,
     function joint_no_const(bb)
         s = zero(eltype(bb))
         @inbounds for i in eachindex(y)
-            η = clamp(η0[i] + bb[gidx[i]] + bb[G+hidx[i]], -30.0, 30.0)
+            η = η0[i] + bb[gidx[i]] + bb[G+hidx[i]]
             s += exp(η) - y[i] * η
         end
         return s + 0.5 * invg * sum(abs2, @view bb[1:G]) +
@@ -2587,7 +2593,7 @@ function _poisson_crossed_mode(y, η0, gidx, G, hidx, Hh, logσ; b0 = nothing,
         @inbounds for i in eachindex(y)
             gi = gidx[i]
             hi = G + hidx[i]
-            η = clamp(η0[i] + b[gi] + b[hi], -30.0, 30.0)
+            η = η0[i] + b[gi] + b[hi]
             μ = exp(η)
             r = μ - y[i]
             grad[gi] += r
@@ -2673,7 +2679,7 @@ function _poisson_crossed_laplace_fg(y, Xμ, gidx, G, hidx, Hh, lf, θ;
     gradβ_raw = zeros(eltype(θ), pμ)
     μstore = Vector{eltype(θ)}(undef, n)
     @inbounds for i in eachindex(y)
-        η = clamp(η0[i] + b[gidx[i]] + b[G+hidx[i]], -30.0, 30.0)
+        η = η0[i] + b[gidx[i]] + b[G+hidx[i]]
         μ = exp(η)
         μstore[i] = μ
         data += μ - y[i] * η + lf[i]
@@ -2867,7 +2873,7 @@ function _fit_poisson_crossed_laplace(fam::Poisson, y, Xμ, comps, nmμ, g_tol; 
             ok || return grad ? (1e18, fill(NaN, length(θ))) : 1e18
             last_b .= b
         end
-        η = clamp.(η0 .+ Z * b, -30.0, 30.0)
+        η = η0 .+ Z * b
         μ = exp.(η)
         data = zero(eltype(θ))
         @inbounds for i in eachindex(y)
@@ -3039,112 +3045,71 @@ end
 _laplace_mean(::Val{:binomial}, η) = _laplace_logistic(η)
 _laplace_obs(::Val{:binomial}, aux, i) = aux.s[i] / aux.ntr[i]
 
-function _laplace_value(::Val{:nb2_fixed}, aux, i, η)
-    μ = exp(clamp(η, -30.0, 30.0))
+# ---- NB2: one size (`:nb2_fixed`) or a size per observation (`:nb2_hetero`, `sigma ~ x`; #164)
+# #1770: the log mean is used as supplied, with no ±30 clip (as drmTMB scores it), so the
+# value, its slopes and the curvature describe the same function at every η. They were
+# formed from clip(η, -30, 30) while the slopes stayed those of the unclipped likelihood.
+# With x = η − log r, p = μ/(r + μ), q = r/(r + μ) and L = log(1 + eˣ) (`_nb2_raw_pql`), and
+# aux.lconst = log Γ(y + r) − log Γ(r) − log y!, the log density is
+# lconst + y·x − (y + r)·L, finite at any finite η. The aux size r keeps its own limits.
+# The `:nb2_hetero` nuisance derivatives are per observation, so the outer fitter can chain
+# them by Xσ; with a one-column constant Xσ they reduce exactly to `:nb2_fixed`.
+const _NB2SizeKind = Union{Val{:nb2_fixed},Val{:nb2_hetero}}
+@inline _nb2_kernel_size(::Val{:nb2_fixed}, aux, i) = aux.size
+@inline _nb2_kernel_size(::Val{:nb2_hetero}, aux, i) = aux.size[i]
+
+function _laplace_value(kind::_NB2SizeKind, aux, i, η)
     y = aux.y[i]
-    r = aux.size
-    return -(aux.lconst[i] + y * log(μ) + r * log(r) - (y + r) * log(r + μ))
+    r = _nb2_kernel_size(kind, aux, i)
+    _, _, L = _nb2_raw_pql(η, r)
+    return -(aux.lconst[i] + y * (η - log(r)) - (y + r) * L)
 end
 
-function _laplace_d1(::Val{:nb2_fixed}, aux, i, η)
-    μ = exp(clamp(η, -30.0, 30.0))
+function _laplace_d12(kind::_NB2SizeKind, aux, i, η)
     y = aux.y[i]
-    r = aux.size
-    return (y + r) * μ / (r + μ) - y
+    r = _nb2_kernel_size(kind, aux, i)
+    p, q, _ = _nb2_raw_pql(η, r)
+    return r * p - y * q, (y + r) * p * q
 end
 
-function _laplace_d2(::Val{:nb2_fixed}, aux, i, η)
-    μ = exp(clamp(η, -30.0, 30.0))
+_laplace_d1(kind::_NB2SizeKind, aux, i, η) = _laplace_d12(kind, aux, i, η)[1]
+_laplace_d2(kind::_NB2SizeKind, aux, i, η) = _laplace_d12(kind, aux, i, η)[2]
+_laplace_d3(kind::_NB2SizeKind, aux, i, η) = _laplace_v123(kind, aux, i, η)[4]
+
+function _laplace_v123(kind::_NB2SizeKind, aux, i, η)
     y = aux.y[i]
-    r = aux.size
-    return (y + r) * r * μ / (r + μ)^2
+    r = _nb2_kernel_size(kind, aux, i)
+    p, q, L = _nb2_raw_pql(η, r)
+    v = -(aux.lconst[i] + y * (η - log(r)) - (y + r) * L)
+    d1 = r * p - y * q                               # r(μ − y)/(r + μ)
+    d2 = (y + r) * p * q
+    return v, d1, d2, d2 * (q - p)
 end
 
-function _laplace_d3(::Val{:nb2_fixed}, aux, i, η)
-    μ = exp(clamp(η, -30.0, 30.0))
-    y = aux.y[i]
-    r = aux.size
-    return (y + r) * r * μ * (r - μ) / (r + μ)^3
+# Derivatives with respect to log r of the value and of its first two η-derivatives.
+function _nb2_logsize_terms(y, r, η)
+    p, q, L = _nb2_raw_pql(η, r)
+    nv = r * (L - p - (digamma(y + r) - digamma(r))) + y * q
+    nd1 = p * (r * p - y * q)
+    nd2 = p * q * (p * (y + 2r) - q * y)
+    return nv, nd1, nd2
 end
 
-_laplace_mean(::Val{:nb2_fixed}, η) = exp(clamp(η, -30.0, 30.0))
-_laplace_obs(::Val{:nb2_fixed}, aux, i) = aux.y[i]
+_laplace_nuisance_value(kind::_NB2SizeKind, aux, i, η) =
+    _nb2_logsize_terms(aux.y[i], _nb2_kernel_size(kind, aux, i), η)[1]
+_laplace_nuisance_d1(kind::_NB2SizeKind, aux, i, η) =
+    _nb2_logsize_terms(aux.y[i], _nb2_kernel_size(kind, aux, i), η)[2]
+_laplace_nuisance_d2(kind::_NB2SizeKind, aux, i, η) =
+    _nb2_logsize_terms(aux.y[i], _nb2_kernel_size(kind, aux, i), η)[3]
 
-function _laplace_nuisance_value(::Val{:nb2_fixed}, aux, i, η)
-    μ = exp(clamp(η, -30.0, 30.0))
-    y = aux.y[i]
-    r = aux.size
-    dldr = -(digamma(y + r) - digamma(r)) - log(r) - 1 + log(r + μ) + (y + r) / (r + μ)
-    return r * dldr
+function _laplace_v123_nuisance(kind::_NB2SizeKind, aux, i, η)
+    v, d1, d2, d3 = _laplace_v123(kind, aux, i, η)
+    nv, nd1, nd2 = _nb2_logsize_terms(aux.y[i], _nb2_kernel_size(kind, aux, i), η)
+    return v, d1, d2, d3, -2 * nv, -2 * nd1, -2 * nd2   # ψ = log σ, r = exp(−2ψ): ∂(log r)/∂ψ = −2
 end
 
-function _laplace_nuisance_d1(::Val{:nb2_fixed}, aux, i, η)
-    μ = exp(clamp(η, -30.0, 30.0))
-    y = aux.y[i]
-    r = aux.size
-    return r * μ * (μ - y) / (r + μ)^2
-end
-
-function _laplace_nuisance_d2(::Val{:nb2_fixed}, aux, i, η)
-    μ = exp(clamp(η, -30.0, 30.0))
-    y = aux.y[i]
-    r = aux.size
-    return r * μ * ((y + 2r) / (r + μ)^2 - 2r * (y + r) / (r + μ)^3)
-end
-
-# ---- NB2 with a per-observation log-dispersion (`sigma ~ x`; #164) ----------
-# Identical likelihood to `:nb2_fixed`, but the size r is a per-observation
-# vector `aux.size[i] = exp(Xσ[i,:]·βσ)` rather than one scalar. Each nuisance
-# derivative is the derivative w.r.t. that observation's `log r_i` (the σ-axis
-# linear predictor), so the outer fitter can chain it by Xσ to a vector βσ
-# gradient. With a one-column constant Xσ this reduces exactly to `:nb2_fixed`.
-function _laplace_value(::Val{:nb2_hetero}, aux, i, η)
-    μ = exp(clamp(η, -30.0, 30.0))
-    y = aux.y[i]
-    r = aux.size[i]
-    return -(aux.lconst[i] + y * log(μ) + r * log(r) - (y + r) * log(r + μ))
-end
-
-function _laplace_d12(::Val{:nb2_hetero}, aux, i, η)
-    μ = exp(clamp(η, -30.0, 30.0))
-    y = aux.y[i]
-    r = aux.size[i]
-    den = r + μ
-    return (y + r) * μ / den - y, (y + r) * r * μ / den^2
-end
-
-function _laplace_v123(::Val{:nb2_hetero}, aux, i, η)
-    ηc = clamp(η, -30.0, 30.0)
-    μ = exp(ηc)
-    y = aux.y[i]
-    r = aux.size[i]
-    den = r + μ
-    v = -(aux.lconst[i] + y * ηc + r * log(r) - (y + r) * log(den))
-    d1 = (y + r) * μ / den - y
-    d2 = (y + r) * r * μ / den^2
-    d3 = (y + r) * r * μ * (r - μ) / den^3
-    return v, d1, d2, d3
-end
-
-function _laplace_v123_nuisance(::Val{:nb2_hetero}, aux, i, η)
-    ηc = clamp(η, -30.0, 30.0)
-    μ = exp(ηc)
-    y = aux.y[i]
-    r = aux.size[i]
-    den = r + μ
-    v = -(aux.lconst[i] + y * ηc + r * log(r) - (y + r) * log(den))
-    d1 = (y + r) * μ / den - y
-    d2 = (y + r) * r * μ / den^2
-    d3 = (y + r) * r * μ * (r - μ) / den^3
-    dldr = -(digamma(y + r) - digamma(r)) - log(r) - 1 + log(den) + (y + r) / den
-    nv = -2 * r * dldr            # ψ = log σ, size = exp(−2ψ): chain ∂(log r)/∂ψ = −2
-    nd1 = -2 * r * μ * (μ - y) / den^2
-    nd2 = -2 * r * μ * ((y + 2r) / den^2 - 2r * (y + r) / den^3)
-    return v, d1, d2, d3, nv, nd1, nd2
-end
-
-_laplace_mean(::Val{:nb2_hetero}, η) = exp(clamp(η, -30.0, 30.0))
-_laplace_obs(::Val{:nb2_hetero}, aux, i) = aux.y[i]
+_laplace_mean(::_NB2SizeKind, η) = exp(η)
+_laplace_obs(::_NB2SizeKind, aux, i) = aux.y[i]
 
 # ---- Gamma with a per-observation log-dispersion (`sigma ~ x`; #164) ---------
 # Identical likelihood to `:gamma_fixed`, but the shape α is a per-observation
@@ -3583,44 +3548,6 @@ function _laplace_v123(::Val{:binomial}, aux, i, η)
             _laplace_d1(Val(:binomial), aux, i, η),
             _laplace_d2(Val(:binomial), aux, i, η),
             _laplace_d3(Val(:binomial), aux, i, η))
-end
-
-function _laplace_d12(::Val{:nb2_fixed}, aux, i, η)
-    μ = exp(clamp(η, -30.0, 30.0))
-    y = aux.y[i]
-    r = aux.size
-    den = r + μ
-    return (y + r) * μ / den - y, (y + r) * r * μ / den^2
-end
-
-function _laplace_v123(::Val{:nb2_fixed}, aux, i, η)
-    ηc = clamp(η, -30.0, 30.0)
-    μ = exp(ηc)
-    y = aux.y[i]
-    r = aux.size
-    den = r + μ
-    v = -(aux.lconst[i] + y * ηc + r * log(r) - (y + r) * log(den))
-    d1 = (y + r) * μ / den - y
-    d2 = (y + r) * r * μ / den^2
-    d3 = (y + r) * r * μ * (r - μ) / den^3
-    return v, d1, d2, d3
-end
-
-function _laplace_v123_nuisance(::Val{:nb2_fixed}, aux, i, η)
-    ηc = clamp(η, -30.0, 30.0)
-    μ = exp(ηc)
-    y = aux.y[i]
-    r = aux.size
-    den = r + μ
-    v = -(aux.lconst[i] + y * ηc + r * log(r) - (y + r) * log(den))
-    d1 = (y + r) * μ / den - y
-    d2 = (y + r) * r * μ / den^2
-    d3 = (y + r) * r * μ * (r - μ) / den^3
-    dldr = -(digamma(y + r) - digamma(r)) - log(r) - 1 + log(den) + (y + r) / den
-    nv = -2 * r * dldr            # ψ = log σ, size = exp(−2ψ): chain ∂(log r)/∂ψ = −2
-    nd1 = -2 * r * μ * (μ - y) / den^2
-    nd2 = -2 * r * μ * ((y + 2r) / den^2 - 2r * (y + r) / den^3)
-    return v, d1, d2, d3, nv, nd1, nd2
 end
 
 function _laplace_d12(::Val{:gamma_fixed}, aux, i, η)
@@ -4597,10 +4524,10 @@ function _fit_poisson_crossed_aghq(fam, y, Xμ, comps, nmμ, g_tol; se::Bool = t
                                    K_g::Int = _CROSSED_AGHQ_KG, K_h::Union{Nothing,Int} = nothing)
     lf = [_logfactorial(round(Int, yi)) for yi in y]
     lap = _fit_poisson_crossed_laplace(fam, y, Xμ, comps, nmμ, g_tol; se = false)
-    ll = (i, η) -> (ηc = clamp(η, -30.0, 30.0); y[i] * ηc - exp(ηc) - lf[i])
+    ll = (i, η) -> y[i] * η - exp(η) - lf[i]
     return _fit_crossed_mean_aghq(fam, ll, length(y), Xμ, comps, nmμ, g_tol;
                                   θ0 = _crossed_aghq_start(lap, size(Xμ, 2)),
-                                  meanfun = η -> exp(clamp(η, -30.0, 30.0)), obsvec = y,
+                                  meanfun = exp, obsvec = y,
                                   K_g = K_g, K_h = K_h, se = se)
 end
 
@@ -4625,7 +4552,7 @@ function _fit_nb2_crossed_laplace(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol;
     return _fit_crossed_mean_laplace_nuisance(
         fam, Val(:nb2_fixed), aux_from, length(y), Xμ, comps[1][2], comps[1][3],
         comps[2][2], comps[2][3], nmμ, nmσ, [comps[1][4], comps[2][4]], g_tol;
-        θβ0 = _poisson_fixed_start(y, Xμ), θσ0 = θσ0, sigma_scale = exp,
+        θβ0 = _poisson_fixed_start(y, Xμ), θσ0 = θσ0, sigma_scale = _sparse_scored_sigma,
         se = se, polish_iterations = polish_iterations, recover_runoff = recover_runoff
     )
 end
@@ -4656,7 +4583,7 @@ function _fit_nb2_crossed_aghq(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; se::B
     return _fit_crossed_mean_aghq_nuisance(fam, Val(:nb2_fixed), aux_from, length(y), Xμ, comps,
                                            nmμ, nmσ, g_tol;
                                            θ0 = _crossed_aghq_nuisance_start(lap, size(Xμ, 2)),
-                                           sigma_scale = exp, K_g = K_g, K_h = K_h, se = se)
+                                           sigma_scale = _sparse_scored_sigma, K_g = K_g, K_h = K_h, se = se)
 end
 
 function _fit_gamma_crossed_laplace(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol;
@@ -4678,7 +4605,7 @@ function _fit_gamma_crossed_laplace(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol;
     return _fit_crossed_mean_laplace_nuisance(
         fam, Val(:gamma_fixed), aux_from, length(yv), Xμ, comps[1][2], comps[1][3],
         comps[2][2], comps[2][3], nmμ, nmσ, [comps[1][4], comps[2][4]], g_tol;
-        θβ0 = θβ0, θσ0 = -0.5 * log(α0), sigma_scale = exp,
+        θβ0 = θβ0, θσ0 = -0.5 * log(α0), sigma_scale = _sparse_scored_sigma,
         se = se, polish_iterations = polish_iterations, recover_runoff = recover_runoff
     )
 end
@@ -4706,7 +4633,7 @@ function _fit_gamma_crossed_aghq(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; se:
     return _fit_crossed_mean_aghq_nuisance(fam, Val(:gamma_fixed), aux_from, length(yv), Xμ, comps,
                                            nmμ, nmσ, g_tol;
                                            θ0 = _crossed_aghq_nuisance_start(lap, size(Xμ, 2)),
-                                           sigma_scale = exp, K_g = K_g, K_h = K_h, se = se)
+                                           sigma_scale = _sparse_scored_sigma, K_g = K_g, K_h = K_h, se = se)
 end
 
 function _fit_beta_crossed_laplace(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol;
@@ -4729,7 +4656,7 @@ function _fit_beta_crossed_laplace(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol;
     return _fit_crossed_mean_laplace_nuisance(
         fam, Val(:beta_fixed), aux_from, length(yv), Xμ, comps[1][2], comps[1][3],
         comps[2][2], comps[2][3], nmμ, nmσ, [comps[1][4], comps[2][4]], g_tol;
-        θβ0 = θβ0, θσ0 = -0.5 * log(φ0), sigma_scale = exp,
+        θβ0 = θβ0, θσ0 = -0.5 * log(φ0), sigma_scale = _sparse_scored_sigma,
         se = se, polish_iterations = polish_iterations, recover_runoff = recover_runoff
     )
 end
@@ -4758,7 +4685,7 @@ function _fit_beta_crossed_aghq(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; se::
     return _fit_crossed_mean_aghq_nuisance(fam, Val(:beta_fixed), aux_from, length(yv), Xμ, comps,
                                            nmμ, nmσ, g_tol;
                                            θ0 = _crossed_aghq_nuisance_start(lap, size(Xμ, 2)),
-                                           sigma_scale = exp, K_g = K_g, K_h = K_h, se = se)
+                                           sigma_scale = _sparse_scored_sigma, K_g = K_g, K_h = K_h, se = se)
 end
 
 """
@@ -4781,7 +4708,7 @@ function _fit_betabinomial_crossed_laplace(fam, s, ntr, Xμ, comps, nmμ, nmσ, 
     return _fit_crossed_mean_laplace_nuisance(
         fam, Val(:betabinomial_fixed), aux_from, length(s), Xμ, comps[1][2], comps[1][3],
         comps[2][2], comps[2][3], nmμ, nmσ, [comps[1][4], comps[2][4]], g_tol;
-        θβ0 = θβ0, θσ0 = θσ0, sigma_scale = exp,
+        θβ0 = θβ0, θσ0 = θσ0, sigma_scale = _sparse_scored_sigma,
         se = se, polish_iterations = polish_iterations, recover_runoff = recover_runoff,
         extra_scales = Dict(:trials => Float64.(nint))
     )
@@ -4808,7 +4735,7 @@ function _fit_betabinomial_crossed_aghq(fam, s, ntr, Xμ, comps, nmμ, nmσ, g_t
     return _fit_crossed_mean_aghq_nuisance(fam, Val(:betabinomial_fixed), aux_from, length(s), Xμ, comps,
                                            nmμ, nmσ, g_tol;
                                            θ0 = _crossed_aghq_nuisance_start(lap, size(Xμ, 2)),
-                                           sigma_scale = exp, K_g = K_g, K_h = K_h, se = se,
+                                           sigma_scale = _sparse_scored_sigma, K_g = K_g, K_h = K_h, se = se,
                                            extra_scales = Dict(:trials => Float64.(nint)))
 end
 
