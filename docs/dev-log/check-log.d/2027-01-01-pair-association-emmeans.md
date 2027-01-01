@@ -1,0 +1,1 @@
+| 2027-01-01 | **PairAssociation and emmeans** (Refs #2120) | `JULIA_NUM_THREADS=1 julia --project=. test/test_pair_association_emmeans.jl` | 2/2 passed. Both drmTMB methods raise an error at `58d51ecda`. | Codex |

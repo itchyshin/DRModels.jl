@@ -194,6 +194,17 @@ stayed within about 5e-4 of it. A later Poisson `(1 | g)` comparison
 The [Laplace vs variational marginals](model-guides/marginal-la-vs-va.md) guide
 covers the approximations in more depth.
 
+## `emmeans` for staged pair associations
+
+For fits from `associate_pairs`, drmTMB registers `emmeans::emm_basis` and
+`emmeans::recover_data` for `drm_pair_association`. Both methods raise an
+error explaining that estimated marginal means are unavailable when the
+margins are held fixed.
+
+DRModels.jl intentionally omits `emm_basis(::PairAssociation)` and
+`recover_data(::PairAssociation)` (#2120). Use `association(fit)` to inspect
+the estimated latent correlation conditional on the fitted margins.
+
 ## `simulate` and random effects
 
 On a random-effect fit, `simulate(fit; data)` draws fresh random effects for
