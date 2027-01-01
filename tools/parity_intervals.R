@@ -52,6 +52,29 @@ cells <- list(
     formula = function() bf(y ~ x, sigma ~ 1),
     family  = function() gaussian()
   ),
+  # gaussian_random_slope_mu. Ordinary Gaussian correlated (1 + x | g) on mu,
+  # sigma ~ 1, ML. The draw reproduces the exact `dat_rs` stream from
+  # tools/parity_ranef.R (n = 150, 15 groups x 10, seed 20260904; the discarded
+  # rnorm draw matches `dat_ri` in that script so the interval receipt sits on
+  # the exact same fit as the parity-classc.tsv point/SE receipt).
+  list(
+    id    = "gaussian_random_slope_mu",
+    label = "Gaussian, correlated (1 + x | g) mean intercept+slope block, sigma ~ 1, ML",
+    build = function() {
+      set.seed(20260904)
+      ng <- 15L; per <- 10L; n <- ng * per
+      g <- factor(rep(paste0("g", seq_len(ng)), each = per))
+      x <- stats::rnorm(n)
+      u <- stats::rnorm(ng, 0, 0.6); ux <- stats::rnorm(ng, 0, 0.4)
+      invisible(stats::rnorm(n, 0, 0.7))
+      data.frame(
+        y = 0.5 + 0.8 * x + u[g] + ux[g] * x + stats::rnorm(n, 0, 0.7),
+        x = x, g = g
+      )
+    },
+    formula = function() bf(y ~ x + (1 + x | g), sigma ~ 1),
+    family  = function() stats::gaussian()
+  ),
   list(
     id    = "poisson_fe",
     label = "Poisson, fixed effects",
@@ -268,6 +291,45 @@ list(
     },
     formula = function() bf(y ~ x, sigma ~ 1, zoi ~ 1, coi ~ 1),
     family  = function() zero_one_beta()
+  ),
+  # gaussian_random_intercept_mu. Ordinary Gaussian (1 | g) mean random intercept,
+  # sigma ~ 1, ML. The build() is copied VERBATIM from tools/parity_ranef.R (dat_ri,
+  # n = 150, 15 groups x 10, seed 20260904, including the ux draw before y so RNG
+  # state matches byte-for-byte) so the interval receipt and the parity-classc.tsv
+  # point/SE receipt (`gaussian_ri_mu_ml`) sit on one target.
+  list(
+    id    = "gaussian_random_intercept_mu",
+    label = "Gaussian, ordinary (1 | g) mean random intercept, sigma ~ 1, ML",
+    build = function() {
+      set.seed(20260904)
+      ng <- 15L; per <- 10L; n <- ng * per
+      g <- factor(rep(paste0("g", seq_len(ng)), each = per))
+      x <- stats::rnorm(n)
+      u <- stats::rnorm(ng, 0, 0.6); ux <- stats::rnorm(ng, 0, 0.4)
+      data.frame(y = 0.5 + 0.8 * x + u[g] + stats::rnorm(n, 0, 0.7), x = x, g = g)
+    },
+    formula = function() bf(y ~ x + (1 | g), sigma ~ 1),
+    family  = function() gaussian()
+  ),
+  # gaussian_reml_random_intercept_mu. Restricted maximum likelihood on an ordinary
+  # Gaussian (1 | g) mean random intercept, sigma ~ 1, REML = TRUE. The build() is
+  # copied VERBATIM from drmTMB's reml-uncited/receipt-run.R Cell 2 (n = 150,
+  # 15 groups x 10, seed 11) so the interval receipt and the parity-fixtures.tsv /
+  # parity-se.tsv point/SE receipts sit on one target.
+  list(
+    id    = "gaussian_reml_random_intercept_mu",
+    label = "Gaussian, ordinary (1 | g) mean random intercept, sigma ~ 1, REML",
+    reml  = TRUE,
+    build = function() {
+      set.seed(11)
+      ng <- 15L; nper <- 10L; n2 <- ng * nper
+      gg <- factor(rep(seq_len(ng), each = nper))
+      u <- stats::rnorm(ng, sd = 0.7); x2 <- stats::rnorm(n2)
+      y2 <- 0.4 + 0.9 * x2 + u[as.integer(gg)] + stats::rnorm(n2, sd = 0.5)
+      data.frame(y = y2, x = x2, g = gg)
+    },
+    formula = function() bf(y ~ x + (1 | g), sigma ~ 1),
+    family  = function() gaussian()
   )
 )
 
@@ -352,9 +414,12 @@ compare_ci <- function(a, b) {
 rows <- list()
 for (cell in cells) {
   d <- cell$build()
-  ft <- tryCatch(drmTMB(cell$formula(), family = cell$family(), data = d, engine = "tmb"),
+  reml <- isTRUE(cell$reml)
+  ft <- tryCatch(drmTMB(cell$formula(), family = cell$family(), data = d,
+                        REML = reml, engine = "tmb"),
                  error = function(e) e)
-  fj <- tryCatch(drmTMB(cell$formula(), family = cell$family(), data = d, engine = "julia"),
+  fj <- tryCatch(drmTMB(cell$formula(), family = cell$family(), data = d,
+                        REML = reml, engine = "julia"),
                  error = function(e) e)
   cat(sprintf("\n-- %s (%s)\n", cell$id, cell$label))
 
@@ -421,6 +486,14 @@ df <- do.call(rbind, lapply(rows, function(r) as.data.frame(r, stringsAsFactors 
 df$drmtmb_version <- as.character(utils::packageVersion("drmTMB"))
 df$R_boot <- R_boot
 df$seed <- boot_seed
+# Provenance stamp (#473): record WHICH drmTMB build produced these rows, from the
+# single definition in drmtmb_provenance_lib.R (same convention as parity_classc.R).
+.tools_dir <- tryCatch({
+  f <- grep("^--file=", commandArgs(FALSE), value = TRUE)
+  if (length(f)) dirname(sub("^--file=", "", f[1])) else "tools"
+}, error = function(e) "tools")
+source(file.path(.tools_dir, "drmtmb_provenance_lib.R"))
+df$drmtmb_code_hash <- drmtmb_code_hash()
 write.table(df, out_path, sep = "\t", row.names = FALSE, quote = FALSE)
 cat(sprintf("\nwrote %s\n", out_path))
 

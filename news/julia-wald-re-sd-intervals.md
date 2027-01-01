@@ -1,0 +1,1 @@
+- Re-measured `gaussian_random_intercept_mu` (ML), `gaussian_reml_random_intercept_mu` (REML), and `gaussian_random_slope_mu` (ML) in `tools/parity_intervals.R` against `drmTMB` branch `antigravity/julia-wald-re-sd-0101`, clearing Wald `PARAM_COVERAGE_DIFF` to `INTERVAL_PASS` (`only_tmb = 0`) on all three cells (Refs itchyshin/drmTMB#544, Refs itchyshin/drmTMB#1142).
