@@ -1,4 +1,4 @@
-using Test, DRModels, StatsModels
+using Test, DRModels, StatsModels, Random, Statistics
 
 @testset "Issue #1354: LogNormal predict_parameters(:mu) parity with predict and drmTMB" begin
     x = [sin(i) for i in 1:80]
@@ -51,4 +51,28 @@ end
     @test all(>(30.0), pp[:mu].value)
     @test pp[:mu].value ≈ pr.prediction
     @test pp[:mu].se ≈ pr.se
+end
+
+@testset "Issue #1354: bivariate LogNormal simulate(newdata) exponentiates the location once" begin
+    x = [sin(i) for i in 1:80]
+    nd = (; x = [0.0, 1.0])
+    f = bf(; mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
+           sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
+           rho12 = @formula(rho12 ~ 1))
+    # Ordinary scale, and a log-scale location above 30, where exp(exp(μ)) overflowed.
+    for level in (0.3, 32.0)
+        y1 = [exp(level + 0.5 * x[i] + 0.4 * cos(7 * i)) for i in 1:80]
+        y2 = [exp(level - 0.2 * x[i] + 0.3 * sin(11 * i)) for i in 1:80]
+        fit = drm(f, LogNormal(); data = (; y1, y2, x))
+        draws = simulate(fit; newdata = nd, nsim = 2000, rng = MersenneTwister(1))
+        for (k, s) in ((:mu1, :sigma1), (:mu2, :sigma2))
+            b = coef(fit, k)
+            mu = b[1] .+ b[2] .* nd.x
+            logy = reduce(hcat, [log.(d[k]) for d in draws])
+            @test all(isfinite, logy)
+            # The mean of log(y) over the draws is μ, up to Monte Carlo error.
+            tol = 5 * maximum(fit.scales[s]) / sqrt(2000)
+            @test maximum(abs.(vec(mean(logy; dims = 2)) .- mu)) < tol
+        end
+    end
 end
