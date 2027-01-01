@@ -1,0 +1,1 @@
+- **`make_problem` and `make_problem_from_Q` refuse rows they cannot use.** `make_problem` now stops with an `ArgumentError` when `y1`, `y2`, `species` and the design matrices do not have the same number of rows (replicate rows given without `species` were silently dropped), and both builders refuse an infinite response. `NaN` still marks a missing response.
