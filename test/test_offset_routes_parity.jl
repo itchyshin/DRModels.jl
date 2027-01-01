@@ -68,7 +68,7 @@ end
     _or_check(fit, ref)
     # an offset is not an estimated column
     @test !any(occursin("offset", n) for (_, v) in fit.coefnames for n in v)
-    # hurdle Poisson is refused outright (#726); ZIP + offset + a random slope is refused below
+    # Poisson() + hu is refused outright (#726); ZIP + offset + a random slope is refused below
     # (ZIP + offset + `(1 | g)` is fitted: test_zi_re_laplace_parity.jl)
     @test_throws ArgumentError drm(bf(@formula(y_zip ~ x1 + offset(off)), @formula(hu ~ x2)), Poisson(); data = _OR_D)
     g = repeat(string.("g", 1:10), inner = 16)
