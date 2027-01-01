@@ -154,6 +154,48 @@ using StatsModels: @formula
         @test check_drm(fit; rho_boundary=0.9).rho_boundary_check.at_boundary
     end
 
+    @testset "rho check reads correlations kept outside vc: sd() regression on a correlated block" begin
+        rng_q = MersenneTwister(2030)
+        G, m = 40, 12
+        g = repeat(1:G, inner=m); h = repeat(1:m, outer=G)
+        x = randn(rng_q, G * m); z = randn(rng_q, G * m)
+        w = randn(rng_q, G)[g]; wh = randn(rng_q, m)[h]
+        b = randn(rng_q, G); c = randn(rng_q, G); v = randn(rng_q, m)
+        eta = 0.2 .+ 0.3 .* x .+ 0.8 .* b[g] .+ 0.6 .* (0.9 .* b[g] .+ 0.44 .* c[g]) .* x .+
+              0.4 .* c[g] .* z .+ 0.5 .* v[h]
+        y = eta .+ 0.7 .* randn(rng_q, G * m)
+        yb = Float64.(rand(rng_q, G * m) .< 1 ./ (1 .+ exp.(-eta)))
+        data = (; y, yb, x, z, w, wh, g, h)
+
+        function test_rho(fit, rhos)
+            baseline = check_drm(fit)
+            report = check_drm(fit; rho_boundary=0.9)
+            test_report_only(report, baseline, (:rho_boundary_check,))
+            check = report.rho_boundary_check
+            @test check.checked
+            @test check.max_abs_rho ≈ maximum(abs, rhos)
+            @test check.at_boundary === (maximum(abs, rhos) > 0.9)
+        end
+        offdiag(theta) = (R = DRModels._q34_corr_from_theta(theta);
+                          [R[i, j] for i in axes(R, 1) for j in 1:(i - 1)])
+
+        # Binomial, three coefficients: `fit.scales[:corpars]`
+        fit = drm(bf(@formula(yb ~ x + z + (1 + x + z | g)), @formula(sd(g, coef(x)) ~ w)),
+                  Binomial(); data, nq=3, g_tol=1e-5)
+        test_rho(fit, fit.scales[:corpars])
+        # Gaussian, three coefficients: `theta(...)` coordinates in `:recov`
+        fit = drm(bf(@formula(y ~ x + z + (1 + x + z | g)), @formula(sd(g, coef(x)) ~ w)),
+                  Gaussian(); data)
+        test_rho(fit, offdiag(coef(fit, :recov)))
+        # Gaussian, a correlated block beside a crossed term
+        fit = drm(bf(@formula(y ~ x + (1 + x | g) + (1 | h)), @formula(sd(h) ~ wh)), Gaussian(); data)
+        test_rho(fit, offdiag(coef(fit, :recov)))
+        # Gaussian, two correlated blocks: `:recov_g` and `:recov_h`
+        fit = drm(bf(@formula(y ~ x + z + (1 + x | g) + (1 + z | h)), @formula(sd(h, coef(z)) ~ wh)),
+                  Gaussian(); data)
+        test_rho(fit, vcat(offdiag(coef(fit, :recov_g)), offdiag(coef(fit, :recov_h))))
+    end
+
     @testset "rho check reads a recov correlation that vc refuses" begin
         rho = 0.99
         theta = [0.1, 0.2, -0.5, 0.3, -0.7, atanh(rho / DRModels._Q2_RHO_BOUND)]
