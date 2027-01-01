@@ -67,6 +67,7 @@ function _block_title(p::Symbol)
     p === :resid   && return "Residual scale (log σ)"
     p === :recov   && return "Random-effect covariance (Cholesky)"
     p === :phylocov && return "Group-level covariance Σ_a (log-Cholesky; Wald intervals uncalibrated)"
+    p === _BIV_RE_GROUP_BLOCK && return "Group-level covariance Σ_g (log-Cholesky)"
     return String(p)
 end
 
@@ -86,7 +87,7 @@ function _block_null_note(p::Symbol)
                                                 "intercept ⇔ σ = 1 (unit-dependent); slope ⇔ equal dispersion")
     p in (:resd, :resid)            && return ("H0: coefficient = 0 on log σ_b",
                                                 "NOT the σ_b = 0 boundary")
-    p in (:recov, :phylocov)        && return ("H0: Cholesky entry = 0 (no single interpretable null)",)
+    p in (:recov, :phylocov, _BIV_RE_GROUP_BLOCK) && return ("H0: Cholesky entry = 0 (no single interpretable null)",)
     p === :temporal_phi             && return ("H0: φ = 0 (atanh scale)",)
     p === :temporal_decay           && return ("H0: log λ = 0 ⇔ λ = 1 (depends on the time unit)",)
     p === :temporal_pac             && return ("H0: partial autocorrelation = 0 (atanh scale)",)
@@ -110,20 +111,61 @@ end
 Return the response family object the model was fitted with, e.g. `Gaussian()`,
 `Poisson()`, `Student()`. This is the post-fit accessor for the `family` slot
 passed to [`drm`](@ref); `family(fit) === fit.family`.
+
+For `Poisson`, `Gamma`, `Beta` and `LogNormal` the result prints with default parameters, for
+example `Poisson(1.0)`. These numbers are placeholders, not estimates; use `coef(fit)` for the
+estimates.
 """
 family(fit::DrmFit) = fit.family
 
 """
-    rho12(fit)
+    rho12(fit; type = :response)
+    rho12(fit, newdata; type = :response)
 
-Fitted **residual correlation** ρ12 for a bivariate model (`bf(mu1=…, mu2=…, rho12=…)`),
-on the response scale (ρ12 ∈ (-1, 1)), one value per observation. Mirrors drmTMB's
-`rho12`. Errors for univariate fits, which have no residual correlation.
+Fitted or predicted **residual correlation** ρ12 for a bivariate model
+(`bf(mu1=…, mu2=…, rho12=…)`), one value per observation. Mirrors drmTMB's
+`rho12(object, newdata = NULL, type = c("response", "link"))`.
+
+With `type = :response` (default), returns ρ12 ∈ (-1, 1) on the response scale;
+with `type = :link`, returns the guarded `atanh` linear predictor. When
+`newdata` is supplied, predicts via `predict_parameters(fit, newdata; type)[:rho12]`.
+Errors for univariate fits, which have no residual correlation.
 """
-function rho12(fit::DrmFit)
+function rho12(fit::DrmFit; type::Symbol = :response)
     haskey(fit.scales, :rho12) || throw(ArgumentError(
         "rho12 is defined only for bivariate models (bf(mu1=…, mu2=…, rho12=…)); this fit has no residual correlation"))
-    return fit.scales[:rho12]
+    type in (:response, :link) || throw(ArgumentError(
+        "rho12: `type` must be :response or :link (got $(repr(type)))"))
+    type === :response && return fit.scales[:rho12]
+    return _rho12_eta(fit)
+end
+
+# The guard in ρ12 = guard * tanh(η): RHO_GUARD, except under an LKJ prior on rho12.
+function _rho12_guard(fit::DrmFit)
+    meta = fit.penalty
+    meta isa NamedTuple && hasproperty(meta, :correlation_row) &&
+        meta.correlation_row !== nothing || return RHO_GUARD
+    return meta.correlation_row.guard
+end
+
+# The linear predictor of the fitted rows. Taken from the coefficients, not by
+# `atanh` of the stored ρ12, which is Inf once tanh(η) rounds to 1.
+function _rho12_eta(fit::DrmFit)
+    haskey(fit.scales, :eta_rho12) && return fit.scales[:eta_rho12]
+    ρ = fit.scales[:rho12]
+    block = Dict(fit.blocks)[:rho12]
+    Dict(fit.coefnames)[:rho12] == ["(Intercept)"] && return fill(fit.theta[first(block)], length(ρ))
+    return atanh.(ρ ./ _rho12_guard(fit))
+end
+
+function rho12(fit::DrmFit, newdata; type::Symbol = :response)
+    haskey(fit.scales, :rho12) || throw(ArgumentError(
+        "rho12 is defined only for bivariate models (bf(mu1=…, mu2=…, rho12=…)); this fit has no residual correlation"))
+    newdata === nothing && return rho12(fit; type = type)
+    type in (:response, :link) || throw(ArgumentError(
+        "rho12: `type` must be :response or :link (got $(repr(type)))"))
+    _check_newdata_groups(fit, newdata, (:rho12,); context = "rho12")
+    return _predict_parameters_zero_re(fit, newdata; type = type)[:rho12]
 end
 
 # `is_converged`, `converged` and `convergence_status` live in convergence_status.jl
@@ -149,6 +191,7 @@ function _nondegenerate_fit(fit::DrmFit)
     # `fit.converged` agree when a coefficient is non-finite.
     _coefficients_finite(fit.theta) || return false
     _design_rank_deficient(fit) && return false   # #1110: aliased fixed-effect column
+    _student_nu_response_valid(fit) || return false   # Refs #2070: Student nu must satisfy nu > 2
     fit.family isa Gaussian || return true
     # A temporal Gaussian puts the response variance in the AR/OU term. A
     # residual SD near 0 is that split (`sigma_ratio` in `_temporal_boundary`),
@@ -186,13 +229,15 @@ end
     deviance(fit::DrmFit) -> Float64
 
 Deviance of the fitted model, `-2 · loglik(fit)` — drmTMB's `deviance()`.
-`NaN` (with a warning) on a fit stranded on the failed-objective sentinel.
+`NaN` (with a warning) on a fit stranded on the failed-objective sentinel. The value
+stays finite, with a warning, on a fit that did not converge or is degenerate.
 Extends `StatsAPI.deviance`.
 """
 function deviance(fit::DrmFit)
     # A fit stranded on the failed-objective sentinel has no deviance (#1093).
     _sentinel_infocrit_nan(fit, "deviance") && return NaN
-    return -2 * loglik(fit)
+    _unconverged_infocrit_warn(fit, "deviance")
+    return -2 * fit.loglik
 end
 
 """
@@ -213,10 +258,22 @@ dof_residual(fit::DrmFit) = nobs(fit) - dof(fit)
 # (the Gaussian marginal is exact), so those outputs are unchanged. The "has a
 # random effect" test is `_fit_is_re_free` (comparison.jl), not
 # `fit.ranef === nothing`: Poisson / Binomial `(1|g)` never store BLUPs.
+# #1850: `marginal = :Laplace` is refused for a structured random effect (relmat, animal,
+# phylo, spatial, phylo_interaction), so there the note names the integrator only.
+function _has_structured_term(fit::DrmFit)
+    f = fit.formula
+    f isa Union{DrmFormula,BivariateDrmFormula} || return false
+    return any(f.forms) do (_, rhs)
+        any(t -> t isa FunctionTerm && (_is_structured_marker(t) || t.f === phylo_interaction),
+            rhs isa Tuple ? rhs : (rhs,))
+    end
+end
+
 function _marginal_note(fit::DrmFit)
     m = fit.marginal
     (_fit_is_re_free(fit) || (m === :LA && fit.family isa Gaussian)) && return nothing
-    desc = m === :LA      ? "default integrator, not the one-point Laplace drmTMB reports; " *
+    desc = m === :LA && _has_structured_term(fit) ? "default integrator" :
+           m === :LA      ? "default integrator, not the one-point Laplace drmTMB reports; " *
                             "`marginal = :Laplace` matches drmTMB" :
            m === :Laplace ? "one-point Laplace approximation, as drmTMB" :
            m === :VA      ? "variational ELBO, not a log-likelihood" :
@@ -228,7 +285,12 @@ end
 # `grad_source`). Nothing is printed when no gradient could be produced, and a failure here never
 # stops the fit from printing. Costs one gradient evaluation, only for fits whose optimiser did not converge.
 function _final_gradient_note(io::IO, fit::DrmFit)
-    g = try _check_max_abs_grad(fit) catch; return nothing end
+    g = try
+        _check_max_abs_grad(fit)
+    catch err
+        err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
+        return nothing
+    end
     (g.source in (:none, :unavailable) || !isfinite(g.magnitude)) && return nothing
     println(io, "  final gradient: max|grad| = ", @sprintf("%.3e", g.magnitude),
             g.source === :finite ? " (central finite difference)" : "")
@@ -241,6 +303,9 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
     fam = _family_name(fit.family)
     println(io, "Distributional regression fit (", fam, ")")
     fixed_map && println(io, "  MAP fit; standard errors are local penalized curvature, and z/p values are withheld.")
+    # #1989: a failed fit's point estimates are not an optimum, so say so before printing them.
+    fit.failed && println(io, "  FAILED FIT: the log-likelihood is non-finite, a failure sentinel or a ",
+        "runaway value.\n  The estimates below are not valid; do not use this fit.")
     status = convergence_status(fit)
     println(io, "  nobs = ", nobs(fit),
                 "   logLik = ", @sprintf("%.4f", _display_loglik(fit)),
@@ -283,11 +348,12 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
             lo, hi = extrema(sg)
             # A single residual SD only when the fitted SDs are identical; a relative
             # tolerance collapsed small but genuinely varying SDs to the first row (W16D-07-F1).
+            scale = fit.failed ? "response scale, failed fit: not a valid estimate" : "response scale"
             if hi == lo
-                println(io, "  Residual SD (response scale) = ", @sprintf("%.4f", first(sg)),
+                println(io, "  Residual SD (", scale, ") = ", @sprintf("%.4f", first(sg)),
                             "   dof_residual = ", dof_residual(fit))
             else
-                println(io, "  Residual SD (response scale) varies with the σ model: ",
+                println(io, "  Residual SD (", scale, ") varies with the σ model: ",
                             @sprintf("%.4f", lo), " to ", @sprintf("%.4f", hi),
                             "   dof_residual = ", dof_residual(fit))
             end
@@ -301,7 +367,7 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
 
     for ((p, r), (_, nms)) in zip(fit.blocks, fit.coefnames)
         println(io)
-        println(io, _block_title(p), ":")
+        println(io, _block_title(p), fit.failed ? " [failed fit: not valid estimates]" : "", ":")
         # One line per note, so nothing wraps in a 78-column code block (the book's
         # width; requested by the stats-hours lane 2026-09-06).
         for note in (fixed_map ? String[] : _block_null_note(p))
@@ -312,6 +378,12 @@ function Base.show(io::IO, ::MIME"text/plain", fit::DrmFit)
             println(io, "  boundary (limit): 1/ν < ", _STUDENT_NU_BOUNDARY_INV,
                     " (Gaussian limit); these Std.Error / z / p values are not valid,")
             println(io, "  a Std.Error of 0 means 'not computable'. Compare with Gaussian() by a 0.5χ²₀ + 0.5χ²₁ LRT.")
+        end
+        # Refs #2070: flag the Student ν finite-variance lower boundary under the `nu` block.
+        if p === :nu && _student_nu_lower_boundary(fit) !== nothing
+            println(io, "  boundary (limit): ν → 2⁺ (ν − 2 < ", _STUDENT_NU_LOWER_BOUNDARY_EXCESS,
+                    ", finite-variance boundary); published ν is kept > 2 (nextfloat(2.0) on Float64 underflow),")
+            println(io, "  response variance σ²·ν/(ν − 2) diverges and these Std.Error / z / p values are not valid.")
         end
         # Build the rows for this block.
         labels = String[]; c1 = String[]; c2 = String[]; c3 = String[]; c4 = String[]

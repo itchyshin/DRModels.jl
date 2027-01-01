@@ -1,0 +1,1 @@
+- **`bootstrap_result`, `bootstrap_ci` and `bootstrap_summary` explain the `parallel` keyword (refs #1578).** drmTMB's `parallel =` gave a long `MethodError`; it now gives an `ArgumentError` that says to use `threads = true` or `threads = false`.

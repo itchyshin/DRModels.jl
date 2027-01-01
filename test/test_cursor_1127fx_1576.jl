@@ -52,4 +52,9 @@ using DRModels, StableRNGs, Test
         @test occursin("data", sprint(showerror, ex))
         @test bootstrap_ci(fit; data, B = 2, rng) isa Vector
     end
+
+    # The q=4 bootstrap is a post-fit entry point too. It takes `data` and no tree / K.
+    @testset "bootstrap_sigma_a" begin
+        @test_throws "bootstrap_sigma_a: pass `data =`" bootstrap_sigma_a(fit; B = 2, rng)
+    end
 end

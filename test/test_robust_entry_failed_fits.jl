@@ -75,9 +75,9 @@ end
     # a runaway positive value on a non-converged fit (Gaussian q2, x scaled by 1e6, was +3.6e76)
     runaway = _failed_copy(good, 3.6e76)
     @test isnan(@test_logs((:warn, r"NaN"), match_mode = :any, loglikelihood(runaway)))
-    # a non-converged fit with a plausible log-likelihood is NOT touched
+    # a non-converged fit with a plausible log-likelihood keeps its value and warns (#1542)
     plausible = _failed_copy(good, ll; converged = false)
-    @test @test_logs(loglikelihood(plausible)) == ll
+    @test @test_logs((:warn, r"convergence_status = not_converged"), loglikelihood(plausible)) == ll
     # the REPL display prints NaN, not the sentinel
     s = sprint(show, MIME"text/plain"(), _failed_copy(good, -1e18))
     @test occursin("logLik = NaN", s)

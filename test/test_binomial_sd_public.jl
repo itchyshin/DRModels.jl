@@ -65,14 +65,14 @@ import Distributions
     @test threaded_profile.used == 2
 
     # Exercise the fit-based marginal bootstrap that redraws fresh group effects.
-    # Two replicates cover the public result and CI wrappers without treating this
-    # smoke test as interval calibration.
+    # Two replicates cover the public result and ten, the fewest that give limits, the CI
+    # wrapper, without treating this smoke test as interval calibration.
     boot = bootstrap_result(fit; data, B = 2, rng = MersenneTwister(2026101718),
                             failures = :error)
     @test boot.attempted == 2
     @test boot.used == 2
     @test boot.failed == 0
-    boot_ci = bootstrap_ci(fit; data, B = 2, rng = MersenneTwister(2026101719),
+    boot_ci = bootstrap_ci(fit; data, B = 10, rng = MersenneTwister(2026101719),
                             failures = :skip)
     sd_ci = filter(row -> row.param === :sd, boot_ci)
     @test length(sd_ci) == 2

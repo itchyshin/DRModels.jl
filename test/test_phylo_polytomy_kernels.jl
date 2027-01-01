@@ -51,7 +51,7 @@ using DRModels, Test, LinearAlgebra, SparseArrays, ForwardDiff
         @test Matrix(Hsparse) ≈ Hdense atol=1e-10 rtol=0
         @test DRModels.joint_nll(prob4,P4,state,beta4) ≈ joint_oracle(state) atol=1e-12 rtol=0
         expected=-joint_oracle(state)-logdet(Symmetric(Hdense))/2+
-            logdet(Symmetric(Matrix(P4))+1e-10I)/2
+            logdet(Symmetric(Matrix(P4)))/2
         @test DRModels.laplace_ll(prob4,P4,beta4,state,cholesky(Symmetric(Hsparse))) ≈ expected atol=1e-10 rtol=0
         # Fixed-state formula/normalization check; state is not claimed to be a mode.
     end

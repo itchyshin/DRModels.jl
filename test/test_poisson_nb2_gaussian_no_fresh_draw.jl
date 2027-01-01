@@ -1,11 +1,9 @@
 using DRModels, Test, Random
 
-# #1387. Poisson and NB2 fits with a random slope (`(0 + z | g)`, `(1 + z | g)`) or an intercept plus an
-# independent slope, and Gaussian fits with `(1 + z | g)` or an intercept plus an independent slope, have
-# no fresh random-effect draw. `bootstrap_summary`, `bootstrap_result`, `bootstrap_ci` and the default
-# `simulate(fit; data = data)` used to fall back to a draw with every random effect at zero (a warning for
-# the bootstrap only), which makes the fixed-effect intervals far too narrow and the variance-component
-# intervals unusable. They now refuse by name, with the same message form as the Gamma and Binomial refusals.
+# #1387, #1496. Poisson and NB2 fits with a lone random slope `(0 + z | g)` have no fresh random-effect
+# draw: `bootstrap_summary`, `bootstrap_result`, `bootstrap_ci` and the default `simulate(fit; data = data)`
+# refuse by name (they once drew with every random effect at zero). `(1 + z | g)` and
+# `(1 | g) + (0 + z | g)` were refused too and draw fresh effects since #1496.
 function _pn_data(seed)
     r = Random.Xoshiro(seed); n = 300; G = 20
     gi = rand(r, 1:G, n); hi = rand(r, 1:8, n); x = randn(r, n); z = randn(r, n)
@@ -22,14 +20,9 @@ end
 const _PN_FAMILIES = [("Poisson", Poisson(), :yp, ""), ("NegBinomial2", NegBinomial2(), :yn, ""),
                       ("Gaussian", Gaussian(), :yg, "")]
 
-@testset "Poisson, NB2, Gaussian slopes: bootstrap and default simulate refuse by name" begin
+@testset "Poisson, NB2 lone slope: bootstrap and default simulate refuse by name" begin
     d = _pn_data(7)
-    cases = [
-        ("(0 + z | g)", "a random slope without an intercept", ("Poisson", "NegBinomial2")),
-        ("(1 + z | g)", "a correlated random intercept and slope", ("Poisson", "NegBinomial2", "Gaussian")),
-        ("(1 | g) + (0 + z | g)", "an independent random slope with an intercept",
-            ("Poisson", "NegBinomial2", "Gaussian")),
-    ]
+    cases = [("(0 + z | g)", "a random slope without an intercept", ("Poisson", "NegBinomial2"))]
     for (fname, fam, resp) in ((f, m, r) for (f, m, r, _) in _PN_FAMILIES), (terms, label, fams) in cases
         fname in fams || continue
         @testset "$fname $terms" begin
@@ -54,6 +47,19 @@ const _PN_FAMILIES = [("Poisson", Poisson(), :yp, ""), ("NegBinomial2", NegBinom
             end
             # the escape named in the message works: a conditional draw with the random effects at zero
             @test length(simulate(fit; data = d, re = :zero, rng = Random.Xoshiro(1))) == length(d.x)
+        end
+    end
+end
+
+@testset "Poisson, NB2, Gaussian intercept and slope: bootstrap and default simulate draw (#1496)" begin
+    d = _pn_data(7)
+    for (fname, fam, resp) in ((f, m, r) for (f, m, r, _) in _PN_FAMILIES),
+        terms in ("(1 + z | g)", "(1 | g) + (0 + z | g)")
+        @testset "$fname $terms" begin
+            sig = fname == "Poisson" ? "" : ", @formula(sigma ~ 1)"
+            fit = drm(Core.eval(@__MODULE__, Meta.parse("bf(@formula($resp ~ x + $terms)$sig)")), fam; data = d)
+            @test length(simulate(fit; data = d, rng = Random.Xoshiro(1))) == length(d.x)
+            @test size(bootstrap_summary(fit; data = d, B = 2, rng = Random.Xoshiro(1)), 1) == length(coef(fit))
         end
     end
 end

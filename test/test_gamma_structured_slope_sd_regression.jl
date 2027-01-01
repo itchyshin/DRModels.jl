@@ -6,6 +6,7 @@
 # kernel (spatial). Each fit's Laplace objective is checked against a dense,
 # independently coded Laplace oracle.
 using DRModels, Test, Random, LinearAlgebra, Statistics
+using StableRNGs
 import Distributions
 
 function _gamma_slope_dense_laplace(theta, y, Xmu, x, Zobs, gidx, C)
@@ -38,7 +39,7 @@ function _gamma_slope_response(rng, eta, sigma)
 end
 
 @testset "Gamma relmat slope-only SD regression (raw K, dense oracle)" begin
-    rng = MersenneTwister(20261102)
+    rng = StableRNG(20261102)
     G, m = 30, 14
     R = 0.4 .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     scale = collect(range(0.7, 1.7; length = G))
@@ -83,7 +84,7 @@ end
 end
 
 @testset "Gamma coordinate spatial slope-only SD regression (native kernel, dense oracle)" begin
-    rng = MersenneTwister(20261103)
+    rng = StableRNG(20261103)
     G, m = 30, 14
     coords = hcat(mod.(0:(G - 1), 6), div.(0:(G - 1), 6)) .* 1.3
     D = [sqrt(sum(abs2, coords[i, :] .- coords[j, :])) for i in 1:G, j in 1:G]
@@ -115,7 +116,7 @@ end
 end
 
 @testset "Gamma phylogenetic slope-only SD regression (raw tree covariance, dense oracle)" begin
-    rng = MersenneTwister(20261104)
+    rng = StableRNG(20261104)
     p, m = 16, 16
     tree = random_balanced_tree(p; branch_length = 0.2)
     ztip = repeat([-1.0, 1.0], p ÷ 2)

@@ -1,11 +1,20 @@
 # gamma.jl — Gamma family for strictly-positive continuous responses (durations,
 # sizes, concentrations). Log link on the mean μ; the `sigma` slot carries σ =
 # the coefficient of variation, mapped to the shape α = 1/σ² (so var = μ²σ² and
-# coef(:sigma) is log σ). Likelihood Gamma(α, μ/α) (shape–scale, mean μ). Fixed
-# effects, ML. `Distributions.Gamma` is used qualified — DRModels exports its own
-# `Gamma` family.
+# coef(:sigma) is log σ). Likelihood Gamma(α, μ/α) (shape–scale, mean μ).
 
-import Distributions
+# At large shape the usual logpdf subtracts terms of order α log α.
+# Separate the Stirling remainder and the unit deviance instead. Near the
+# mean, expand exp(x) - 1 - x before multiplying by α (drmTMB #1504).
+@inline function _gamma_row_logpdf(y, ημ, ησ)
+    α = exp(-2 * ησ)
+    ly = log(y)
+    x = ly - ημ
+    d = abs(x) < 0.01 ?
+        x^2 * evalpoly(x, (1/2, 1/6, 1/24, 1/120, 1/720, 1/5040)) :
+        expm1(x) - x
+    return -ησ - 0.5 * log(2π) - _lgamma_stirling_rem(α) - ly - α * d
+end
 
 """
     Gamma()
@@ -27,9 +36,6 @@ group-constant SD predictors.
 `sigma(fit)` includes the fitted conditional group modes; `predict_parameters`
 reports the population-level sigma predictor alongside the separate SD
 prediction.
-
-!!! note
-    `DRModels.Gamma` shadows `Distributions.Gamma`; qualify the latter if you need it.
 
 ```julia
 fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gamma(); data = dat)
@@ -60,7 +66,7 @@ fit_ind = drm(bf(@formula(y ~ x + (1 | g) + (0 + x | g)), @formula(sigma ~ 1)), 
 exp.(coef(fit_ind, :resd))         # SDs of the intercept and slope effects
 ```
 """
-struct Gamma end
+Gamma
 
 # FX3b: `se = false` is recorded on the fit (`DrmFit.uncertainty`), so
 # `convergence_status` does not read the skipped (NaN) covariance as a failure.
@@ -75,6 +81,9 @@ function _drm_gamma_fit(f::DrmFormula, fam::Gamma; data, tree = nothing, K = not
     A, ids = _ainv_as_labelled_A(f, data, A, Ainv, ids)   # `Ainv` (precision) -> labelled covariance `A`
     _drm_entry_guard(f, fam, data; tree = tree, K = K, A = A, coords = coords)   # #1027 #1022 #1010
     _reject_method_as_marginal(fam, method)
+    # #1219: `maxit` / `start` / `multi_start` with a random intercept are honoured by the default
+    # `(1 | g)` fitter only.
+    _ctl_require_default_route(fam, marginal === :LA, "`marginal`")
     if !isempty(_sd_parts(f)) || !isempty(_sdphylo_parts(f))
         A = _resolve_relatedness_labels(f, data, A, ids; coords = coords)   # #957: match `A` by label (SD routes too)
         coords = _resolve_coords_labels(f, data, coords, ids)   # #957
@@ -85,8 +94,9 @@ function _drm_gamma_fit(f::DrmFormula, fam::Gamma; data, tree = nothing, K = not
         return _drm_ordinary_laplace(f, fam; data = data, tree = tree, K = K, A = A,
                                      coords = coords, g_tol = g_tol, se = se, method = method)
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
-        drm(f, fam; data = data_observed, tree = tree, K = K, A = A,
-            coords = coords, g_tol = g_tol, se = se, marginal = marginal, method = method, ids = ids)
+        K_o, A_o, coords_o = _relatedness_for_observed_rows(f, data, data_observed, K, A, coords, ids)
+        drm(f, fam; data = data_observed, tree = tree, K = K_o, A = A_o,
+            coords = coords_o, g_tol = g_tol, se = se, marginal = marginal, method = method, ids = ids)
     end
     missing_fit !== nothing && return missing_fit
     A = _resolve_relatedness_labels(f, data, A, ids; coords = coords)   # #957: match `A` by label
@@ -458,6 +468,7 @@ function _fit_gamma_animal_intercept_slope_laplace(fam, y, Xmu, Xsigma,
     sd0 = exp.(Zgs[1] * theta[ranges[1]])
     sd1 = exp.(Zgs[2] * theta[ranges[2]])
     scales = Dict{Symbol,Vector{Float64}}(:sigma => fill(exp(theta[pmu + 1]), length(y)))
+    _record_clamps!(scales; sigma = (-4.0, 4.0))
     scales[blocks[1]] = sd0[gidx]
     scales[blocks[2]] = sd1[gidx]
     scales[Symbol(string(blocks[1]), "_group")] = sd0
@@ -476,6 +487,7 @@ function _fit_gamma_animal_intercept_slope_laplace(fam, y, Xmu, Xsigma,
         length(y), _laplace_outer_converged(result, nll_hat, gf, theta,
         length(y), g_tol), Dict(:mu => exp.(Xmu * theta[1:pmu])),
         Dict(:mu => Vector{Float64}(y)), scales)
+    _warn_sd_route_clamp("Gamma animal intercept-and-slope SD regression", theta[pmu + 1])   # #959
     return _withiterations(_withnll(fit, _nll_pinned(nll, theta, nll_hat)), Optim.iterations(result))
 end
 
@@ -971,6 +983,7 @@ function _fit_gamma_structured_sd_laplace(fam, y, Xmu, Xsigma, Zobs, Zg, gidx,
     scales = Dict(:sigma => fill(exp(theta_hat[pmu + 1]), length(y)),
                   group_key => sdgroup, scale_key => sdgroup[sd_group_index],
                   index_key => Float64.(sd_group_index))
+    _record_clamps!(scales; sigma = (-4.0, 4.0))
     scale_key === :sd_phylo && (scales[:tree_tip_index] = Float64.(sd_group_index))
     # b34: record the conditional field at theta_hat (fresh inner solve; `last_b`
     # was moved by the finite-difference stencils above). Phylogenetic fields are
@@ -989,6 +1002,7 @@ function _fit_gamma_structured_sd_laplace(fam, y, Xmu, Xsigma, Zobs, Zg, gidx,
     end
     fit = DrmFit(fam, blocks, names, theta_hat, Matrix(V), -nll_hat, length(y),
                  converged, means, obs, scales)
+    _warn_sd_route_clamp("Gamma structured SD regression", theta_hat[sigma_index])   # #959
     return _withiterations(_withnll(fit, _nll_pinned(nll, theta_hat, nll_hat)), Optim.iterations(result))
 end
 
@@ -1043,9 +1057,7 @@ function _fit_gamma_sd_regression(fam::Gamma, y, Xmu, Xsigma, Zg, gidx, G,
         sdgroup = exp.(Zg * alpha)
         cache = bcache[Threads.threadid()]
         ll = (i, eta) -> begin
-            mu = exp(clamp(eta, -30.0, 30.0))
-            shape = exp(-2 * eta_sigma[i])
-            Distributions.logpdf(Distributions.Gamma(shape, mu / shape), y[i])
+            _gamma_row_logpdf(y[i], clamp(eta, -30.0, 30.0), eta_sigma[i])
         end
         total = zero(eltype(theta))
         for gi in 1:G
@@ -1078,6 +1090,7 @@ function _fit_gamma_sd_regression(fam::Gamma, y, Xmu, Xsigma, Zg, gidx, G,
     scales = Dict(:sigma => exp.(Xsigma * theta_hat[(pmu+1):(pmu+psigma)]),
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, theta_hat, V, -nll(theta_hat), n,
                         Optim.converged(res), means, obs, scales), nll),
@@ -1107,10 +1120,7 @@ function _fit_gamma_sigma_sd_regression(fam::Gamma, y, Xmu, Xsigma, Wsd,
         sd_group = exp.(Wsd * alpha)
         modes = mode_cache[Threads.threadid()]
         ll = (i, eta) -> begin
-            mu = exp(clamp(eta_mu[i], -30.0, 30.0))
-            log_sigma = clamp(eta, -15.0, 15.0)
-            shape = exp(-2 * log_sigma)
-            Distributions.logpdf(Distributions.Gamma(shape, mu / shape), y[i])
+            _gamma_row_logpdf(y[i], clamp(eta_mu[i], -30.0, 30.0), clamp(eta, -15.0, 15.0))
         end
         total = zero(eltype(theta))
         for gi in 1:G
@@ -1152,6 +1162,7 @@ function _fit_gamma_sigma_sd_regression(fam::Gamma, y, Xmu, Xsigma, Wsd,
                   :sd_group => sd_group, :sd => sd_group[gidx],
                   :sd_group_index => Float64.(gidx),
                   :aghq_nodes => [Float64(K)])
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     fit = _withiterations(_withnll(DrmFit(fam, blocks, names, theta_hat, V,
         -nll(theta_hat), n, Optim.converged(result), means, observed, scales), nll),
         Optim.iterations(result))
@@ -1171,8 +1182,7 @@ function _fit_gamma_ranef(fam::Gamma, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_t
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; σb = exp(θ[pμ+pσ+1])
         η0 = Xμ * βμ; ησ = clamp.(Xσ * βσ, -15.0, 15.0)
-        ll = (i, η) -> (μ = exp(clamp(η, -30.0, 30.0)); α = exp(-2 * ησ[i]);
-                        Distributions.logpdf(Distributions.Gamma(α, μ / α), y[i]))
+        ll = (i, η) -> _gamma_row_logpdf(y[i], clamp(η, -30.0, 30.0), ησ[i])
         L = reshape([σb], 1, 1)
         return -_aghq_marginal_loglik(ll, members, η0, Zre, L, rule, bcache)
     end
@@ -1180,12 +1190,13 @@ function _fit_gamma_ranef(fam::Gamma, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_t
     α0 = max(ȳ^2 / max(v, eps()), 0.5)
     θ0 = zeros(pμ + pσ + 1)
     θ0[1] = log(ȳ + eps()); θ0[pμ+1] = -0.5 * log(α0); θ0[pμ+pσ+1] = log(0.5)
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    res = _ctl_optimize_nll(nll, θ0; g_tol = g_tol, cache = bcache, converged = Optim.converged)   # control: maxit / start / multi_start (#1219)
     θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
@@ -1209,8 +1220,7 @@ function _fit_gamma_corr_ranef(fam::Gamma, y, Xμ, Xσ, xs, gidx, G, nmμ, nmσ,
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
         L = _corr_ranef_L(θ[pμ+pσ+1], θ[pμ+pσ+2], θ[pμ+pσ+3])
         η0 = Xμ * βμ; ησ = clamp.(Xσ * βσ, -15.0, 15.0)
-        ll = (i, η) -> (μ = exp(clamp(η, -30.0, 30.0)); α = exp(-2 * ησ[i]);
-                        Distributions.logpdf(Distributions.Gamma(α, μ / α), y[i]))
+        ll = (i, η) -> _gamma_row_logpdf(y[i], clamp(η, -30.0, 30.0), ησ[i])
         return -_aghq_marginal_loglik(ll, members, η0, Zre, L, rule, cache; count_resets=count_resets)
     end
     nll(θ) = nll_with_cache(θ, bcache)
@@ -1226,6 +1236,7 @@ function _fit_gamma_corr_ranef(fam::Gamma, y, Xμ, Xσ, xs, gidx, G, nmμ, nmσ,
     names = [:mu => nmμ, :sigma => nmσ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales),
@@ -1245,8 +1256,7 @@ function _fit_gamma(fam::Gamma, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset = nothing
         ησ = _softclamp.(Xσ * βσ, -15.0, 15.0, 3.0)   # α = exp(-2ησ) > 0 finite
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            μ = exp(ημ[i]); α = exp(-2 * ησ[i])  # shape = 1/σ²
-            s -= w[i] * (Distributions.logpdf(Distributions.Gamma(α, μ / α), y[i]))
+            s -= w[i] * _gamma_row_logpdf(y[i], ημ[i], ησ[i])
         end
         return s
     end
@@ -1263,6 +1273,7 @@ function _fit_gamma(fam::Gamma, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset = nothing
     names = [:mu => nmμ, :sigma => nmσ]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))  # response-scale μ̂
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0, 3.0))
+    _record_clamps!(scales; sigma = (-15.0, 15.0, 3.0))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
         Optim.iterations(res))
