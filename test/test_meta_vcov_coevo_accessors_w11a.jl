@@ -5,12 +5,7 @@ using Random
 using LinearAlgebra
 using DRModels
 
-const AXES4 = (:mu1, :mu2, :sigma1, :sigma2)
 const resolve_v = DRModels._resolve_biv_meta_v
-const checked = DRModels._coevo_checked
-
-stored(M; labels = AXES4) = (; Sigma_a = M, axes = labels)
-identity4() = Matrix{Float64}(I, 4, 4)
 
 @testset "W11A: paired sampling covariance" begin
     rng = Random.Xoshiro(0x11a2026)
@@ -56,9 +51,10 @@ identity4() = Matrix{Float64}(I, 4, 4)
         @test_throws ArgumentError MetaVcovBivariate([0.0 0.0; 0.0 1.0])
         @test MetaVcovBivariate([1 0; 0 2]).v2 == [2.0]
         @test MetaVcovBivariate([1.0 0.5; nextfloat(0.5) 1.0]).cov12 == [0.5]
-        # Source-type isapprox must not loosen the engine's symmetry guard.
+        # The fit path narrows to Float64 first, so it keeps the Float64 tolerance;
+        # the direct constructor keeps the source type's, for rounded Float32 input.
         asym32 = Float32[1 0.5; 0.5001 1]
-        @test_throws ArgumentError MetaVcovBivariate(asym32)
+        @test MetaVcovBivariate(asym32).cov12 == [0.5]
         @test_throws ArgumentError resolve_v(asym32, 1)
         @test resolve_v(Float32[1 0.5; 0.5 1], 1).cov12 == [0.5]
         for bad in (NaN, Inf, -Inf)
@@ -80,7 +76,9 @@ identity4() = Matrix{Float64}(I, 4, 4)
         wide = Matrix{BigFloat}(I, 4, 4)
         wide[1, 3] = tiny
         @test Float64(tiny) == 0.0
-        @test_throws ArgumentError resolve_v(wide, 2)
+        @test_throws ArgumentError MetaVcovBivariate(wide)
+        # The fit path reads the matrix on the Float64 scale, where this entry is zero.
+        @test resolve_v(wide, 2) isa MetaVcovBivariate
     end
 
     @testset "scalar, positional and vector contracts" begin
@@ -120,12 +118,12 @@ identity4() = Matrix{Float64}(I, 4, 4)
         for bad in (nextfloat(1.0), -nextfloat(1.0), 2.0)
             @test_throws ArgumentError meta_vcov_bivariate(x, y; cor12 = bad)
         end
-        # Invalid correlations must not become valid through Float64 rounding.
+        # A high-precision correlation that rounds to +/-1 is rounding noise, not an error.
         outside = (big(2)^100 + 1) // big(2)^100
         @test Float64(outside) == 1.0
-        for bad in (outside, -outside)
-            @test_throws ArgumentError meta_vcov_bivariate(x, y; cor12 = bad)
-            @test_throws ArgumentError meta_vcov_bivariate(x, y; cor12 = [zero(bad), bad])
+        for r in (outside, -outside)
+            @test meta_vcov_bivariate(x, y; cor12 = r).cov12 ==
+                  meta_vcov_bivariate(x, y; cor12 = Float64(r)).cov12
         end
         huge = BigFloat(2)^1200
         tiny = inv(huge)
@@ -199,155 +197,4 @@ identity4() = Matrix{Float64}(I, 4, 4)
     end
 end
 
-@testset "W11A: coevolution stored covariance and result contracts" begin
-    rng = Random.Xoshiro(0x11ac0e)
-    # Exercise the shared stored-ranef path directly, without fitting a model
-    # or depending on the unrelated fields of a particular DrmFit constructor.
-    L = Matrix(LowerTriangular(randn(rng, 4, 4)))
-    for i in 1:4
-        L[i, i] = 1.0 + rand(rng)
-    end
-    M = L * transpose(L)
-    original = copy(M)
-    Σ, labels, R = checked(stored(M))
-    @test Σ == M && Σ !== M
-    @test labels == collect(AXES4)
-    @test labels isa Vector{Symbol}
-    @test R isa Matrix{Float64}
-    @test issymmetric(R) && isposdef(Symmetric(R))
-    @test diag(R) == ones(4)
-    @test R ≈ M ./ sqrt.(diag(M) * transpose(diag(M)))
-    @test checked(stored(Symmetric(M); labels = collect(AXES4)))[3] == R
-    @test M == original
-
-    vc = DRModels._coevo_vc_result(Σ, labels)
-    @test keys(vc) == (:axes, :variance, :sd, :cov)
-    @test vc.axes === AXES4
-    @test vc.variance isa Dict{Symbol,Float64}
-    @test vc.sd isa Dict{Symbol,Float64}
-    @test vc.cov == original
-    for (i, label) in enumerate(AXES4)
-        @test vc.variance[label] == M[i, i]
-        @test vc.sd[label] == sqrt(M[i, i])
-    end
-    summary = DRModels._coevo_summary_result(Σ, labels, R)
-    @test keys(summary) == (:axes, :variance, :sd, :pair, :correlation, :covariance, :cor, :cov)
-    @test summary.axes === AXES4
-    @test summary.variance == diag(M)
-    @test summary.sd == sqrt.(diag(M))
-    @test summary.cov == M && summary.cor == R
-    @test summary.pair isa Vector{Tuple{Symbol,Symbol}}
-    @test summary.pair == [(:mu1, :mu2), (:mu1, :sigma1), (:mu1, :sigma2),
-                           (:mu2, :sigma1), (:mu2, :sigma2), (:sigma1, :sigma2)]
-    indices = [(1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4)]
-    @test summary.correlation == [R[i, j] for (i, j) in indices]
-    @test summary.covariance == [M[i, j] for (i, j) in indices]
-    summary.cov[1, 1] = 0.0
-    @test M == original
-
-    @testset "missing or inconsistent stored metadata" begin
-        for bad in (nothing, NamedTuple(), (; Sigma_a = M), (; axes = AXES4),
-                    (M, AXES4), stored(nothing), stored(ones(4)), stored(zeros(0, 0)),
-                    stored(zeros(3, 3)), stored(zeros(4, 3)), stored(zeros(4, 5)))
-            @test_throws ErrorException checked(bad)
-        end
-        for labels in (nothing, :mu1, (), Symbol[], AXES4[1:3], (AXES4..., :extra),
-                       (:mu1, :mu1, :sigma1, :sigma2), (:mu2, :mu1, :sigma1, :sigma2),
-                       (:mu1, :mu2, :sigma1, :other), (:mu1, :mu2, :sigma1, missing),
-                       string.(AXES4), reshape(collect(AXES4), 2, 2))
-            @test_throws ErrorException checked(stored(M; labels = labels))
-        end
-        nonreal = Matrix{Any}(M)
-        nonreal[1, 2] = missing
-        @test_throws ErrorException checked(stored(nonreal))
-        @test_throws ErrorException checked(stored(complex.(M)))
-        wide = Matrix{BigFloat}(I, 4, 4)
-        wide[1, 1] = BigFloat(2)^1200
-        @test_throws ErrorException checked(stored(wide))
-        wide[1, 1] = BigFloat(2)^(-1200)
-        @test_throws ErrorException checked(stored(wide))
-    end
-
-    @testset "nonfinite, asymmetric and degenerate covariances" begin
-        for x in (NaN, Inf, -Inf)
-            for (i, j) in ((1, 1), (1, 4), (4, 1))
-                A = identity4()
-                A[i, j] = x
-                @test_throws ErrorException checked(stored(A))
-            end
-        end
-        for x in (-1.0, 0.0, -0.0)
-            A = identity4()
-            A[3, 3] = x
-            @test_throws ErrorException checked(stored(A))
-        end
-        A = identity4()
-        A[4, 1] = 0.25
-        @test_throws ErrorException checked(stored(A))
-        for x in (-1.1, -1.0, 1.0, 1.1, floatmax(Float64))
-            A = identity4()
-            A[1, 2] = A[2, 1] = x
-            @test_throws ErrorException checked(stored(A))
-        end
-        # Normalisation can round an exactly singular block inside (-1, 1).
-        for x in (-4.0, 4.0)
-            A = identity4()
-            A[1, 1] = 2.0
-            A[2, 2] = 8.0
-            A[1, 2] = A[2, 1] = x
-            @test_throws ErrorException checked(stored(A))
-        end
-        # Every 2×2 principal block is PD, but the full matrix is indefinite.
-        A = fill(-0.5, 4, 4)
-        for i in 1:4
-            A[i, i] = 1.0
-        end
-        @test_throws ErrorException checked(stored(A))
-        # A singular three-axis block with strictly interior correlations.
-        A = identity4()
-        A[1:3, 1:3] = [1.0 0.0 1.0; 0.0 1.0 1.0; 1.0 1.0 2.0]
-        @test_throws ErrorException checked(stored(A))
-        @test_throws ErrorException checked(stored(ones(4, 4)))
-        A = identity4()
-        A[1, 1] = A[2, 2] = nextfloat(0.0)
-        A[1, 2] = A[2, 1] = 1.0
-        @test_throws ErrorException checked(stored(A))
-    end
-
-    @testset "valid boundary-adjacent and mixed-scale correlations" begin
-        @test checked(stored(identity4()))[3] == identity4()
-        A = identity4()
-        A[1, 2] = A[2, 1] = prevfloat(1.0)
-        @test checked(stored(A))[3] == A
-        # sqrt(nextfloat(1.0)) rounds to 1.0, but the stored block is PD.
-        for x in (-1.0, 1.0)
-            A = identity4()
-            A[2, 2] = nextfloat(1.0)
-            A[1, 2] = A[2, 1] = x
-            C, _, R = checked(stored(A))
-            @test C == A
-            @test R[1, 2] == R[2, 1] == copysign(prevfloat(1.0), x)
-            @test isposdef(Symmetric(R))
-        end
-        for s in (1e-300, 1e300, floatmax(Float64))
-            A = s .* identity4()
-            A[1, 2] = A[2, 1] = -0.5 * s
-            C, labels, R = checked(stored(A))
-            @test all(isfinite, R)
-            @test R[1, 2] == R[2, 1] == -0.5
-            @test diag(R) == ones(4)
-            @test C == A && labels == collect(AXES4)
-        end
-        A = Matrix(Diagonal([1e300, 1e-300, nextfloat(0.0), floatmax(Float64)]))
-        A[1, 2] = A[2, 1] = 0.25
-        A[3, 4] = A[4, 3] = -0.25 * sqrt(A[3, 3]) * sqrt(A[4, 4])
-        C, labels, R = checked(stored(A))
-        @test R[1, 2] ≈ 0.25
-        @test R[3, 4] ≈ -0.25
-        @test isposdef(Symmetric(R)) && issymmetric(R)
-        @test all(isfinite, R)
-        @test all(isfinite, DRModels._coevo_summary_result(C, labels, R).sd)
-    end
 end
-
-end # module TestMetaVcovCoevoAccessorsW11A

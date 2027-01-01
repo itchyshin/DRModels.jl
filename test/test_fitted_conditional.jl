@@ -349,17 +349,20 @@ end
 
 @testset "fitted(): internal keys do not leak into user output (review of #1324)" begin
     d = _fc_data()
+    # the fitted modes, and the clamp bands of #1796
+    # :eta_nu is the stored Student link value of nu (Refs #2070), bookkeeping like the records above
+    internal(k) = startswith(String(k), "cond_") || startswith(String(k), "clamp_") || k === :eta_nu
     for fit in (drm(bf(@formula(y_st ~ x1 + (1 | g)), @formula(sigma ~ 1), @formula(nu ~ 1)), Student(); data = d),
                 drm(bf(@formula(y_tw ~ x1 + (1 | g)), @formula(sigma ~ 1), @formula(nu ~ 1)), Tweedie(); data = d),
                 drm(bf(@formula(y_gam ~ x1 + (1 | g)), @formula(sigma ~ 1)), DRModels.Gamma(); data = d))
         @test haskey(fit.scales, :cond_fit_eta_re)                  # the record exists ...
         s = sigma(fit)
         ks = s isa AbstractDict ? Set(keys(s)) : Set([:sigma])
-        @test !any(k -> startswith(String(k), "cond_"), ks)         # ... and is not in sigma(fit)
-        # the table is what the fit's own scales were before the record existed
-        old = Dict(k => v for (k, v) in fit.scales if !startswith(String(k), "cond_"))
+        @test !any(internal, ks)         # ... and is not in sigma(fit)
+        # the table is what the fit's own scales were before these records existed
+        old = Dict(k => v for (k, v) in fit.scales if !internal(k))
         s isa AbstractDict ? (@test s == old) : (@test s == old[:sigma])
-        @test !any(k -> startswith(String(k), "cond_"), keys(DRModels._bridge_dpars(fit)))
+        @test !any(internal, keys(DRModels._bridge_dpars(fit)))
     end
 end
 
