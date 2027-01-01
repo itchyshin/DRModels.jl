@@ -3502,8 +3502,9 @@ function _fitted_mean(fit::DrmFit, mu = fit.means[:mu]; sigma = nothing)
 end
 
 """
-    residuals(fit; type = :response, rng = Random.default_rng(),
-              re = :conditional, quantile_reference = :marginal)
+    residuals(fit; type = :response, rng = Random.default_rng(), re = :conditional,
+              quantile_reference = :marginal, rule = :native)
+    residuals(fit, :pearson; rule = :drmtmb)
 
 Model residuals. `type` selects the kind:
 
@@ -3609,7 +3610,7 @@ The per-family parameter → distribution map lives in `_conditional_dist`
 (reused by future `simulate`/PIT checks). Tweedie and SkewNormal throw an
 `ArgumentError`.
 
-`type = :pearson` returns `(y − E[Y]) / √Var[Y]` with the mean and variance of the fitted
+By default, `type = :pearson` returns `(y − E[Y]) / √Var[Y]` with the mean and variance of the fitted
 distribution of each observation, as drmTMB's `residuals(fit, type = "pearson")`. It is
 implemented for fixed-effect fits of the families for which drmTMB defines it: Gaussian,
 Student, SkewNormal, LogNormal, Gamma, Tweedie, Beta, ZeroOneBeta, Binomial, BetaBinomial,
@@ -3629,6 +3630,12 @@ structured or temporal terms throw an `ArgumentError` that names the family. A d
 `meta_V(v)` without a random effect is a fixed-effect fit and is supported. The result has
 one entry per kept row, as for `:response` and `:quantile` and as in drmTMB: rows dropped for
 a missing response are not returned.
+
+For fixed-effect bivariate Gaussian ML fits, use
+`residuals(fit; type=:pearson, rule=:drmtmb)` to whiten each pair in response
+order. The two columns use the Cholesky factor of the total covariance,
+including any known sampling covariance. Zero-weight rows return two
+`missing` values. The native Pearson rule still requires a univariate fit.
 
 `temporal()` fits (as drmTMB's Pearson residuals; for AR1 and OU, drmTMB's
 quantile residuals are the same numbers):
@@ -3662,8 +3669,17 @@ the mean the two agree. `:plugin` throws where the modes are not kept per row (a
 does), for a random effect on `sigma`, and for `ZeroOneBeta` / `CumulativeLogit` with a random effect.
 AR1 / OU fits are already plug-in under both settings.
 """
-function residuals(fit::DrmFit; type::Symbol = :response, rng = Random.default_rng(),
-                   re::Symbol = :conditional, quantile_reference::Symbol = :marginal)
+function residuals(fit::DrmFit; type = :response, rng = Random.default_rng(),
+                   re::Symbol = :conditional, quantile_reference::Symbol = :marginal,
+                   rule = :native)
+    if rule === :drmtmb
+        type in (:pearson, "pearson") || throw(ArgumentError(
+            "residuals: the drmTMB rule supports bivariate Gaussian Pearson residuals"))
+        re === :conditional && quantile_reference === :marginal || throw(ArgumentError(
+            "residuals: re and quantile_reference do not apply to Pearson residuals"))
+        return _biv_pearson_residuals(fit)
+    end
+    rule === :native || throw(ArgumentError("residuals: rule must be :native or :drmtmb"))
     if type === :response
         _check_fitted_re(re, :residuals)
         if haskey(fit.means, :mu)
@@ -3699,6 +3715,35 @@ function residuals(fit::DrmFit; type::Symbol = :response, rng = Random.default_r
     else
         throw(ArgumentError("residuals: `type` must be :response, :quantile or :pearson (got :$type)"))
     end
+end
+
+residuals(fit::DrmFit, type; kwargs...) = residuals(fit; type, kwargs...)
+
+function _biv_pearson_residuals(fit)
+    V = _biv_sampling_covariance(fit)
+    e = residuals(fit)
+    s1, s2, rho = (fit.scales[k] for k in (:sigma1, :sigma2, :rho12))
+    if V !== nothing
+        all(isfinite, e[:mu1]) && all(isfinite, e[:mu2]) || throw(ArgumentError(
+            "Pearson residuals with sampling covariance require both responses on every row"))
+        cov12 = V.cov12 .+ rho .* s1 .* s2
+        s1 = hypot.(s1, sqrt.(V.v1))
+        s2 = hypot.(s2, sqrt.(V.v2))
+        rho = cov12 ./ (s1 .* s2)
+    end
+    # Forward substitution for each 2 x 2 block. With only response 2
+    # observed its marginal standardisation is already the whole solve.
+    z = hcat(e[:mu1] ./ s1, e[:mu2] ./ s2)
+    w = weights(fit)
+    for i in eachindex(rho)
+        if w !== nothing && iszero(w[i])
+            z[i, :] .= NaN
+        elseif !isnan(z[i, 1])
+            r = rho[i]
+            z[i, 2] = (z[i, 2] - r * z[i, 1]) / sqrt((1 - r) * (1 + r))
+        end
+    end
+    return any(isnan, z) ? map(x -> isnan(x) ? missing : x, z) : z
 end
 
 # Shared predicate: `fit.scales` keys that are fit context or bookkeeping, not
