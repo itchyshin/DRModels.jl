@@ -67,10 +67,15 @@ Base.showerror(io::IO, e::PhyloCorPenaltyNeedsTwoSD) = print(io, e.msg)
 
 """
     drm_phylo_penalty(; sd_u = 1.0, sd_alpha = 0.05, cor_sd = nothing)
+    drm_phylo_penalty(sd_u, sd_alpha = 0.05, cor_sd = nothing)
 
 A PC-prior-style penalty on phylogenetic variance components — the Julia twin of
 drmTMB's `drm_phylo_penalty()`. Passing it to [`drm`](@ref) as `penalty = …`
 turns the fit into a **MAP** estimate.
+
+As in R, named arguments take their slots first. For example,
+`drm_phylo_penalty(0.4, 0.75; sd_alpha = 0.025)` sets `sd_u` to 0.4 and
+`cor_sd` to 0.75. Supply finite numbers for the scales and probability.
 
 - `sd_u`, `sd_alpha`: an exponential prior on each phylogenetic SD, calibrated so
   that a priori `P(sd > sd_u) = sd_alpha`. Smaller `sd_u` shrinks harder.
@@ -117,19 +122,28 @@ fit.phylo_penalty        # the penalty at the optimum
 loglik(fit)              # UNPENALIZED data log-likelihood
 ```
 """
-function drm_phylo_penalty(; sd_u::Real = 1.0, sd_alpha::Real = 0.05,
-                           cor_sd::Union{Nothing,Real} = nothing)
-    (isfinite(sd_u) && sd_u > 0) ||
+function drm_phylo_penalty(; sd_u = 1.0, sd_alpha = 0.05, cor_sd = nothing)
+    numeric(x) = x isa Real && !(x isa Bool) && isfinite(x)
+    (numeric(sd_u) && sd_u > 0) ||
         throw(ArgumentError("drm_phylo_penalty: `sd_u` must be a single positive number (got $sd_u)"))
-    (isfinite(sd_alpha) && 0 < sd_alpha < 1) ||
+    (numeric(sd_alpha) && 0 < sd_alpha < 1) ||
         throw(ArgumentError("drm_phylo_penalty: `sd_alpha` must be a single number in (0, 1) (got $sd_alpha)"))
     if cor_sd !== nothing
-        (isfinite(cor_sd) && cor_sd > 0) ||
+        (numeric(cor_sd) && cor_sd > 0) ||
             throw(ArgumentError("drm_phylo_penalty: `cor_sd` must be a single positive number or nothing (got $cor_sd)"))
     end
     rate = -log(Float64(sd_alpha)) / Float64(sd_u)
     return PhyloPenalty(Float64(sd_u), Float64(sd_alpha), rate,
                         cor_sd === nothing ? nothing : Float64(cor_sd))
+end
+
+function drm_phylo_penalty(value, rest...; kwargs...)
+    # R fills the first unmatched formal with each unnamed argument.
+    for name in (:sd_u, :sd_alpha, :cor_sd)
+        haskey(kwargs, name) && continue
+        return drm_phylo_penalty(rest...; kwargs..., name => value)
+    end
+    throw(ArgumentError("drm_phylo_penalty: too many arguments"))
 end
 
 # ---------------------------------------------------------------------------
