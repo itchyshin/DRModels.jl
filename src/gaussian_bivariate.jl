@@ -325,8 +325,8 @@ fit = drm(
         end
         sigma_re === nothing || return _fit_bivariate_sigma_re(f, fam, data, fixed, sigma_re;
                                                                g_tol = Float64(g_tol), method = method)
-        return _fit_bivariate_ordinary_re(f, fam, data, fixed, ordinary_re;
-                                          g_tol = Float64(g_tol), method = method)
+        run() = _fit_bivariate_ordinary_re(f, fam, data, fixed, ordinary_re; g_tol = Float64(g_tol), method = method)
+        return algorithm === :lbfgs ? _with_reml_engine(run, _REMLEngine(:lbfgs)) : run()
     end
     (structured_marker !== nothing && structured_marker[1] in (:structured_q2, :structured_q4) &&
      structured_marker[2] === :spatial && K !== nothing && coords !== nothing) &&
