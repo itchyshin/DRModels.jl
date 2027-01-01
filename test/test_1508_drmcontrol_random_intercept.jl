@@ -17,6 +17,9 @@ catch e
     (e isa ArgumentError ? "" : "not an ArgumentError: ") * sprint(showerror, e)
 end
 _c1508_ll(fit) = _c1508_quiet(() -> loglikelihood(fit))
+# The fields belong to the L-BFGS search. A REML fit without them uses AI-REML (#2065), which reaches the
+# same optimum by other steps, so "the default fit" here is the L-BFGS one.
+_c1508_base(kw) = get(kw, :method, :ML) === :REML ? (; kw..., algorithm = :lbfgs) : kw
 
 const _C1508 = let rng = MersenneTwister(20261031)
     G = 14; g = repeat(1:G, inner = 6); n = length(g)
@@ -56,7 +59,7 @@ _c1508_routes() = [
 
 @testset "#1508 DRMControl on one random intercept" begin
     @testset "multi_start: start 1 is the default fit ($lab)" for (lab, fam, f, kw) in _c1508_routes()
-        base = _c1508_quiet(() -> drm(f, fam; data = _C1508, kw...))
+        base = _c1508_quiet(() -> drm(f, fam; data = _C1508, _c1508_base(kw)...))
         ms = _c1508_quiet(() -> drm(f, fam; data = _C1508, control = DRMControl(multi_start = 4), kw...))
         info = control_info(ms)
         @test length(info.start_logliks) == 4 && all(isfinite, info.start_logliks)
@@ -91,7 +94,7 @@ _c1508_routes() = [
     end
 
     @testset "maxit and start ($lab)" for (lab, fam, f, kw) in _c1508_routes()
-        base = _c1508_quiet(() -> drm(f, fam; data = _C1508, kw...))
+        base = _c1508_quiet(() -> drm(f, fam; data = _C1508, _c1508_base(kw)...))
         capped = _c1508_quiet(() -> drm(f, fam; data = _C1508, control = DRMControl(maxit = 1), kw...))
         @test !capped.converged
         @test only(control_info(capped).optimizer_runs).iterations <= 1
@@ -155,7 +158,7 @@ _c1508_routes() = [
         @test (DRModels._y_rescale_plan(f, Gaussian(), (; data = d, kw...), (:data, :g_tol)) !== nothing) ==
               (meth === :ML)
         fit(; c...) = _c1508_quiet(() -> drm(f, Gaussian(); data = d, kw..., c...))
-        base = fit()
+        base = _c1508_quiet(() -> drm(f, Gaussian(); data = d, _c1508_base(kw)...))
         @test base.converged
         # multi_start: start 1 is the default fit
         ms = fit(control = DRMControl(multi_start = 4))
