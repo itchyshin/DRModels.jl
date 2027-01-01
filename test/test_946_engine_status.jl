@@ -13,9 +13,10 @@ using Test, LinearAlgebra, Random
     @test rule() === :converged
     @test rule(optimizer_ok = false) === :not_converged
     @test rule(loglik = -Inf) === :not_converged
-    # The shared tolerance: relative gradient 1e-4, here max|g| / 100.
-    @test rule(g = [0.0, 0.0099]) === :converged
-    @test rule(g = [0.0, 0.0101]) === :not_converged
+    # The shared tolerance: a Newton step of 1e-3 standard errors, here g[2] * sqrt(inv(H)[2, 2]).
+    cut = 1e-3 / sqrt(inv(H)[2, 2])
+    @test rule(g = [0.0, 0.99cut]) === :converged
+    @test rule(g = [0.0, 1.01cut]) === :not_converged
     @test rule(g = nothing) === :not_converged
     # A singular, an indefinite and an unavailable Hessian are not an identified optimum.
     @test rule(hess = [1.0 1.0; 1.0 1.0]) === :degenerate
