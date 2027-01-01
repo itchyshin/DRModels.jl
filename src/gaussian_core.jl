@@ -5019,7 +5019,8 @@ function _marginal_summary_component(p)
     p === :rho12 && return "residual-correlation"
     p === :nu && return "shape"
     p in (:zi, :hu, :zoi, :coi) && return "probability"
-    (p === :sd || startswith(string(p), "sd(")) && return "random-effect-sd-model"
+    (p === :sd || p === :sd_phylo || startswith(string(p), "sdtarget_")) &&
+        return "random-effect-sd-model"
     return "distributional-parameter"
 end
 

@@ -83,6 +83,31 @@ using Tables
         @test_throws ArgumentError marginal_parameters(fit, (x = Float64[],))
     end
 
+    @testset "Random-effect SD models are averaged on the variance scale" begin
+        # drmTMB treats every sd(...) model as a standard deviation, whatever the block is
+        # called internally (`:sd`, `:sd_phylo`, `sdtarget_<id>`).
+        for p in (:sd, :sd_phylo, Symbol("sdtarget_00ff"))
+            @test DRModels._marginal_summary_component(p) == "random-effect-sd-model"
+        end
+
+        rng = MersenneTwister(1803)
+        G, m = 40, 8
+        id = repeat(1:G; inner = m)
+        w = repeat(collect(range(-1.0, 1.0; length = G)); inner = m)
+        x = randn(rng, G * m)
+        b = exp.(-0.4 .+ 0.6 .* w[1:m:end]) .* randn(rng, G)
+        y = 0.2 .+ 0.5 .* x .+ b[id] .+ 0.5 .* randn(rng, G * m)
+        fit = drm(bf(@formula(y ~ 1 + x + (1 | id)), @formula(sigma ~ 1),
+                     @formula(sd(id) ~ w)), Gaussian(); data = (; y, x, w, id))
+
+        grid = (x = [0.0, 0.0, 0.0], w = [-1.0, 0.0, 1.0], id = [1, 20, 40])
+        sds = predict_parameters(fit, grid; type = :response)[:sd]
+        out = marginal_parameters(fit, grid; dpar = :sd)
+        @test out.component == ["random-effect-sd-model"]
+        @test only(out.estimate) ≈ sqrt(mean(abs2, sds))
+        @test only(out.estimate) > mean(sds)
+    end
+
     @testset "Bivariate Gaussian residual correlation" begin
         rng = MersenneTwister(1802)
         x = collect(range(-1.5, 1.5; length = 132))
