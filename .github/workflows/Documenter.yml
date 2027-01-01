@@ -1,21 +1,16 @@
 name: Documenter
-# Build once, deploy separately (#757). The REQUIRED `docs` job only BUILDS --
-# on every event -- and never touches gh-pages, so it never joins the repo-wide
-# gh-pages serialisation group and can never be evicted while pending. Two
-# non-required jobs publish the artefact `docs` uploaded, WITHOUT rebuilding:
-#   docs-deploy  -- push to main (dev docs) and version tags (vX.Y minor folder + stable)
-#   docs-preview -- same-repo pull requests (previews/PR<N>)
-# The DocumenterVitepress (npm) build uses Node from NodeJS_20_jll — no setup-node.
+
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ["v*"]
   pull_request:
     branches: [main]
-    # ready_for_review builds the docs when a draft is marked ready (CI speed-up,
-    # Shinichi approved recs 1-4, 4:14 PM MT 29 Nov 2026).
     types: [opened, synchronize, reopened, ready_for_review]
-  workflow_dispatch:
+  workflow_dispatch: null
+  schedule:
+    - cron: 25 5 * * 0
+
 
 concurrency:
   # PR runs share a per-ref group and cancel superseded runs: only the newest
