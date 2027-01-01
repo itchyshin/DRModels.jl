@@ -20,7 +20,7 @@
 #   nll(theta)   = nll*(theta*) + n log(s),  theta* the inverse map above
 
 const _RESCALE_WINDOW = (1e-2, 1e2)
-const _RESCALE_SCALE_KEYS = (:sigma, :nu, :cond_fit_eta_re)
+const _RESCALE_SCALE_KEYS = (:sigma, :nu, :eta_nu, :cond_fit_eta_re)
 
 # Plans and recorded layouts ultimately operate on Float64 coefficients.
 # Reject a scale that is finite in its source type but not representable here.
@@ -293,7 +293,7 @@ function _y_rescale_restore(fit, plan)
     _y_rescale_representable(view(fit.theta, mu_idx), view(θ, mu_idx)) || return nothing
     V = _derived_vcov(v -> _y_rescale_covariance(v, mscale), fit.vcov, 1:p)
     _y_rescale_representable(fit.vcov, V) || return nothing
-    scl(d) = Dict{Symbol,Vector{Float64}}(k => (k === :nu ? copy(v) : v .* s) for (k, v) in d)
+    scl(d) = Dict{Symbol,Vector{Float64}}(k => ((k === :nu || k === :eta_nu) ? copy(v) : v .* s) for (k, v) in d)
     means = Dict{Symbol,Vector{Float64}}(k => v .* s for (k, v) in fit.means)
     obs = Dict{Symbol,Vector{Float64}}(k => v .* s for (k, v) in fit.obs)
     ranef = fit.ranef === nothing ? nothing :

@@ -136,7 +136,7 @@ function _check_drop_keeps_levels(f::Union{DrmFormula,BivariateDrmFormula}, cols
         kind === :phylo && continue
         haskey(cols, grp) || continue
         labels = cols[grp]
-        isequal(unique(labels[keep]), unique(labels)) && continue
+        isequal(unique(_group_key.(labels[keep])), unique(_group_key.(labels))) && continue
         throw(ArgumentError("drm: dropping the $(count(!, keep)) rows with a missing value " *
             "would change the levels of `$grp`, or their order of first appearance, and " *
             "`$kind(1 | $grp)` matches its matrix to those levels by position. Drop the rows " *
@@ -242,13 +242,20 @@ end
 function _refuse_missing_predictor_rows(f::DrmFormula, data)
     Tables.istable(data) || return nothing
     cols = Tables.columntable(data)
-    bad = filter(c -> haskey(cols, c) && any(ismissing, cols[c]), _predictor_columns(f))
+    # R's complete.cases counts NA and NaN, including on unobserved response rows.
+    incomplete(v) = ismissing(v) || (v isa AbstractFloat && isnan(v))
+    bad = filter(c -> haskey(cols, c) && any(incomplete, cols[c]), _predictor_columns(f))
     isempty(bad) && return nothing
-    nbad = count(i -> any(c -> ismissing(cols[c][i]), bad), eachindex(cols[bad[1]]))
+    nbad = count(i -> any(c -> incomplete(cols[c][i]), bad), eachindex(cols[bad[1]]))
     throw(ArgumentError("drm: $nbad rows have a missing predictor value ($(join(bad, ", "))), which " *
         "`miss_control(response = \"include\")` does not accept. Keep the predictors complete, use " *
         "`miss_control(response = \"drop\")` to drop those rows, or model one missing predictor with `mi(x)`."))
 end
+
+# A fit does not store its data or its `missing` control, and the row vectors look the same
+# under "include" and "drop". `centile_data` needs to know which it was, so the fit records it
+# as a bookkeeping entry of `fit.scales`, which every `_with*` rebuilder carries.
+_record_included_response!(fit::DrmFit) = (fit.scales[:response_included] = [1.0]; fit)
 
 # The routes that fit a table already cut to the observed rows return one value per USED row. Under
 # `response = "include"` put them back on the input rows, with `NaN` at a missing response, so the

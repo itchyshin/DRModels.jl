@@ -540,7 +540,7 @@ function _fit_zeroonebeta_phylo_laplace(fam, y, Xμ, nmμ, nmσ, nmz, nmc, label
     aux_from, θβ0, θσ0, zoi, coi = _zeroonebeta_laplace_setup(y, Xμ)
     fit = _fit_phylo_mean_laplace_nuisance(
         fam, Val(:zeroonebeta_fixed), aux_from, n, Xμ, labels, tree, nmμ, nmσ,
-        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = exp,
+        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = _sparse_scored_sigma,
         se = se, polish_iterations = polish_iterations
     )
     return _augment_zeroonebeta_fit(fit, zoi, coi, nmz, nmc, y, n, nb)
@@ -564,7 +564,7 @@ function _fit_zeroonebeta_relmat_laplace(fam, y, Xμ, nmμ, nmσ, nmz, nmc, C,
     aux_from, θβ0, θσ0, zoi, coi = _zeroonebeta_laplace_setup(y, Xμ)
     fit = _fit_general_mean_laplace_nuisance(
         fam, Val(:zeroonebeta_fixed), aux_from, n, Xμ, Q, leaf_node, nmμ, nmσ,
-        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = exp,
+        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = _sparse_scored_sigma,
         se = se, polish_iterations = polish_iterations
     )
     return _augment_zeroonebeta_fit(fit, zoi, coi, nmz, nmc, y, n, nb)
