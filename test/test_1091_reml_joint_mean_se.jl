@@ -74,12 +74,13 @@ r1091_profiled(v, y, X, C) = r1091_full(vcat(r1091_gls(v, y, X, C), v), y, X, C)
 
 relcov(A, B) = maximum(abs.(A .- B) ./ sqrt.(diag(B) * diag(B)'))
 
-# `tol`: DRModels' covariance against drmTMB's and against the dense reference. Four
-# cases agree to 1e-4 or better. On carnivora (a taxonomic tree with near-zero branches)
-# the variance block, a second difference of the sparse restricted objective, is itself
-# 0.4% from drmTMB; that part is older than this change and is not what is tested here.
+# `tol`: DRModels' covariance against drmTMB's and against the dense reference. The variance
+# block comes from the exact gradient of the restricted objective. On carnivora (a taxonomic
+# tree with near-zero branches) that agrees to about 2e-5, the other cases to 1e-6. Second
+# differences of the objective were 0.6% to 1.8% off on carnivora, depending on the machine,
+# so its limit of 1e-3 fails if they come back.
 const R1091_CASES = [("rep3", 1e-4), ("single2x", 1e-4), ("unbalanced", 5e-4),
-                     ("missing", 1e-4), ("carnivora", 1e-2)]
+                     ("missing", 1e-4), ("carnivora", 1e-3)]
 
 @testset "#1091 REML phylo-mean: joint mean-coefficient SEs" begin
     for (case, tol) in R1091_CASES
@@ -171,15 +172,16 @@ end
     @test vcov(fit_na) ≈ vcov(fit_drop) rtol = 1e-6
 end
 
-@testset "#1091 REML phylo-mean: weights and sigma predictors are still refused" begin
-    # No restricted objective exists for these, so there is no REML covariance to report.
+@testset "#1091 REML phylo-mean: weights and EM are still refused" begin
+    # No restricted objective exists for these. A sigma predictor fits (test_aireml_general.jl).
     data, newick, _ = r1091_case("rep3")
     tree = DRModels._bridge_tree(newick)
     n = length(data.y)
     @test_throws ArgumentError drm(r1091_formula(data), Gaussian(); data = data, tree = tree,
                                    method = :REML, weights = fill(2.0, n))
-    @test_throws ArgumentError drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ x)),
-                                   Gaussian(); data = data, tree = tree, method = :REML)
+    fx = drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ x)),
+             Gaussian(); data = data, tree = tree, method = :REML)
+    @test estimation_method(fx) === :REML && isfinite(reml_loglik(fx))
     @test_throws ArgumentError drm(r1091_formula(data), Gaussian(); data = data, tree = tree,
                                    method = :REML, algorithm = :em)
 end

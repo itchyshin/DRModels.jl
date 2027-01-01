@@ -71,7 +71,9 @@ using Test, DRModels, LinearAlgebra, ForwardDiff, DelimitedFiles
         @test isapprox(tablefit.nll(q), dense(q); rtol=1e-8)
         pvalue = .5*((q[2]-.1)/.7)^2 + log(.7) + .5log(2π) +
                  .5*((q[4]+.2)/.5)^2 + log(.5) + .5log(2π)
-        @test isapprox(plain_reml.nll(q), dense(q)-pvalue; rtol=1e-8)
+        a = exp.(Z*q[5:6]); V = ((a*a') .* K)[grp,grp] + Diagonal(exp.(2 .* (X*q[3:4])))
+        restriction = .5*logdet(X' * (V \ X)) - log(2π)
+        @test isapprox(plain_reml.nll(q), dense(q)-pvalue+restriction; rtol=1e-8)
         @test maximum(abs.(ForwardDiff.gradient(fit.nll,q)-ForwardDiff.gradient(dense,q))) < 1e-6
         H1=ForwardDiff.hessian(fit.nll,q); H2=ForwardDiff.hessian(dense,q)
         @test maximum(abs.(H1-H2)./max.(1,abs.(H2))) < 1e-5

@@ -95,12 +95,16 @@ it is too small to support biological recovery or interval claims. It also sets
 an inferential analysis, use a design with enough species and replication, and
 retain the default `q4_vcov = true` when you need Wald uncertainty.
 
-The q=4 ML fit stops on the gradient, `q4_g_tol` (default `1e-4`), or on a
-relative objective change, `q4_f_reltol` (default `1e-7`). With these defaults a
-fit usually stops within `0.005` in log-likelihood of the optimum, and
-occasionally further away on a flat q=4 ridge. Pass `q4_g_tol = 1e-5` and
-`q4_f_reltol = 1e-12` to converge tightly, at about twice the run time. REML q=4
-uses `q4_g_tol` and ignores `q4_f_reltol`.
+The q=4 ML fit stops on the gradient, `q4_g_tol` (default `1e-5`), or on a
+relative objective change, `q4_f_reltol` (default `1e-12`). REML q=4 uses
+`q4_g_tol` with default `1e-4` and ignores `q4_f_reltol`.
+[`convergence_status`](@ref) needs the fit to be within 0.001 standard errors of the
+optimum. Many ML fits on the defaults reach that, not all: some stop short and read
+`:not_converged`, and [`convergence_info`](@ref) shows by how much. A tighter
+`q4_g_tol`, for example `1e-6`, brings some of them closer. With few species or few
+rows per species the optimum itself often has a singular `Σ_a`. The status is then
+`:degenerate`, `:boundary` or `:not_converged`, and some coefficients of `Σ_a` have no
+standard error.
 
 The `:phylocov` coefficient block describes group-level covariance rather than
 a distributional predictor, so
@@ -130,8 +134,10 @@ range, rather than estimating it jointly. Without `spatial_range` the kernel is
 which is drmTMB's native kernel; `fit.ranef.spatial_range` records `m`. An
 explicit `spatial_range = ρ` builds `exp(-d / ρ) + 1e-8 I` instead. The same
 default applies to the q=2 `spatial(1 | site)` route on `mu1` and `mu2`. Before
-this default, these routes used the *mean* pairwise distance. `bootstrap_sigma_a` is available only for tree-based
-phylogenetic fits; calling it for the other structures raises an `ArgumentError`.
+this default, these routes used the *mean* pairwise distance. For this q=4 model `bootstrap_sigma_a` is
+available only for tree-based phylogenetic fits; the other structures raise an
+`ArgumentError`. With the structured term on `mu1` and `mu2` alone, all four
+structures can be bootstrapped.
 
 ```julia
 using DRModels, LinearAlgebra, Random
