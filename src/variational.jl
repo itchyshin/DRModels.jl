@@ -414,7 +414,9 @@ end
 # ELBO and the gradient the optimiser used was not the profile's gradient, so warn
 # too (quiet inside bootstrap refits, `_without_boundary_warnings`, like the
 # sparse-Laplace clamp warning `_warn_at_clamp`;
-# `_va_scored_sigma`'s clamp warning honours the same guard, #1246).
+# `_va_scored_sigma`'s clamp warning honours the same guard, #1246). The fitters keep `ρ` as
+# `fit.scales[:va_inner_ratio]`, so `check_drm(fit).va_inner` can tell an inner failure from
+# an outer one after the fit.
 function _va_inner_converged(ρ::AbstractVector{<:Real}, route::AbstractString)
     bad = count(d -> !(d <= 1), ρ)
     bad == 0 && return true
@@ -504,6 +506,7 @@ function _fit_poisson_ranef_va(fam::Poisson, y, Xμ, gidx, G, nmμ, grp, g_tol;
     dec = zeros(G); modes = zeros(G)
     ll = -nll(θ̂, dec, modes)
     inner_ok = _va_inner_converged(dec, "_fit_poisson_ranef_va")
+    scales[:va_inner_ratio] = dec           # read by `check_drm` (#1246)
     conv = inner_ok && opt_converged
     _record_cond_fit_va!(scales, modes, gidx, inner_ok)   # fitted-row modes for `fitted(fit)` (#1792)
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
@@ -653,6 +656,7 @@ function _fit_binomial_ranef_va(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp, 
     dec = zeros(G); modes = zeros(G)
     ll = -nll(θ̂, dec, modes)
     inner_ok = _va_inner_converged(dec, "_fit_binomial_ranef_va")
+    scales[:va_inner_ratio] = dec           # read by `check_drm` (#1246)
     conv = inner_ok && opt_converged
     _record_cond_fit_va!(scales, modes, gidx, inner_ok)   # fitted-row modes for `fitted(fit)` (#1792)
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
@@ -867,6 +871,7 @@ function _fit_nb2_ranef_va(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ, 
     dec = zeros(G); modes = zeros(G)
     ll = -nll(θ̂, dec, modes)
     inner_ok = _va_inner_converged(dec, "_fit_nb2_ranef_va")
+    scales[:va_inner_ratio] = dec           # read by `check_drm` (#1246)
     conv = inner_ok && opt_converged
     _record_cond_fit_va!(scales, modes, gidx, inner_ok)   # fitted-row modes for `fitted(fit)` (#1792)
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
@@ -1052,6 +1057,7 @@ function _fit_gamma_ranef_va(fam::Gamma, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, 
     dec = zeros(G); modes = zeros(G)
     ll = -nll(θ̂, dec, modes)
     inner_ok = _va_inner_converged(dec, "_fit_gamma_ranef_va")
+    scales[:va_inner_ratio] = dec           # read by `check_drm` (#1246)
     conv = inner_ok && opt_converged
     _record_cond_fit_va!(scales, modes, gidx, inner_ok)   # fitted-row modes for `fitted(fit)` (#1792)
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
@@ -1245,6 +1251,7 @@ function _fit_beta_ranef_va(fam::Beta, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_
     dec = zeros(G); modes = zeros(G)
     ll = -nll(θ̂, dec, modes)
     inner_ok = _va_inner_converged(dec, "_fit_beta_ranef_va")
+    scales[:va_inner_ratio] = dec           # read by `check_drm` (#1246)
     conv = inner_ok && opt_converged
     _record_cond_fit_va!(scales, modes, gidx, inner_ok)   # fitted-row modes for `fitted(fit)` (#1792)
     # loglik field carries the ELBO (a lower bound); label downstream as :VA.
