@@ -205,13 +205,13 @@ end
         mk() = bf(@formula(y ~ x))
         fit = drm(mk(), Gaussian(); data = d5)
         err = try
-            bootstrap_ci(fit; data = d5, B = 3, rng = MersenneTwister(1)); nothing
+            bootstrap_ci(fit; data = d5, B = 3, rng = StableRNG(1)); nothing
         catch e
             e
         end
         @test occursin("drm_listwise", sprint(showerror, err))
         ci = bootstrap_ci(fit; data = drm_listwise(mk(), d5; verbose = false), B = 3,
-                          rng = MersenneTwister(1))
+                          rng = StableRNG(1))
         @test length(ci) == length(coef(fit))
     end
 
@@ -231,7 +231,7 @@ end
 # helper. It dropped the rows in its body (#1089) but, unlike the other families,
 # did not rebuild the full rows (nobs, fitted parameters and scales per input row).
 @testset "SkewNormal missing response (#1123)" begin
-    rng = MersenneTwister(1123)
+    rng = StableRNG(1123)
     n = 150
     x = randn(rng, n)
     y = 1.0 .+ 0.5 .* x .+ exp(-0.2) .* abs.(randn(rng, n)) .* 1.0 .- 0.5 .+ 0.3 .* randn(rng, n)

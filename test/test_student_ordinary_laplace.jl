@@ -100,6 +100,16 @@ const _SOL_F = bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1))
         @test all(isnan, fit.vcov)
     end
 
+    @testset "independent intercept and slope: naming the Laplace gives the same fit (refs #1496)" begin
+        # The default fit already uses this approximation and is tagged `:Laplace`; a bootstrap refit
+        # repeats that tag.
+        fi = bf(@formula(y ~ x + (1 | g) + (0 + x | g)), @formula(sigma ~ 1))
+        f0 = drm(fi, Student(); data = d)
+        @test f0.marginal === :Laplace
+        f1 = drm(fi, Student(); data = d, marginal = :Laplace)
+        @test f1.theta == f0.theta && loglik(f1) == loglik(f0)
+    end
+
     @testset "out-of-scope models are refused" begin
         dd = merge(d, (h = repeat(["a", "b", "c", "d"], 40),))
         fx = bf(@formula(y ~ x), @formula(sigma ~ 1))
