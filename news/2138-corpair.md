@@ -1,0 +1,1 @@
+- Experimental `corpair()` models how the correlation between two Gaussian random intercepts varies across groups or phylogenetic tips. `ranef()` and `fitted()` use each group's fitted correlation. The residual correlation `rho12` stays separate.

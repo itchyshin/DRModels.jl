@@ -28,6 +28,7 @@ Experimental functions work for their documented uses, but their arguments,
 return values, or supported model classes may change between releases. They
 include:
 
+- `corpair()` for paired Gaussian random intercepts in groups or on a phylogeny
 - `r2_constant_sigma()`, while broader definitions of marginal and conditional
   R² for random-effect models are still being designed;
 - `objective_at()`, which accepts fixed-effect labels only;

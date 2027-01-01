@@ -13,6 +13,34 @@ relmat
 phylo_interaction
 ```
 
+## Correlation between two random intercepts
+
+The experimental `corpair` option lets the correlation between two group
+intercepts depend on a predictor measured once per group. The residual
+correlation `rho12` still describes two observations in the same row.
+
+```@docs
+corpair
+```
+
+The example below uses the paired data in the package tests. The two
+intercepts share the label `p`. Each group has five observations.
+
+```julia
+using DRModels, DelimitedFiles
+
+file = joinpath(pkgdir(DRModels), "test", "fixtures", "corpair", "group.tsv")
+m = readdlm(file, '\t', Float64; skipstart=1)
+data = (id=Int.(m[:, 1]), x=m[:, 2], ecology=m[:, 3], y1=m[:, 4], y2=m[:, 5])
+form = bf(mu1=@formula(y1 ~ x + (1 | p | id)),
+          mu2=@formula(y2 ~ x + (1 | p | id)))
+pair = corpair(@formula(id ~ ecology); block=:p)
+fit = drm(form, Gaussian(); data, corpair=pair)
+predict(fit; dpar=:corpair)   # one correlation per group
+ranef(fit)                    # group labels and both fitted effects
+fitted(fit)                   # conditional means for each observation
+```
+
 ## Temporal random effects (AR1 / OU)
 
 Wave 1 (Gaussian mean, `sigma ~ 1`, ML). The Julia spelling is positional

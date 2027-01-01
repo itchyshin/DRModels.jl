@@ -119,9 +119,12 @@ _q4_default_g_tol(method::Symbol) = method === :REML ? 1e-4 : 1e-5
     drm(formula::BivariateDrmFormula, Gaussian(); data, tree = nothing,
         K = nothing, A = nothing, coords = nothing, g_tol = 1e-8,
         q4_g_tol = nothing, q4_f_reltol = 1e-12, q4_iterations = 300,
-        q4_n_newton = 40, q4_vcov = true, method = :ML) -> DrmFit
+        q4_n_newton = 40, q4_vcov = true, method = :ML, corpair = nothing)
 
-Fit a bivariate Gaussian distributional regression model.
+Fit a bivariate Gaussian distributional regression model. By default the
+result is a `DrmFit`. For a group-specific correlation between two labelled
+random intercepts, pass a [`corpair`](@ref) specification. This experimental
+ML fit has its own result type and supports the methods listed there.
 
 With no structured-effect marker, this is the residual-correlation model:
 `mu1`, `mu2`, `sigma1`, `sigma2`, and residual `rho12` each have their own fixed
@@ -255,7 +258,16 @@ fit = drm(
              q4_f_reltol::Real = _Q4_F_RELTOL, q4_iterations::Int = 300, q4_n_newton::Int = 40,
              q4_vcov::Bool = true, method::Symbol = :ML, V = nothing,
              marginal::Union{Nothing,Symbol} = nothing, missing = nothing, priors = nothing,
-             algorithm::Symbol = :auto)
+             algorithm::Symbol = :auto, corpair = nothing)
+    if corpair !== nothing
+        method === :ML || throw(ArgumentError("corpair requires maximum likelihood"))
+        all(isnothing, (K, A, coords, spatial_range, V, marginal, missing, priors, control, weights)) ||
+            throw(ArgumentError("corpair supports complete unweighted pairs with only the selected group or tree"))
+        algorithm === :auto && g_tol == 1e-8 && q4_g_tol === nothing && q4_f_reltol == _Q4_F_RELTOL &&
+            q4_iterations == 300 && q4_n_newton == 40 && q4_vcov ||
+            throw(ArgumentError("corpair requires default optimizer controls"))
+        return _fit_corpair(f, corpair, data, tree)
+    end
     algorithm in (:auto, :lbfgs) || throw(ArgumentError(
         "drm: `algorithm` must be :auto (default) or :lbfgs for a bivariate Gaussian model (got :$algorithm)"))
     prior_table = priors !== nothing && Tables.istable(priors) ? priors : nothing

@@ -62,10 +62,6 @@ DELIBERATELY_NOT_PORTED = {
     "impute_model": "missing-data surface -- #49 PARKED",
     "imputed": "missing-data surface -- #49 PARKED",
     "miss_control": "missing-data surface -- #49 PARKED",
-    # --- genuinely absent, and blocked for a stated structural reason (A4d)
-    "corpair": "BLOCKED: StatsModels' @formula cannot express keyword args or string "
-               "literals, so drmTMB's syntax is not representable; and the fitted route "
-               "needs the labelled covariance-block grammar (1|p|id), absent in DRModels.jl",
 }
 
 # #481. The forward pass above answers "what does drmTMB have that DRModels.jl doesn't".

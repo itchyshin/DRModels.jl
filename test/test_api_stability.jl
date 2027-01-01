@@ -58,6 +58,7 @@ const API_STABLE = [
 ]
 
 const API_EXPERIMENTAL = [
+    "corpair",
     # what drm(...; control, weights) did (#994 per-start logLiks). The names
     # are this PR's proposal, not an owner decision, so not promised yet.
     "control_info", "DRMControlReport",
