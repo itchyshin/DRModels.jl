@@ -1082,8 +1082,8 @@ function _tweedie_observed_relmat_K(f::DrmFormula, data, data_observed, K)
     descriptor = only(targets).target
     descriptor.level === :relmat || return K
     group = descriptor.group
-    original_levels = unique(getproperty(data, group))
-    retained_levels = unique(getproperty(data_observed, group))
+    original_levels = unique(_group_key.(getproperty(data, group)))
+    retained_levels = unique(_group_key.(getproperty(data_observed, group)))
     length(original_levels) == size(K, 1) == size(K, 2) || throw(ArgumentError(
         "Tweedie relmat covariance matrix must match the original first-seen levels of `$(group)`."))
     keep = [findfirst(==(level), original_levels) for level in retained_levels]
