@@ -131,15 +131,15 @@ import ForwardDiff
         @test maximum(abs, gθ) ≤ 1e-6
     end
 
-    @testset "σ-RE and a correlated block beside another term still rejected under REML" begin
+    @testset "σ-RE still rejected under REML, a correlated block beside a slope term fits" begin
         @test_throws ArgumentError drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1 + (1 | g))),
                                        Gaussian(); data, method = :REML)
         # (slope-only `(0 + x | g)` REML is admitted: test/test_gaussian_reml_routes.jl)
         dh = merge(data, (; h = repeat(1:4, outer = length(data.y) ÷ 4)))
         # a block beside random INTERCEPTS on another grouping is admitted
-        # (test/test_gaussian_reml_routes2.jl); beside a slope term it stays refused.
-        @test_throws ArgumentError drm(bf(@formula(y ~ 1 + x + (1 + x | g) + (0 + x | h)), @formula(sigma ~ 1)),
-                                       Gaussian(); data = dh, method = :REML)
+        # (test/test_gaussian_reml_routes2.jl); beside a slope term too, since #2065.
+        @test estimation_method(drm(bf(@formula(y ~ 1 + x + (1 + x | g) + (0 + x | h)), @formula(sigma ~ 1)),
+                                    Gaussian(); data = dh, method = :REML)) === :REML
     end
 
     @testset "model-selection guard still refuses different mean structures" begin
