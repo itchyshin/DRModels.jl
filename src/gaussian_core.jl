@@ -5876,8 +5876,8 @@ ordinary `(1 | p | g)` in both `mu1` and `mu2` is keyed `<group>_mu1` and
 ## `scale` (#732, twin drmTMB#1272)
 
 For a `phylo(1 | g)` grouping fitted on the default raw branch-length
-covariance (`fit.phylo_scale === :covariance`: the sparse Gaussian-mean route on
-a non-ultrametric tree and all non-Gaussian Laplace/GLMM phylo routes; the sparse
+covariance (`fit.phylo_scale === :covariance`: Gaussian `meta_V(v)` fits, the sparse
+Gaussian-mean route on a non-ultrametric tree and non-Gaussian Laplace/GLMM phylo routes; the sparse
 Gaussian-mean route on an ultrametric tree is on the correlation scale since #979),
 `re_sd`'s default `scale = :native`
 returns σ on that raw branch-length scale (tip variance = the tree's height
@@ -5894,6 +5894,9 @@ Pass `scale = :drmtmb` and the SAME `tree` (or `newick` string) given to
 hand:
 
     re_sd(fit; scale = :drmtmb, tree = tree)
+
+For example, in a model with `meta_V(v) + phylo(1 | sp) + (1 | study)`,
+only the SD for `sp` changes units. The study SD stays on its original scale.
 
 For a fit whose phylo/relmat term was instead built on the tip-correlation
 matrix already (`fit.phylo_scale === :correlation`), `scale = :drmtmb` is a
@@ -5979,6 +5982,19 @@ function re_sd(fit::DrmFit; scale::Symbol = :native, tree = nothing)
         "to drmTMB's tip-correlation scale — see the `re_sd` docstring (#732)."))
     phy = tree isa AugmentedPhy ? tree : augmented_phy(tree)
     factor = sqrt(phylo_tree_height(phy))
+    # The meta_V route keys each intercept by its own grouping column.
+    # Only the phylo component uses the raw tree covariance.
+    if length(d) > 1 && fit.formula isa DrmFormula
+        for (param, rhs) in fit.formula.forms
+            param === :mu && _rhs_has_meta_V(rhs) || continue
+            groups = [grp for (kind, grp) in _collect_structured(rhs) if kind === :phylo]
+            isempty(groups) && continue
+            for grp in groups
+                d[grp] *= factor
+            end
+            return d
+        end
+    end
     return Dict(k => v * factor for (k, v) in d)
 end
 
