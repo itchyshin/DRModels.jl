@@ -1,6 +1,6 @@
 using DRModels, Test, LinearAlgebra
 
-# Totoro, drmTMB fe68249fe0a67e2e74edbbe062f3e7ac61174790, pkgload::load_all().
+# Totoro, drmTMB 58d51ecda9ef5fab266a06c7428e5373f7ddaa1b, pkgload::load_all().
 # Same deterministic data and labels in R, with biv_gaussian(), se = FALSE,
 # nlminb rel.tol = 1e-13. K = A = ape::vcv(tree, corr = TRUE) for the balanced
 # 16-tip tree. The spatial fit uses the default range on a 4 by 4 grid.
@@ -18,8 +18,8 @@ using DRModels, Test, LinearAlgebra
 
     # R printed the same matrices for phylo, relmat(K) and animal(A).
     dense = [ 1.649652190170  0.783386281746 -0.207219030735  0.205587920717
-              0.783386281746  1.180101047729 -0.118910660905 -0.051641642375
-             -0.207219030735 -0.118910660905  0.308957776796  0.078368992813
+              0.783386281746  1.180101047729 -0.118910660904 -0.051641642375
+             -0.207219030735 -0.118910660904  0.308957776796  0.078368992813
               0.205587920717 -0.051641642375  0.078368992813  0.255497613020 ]
     dense_sd = [1.284387865939, 1.086324559112, 0.555839704228, 0.505467717090]
     split = [1.650935480724 0.784071505045 0 0

@@ -27,6 +27,8 @@ On Totoro, R 4.6.1 loaded drmTMB main `fe68249fe` with `pkgload::load_all()` on 
 
 Local Julia 1.13.5 used `JULIA_NUM_THREADS=1 julia --startup-file=no --project=. -O1` to include the new test, `test/test_coevo_accessors.jl` and `test/test_associate_corpairs_coevolution_parity.jl` in one process. On DRModels.jl base `2aaf21fe4`, the three files passed 293, 51 and 222 checks in 137 seconds overall.
 
+On 1 January 2027, PR #2203 merged main `d924c6710` without conflicts. All 566 checks passed on one Julia thread. On one Totoro core, all 11 fits with drmTMB `58d51ecda` returned optimizer code 0. At 12 decimal places, the full model's covariance between mu2 and sigma1 rounded to −0.118910660904. Both symmetric entries now use that value. The tolerances are unchanged.
+
 ## 6. Tests of the Tests
 
 The first comparison failed on the unsupported keyword. The negative controls check a split by trait, a relative tip depth spread of 1e-7, a lognormal fit and an unknown rule. R also rejected the split by trait for every provider and the uneven tree.
@@ -44,6 +46,8 @@ On the height-2 tree, R gave a variance of 1.649652190170 for the first mean. Th
 The initial 1e-6 limit on covariance differences between independent fits failed. Tightening the Julia optimizer tolerances left the largest difference at 4.98e-5. The test checks independent fits within 1e-4 per component and 1e-6 in log likelihood. At the same fitted covariance, reconstructed from R's Cholesky factor, it checks the report within 1e-12.
 
 The shared closeout wrapper ran its ledger check in the hub and flagged unrelated projects. The report validator passed from this checkout and the evidence check passed separately.
+
+Julia found the news fragment once and parsed it as one bullet. The release script on main expects a `## Development` heading, but `NEWS.md` uses `## Unreleased`. Its dry run stopped before assembling any fragments.
 
 ## 10. Known Residuals
 
