@@ -140,12 +140,12 @@ end
     @test_throws ArgumentError drm(bf(@formula(y ~ x + (1 + x | g)), @formula(zi ~ 1)), Poisson(); data = d)
     @test_throws ArgumentError drm(bf(@formula(y ~ x + (1 | g)), @formula(zi ~ 1 + (1 | g))), Poisson(); data = d)
     @test_throws ArgumentError drm(bf(@formula(y ~ x + (1 | g)), @formula(hu ~ 1)), Poisson(); data = d)
-    # an offset is NOT combined with these routes (not verified against drmTMB): refused by name
-    for (fm, fam) in ((bf(@formula(y ~ x + offset(x) + (1 | g)), @formula(zi ~ 1)), Poisson()),
-                      (bf(@formula(y ~ x + offset(x) + (1 | g)), @formula(sigma ~ 1), @formula(zi ~ 1)), NegBinomial2()))
-        err = try drm(fm, fam; data = d); nothing catch e; e end
-        @test err !== nothing && occursin("offset", sprint(showerror, err))
-    end
+    # an offset is combined only where drmTMB fits it (zi with `(1 | g)`, below); drmTMB refuses
+    # offset() for truncated NB2, so the truncated and hurdle routes refuse it, as does SkewNormal.
+    @test_throws r"offset" drm(bf(@formula(y ~ x + offset(x) + (1 | g)), @formula(sigma ~ 1), @formula(hu ~ 1)),
+                               NegBinomial2(); data = _zr_data("hnb_g"))
+    @test_throws r"offset" drm(bf(@formula(y ~ x + offset(x) + (1 | g)), @formula(sigma ~ 1), @formula(hu ~ 1)),
+                               TruncatedNegBinomial2(); data = _zr_data("hnb_g"))
     @test_throws ArgumentError drm(bf(@formula(y ~ x + offset(x) + (1 | g)), @formula(sigma ~ 1)),
                                    TruncatedNegBinomial2(); data = _zr_data("tnb_g"))
     @test_throws ArgumentError drm(bf(@formula(y ~ x + offset(x) + (1 | g)), @formula(sigma ~ 1), @formula(nu ~ 1)),
@@ -308,4 +308,23 @@ end
     @test DRModels._zr_log_logistic(Inf) == 0.0
     @test DRModels._zr_log1m_logistic(Inf) == -Inf
     @test isnan(DRModels._zr_log_logistic(NaN))
+end
+
+# #940: `offset(z)` in the mean together with `zi` and `(1 | g)` (coefficient fixed at 1).
+# fitted() and predict() numbers are printed by `gen_zi_re_parity.R off_fitted` (drmTMB 0.8.1).
+@testset "offset(z) with zi and (1 | g) vs drmTMB 0.8.1 (#940)" begin
+    for (route, fm, fam, rfit, rpred) in (
+        ("zip_off", bf(@formula(y ~ x + offset(z) + (1 | g)), @formula(zi ~ 1)), Poisson(),
+         [0.27727447341154215, 1.3550146391173166, 0.59794484290265493, 0.29391699466695576, 0.22681255807442607],
+         [0.50505871660359691, 2.4681751125207976, 1.0891635686488801, 0.53537326493863824, 0.4131417439232612]),
+        ("zinb_off", bf(@formula(y ~ x + offset(z) + (1 | g)), @formula(sigma ~ 1), @formula(zi ~ x)), NegBinomial2(),
+         [0.79968186657651186, 0.69670325447807002, 0.56868388340161447, 1.2223801647930599, 1.0503522430839276],
+         [1.6146810817722053, 1.0864584602078238, 0.93769985710273329, 1.8900926175207009, 2.1848153260462864]))
+        d = _zr_data(route)
+        fit = drm(fm, fam; data = d)
+        _zr_check(route, fit)
+        @test maximum(abs.(fitted(fit)[1:5] ./ rfit .- 1)) <= 1e-4
+        first5 = map(v -> v[1:5], d)
+        @test maximum(abs.(predict(fit, first5; type = :response) ./ rpred .- 1)) <= 1e-4
+    end
 end
