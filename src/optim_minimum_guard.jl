@@ -250,3 +250,19 @@ function _unitfree_converged(H::AbstractMatrix, g::AbstractVector)
     end
     return worst <= _UNITFREE_SE_TOL
 end
+
+# MoreThuente throws a plain `ArgumentError("Minimizer not bracketed")` when rounding in the objective
+# leaves it without a bracket. Optim handles only `LineSearchException`, so the fit would crash. Report it
+# as a failed search with step 0: the fit then stops at its last accepted point, not converged.
+struct _GuardedMoreThuente{L}
+    search::L
+end
+_GuardedMoreThuente() = _GuardedMoreThuente(Optim.LineSearches.MoreThuente())
+function (ls::_GuardedMoreThuente)(args...)
+    try
+        return ls.search(args...)
+    catch e
+        e isa ArgumentError && e.msg == "Minimizer not bracketed" || rethrow()
+        throw(Optim.LineSearches.LineSearchException(e.msg, 0.0))
+    end
+end
