@@ -258,6 +258,7 @@ _dispersion_clamp(::Val{:nb2_fixed}) = 4.0
 _dispersion_clamp(::Val{:gamma_fixed}) = 4.0
 _dispersion_clamp(::Val{:beta_fixed}) = 4.0
 _dispersion_clamp(::Val{:betabinomial_fixed}) = 4.0
+_dispersion_clamp(::Val{:zeroonebeta_fixed}) = 4.0
 _dispersion_clamp(::Val{:tweedie_fixed}) = 8.0
 # Hetero phylo-mean kinds: same family bounds as the `_fixed` twins. `aux_from`
 # still clamps `-2 ησ` to [-8, 8], i.e. ησ to [-4, 4]. Listed explicitly so a
