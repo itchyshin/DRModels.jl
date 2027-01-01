@@ -192,8 +192,8 @@ If that point does not pass the convergence test, the present L-BFGS fit runs fr
 from this point, and the higher restricted likelihood is kept.
 
 This engine, and the loop above for two responses, are the default for `method = :REML`.
-`algorithm = :lbfgs` asks for the L-BFGS search instead. Neither covers predictors on `sigma`, slopes, or
-a second random effect.
+`algorithm = :lbfgs` asks for the L-BFGS search instead. Section 13 has the engine for
+predictors of `sigma`, slopes and several random effects.
 
 ## 9. Comparison with drmTMB, and timings
 
@@ -314,3 +314,93 @@ slope of `x`, the residual SD and `rho12` the two are close. REML intervals are 
 `bench/out/aireml/profile_coverage.csv` has these numbers with the failed searches. Not covered: `animal` and
 `spatial` as their own designs, q = 4, random slopes, predictors of `sigma`, the group SDs and correlation of
 two-response fits, bootstrap intervals, and other families.
+
+## 13. Any set of random effects on the mean
+
+`src/aireml_general.jl` supplies a second model type for the loop of section 7. One response:
+
+```
+y = X b + sum_k Z_k u_k + e,   u_k ~ N(0, C_k (x) L_k L_k'),   e_i ~ N(0, v_i + exp(2 x_i' g))
+```
+
+Term `k` has one grouping factor, 1 to 4 coefficients per level, and either independent levels (`C_k = I`)
+or a known relatedness matrix. `v_i` are known sampling variances (zero without `meta_V`) and `g` are the
+coefficients of the `sigma` formula. A term with one coefficient may have its own SD formula,
+`exp(z_l' a)` for level `l`. The marginal is exactly Gaussian, so section 5 applies unchanged.
+
+With `Z L` the design after absorbing every `L_k`, `D = diag(v_i + exp(2 x_i' g))` and
+`Q = blockdiag(C_k^-1 (x) I)`, sections 2 and 3 hold with `R` replaced by `D`. Let `w_i = 1/d_i`, `l_i` the
+`i`th diagonal entry of `W C^-1 W'` and `a = P y`. The derivatives in the natural parameters are
+
+```
+df/dd_i  = 1/2 [ w_i - l_i w_i^2 - a_i^2 ]
+df/dL_k  = sum_i w_i Z_ki' [ (Z L)_i (H^-1 + F S^-1 F') - x_i' S^-1 F' ]_k - (Z_k' a) u_k'
+```
+
+and the chain rule gives the score in `g` (`dd_i = 2 exp(2 x_i' g) x_ij`), in the log diagonal of `L_k` and
+in the SD coefficients. `T/2` is the same natural score times the second derivatives of `(L_k L_k', d)`. For a
+term with an SD formula and related levels, the part of `T/2` between levels is left out. That changes the
+steps and not the solution.
+
+`H` is sparse if every term has independent levels, and dense otherwise. A model with many levels and a
+relatedness matrix therefore costs `O(r^3)` per step, with `r` the total number of random-effect columns.
+
+The search uses `y` divided by its residual SD, orthonormal columns of `X` and of the `sigma` design, and
+random-effect columns centred (if the term has an intercept) and scaled, so units and the zero of a covariate
+do not matter. It starts from three splits of the variance. At a singular `L_k L_k'` the score in `L_k` is zero
+whether or not the point is a minimum. The engine then checks the eigenvalues of `df/d(L_k L_k')` and moves
+off if one is negative. For a term with one coefficient it tries four fixed values of the SD instead.
+
+The Hessian comes from central differences of the exact score, joined to the mean block as in section 10. It
+is the same matrix that the L-BFGS fitters take from automatic differentiation. The differences run along the
+columns of `C`, with `C C' = (AI + I)^-1`, so a step is a hundredth of a standard error. A fixed step in each
+parameter gave standard errors up to 4 times too large when a slope covariate had a mean of 100 SDs. With the
+steps along `C` they agree with automatic differentiation to 4e-4 for means up to 1,000 SDs.
+
+`_reml_fit` returns the AI-REML result if it converged. Otherwise the L-BFGS search runs from its own start, and
+again from the AI-REML end point if that point is better; the best is kept. `algorithm = :lbfgs` asks for the old
+search. With several terms and more than 200 random-effect columns there is no L-BFGS search to fall back on, so
+a fit that AI-REML does not finish stops with an error.
+
+### Which models use it
+
+Every Gaussian model with random effects on the mean and fixed effects on `sigma` that REML accepts, except
+those listed here.
+
+| Model | Engine | Reason |
+|:--|:--|:--|
+| one `relmat`, `animal` or `spatial` intercept, `sigma ~ 1` | one decomposition (section 8) | as fast, and simpler |
+| `phylo(1 \| g)`, `sigma ~ 1` | the loop on the sparse tree (section 7) | scales to large trees |
+| an ordinary correlated block with `sd()` formulas | none | REML is refused, as in drmTMB |
+| no fixed effect on the mean | L-BFGS | REML is ML there |
+| priors, or a `control` argument | L-BFGS | those options belong to that search |
+| `sd()` formulas on trees of more than 500 species | sparse L-BFGS | the general engine is dense here |
+| two responses with different predictors, predictors of `sigma` or `rho12`, missing values or weights | L-BFGS | not derived |
+| two responses with a residual SD that is tiny beside the group SD | L-BFGS | the stored likelihood loses its digits there |
+| random effects on `sigma`, q = 4 | L-BFGS on a Laplace approximation | the marginal is not Gaussian |
+
+### Timings
+
+`bench/aireml_all_gaussian.jl`: whole fits, one core, 5 rows per level, best of 5 (AI-REML) or of 1 to 3 (L-BFGS), in milliseconds. The two
+searches reached the same restricted log-likelihood to 1e-9 wherever both could fit. The computer was also running
+other work, so read these as sizes, not as precise ratios.
+
+| Model | 32 levels: AI-REML | L-BFGS | 128 levels: AI-REML | L-BFGS |
+|:--|--:|--:|--:|--:|
+| `(1\|g)` | 1.9 | 1.1 | 6.0 | 3.9 |
+| `(1+x\|g)` | 4.2 | 3.1 | 12.0 | 13.3 |
+| `(1\|g)+(0+x\|g)` | 5.4 | 127.6 | 33 | refused |
+| `(1\|g)+(1\|h)` | 5.6 | 119.0 | 93 | refused |
+| `phylo(1\|g)` | 2.3 | 6.3 | 8.0 | 19.1 |
+| `phylo(1+x\|g)` | 6.8 | 199.4 | 119.9 | 11106.8 |
+| `phylo+(1\|h)` | 6.9 | 150.2 | 86.7 | 8212.5 |
+| `relmat(1+x\|g)` | 6.9 | 55.2 | 119.9 | 8822.5 |
+| `relmat+(1\|h)` | 10.2 | 538.7 | 122.9 | 29320.2 |
+| `(1\|g), sigma~x` | 2.5 | 1.3 | 7.7 | 4.3 |
+| `relmat, sigma~x` | 3.0 | 60.8 | 26.3 | 3060.6 |
+| `meta_V+(1\|g)` | 1.9 | 6.8 | 7.4 | 453.5 |
+| `2 resp (1\|p\|g)` | 7.1 | 108.1 | 24.1 | 1740.0 |
+
+For `(1 \| g)` and `(1 + x \| g)` the old search was already fast, and AI-REML does not improve on it: with
+30,000 rows and 3,000 levels, `(1 \| g)` took 0.25 s against 0.12 s, and `(1 + x \| g)` 0.51 s against 0.48 s.
+"Refused" means that the L-BFGS route stops above 200 random-effect columns.
