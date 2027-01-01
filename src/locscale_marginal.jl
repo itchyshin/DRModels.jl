@@ -115,8 +115,8 @@ function _ls_marginal_nll(kind, y, η0, ψ0, gidx, G, P,
                           Zψ = _ls_canonical_Zpsi(length(y)); a0 = nothing,
                           tol::Real = 1e-9, relaxed::Bool = false)
     _ls_check_layout(kind, y, gidx, G, Zη, Zψ, a0, tol)
-    η0 isa AbstractVector && ψ0 isa AbstractVector &&
-        length(η0) == length(y) == length(ψ0) ||
+    # `X * β` with a one-column design and a scalar β is an n × 1 matrix.
+    all(v -> v isa AbstractVecOrMat && size(v, 1) == length(y) && size(v, 2) == 1, (η0, ψ0)) ||
         throw(DimensionMismatch("location–scale predictors must have one entry per response"))
     P isa AbstractMatrix && size(P) == (2G, 2G) ||
         throw(DimensionMismatch("location–scale prior precision must be 2G × 2G"))
