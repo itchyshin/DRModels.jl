@@ -1285,6 +1285,18 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
     ranef = Dict{Symbol,Any}(Symbol(grp) => ab, Symbol(grp, "_logsigma") => bb)
     fit = DrmFit(fam, blocks, names, θ̂, V, -nllhat, n, conv, means, obs, scales)
     fit = _withmarginal(_withranef(fit, ranef), :Laplace)
+    # The restricted objective for `objective_at` (#2008); the fixed effects are integrated out of it.
+    wfit = copy(ŵ)
+    restricted = function (θ)
+        θ[1:p] == θ̂[1:p] || throw(ArgumentError(
+            "objective_at: the coefficients in `at` are integrated out of the REML criterion of " *
+            "this fit, so it can not be evaluated at them. Refit with `method = :ML`."))
+        α = Vector{Float64}(θ[(p+1):(p+3)])
+        w, ok = _gsl_mode(joint_at(α), wfit)
+        ok || ((w, ok) = _gsl_mode(joint_at(α), w0))
+        return ok ? laplace(α, w) : Inf
+    end
+    fit = _withnll(fit, nothing, _IntegratedREMLObjective(restricted))
     return _withreml(fit, -nllhat, -ml_nll)
 end
 

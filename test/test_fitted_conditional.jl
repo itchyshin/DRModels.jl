@@ -350,7 +350,8 @@ end
 @testset "fitted(): internal keys do not leak into user output (review of #1324)" begin
     d = _fc_data()
     # the fitted modes, and the clamp bands of #1796
-    internal(k) = startswith(String(k), "cond_") || startswith(String(k), "clamp_")
+    # :eta_nu is the stored Student link value of nu (Refs #2070), bookkeeping like the records above
+    internal(k) = startswith(String(k), "cond_") || startswith(String(k), "clamp_") || k === :eta_nu
     for fit in (drm(bf(@formula(y_st ~ x1 + (1 | g)), @formula(sigma ~ 1), @formula(nu ~ 1)), Student(); data = d),
                 drm(bf(@formula(y_tw ~ x1 + (1 | g)), @formula(sigma ~ 1), @formula(nu ~ 1)), Tweedie(); data = d),
                 drm(bf(@formula(y_gam ~ x1 + (1 | g)), @formula(sigma ~ 1)), DRModels.Gamma(); data = d))
