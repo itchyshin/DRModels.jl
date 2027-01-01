@@ -39,7 +39,7 @@ const API_STABLE = [
     "predict", "predict_parameters", "marginal_parameters", "prediction_grid",
     "fitted_distribution", "FittedDistribution",
     "exceedance", "ExceedanceVector",
-    "simulate", "family", "is_converged", "converged", "convergence_status", "niterations",
+    "simulate", "family", "is_converged", "converged", "convergence_status", "convergence_info", "niterations",
     "estimation_method", "reml_loglik", "ml_loglik",
     # control + derivative accessors (owner decision 8a, #942 #948 #994 #971)
     "DRMControl", "gradient", "hessian",
