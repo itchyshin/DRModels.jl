@@ -120,9 +120,9 @@ function _variance_component_indices(fit::DrmFit)
     slope_nm === nothing || error("heritability/repeatability: this fit has a random slope on " *
         "`sigma` (`$(_resd_names(fit)[slope_nm])`), so the residual variance depends on the " *
         "covariate and σ²_resid is not a single scalar")
-    # REML with unlabelled random intercepts on both axes integrates the `sigma` intercept out with the random
+    # The #2054 REML shapes integrate the `sigma` intercept out with the random
     # effects, so the likelihood has no single residual-scale parameter; drmTMB refuses the ratio too (#2054).
-    fit.estim_method === :REML && !isempty(comps) && !isempty(omega) && !haskey(have, :cor) &&
+    fit.estim_method === :REML && fit.formula isa DrmFormula && _reml_mean_sigma_blocks_shape(fit.formula) &&
         error("heritability/repeatability: could not locate a single residual scale parameter. This REML fit has " *
             "random intercepts on the mean and on `sigma`, and its restricted likelihood integrates the `sigma` " *
             "coefficients out, so no variance ratio is reported (as in drmTMB).")
@@ -594,7 +594,8 @@ ratios) — so `repeatability(fit)` / `icc(fit)` / `heritability(fit)` **refuse*
 fits rather than pick one silently. Use the two-argument form: `newdata` is a
 column table holding every predictor of the `sd(g)` and `sigma` formulas
 (categorical predictors must contain all levels, in the training coding, so the
-design matches). It returns, per row of `newdata`,
+design matches). A grouping column is not used and its levels are not checked. It
+returns, per row of `newdata`,
 
 - `estimate` — `R(z)`;
 - `se_logit` — the Wald SE of `logit R(z) = 2(α'z − γ'z)`, which is LINEAR in the
