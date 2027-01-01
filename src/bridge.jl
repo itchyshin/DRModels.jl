@@ -85,8 +85,13 @@ function drm_bridge(; formula, family::AbstractString, data, tree = nothing,
         throw(ArgumentError("drm_bridge: prior_expected requires priors"))
     end
     coef_labels = get(opts, :coef_labels, nothing)
-    fit = _bridge_fit(bundle, fam, dat; tree = tree, K = K, A = A,
-                      Ainv = Ainv, coords = coords, options = opts)
+    # `A` was matched to `structured_group` by label above, so the fitter must not
+    # warn that its order could not be checked (it only sees the aligned matrix).
+    aligned = A_labels === nothing ? nothing : Symbol(structured_group)
+    fit = task_local_storage(:drm_labels_aligned_A, aligned) do
+        _bridge_fit(bundle, fam, dat; tree = tree, K = K, A = A,
+                    Ainv = Ainv, coords = coords, options = opts)
+    end
     out = _bridge_flatten(fit; family = String(family), newdata = newdata,
                           labels = labels, coef_labels = coef_labels,
                           prior_contract_version=version)
@@ -182,8 +187,9 @@ The drmTMB R wrapper is `drm_julia_reml_objective_at()`.
 `formula`, `family`, `data`, `tree`, `options` are exactly the payload
 `drm_bridge` takes for a bivariate q=4 phylogenetic model (a formula with
 `phylo(...)` markers shared by `mu1`, `mu2`, `sigma1`, `sigma2`); `options` is
-accepted for positional parity with that payload but is not otherwise used —
-this is a read-only diagnostic, not a fitting route.
+accepted for positional parity with that payload and its values are not used —
+this is a read-only diagnostic, not a fitting route. A key that `drm_bridge` does
+not know is refused by name, as `drm_bridge` refuses it.
 
 `beta`, `Lambda`, `rho12` are the outer evaluation POINT, in the SAME
 (fixed-effect, among-axis-covariance, residual-correlation) parameterisation
@@ -215,6 +221,8 @@ function drm_bridge_objective_at(formula, family::AbstractString, data, tree,
     tree === nothing && throw(ArgumentError(
         "drm_bridge_objective_at: `tree` is required for the bivariate q=4 " *
         "phylogenetic REML objective-at diagnostic"))
+    _bridge_check_option_keys("drm_bridge_objective_at", _bridge_options(options),
+                              _BRIDGE_KNOWN_OPTION_KEYS)   # #1011
     dat = _bridge_data(data)
     bundle, dat2, _ = _bridge_formula(formula, family, dat; labels = true)
     bundle isa BivariateDrmFormula || throw(ArgumentError(
@@ -642,10 +650,7 @@ function _bridge_fit(bundle, fam, data; tree, K, A, Ainv = nothing,
     # Fail closed on an unknown option key (#527-adjacent): a typo'd or
     # not-yet-wired key must error loudly and NAME the key, rather than being
     # silently dropped and the caller left believing it took effect.
-    unknown = setdiff(keys(options), _BRIDGE_KNOWN_OPTION_KEYS)
-    isempty(unknown) || throw(ArgumentError(
-        "drm_bridge: unknown option key(s) `$(join(sort(String.(unknown)), "`, `"))`; " *
-        "known keys are: $(join(sort(String.(collect(_BRIDGE_KNOWN_OPTION_KEYS))), ", "))."))
+    _bridge_check_option_keys("drm_bridge", options, _BRIDGE_KNOWN_OPTION_KEYS)
     kwargs = Dict{Symbol,Any}()
     haskey(options, :priors) && (kwargs[:priors] = options[:priors])
     tree !== nothing && (kwargs[:tree] = _bridge_tree(tree))
@@ -1767,11 +1772,14 @@ const _BRIDGE_Q2_KNOWN_OPTION_KEYS = Set((:iterations, :g_tol, :fd_h))
 
 # Fail closed on an unknown option key, as `_bridge_fit` does: a misspelled key
 # must error and name itself, not be dropped while the default is used.
-function _bridge_q2_check_option_keys(caller::AbstractString, opts)
-    unknown = setdiff(keys(opts), _BRIDGE_Q2_KNOWN_OPTION_KEYS)
+_bridge_q2_check_option_keys(caller::AbstractString, opts) =
+    _bridge_check_option_keys(caller, opts, _BRIDGE_Q2_KNOWN_OPTION_KEYS)
+
+function _bridge_check_option_keys(caller::AbstractString, opts, known)
+    unknown = setdiff(keys(opts), known)
     isempty(unknown) || throw(ArgumentError(
         "$caller: unknown option key(s) `$(join(sort(String.(unknown)), "`, `"))`; " *
-        "known keys are: $(join(sort(String.(collect(_BRIDGE_Q2_KNOWN_OPTION_KEYS))), ", "))."))
+        "known keys are: $(join(sort(String.(collect(known))), ", "))."))
     return opts
 end
 
@@ -1826,8 +1834,8 @@ end
 """Actionable refusal text for a zero-inflated / hurdle family SPELLING.
 
 Zero-inflation (`zi`) and hurdle (`hu`) are FORMULA parts here, not families:
-the count family stays `poisson` / `nbinom2` and a keyed `zi ~ …` or (`nbinom2` only)
-`hu ~ …` entry adds the mixture (see `_bridge_formula` above, `test_zi.jl`,
+the count family stays `poisson` / `nbinom2` and a keyed `zi ~ …` or (`nbinom2` and
+`truncated_poisson` only) `hu ~ …` entry adds the mixture (see `_bridge_formula` above, `test_zi.jl`,
 `test_hurdle.jl`). drmTMB spells them the same way -- its `drm_family_type()`
 returns `"poisson"` for a zero-inflated Poisson, and `"zi_poisson"` is only its
 post-fit `model_type` -- so the R bridge never sends these tags. A caller
@@ -2846,8 +2854,30 @@ function _bridge_parse_formula_part(part::AbstractString, ctx::_BridgeXlateCtx)
     return nothing => (form, copy(ctx.function_labels))
 end
 
+# StatsModels' `@formula` keeps one copy of an exactly repeated term, so `(1 | g) + (1 | g)` must be
+# caught in the source text. `_refuse_repeated_re` catches the repeats that are spelled differently.
+const _BRIDGE_RE_CALLS = (:|, :relmat, :animal, :phylo, :spatial, :temporal, :phylo_interaction)
+function _bridge_refuse_repeated_re(rhs)
+    seen = Set{Any}()
+    function visit(e)
+        e isa Expr && e.head === :call || return
+        if e.args[1] === :+
+            foreach(visit, e.args[2:end])
+        elseif e.args[1] === :- && length(e.args) == 3
+            visit(e.args[2])                     # `a - b` adds `a` only
+        elseif e.args[1] in _BRIDGE_RE_CALLS
+            e in seen && throw(ArgumentError(
+                "drm: repeated random-effect term `$e`: the same term appears twice, so its variance " *
+                "would enter the model twice. Keep one of them."))
+            push!(seen, e)
+        end
+    end
+    visit(rhs)
+end
+
 function _bridge_formula_from_expr(expr, ctx::_BridgeXlateCtx)
     (expr isa Expr && expr.head === :call && expr.args[1] === :~) || return nothing
+    _bridge_refuse_repeated_re(expr.args[end])
     expr = _bridge_xlate(expr, ctx)
     return eval(Expr(:macrocall, Symbol("@formula"), LineNumberNode(0), expr))
 end
@@ -2975,7 +3005,7 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
     # `cnames` is in exact 1:1 covariance order with `coef(fit)` (every raw
     # coordinate covered, no gaps), so `gradient_names` can reuse `cnames`
     # unchanged and stay index-aligned with `gradient`.
-    if fit.nllgrad !== nothing
+    if fit.nllgrad !== nothing && !(fit.nllgrad isa _IntegratedREMLObjective)
         θ̂ = coef(fit)
         g = zeros(length(θ̂))
         fit.nllgrad(g, θ̂)

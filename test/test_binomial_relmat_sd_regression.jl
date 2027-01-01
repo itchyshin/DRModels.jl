@@ -92,8 +92,8 @@ using StableRNGs
     # scaling independently of the fitting likelihood.
     draw_seed = 20261022
     simulator = DRModels._marginal_simulator_build(fit, data; K)
-    actual_draw = simulator(MersenneTwister(draw_seed))
-    oracle_rng = MersenneTwister(draw_seed)
+    actual_draw = simulator(StableRNG(draw_seed))
+    oracle_rng = StableRNG(draw_seed)
     latent = group_sd .* (cholesky(Symmetric(K)).L * randn(oracle_rng, G))
     expected_p = 1 ./ (1 .+ exp.(-(eta_fixed .+ latent[group_index])))
     expected_draw = Float64[rand(oracle_rng, Distributions.Binomial(
@@ -101,7 +101,7 @@ using StableRNGs
     @test actual_draw == expected_draw
 
     boot = bootstrap_result(fit; data, B = 1, K,
-        rng = MersenneTwister(20261023), failures = :error)
+        rng = StableRNG(20261023), failures = :error)
     @test boot.attempted == 1
     @test boot.used == 1
     @test boot.failed == 0

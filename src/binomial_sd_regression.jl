@@ -1371,7 +1371,7 @@ function _binomial_animal_q2_sd_marginal_simulator(fit::DrmFit{Binomial}, data,
             "bootstrap: animal slope predictor `$slope` must be finite and have one value per response"))
     loading = Float64.(raw_loading)
     rho = haskey(fit.scales, :correlation) ? only(fit.scales[:correlation]) : 0.0   # unlabelled: independent fields
-    eta_fixed = Vector{Float64}(predict(fit, data; type = :link))
+    eta_fixed = Vector{Float64}(_predict_zero_re(fit, data; type = :link))
     length(eta_fixed) == fit.nobs || throw(ArgumentError(
         "bootstrap: Binomial fixed predictions do not match fitted response rows"))
     return function (rng)
@@ -1410,6 +1410,7 @@ end
 function _marginal_simulator_build(fit::DrmFit{Binomial}, data; K = nothing,
         A = nothing, Ainv = nothing, tree = nothing, tree1 = nothing,
         tree2 = nothing, coords = nothing)
+    data = _marginal_table_data(data)
     targets = fit.formula isa DrmFormula ? _sd_target_parts(fit.formula) : Any[]
     animal_targets = filter(item -> item.target.level === :animal, targets)
     if length(targets) == 2 && length(animal_targets) == 2
@@ -1470,17 +1471,17 @@ function _binomial_animal_q2_prediction_fit(fit::DrmFit{Binomial})
     return _withformula(fit, prediction_formula)
 end
 
-function predict(fit::DrmFit{Binomial}, newdata;
-                 type::Symbol = :response, se::Bool = false)
+function _predict_zero_re(fit::DrmFit{Binomial}, newdata;
+                          type::Symbol = :response, se::Bool = false)
     prediction_fit = _binomial_animal_q2_prediction_fit(fit)
-    return invoke(predict, Tuple{DrmFit,Any}, prediction_fit, newdata;
+    return invoke(_predict_zero_re, Tuple{DrmFit,Any}, prediction_fit, newdata;
                   type, se)
 end
 
-function predict_parameters(fit::DrmFit{Binomial}, newdata;
-                            type::Symbol = :response, se::Bool = false)
+function _predict_parameters_zero_re(fit::DrmFit{Binomial}, newdata;
+                                     type::Symbol = :response, se::Bool = false)
     prediction_fit = _binomial_animal_q2_prediction_fit(fit)
-    return invoke(predict_parameters, Tuple{DrmFit,Any}, prediction_fit,
+    return invoke(_predict_parameters_zero_re, Tuple{DrmFit,Any}, prediction_fit,
                   newdata; type, se)
 end
 
@@ -2537,24 +2538,41 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
             _better_restart(nll, res, rw)
         end
     end
+    fit_ok(r, H = ForwardDiff.hessian(nll, Optim.minimizer(r))) =
+        !_optim_capped(r) && _unitfree_converged(H, ForwardDiff.gradient(nll, Optim.minimizer(r)))
     corr_retry = zeros(3) # attempted, accepted, objective difference in nats
     if correlated && q == 2 && isfinite(Optim.minimum(res)) &&
        all(isfinite, Optim.minimizer(res)) && any(abs.(Optim.minimizer(res)[corr_range]) .>= 12)
-        # The soft correlation guard has a nearly flat tail.  A line search can
-        # jump far into that tail, where the raw parameter is poorly identified.
-        # Retry the unchanged objective from a finite near-boundary point; use
-        # it only if the full gradient converges and the objective is equivalent
-        # to within 1e-8 nats. Otherwise retain the original optimization result.
         corr_retry[1] = 1.0
-        start = copy(Optim.minimizer(res))
-        start[corr_range] .= clamp.(start[corr_range], -8.3, 8.3)
-        trial = try
-            Optim.optimize(_safe_objective(nll), start, Optim.BFGS(),
+        run_bfgs(th0) = try
+            Optim.optimize(_safe_objective(nll), th0, Optim.BFGS(),
                            Optim.Options(g_tol = g_tol); autodiff = :forward)
         catch err
             err isa AssertionError || rethrow()
             nothing
         end
+        # The gradient also vanishes in the tail when the maximum is elsewhere, and a restart
+        # at +-8.3 can stall there. So first restart from zero correlation, and keep the result
+        # only if it is a converged optimum with a clearly higher likelihood (#2137).
+        start = copy(Optim.minimizer(res))
+        start[corr_range] .= 0.0
+        interior = run_bfgs(start)
+        if interior !== nothing
+            loss = _objective_at_minimizer(nll, interior) - _objective_at_minimizer(nll, res)
+            if loss < -_Q2_RESTART_GAIN && fit_ok(interior)
+                corr_retry[2:3] .= (1.0, loss)
+                res = interior
+            end
+        end
+        # The soft correlation guard has a nearly flat tail.  A line search can
+        # jump far into that tail, where the raw parameter is poorly identified.
+        # If the maximum is there, retry the unchanged objective from a finite
+        # near-boundary point; use it only if the full gradient converges and the
+        # objective is equivalent to within 1e-8 nats. Otherwise retain the
+        # original optimization result.
+        start = copy(Optim.minimizer(res))
+        start[corr_range] .= clamp.(start[corr_range], -8.3, 8.3)
+        trial = corr_retry[2] == 1.0 ? nothing : run_bfgs(start)
         if trial !== nothing && drm_optim_converged(trial) &&
            isfinite(Optim.minimum(trial)) && all(isfinite, Optim.minimizer(trial)) &&
            all(abs.(Optim.minimizer(trial)[corr_range]) .< 12)
@@ -2580,9 +2598,7 @@ function _fit_binomial_sd_regression(fam::Binomial, s, ntr, Xmu, Zgs, nmsds,
     # 1e-3 rule a restart turned converged fits into unconverged ones (q = 2 seed 11, gain
     # 0.18; q = 3 seeds 6 and 27, gains 0.29 and 0.98), leaving a non-stationary point for
     # the Hessian. Correlated blocks are not touched.
-    # The same rule judges the candidates here and the returned fit below (#1050).
-    fit_ok(r, H = ForwardDiff.hessian(nll, Optim.minimizer(r))) =
-        !_optim_capped(r) && _unitfree_converged(H, ForwardDiff.gradient(nll, Optim.minimizer(r)))
+    # `fit_ok` judges the candidates here and the returned fit below (#1050).
     restart_info = Ref{Any}((ran = false, winner = 0, gain = 0.0, flipped = false))
     if !correlated && q >= 2
         res = _q2_boundary_restarts(run_from, Float64[], res,

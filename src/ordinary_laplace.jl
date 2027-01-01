@@ -454,10 +454,9 @@ _ordinary_laplace_scale_setup(::Beta, y, Xμ) =
 # ---- NB2 on unclamped scales: a large-size-stable kernel (`Val(:nb2_raw)`) ----
 # With the dispersion unclamped, near-Poisson data drive the size r = 1/σ² far
 # above e^20. The structured kernel `:nb2_fixed` then subtracts numbers of size
-# r·log r (`loggamma(y + r) − loggamma(r)`, `r log r − (y + r) log(r + μ)`, the
-# digamma difference) and loses every digit: at r ≈ e^115 it reports a
-# log-likelihood near 0 for data whose true value is −613, and the optimiser
-# walks there. `:nb2_raw` is the same log-density,
+# r·log r (`loggamma(y + r) − loggamma(r)`, and the digamma difference) and loses
+# every digit: at r ≈ e^115 it reports a log-likelihood near 0 for data whose true
+# value is −613, and the optimiser walks there. `:nb2_raw` is the same log-density,
 #
 #     log p = A(y, r) − log y! + y log μ − (y + r) log1p(μ/r),
 #     A(y, r) = log Γ(y + r) − log Γ(r) − y log r,
@@ -465,8 +464,9 @@ _ordinary_laplace_scale_setup(::Beta, y, Xμ) =
 # written without those cancellations (the idea behind TMB's
 # `dnbinom_robust`): A and its r-derivative come from the Stirling series when
 # r ≥ `_NB2_RAW_STIRLING_MIN`, and every ratio μ/r enters through log1p. It is
-# used only by the ordinary `marginal = :Laplace` route; `:nb2_fixed` (the
-# default and structured routes) is untouched.
+# used only by the ordinary `marginal = :Laplace` route. `:nb2_fixed` (the default
+# and structured routes) shares the mean terms (`_nb2_raw_pql`, #1770) but keeps the
+# plain log Γ difference, which is accurate there because it holds r at or below e^8.
 const _NB2_RAW_STIRLING_MIN = 100.0
 
 _nb2_raw_tail(z) = inv(12z) - inv(360z^3) + inv(1260z^5)          # log Γ Stirling tail
@@ -755,8 +755,10 @@ function _fit_student_ordinary_laplace(fam::Student, y, Xμ, Xσ, Xν, gidx, G, 
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):k, :resd => (k+1):(k+1)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [String(grp)]]
     means = Dict(:mu => _eta_with_offset(Xμ, θ̂[1:pμ], offset)); obs = Dict(:mu => yv)       # population μ (b = 0)
+    ην_hat = Float64.(Xν * θ̂[(pμ+pσ+1):k])
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]),
-                  :nu => 2 .+ exp.(Xν * θ̂[(pμ+pσ+1):k]))
+                  :nu => _student_nu_response.(ην_hat),
+                  :eta_nu => ην_hat)
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, Matrix(V), -nllhat, n, converged, means, obs, scales), nll),
         Optim.iterations(res))

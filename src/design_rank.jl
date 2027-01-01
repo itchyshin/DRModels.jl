@@ -27,40 +27,59 @@ const _DESIGN_RANK_RTOL = 1e-10
 `aliased` names the columns that are linear combinations of the columns before
 them, so the reported name is the later duplicate (`z`, not the intercept).
 """
-function _design_rank(X::AbstractMatrix{<:Real}, names::AbstractVector{<:AbstractString})
+function _design_rank(X::AbstractMatrix{<:Union{Missing,Real}}, names::AbstractVector{<:AbstractString})
     n, p = size(X)
-    (p == 0 || n == 0 || !all(isfinite, X)) && return nothing
-    # W7D-W16-F1: rank of the column-normalised design, so rescaling a predictor
-    # (units) cannot make an orthogonal intercept look aliased. Zero columns stay zero.
-    # Divide by the largest entry first so the norm cannot overflow (1e308) or underflow.
+    length(names) == p || throw(DimensionMismatch("design has $p columns but $(length(names)) coefficient names"))
+    (p == 0 || n == 0 || !all(x -> !ismissing(x) && isfinite(x), X)) && return nothing
+    # W7D-W16-F1: normalise before taking norms. In particular, do not lose
+    # an entire finite BigFloat column when converting it to Float64.
     Xn = Matrix{Float64}(X)
-    for j in 1:p
-        mj = maximum(abs, view(Xn, :, j))
-        mj > 0 || continue
-        Xn[:, j] ./= mj
-        Xn[:, j] ./= norm(view(Xn, :, j))
+    for (j, srcj) in enumerate(axes(X, 2))
+        col = view(Xn, :, j)
+        mj = maximum(abs, col)
+        if !isfinite(mj) || (mj < floatmin(Float64) && any(!iszero, view(X, :, srcj)))
+            # Only unusual, wider-than-Float64 inputs need the wider arithmetic.
+            # Convert before abs so typemin of a signed integer is safe too.
+            wide = BigFloat.(view(X, :, srcj))
+            m = maximum(abs, wide)
+            (isfinite(m) && m > 0) || return nothing
+            for (i, x) in enumerate(wide)
+                col[i] = Float64(x / m)
+            end
+        else
+            iszero(mj) && continue
+            col ./= mj
+        end
+        d = norm(col)
+        (isfinite(d) && d > 0) || return nothing
+        col ./= d
     end
-    R = abs.(diag(qr(Xn, ColumnNorm()).R))
+    F = qr(Xn, ColumnNorm())
+    R = abs.(diag(F.R))
     rk = count(>(_DESIGN_RANK_RTOL * R[1]), R)
     rk >= p && return nothing
-    # Aliased names: modified Gram-Schmidt in column order.
+    # Reorthogonalise in column order: a nearly dependent earlier column
+    # can otherwise leave a spurious residual on a later exact alias.
     Q = Vector{Vector{Float64}}()
     aliased = String[]
+    labels = collect(names)
     for j in 1:p
         v = Xn[:, j]; nv = norm(v)
-        for q in Q
-            v .-= dot(q, v) .* q
+        for _ in 1:2
+            for q in Q
+                v .-= dot(q, v) .* q
+            end
         end
-        if norm(v) <= _DESIGN_RANK_RTOL * nv || nv == 0
-            push!(aliased, String(names[j]))
+        residual = norm(v)
+        if residual <= _DESIGN_RANK_RTOL * nv || iszero(nv)
+            push!(aliased, String(labels[j]))
         else
-            push!(Q, v ./ norm(v))
+            push!(Q, v ./ residual)
         end
     end
-    # The two counts agree for any sane design; fall back to the pivot order if not.
+    # Keep the pivoted QR authoritative at the numerical rank threshold.
     if length(aliased) != p - rk
-        piv = qr(Xn, ColumnNorm()).p
-        aliased = String.(names[sort(piv[rk+1:end])])
+        aliased = String.(labels[sort(F.p[rk+1:end])])
     end
     return (rank = rk, ncol = p, aliased = aliased)
 end
@@ -72,8 +91,32 @@ const _DESIGN_RANK_SKIP_KEY = :drm_design_rank_skip_precheck
 
 _design_rank_pending() = get(task_local_storage(), _DESIGN_RANK_KEY, nothing) !== nothing
 
+# The aliased columns that take one value on every row: a predictor that never varies (next
+# to an intercept) or is zero throughout. A constant column that is not aliased, as in
+# `0 + z`, is estimable and is not listed.
+_never_varying(X, names, aliased) =
+    String[String(names[j]) for j in axes(X, 2)
+           if String(names[j]) in aliased && allequal(view(X, :, j))]
+
+_never_varies_message(cols) = join(("`$c`" for c in cols), ", ") *
+    (length(cols) == 1 ? " never varies, so its effect cannot be estimated" :
+     " never vary, so their effects cannot be estimated") *
+    " (one value on every row used in the fit)"
+
+# An `sd()` formula with such a predictor is refused, like any other rank-deficient
+# group-level design. `X` holds the rows used in the fit.
+function _refuse_never_varying_sd(X, names, grp)
+    r = _design_rank(X, names)
+    r === nothing && return nothing
+    cols = _never_varying(X, names, r.aliased)
+    isempty(cols) || throw(ArgumentError("drm: sd($grp): " * _never_varies_message(cols) *
+        ". Remove it from the `sd()` formula, or check the data."))
+    return nothing
+end
+
 function _design_rank_message(f)
-    parts = ["`$(b.param)` block: $(join(b.aliased, ", ")) (design rank $(b.rank) of $(b.ncol) columns)"
+    parts = ["`$(b.param)` block: $(join(b.aliased, ", ")) (design rank $(b.rank) of $(b.ncol) columns)" *
+             (isempty(get(b, :constant, ())) ? "" : "; " * _never_varies_message(b.constant))
              for b in f]
     return "fixed_effect_rank_deficiency: a fixed-effect design is rank-deficient, so some " *
            "coefficients are not identified. Aliased coefficient(s): " * join(parts, "; ") *
@@ -91,14 +134,15 @@ entry wrapper (`_apply_design_rank`) and warns once. Clears any stale record
 from an earlier fit on the same task first.
 """
 function _check_fixed_design_rank(designs...)
+    # Clear before inspecting any design, including when validation throws.
+    delete!(task_local_storage(), _DESIGN_RANK_KEY)
     found = NamedTuple[]
     for (param, X, nms) in designs
         r = _design_rank(X, nms)
-        r === nothing || push!(found, (param = param, r...))
+        r === nothing ||
+            push!(found, (param = param, r..., constant = _never_varying(X, nms, r.aliased)))
     end
-    if isempty(found)
-        delete!(task_local_storage(), _DESIGN_RANK_KEY)
-    else
+    if !isempty(found)
         task_local_storage(_DESIGN_RANK_KEY, found)
         @warn _design_rank_message(found) aliased_blocks = found
     end
@@ -117,6 +161,7 @@ function _precheck_design_rank(f, fam, data)
     # so the warning is printed once and the inner fit consumes the record.
     get(task_local_storage(), _DESIGN_RANK_SKIP_KEY, false) === true && return nothing
     delete!(task_local_storage(), _DESIGN_RANK_KEY)
+    f isa BivariateDrmFormula && return _precheck_bivariate_design_rank(f, data)
     (f isa DrmFormula && !(fam isa Gaussian)) || return nothing
     designs = Tuple{Symbol,Matrix{Float64},Vector{String}}[]
     try
@@ -131,7 +176,38 @@ function _precheck_design_rank(f, fam, data)
                 allow_labelled_intercept_slope = true))
             fixed, _ = _extract_offset(fixed)
             _, X, nms = _design(f.response, fixed, data)
+            length(nms) == size(X, 2) || return nothing
             push!(designs, (p, Matrix{Float64}(X), String.(nms)))
+        end
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
+    end
+    isempty(designs) || _check_fixed_design_rank(designs...)
+    return nothing
+end
+
+# The same advisory check for a two-response formula, on the rows that inform each parameter:
+# its own response for `mu1`/`sigma1` and `mu2`/`sigma2`, both for `rho12`, either otherwise.
+function _precheck_bivariate_design_rank(f, data)
+    designs = Tuple{Symbol,Matrix{Float64},Vector{String}}[]
+    try
+        obs1, obs2 = map((f.response1, f.response2)) do resp
+            last(_coerce_response_column(_table_column(data, resp); name = String(resp)))
+        end
+        for (p, rhs) in f.forms
+            p in (:mu1, :sigma1, :mu2, :sigma2, :rho12, :nu) || continue
+            fixed = first(_split_ranef(rhs; allow_phylo_slope = true, allow_temporal = true,
+                allow_animal_slope = true, allow_animal_intercept_slope = true,
+                allow_relmat_slope = true, allow_relmat_intercept_slope = true,
+                allow_spatial_slope = true, allow_spatial_intercept_slope = true,
+                allow_labelled_intercept_slope = true))
+            fixed, _ = _extract_offset(fixed)
+            rows = p in (:mu1, :sigma1) ? obs1 : p in (:mu2, :sigma2) ? obs2 :
+                   p === :rho12 ? obs1 .& obs2 : obs1 .| obs2
+            resp = p in (:mu2, :sigma2) ? f.response2 : f.response1
+            _, X, nms = _design(resp, fixed, data)
+            push!(designs, (p, Matrix{Float64}(X[rows, :]), String.(nms)))
         end
     catch err
         err isa InterruptException && rethrow()
@@ -196,11 +272,13 @@ end
 function _aliased_coords(fit, found)
     idx = Int[]
     V = fit.vcov
-    for ((p, rng), (_, nms)) in zip(fit.blocks, fit.coefnames)
+    names = Dict(fit.coefnames)
+    for (p, rng) in fit.blocks
         i = findfirst(b -> b.param === p, found)
-        i === nothing && continue
-        for (k, nm) in enumerate(nms)
-            if nm in found[i].aliased && k <= length(rng) && last(rng) <= size(V, 1)
+        (i === nothing || !haskey(names, p)) && continue
+        for (k, nm) in enumerate(names[p])
+            if nm in found[i].aliased && k <= length(rng) &&
+               last(rng) <= size(V, 1) && checkbounds(Bool, V, rng[k], rng[k])
                 push!(idx, rng[k])
             end
         end
