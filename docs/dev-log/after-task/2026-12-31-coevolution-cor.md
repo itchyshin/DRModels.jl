@@ -25,6 +25,8 @@ On Totoro, one core, `pkgload::load_all()` took 36 seconds to build drmTMB. The 
 
 Locally, `JULIA_NUM_THREADS=1 julia --project=. test/test_coevolution_cor_drmtmb.jl` passed 67 checks in 79 seconds on Julia 1.13.5.
 
+On 1 January 2027, merge `ce5f078da` brought in DRModels.jl main `d924c6710` without conflicts. The same one-thread Julia test passed all 67 checks in 83.4 seconds. On one Totoro core, all ten fits converged with drmTMB `58d51ecda9ef5fab266a06c7428e5373f7ddaa1b`. The 40 correlations matched to 12 decimal places and the 16 tree covariance entries matched to 16 decimal places. The test values and tolerances stayed unchanged.
+
 ## 6. Tests of the Tests
 
 The first run caught a difference of 0.000169 for the full correlated relatedness matrix. Tightening Julia's stopping rules reduced the difference. The largest difference after tightening was 0.000017 on the full tree. I used 0.00005 for independent fits and 1e-12 when both accessors read the same R covariance. The split tests require exactly zero in every cross-block position.
@@ -40,6 +42,8 @@ The DRM.jl project notes directed the comparison to current main. Both implement
 ## 9. What Did Not Go Smoothly
 
 R flagged singular convergence on the first spatial examples. I discarded them and used 24 observations per group on a permuted four-by-four grid.
+
+On 1 January, the news preview stopped because main uses `## Unreleased` and the assembler expects `## Development`. With that heading in a temporary copy, the unchanged assembler included this fragment once.
 
 ## 10. Known Residuals
 

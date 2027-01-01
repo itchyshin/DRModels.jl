@@ -1,1 +1,1 @@
-- `coevolution_cor` now has **direct comparisons with drmTMB** for animal, spatial, phylogenetic and relatedness models (#2138). The tests also check that correlations between separate mean and scale blocks are exactly zero.
+- Tests compare `coevolution_cor` with drmTMB across **ten fits** of animal, spatial, phylogenetic and relatedness models (#2138). They also check that correlations between separate mean and scale blocks are exactly zero.
