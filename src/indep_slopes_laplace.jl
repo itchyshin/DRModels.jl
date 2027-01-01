@@ -397,8 +397,19 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
             θc = copy(Optim.minimizer(res)); vbest = nll_cold(θc)
             sets = [[i] for i in gone]
             length(gone) > 1 && push!(sets, gone)
-            for set in sets
-                θr = copy(θc); θr[set] .= θ0[set]
+            starts = [(θr = copy(θc); θr[set] .= θ0[set]; θr) for set in sets]
+            # The rows with the smallest sigma can also be explained the other way round: a smaller sigma
+            # and a random effect that takes up their spread. Releasing the SD alone does not get there.
+            σi = (pμ+1):(pμ+pσ)
+            lσ = Xσ * θc[σi]; lo = max(minimum(lσ), -15.0)
+            for Δ in (1.0, 3.0)
+                θσ = Xσ \ [l <= lo + 1 ? l - Δ : l for l in lσ]
+                for set in sets
+                    θr = copy(θc); θr[σi] .= θσ; θr[set] .= θ0[set] .+ (lo - base)
+                    push!(starts, θr)
+                end
+            end
+            for θr in starts
                 bkeep = copy(last_b)
                 res2 = Optim.optimize(nll, θr, Optim.BFGS(), opts; autodiff = :forward)
                 v2 = nll_cold(Optim.minimizer(res2))

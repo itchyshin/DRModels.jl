@@ -76,6 +76,18 @@ end
         @test r2.loglik >= r1.loglik - 1e-3
     end
 
+    # Two datasets where the fit kept a zero SD below a point with a smaller sigma in level "a" and a
+    # positive slope SD, which the previous release reached. The bounds are its exact log-likelihoods.
+    @testset "the random effect can take up the tight level (seed $seed)" for (seed, ref) in
+            ((105, 295.961), (114, 293.147314))
+        d = Beta2154.tight(seed, 1e-4; extra = 2)
+        r1 = Beta2154.fit(Beta2154.SLOPE, d)
+        @test r1.loglik >= ref - 1e-3
+        @test r1.nll.cold(r1.theta) ≈ -r1.loglik atol = 1e-6
+        r2 = Beta2154.fit(Beta2154.BOTH, d)
+        @test r2.loglik >= r1.loglik - 1e-3
+    end
+
     @testset "exact ties: unbounded likelihood" begin
         d = Beta2154.tight(2, 0.0)
         fixed = Beta2154.fit(Beta2154.FIXED, d)
