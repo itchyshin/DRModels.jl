@@ -34,9 +34,10 @@ These exported names have no separate entry below:
   effects it is applied for `Poisson()` with one ordinary `(1 | g)`, for
   `NegBinomial2()` with one ordinary `(1 | g)` (`:LA` or `:Laplace`), and for
   `Gamma()` and `Beta()` with one `(1 | g)` under `marginal = :Laplace`.
-  Fixed-effects `NegBinomial2()` routes with `zi` or `hu` also support offsets;
-  they cannot be combined with a random effect. Other routes refuse offsets by
-  name (see [`offset`](@ref)).
+  Fixed-effects `NegBinomial2()` routes with `zi` or `hu` also support offsets.
+  `zi` with one ordinary `(1 | g)` takes an offset on `Poisson()` and
+  `NegBinomial2()`; `hu` with a random effect does not. Other routes refuse offsets
+  by name (see [`offset`](@ref)).
   An offset in `sigma` or any other non-mean formula is refused, as in drmTMB.
 
 ## Response families
