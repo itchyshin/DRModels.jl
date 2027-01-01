@@ -129,19 +129,44 @@ end
         end
     end
 
-    @testset "badly scaled Gamma slopes still return a fit" begin
-        # The retry ends where the Hessian is not finite for one of the two candidates.
-        for (seed, scale) in ((6048, 1e4), (6024, 3e4))
-            r = Xoshiro(seed); G = 8 + seed % 3 * 4; m = 5; g = repeat(1:G, inner = m)
-            n = length(g); x = randn(r, n); b0 = 0.4 .* randn(r, G); b1 = 0.2 .* randn(r, G)
-            η = 0.3 .+ 0.2 .* x .+ b0[g] .+ b1[g] .* x
-            y = [rand(r, DRModels.Distributions.Gamma(3, exp(e) / 3)) for e in η]
-            fit = DRModels.drm(
-                DRModels.bf(DRModels.@formula(y ~ x1 + (1 + x1 | g)), DRModels.@formula(sigma ~ 1)),
-                DRModels.Gamma(); data = (; y, x1 = x .* scale, g = string.(g)))
-            @test isfinite(fit.loglik)
-            @test fit.converged
+    @testset "An end point the Hessian step cannot use gives way" begin
+        # A synthetic objective, so that the verdict does not move with floating
+        # point flags. The first call fails as HagerZhang does. The retry starts at
+        # a loose optimum at 0; after the retry has been judged the objective moves
+        # its minimum to 2, so the polish ends somewhere else. One of the two end
+        # points is then given a non-finite Hessian.
+        for (bad, lift, expected) in ((2.0, 0.0, 0.0), (0.0, 10.0, 2.0))
+            first_call = Ref(true)
+            judged = Ref(false)
+            objective = function (x)
+                if first_call[]
+                    first_call[] = false
+                    throw(AssertionError("simulated HagerZhang failure"))
+                end
+                nested = x[1] isa FD.Dual && FD.value(x[1]) isa FD.Dual
+                value = judged[] ? (x[1] - 2)^2 / 2 + lift : (x[1] - 0.25)^2 / 2
+                nested || return value
+                judged[] = true
+                return FD.value(FD.value(x[1])) == bad ? value * NaN : value
+            end
+            res = DRModels._optimize_corr_ranef(objective, [0.0], 1.0, zeros(2, 3))
+            @test O.minimizer(res) == [expected]
         end
+    end
+
+    @testset "badly scaled Gamma slopes still return a fit" begin
+        # Badly scaled slope data must still return a converged fit. The choice between
+        # the two end points is covered by the synthetic objective above, because
+        # which data sets reach it moves with floating point flags.
+        r = Xoshiro(6024); G = 8 + 6024 % 3 * 4; m = 5; g = repeat(1:G, inner = m)
+        n = length(g); x = randn(r, n); b0 = 0.4 .* randn(r, G); b1 = 0.2 .* randn(r, G)
+        η = 0.3 .+ 0.2 .* x .+ b0[g] .+ b1[g] .* x
+        y = [rand(r, DRModels.Distributions.Gamma(3, exp(e) / 3)) for e in η]
+        fit = DRModels.drm(
+            DRModels.bf(DRModels.@formula(y ~ x1 + (1 + x1 | g)), DRModels.@formula(sigma ~ 1)),
+            DRModels.Gamma(); data = (; y, x1 = x .* 3e4, g = string.(g)))
+        @test isfinite(fit.loglik)
+        @test fit.converged
     end
 
     @testset "Unrelated exceptions propagate" begin
