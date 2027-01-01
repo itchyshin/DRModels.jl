@@ -125,6 +125,17 @@ function _variance_component_indices(fit::DrmFit)
         "intercepts; have blocks $(first.(fit.blocks)))")
     resid_idx === nothing && error("heritability/repeatability: no residual scale " *
         "found in this fit")
+    # The log-normal moment assumes a linear predictor at the group modes.
+    # Check the assembled scale, not just the fixed intercept (#2138).
+    band = _clamp_band(fit, :sigma)
+    if !isempty(omega) && band !== nothing
+        σ = get(fit.scales, :cond_fit_sigma, nothing)
+        (σ !== nothing && length(σ) == fit.nobs && all(x -> isfinite(x) && x > 0, σ)) ||
+            error("heritability/repeatability: cannot check the fitted log(sigma) clamp")
+        any(x -> x < exp(band[1]) || x > exp(band[2]), σ) &&
+            error("heritability/repeatability: the log(sigma) soft clamp is active at the optimum. " *
+                  "With a sigma random effect the marginal residual variance has no closed form.")
+    end
     return comps, resid_idx, omega
 end
 
@@ -566,7 +577,9 @@ the denominator becomes the marginal residual variance
 
 where `b₀` is the `sigma` intercept and `ω_k` the log-σ random-intercept SDs (not
 the squared median `exp(2 b₀)`); the delta-method gradient runs through `ω_k` too.
-This is drmTMB's definition. A fit whose only random effect is on `sigma` has no
+For independent mean and scale intercepts on the same group, the ratio is
+unavailable if a fitted group log σ falls outside the soft-clamp band. The
+formula above no longer applies. A fit whose only random effect is on `sigma` has no
 mean component and is refused.
 
 # Location–scale–scale fits: the estimand is conditional on covariates

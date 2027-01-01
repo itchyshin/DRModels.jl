@@ -20,7 +20,7 @@
 #   nll(theta)   = nll*(theta*) + n log(s),  theta* the inverse map above
 
 const _RESCALE_WINDOW = (1e-2, 1e2)
-const _RESCALE_SCALE_KEYS = (:sigma, :nu, :eta_nu, :cond_fit_eta_re)
+const _RESCALE_SCALE_KEYS = (:sigma, :nu, :eta_nu, :cond_fit_eta_re, :clamp_sigma)
 
 # Plans and recorded layouts ultimately operate on Float64 coefficients.
 # Reject a scale that is finite in its source type but not representable here.
@@ -71,14 +71,14 @@ function _y_rescale_indices_ok(mu_idx, shift_idx, p)
     return true
 end
 
-# A control scope keeps the ordinary path, with one exception (#1508): `maxit`, `start` or
-# `multi_start` on a Gaussian model with one `(1 | g)`, no weights and no explicit optimizer.
-# The default call fits that model on y / s, and the first start of `multi_start` has to be
-# the default fit, so the scoped fit runs on y / s as well. `_y_rescale_scoped` maps back what
-# the scope recorded. Weights, `optimizer`, `se = false` alone and the fixed-effect routes
-# keep the ordinary path under a scope, as before.
-_y_rescale_scope_ok(scope, fam) = fam isa Gaussian && scope.weights === nothing &&
-    scope.control.optimizer === :default && _ctl_starts_requested(scope.control)
+# A custom band follows the response units unless the user supplied starts.
+# The existing single-intercept start controls keep their #1508 mapping.
+function _y_rescale_scope_ok(scope, fam)
+    fam isa Gaussian && scope.weights === nothing || return false
+    c = scope.control
+    c.logsigma_clamp_set && return c.logsigma_clamp !== nothing && c.start === nothing
+    return c.optimizer === :default && _ctl_starts_requested(c)
+end
 
 # The `(1 | g)` fitter reports where its theta holds the mean block (`mu_idx`, scaled by s)
 # and the sigma intercept and log SD of the group effect (`shift_idx`, shifted by log(s)).
@@ -154,8 +154,7 @@ end
 function _y_rescale_layout_matches(fit, r)
     haskey(r, :mu_idx) && haskey(r, :shift_idx) || return false
     layout = _y_rescale_restore_layout(fit)
-    # The scoped path is restricted to the single-random-intercept model.
-    layout !== nothing && length(layout.shift_idx) == 2 || return false
+    layout !== nothing || return false
     _y_rescale_indices_ok(r.mu_idx, r.shift_idx, length(fit.theta)) || return false
     return r.mu_idx == layout.mu_idx && r.shift_idx == layout.shift_idx
 end
@@ -186,7 +185,7 @@ function _y_rescale_plan(f::DrmFormula, fam, kwargs, allowed::Tuple)
             end
         end
         nbar <= 1 || return nothing
-        scope === nothing || nbar == 1 || return nothing   # control on a fixed-effect fit: ordinary path
+        scope === nothing || nbar == 1 || scope.control.logsigma_clamp_set || return nothing
         data = kwargs[:data]
         raw = _table_column(data, f.response)
         (raw isa AbstractVector && all(v -> v isa Real && isfinite(v), raw) && length(raw) >= 3) ||
@@ -299,9 +298,16 @@ function _y_rescale_restore(fit, plan)
     ranef = fit.ranef === nothing ? nothing :
             Dict{Symbol,Vector{Float64}}(k => v .* s for (k, v) in fit.ranef)
     scales = scl(fit.scales)
+    if haskey(fit.scales, :clamp_sigma)
+        lo, hi, margin = fit.scales[:clamp_sigma]
+        # drmTMB discards a standardized optimum outside the identity band.
+        # Returning nothing retries in the original units with a widened band.
+        any(x -> x < exp(lo) || x > exp(hi), fit.scales[:sigma]) && return nothing
+        scales[:clamp_sigma] = [lo + ls, hi + ls, margin]
+    end
     for (before, after) in ((fit.means, means), (fit.obs, obs), (fit.scales, scales), (fit.ranef, ranef))
         before === nothing && continue
-        all(k -> _y_rescale_representable(before[k], after[k]), keys(before)) || return nothing
+        all(k -> k === :clamp_sigma || _y_rescale_representable(before[k], after[k]), keys(before)) || return nothing
     end
     loglik = fit.loglik - n * ls
     ml_loglik = fit.ml_loglik - n * ls

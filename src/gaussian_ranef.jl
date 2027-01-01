@@ -894,7 +894,7 @@ Worked example: `test/test_reml_ordinary_ranef.jl` (not in the default suite yet
 """
 function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ, grp, g_tol;
                              reml::Bool = false, prior_rows = nothing, sd_prior = nothing, sd_specs = nothing,
-                             prior_w = nothing)
+                             prior_w = nothing, band = nothing)
     n = length(y)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     # `prior_w` (drmTMB `weights`): row i's log-density is multiplied by prior_w[i]. For the
@@ -912,7 +912,7 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
     # q1 − q2 = r′D⁻¹r − Σ C_k²/M_k.
     function nll_ml(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; lσb = θ[pμ+pσ+1]
-        ημ = Xμ * βμ; ησ = Xσ * βσ                 # ησ = log σ_i
+        ημ = Xμ * βμ; ησ = _guard_logsigma(Xσ * βσ, band)                 # ησ = log σ_i
         σb² = exp(2lσb)
         T = eltype(θ)
         S = zeros(T, G); C = zeros(T, G)           # S_k = Σ 1/D_i,  C_k = Σ r_i/D_i
@@ -944,7 +944,7 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
     # cancellation-free form `_re_xtvinvx_stable`.
     function nll_reml(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; lσb = θ[pμ+pσ+1]
-        ημ = Xμ * βμ; ησ = Xσ * βσ
+        ημ = Xμ * βμ; ησ = _guard_logsigma(Xσ * βσ, band)
         σb² = exp(2lσb)
         T = eltype(θ)
         S = zeros(T, G)
@@ -1058,7 +1058,8 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
     θ̂, H = found.theta, found.H
     # #1114 (#968 convention): sigma running off to 0 overflows the Hessian; withhold
     # the vcov and report converged = false instead of the LAPACK ArgumentError.
-    scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))   # residual σ (RE excluded)
+    scales = Dict(:sigma => exp.(_guard_logsigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], band)))
+    _record_clamps!(scales; sigma = band)
     V, hess_finite = _vcov_from_hessian_checked(H, _all_finite(y, Xμ, Xσ, w);
                                                 context = "Gaussian (1 | g) location-scale")
     # #1114: whether a collapsing residual sigma overflows the Hessian is a floating-point
@@ -1084,7 +1085,7 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
     # mean of the random intercept at θ̂. M_k = 1/σ_b² + Σ w_i²/D_i, C_k = Σ w_i r_i/D_i.
     blup = let
         βμ = θ̂[1:pμ]; βσ = θ̂[pμ+1:pμ+pσ]; σb² = exp(2 * θ̂[pμ+pσ+1])
-        ημ = Xμ * βμ; ησ = Xσ * βσ
+        ημ = Xμ * βμ; ησ = _guard_logsigma(Xσ * βσ, band)
         S = zeros(G); C = zeros(G)
         @inbounds for i in 1:n
             invD = (pw === nothing ? 1.0 : pw[i]) * exp(-2 * ησ[i]); k = gidx[i]
@@ -2033,28 +2034,45 @@ _musig_primal(x::Real) = x
 # must DECREASE h (Armijo backtracking), and the direction is Newton on H
 # shifted to be positive definite (a descent direction even where H is
 # indefinite), so the finder converges to a minimum, where H is PD.
-function _musig_h(r_idx, eta0_idx, b, δ, sb_mu2, sb_sigma2)
-    m = length(r_idx)
-    D = sum((r_idx .- b) .^ 2 .* exp.(-2 .* (eta0_idx .+ δ)))
-    return m * δ + 0.5 * D + 0.5 * b^2 / sb_mu2 + 0.5 * δ^2 / sb_sigma2
+# With a soft limit c, each row contributes c(η) + D/2, where
+# D = (r - b)^2 exp(-2c(η)) and η = Xσ βσ + δ. The scale score is
+# c′(1 - D), so its curvature includes c″(1 - D) even at the mode.
+@inline function _musig_scale(η, band)
+    if band === nothing || band[1] <= η <= band[2]
+        return η, one(η), zero(η)
+    end
+    lo, hi, margin = band
+    edge = η > hi ? hi : lo
+    t = tanh((η - edge) / margin)
+    slope = 1 - t^2
+    return edge + margin * t, slope, -2 * t * slope / margin
+end
+
+function _musig_terms(r, η0, b, δ, vb, vδ, band)
+    h = (b^2 / vb + δ^2 / vδ) / 2
+    gb, gδ = b / vb, δ / vδ
+    Hbb, Hbδ, Hδδ = inv(vb), zero(h), inv(vδ)
+    for i in eachindex(r, η0)
+        η, dc, ddc = _musig_scale(η0[i] + δ, band)
+        e = exp(-2η)
+        u = r[i] - b
+        D = u^2 * e
+        h += η + D / 2
+        gb -= u * e
+        gδ += dc * (1 - D)
+        Hbb += e
+        Hbδ += 2 * u * e * dc
+        Hδδ += 2 * D * dc^2 + (1 - D) * ddc
+    end
+    return h, gb, gδ, Hbb, Hbδ, Hδδ
 end
 
 function _musig_mode_primal(r_idx::Vector{Float64}, eta0_idx::Vector{Float64},
-                            sb_mu2::Float64, sb_sigma2::Float64)
-    m = length(r_idx)
+                            sb_mu2::Float64, sb_sigma2::Float64, band = nothing)
     b = 0.0; δ = 0.0
-    h = _musig_h(r_idx, eta0_idx, b, δ, sb_mu2, sb_sigma2)
     for _ in 1:200
-        e = exp.(-2 .* (eta0_idx .+ δ))
-        resid = r_idx .- b
-        D = sum(resid .^ 2 .* e)
-        dDdb = -2 * sum(resid .* e)
-        gb = 0.5 * dDdb + b / sb_mu2
-        gδ = m - D + δ / sb_sigma2
+        h, gb, gδ, Hbb, Hbδ, Hδδ = _musig_terms(r_idx, eta0_idx, b, δ, sb_mu2, sb_sigma2, band)
         (gb^2 + gδ^2) < 1e-24 && break
-        Hbb = sum(e) + 1 / sb_mu2
-        Hbδ = -dDdb
-        Hδδ = 2 * D + 1 / sb_sigma2
         tr2 = 0.5 * (Hbb + Hδδ)
         λmin = tr2 - sqrt(max(tr2^2 - (Hbb * Hδδ - Hbδ^2), 0.0))
         shift = λmin > 1e-10 * tr2 ? 0.0 : (1e-6 * tr2 - λmin + 1e-12)
@@ -2068,9 +2086,9 @@ function _musig_mode_primal(r_idx::Vector{Float64}, eta0_idx::Vector{Float64},
         moved = false
         while step > 1e-12
             bn = b + step * Δb; δn = δ + step * Δδ
-            hn = _musig_h(r_idx, eta0_idx, bn, δn, sb_mu2, sb_sigma2)
+            hn = first(_musig_terms(r_idx, eta0_idx, bn, δn, sb_mu2, sb_sigma2, band))
             if isfinite(hn) && hn <= h + 1e-4 * step * slope
-                b, δ, h = bn, δn, hn
+                b, δ = bn, δn
                 moved = true
                 break
             end
@@ -2085,36 +2103,22 @@ end
 # `_sigre_laplace_group`'s pattern): find (b̂, δ̂) robustly on stripped Float64
 # primals, then take two exact Newton steps in the full (possibly Dual) type
 # so the implicit function theorem gives ForwardDiff the correct derivative of
-# (b̂, δ̂) w.r.t. θ. Returns (b, δ, D, Hbb, Hbδ, Hδδ) at the refined point.
-function _musig_refine(r_idx, eta0_idx, sb_mu2, sb_sigma2, m::Int)
+# (b̂, δ̂) w.r.t. θ. Returns (b, δ, h, Hbb, Hbδ, Hδδ) at the refined point.
+function _musig_refine(r_idx, eta0_idx, sb_mu2, sb_sigma2, band)
     r0 = _musig_primal.(r_idx); eta00 = _musig_primal.(eta0_idx)
     sb_mu2_0 = _musig_primal(sb_mu2); sb_sigma2_0 = _musig_primal(sb_sigma2)
-    b0, δ0 = _musig_mode_primal(r0, eta00, sb_mu2_0, sb_sigma2_0)
+    b0, δ0 = _musig_mode_primal(r0, eta00, sb_mu2_0, sb_sigma2_0, band)
     T = promote_type(eltype(r_idx), eltype(eta0_idx), typeof(sb_mu2), typeof(sb_sigma2))
     b = oftype(one(T), b0); δ = oftype(one(T), δ0)
     for _ in 1:2
-        e = exp.(-2 .* (eta0_idx .+ δ))
-        resid = r_idx .- b
-        D = sum(resid .^ 2 .* e)
-        dDdb = -2 * sum(resid .* e)
-        gb = 0.5 * dDdb + b / sb_mu2
-        gδ = m - D + δ / sb_sigma2
-        Hbb = sum(e) + 1 / sb_mu2
-        Hbδ = -dDdb
-        Hδδ = 2 * D + 1 / sb_sigma2
+        _, gb, gδ, Hbb, Hbδ, Hδδ = _musig_terms(r_idx, eta0_idx, b, δ, sb_mu2, sb_sigma2, band)
         detH = Hbb * Hδδ - Hbδ^2
         Δb = -(Hδδ * gb - Hbδ * gδ) / detH
         Δδ = -(-Hbδ * gb + Hbb * gδ) / detH
         b += Δb; δ += Δδ
     end
-    e = exp.(-2 .* (eta0_idx .+ δ))
-    resid = r_idx .- b
-    D = sum(resid .^ 2 .* e)
-    dDdb = -2 * sum(resid .* e)
-    Hbb = sum(e) + 1 / sb_mu2
-    Hbδ = -dDdb
-    Hδδ = 2 * D + 1 / sb_sigma2
-    return b, δ, D, Hbb, Hbδ, Hδδ
+    h, _, _, Hbb, Hbδ, Hδδ = _musig_terms(r_idx, eta0_idx, b, δ, sb_mu2, sb_sigma2, band)
+    return b, δ, h, Hbb, Hbδ, Hδδ
 end
 
 """
@@ -2128,6 +2132,7 @@ always — there is no closed-form or quadrature alternative implemented for
 this cell. θ = [β_μ; β_σ (fixed-effect log σ); log σ_b,μ; log σ_b,σ].
 """
 function _fit_musigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol)
+    band = _gaussian_sigma_band(y)
     n = length(y); pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     members = [Int[] for _ in 1:G]
     for i in 1:n
@@ -2146,17 +2151,13 @@ function _fit_musigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, nmμ, 
             m = length(idx)
             m == 0 && continue
             r_idx = r_all[idx]; eta0_idx = η0_all[idx]
-            b, δ, D, Hbb, Hbδ, Hδδ = _musig_refine(r_idx, eta0_idx, sb_mu2, sb_sigma2, m)
+            _, _, h, Hbb, Hbδ, Hδδ = _musig_refine(r_idx, eta0_idx, sb_mu2, sb_sigma2, band)
             detH = Hbb * Hδδ - Hbδ^2
             # #927: a non-PD Laplace Hessian (a line-search probe far from the
             # optimum) gets a LARGE FINITE barrier, not log of a negative number
             # (DomainError) and not +Inf (HagerZhang asserts finiteness).
             (isfinite(detH) && detH > 0) || return s + T(REML_NONPD_PENALTY)
-            Ak = sum(eta0_idx)
-            nll_group = 0.5 * m * l2π + Ak + m * δ + 0.5 * D +
-                        0.5 * l2π + θ[pμ+pσ+1] + 0.5 * b^2 / sb_mu2 +
-                        0.5 * l2π + θ[pμ+pσ+2] + 0.5 * δ^2 / sb_sigma2
-            s += nll_group - l2π + 0.5 * log(detH)
+            s += 0.5 * m * l2π + h + θ[pμ+pσ+1] + θ[pμ+pσ+2] + 0.5 * log(detH)
         end
         return s
     end
@@ -2186,7 +2187,9 @@ function _fit_musigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, nmμ, 
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp), "$(grp)_logsigma"]]
     means = Dict(:mu => Xμ * θ̂[1:pμ])
     obs = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))   # population (b=δ=0) σ
+    ηpop = Xσ * θ̂[(pμ+1):(pμ+pσ)]
+    scales = Dict(:sigma => exp.(_guard_logsigma(ηpop, band)))
+    _record_clamps!(scales; sigma = band)
 
     # Conditional modes (BLUPs) at θ̂, one 2-D Laplace mode per group.
     blup_mu = zeros(G); blup_sigma = zeros(G)
@@ -2196,10 +2199,11 @@ function _fit_musigma_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, nmμ, 
         r_all = y .- Xμ * βμ; η0_all = Xσ * βσ
         for (k, idx) in enumerate(members)
             length(idx) == 0 && continue
-            b, δ = _musig_refine(r_all[idx], η0_all[idx], sb_mu2, sb_sigma2, length(idx))
+            b, δ = _musig_refine(r_all[idx], η0_all[idx], sb_mu2, sb_sigma2, band)
             blup_mu[k] = b; blup_sigma[k] = δ
         end
     end
+    band === nothing || (scales[:cond_fit_sigma] = exp.(_guard_logsigma(ηpop .+ blup_sigma[gidx], band)))
     re = Dict(Symbol(grp) => blup_mu, Symbol("$(grp)_logsigma") => blup_sigma)
     _record_cond_fit!(scales, blup_mu[gidx])   # fitted-row mean modes for `fitted(fit)` (Gaussian mean ignores the sigma mode)
 

@@ -1290,7 +1290,8 @@ end
 # True when every field of `a` equals the corresponding field of `b`.
 function _drmcontrol_same(a::DRMControl, b::DRMControl)
     return a.maxit === b.maxit && a.start == b.start && a.multi_start == b.multi_start &&
-        a.se == b.se && a.seed == b.seed && a.jitter == b.jitter && a.optimizer === b.optimizer
+        a.se == b.se && a.seed == b.seed && a.jitter == b.jitter && a.optimizer === b.optimizer &&
+        _ctl_clamp_keywords(a) == _ctl_clamp_keywords(b)
 end
 
 # The non-default control `update` would drop, or `nothing` when the refit may proceed.

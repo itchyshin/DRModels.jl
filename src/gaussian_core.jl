@@ -2640,7 +2640,9 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         # `(1 | g)` intercept; `_ctl_preflight` admits no other random-effect shape.
         prior_w = kind === :intercept ? _ctl_weights_or_nothing(length(y)) : nothing
         return _withformula(_fit_ranef_gaussian(fam, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ, grp, g_tol;
-                                               reml = reml_here, prior_w = prior_w), f)
+                                               reml = reml_here, prior_w = prior_w,
+                                               band = !reml_here && kind === :intercept ?
+                                                      _gaussian_sigma_band(y) : nothing), f)
     end
     repeated_grp = Set(g for g in last.(re) if count(==(g), last.(re)) > 1)
     comps = map(zip(re, re_kinds)) do ((_, grp), (kind, var))  # multiple scalar components
@@ -2657,13 +2659,14 @@ end
 
 # univariate Gaussian location–scale, fixed effects only (closed form, ML)
 function _fit_fixed_gaussian(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol; prior_rows=nothing)
+    band = _gaussian_sigma_band(y)
     n = length(y)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
     sw = sum(w)                          # == n exactly when unweighted
     function data_nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
-        ημ = Xμ * βμ; ησ = Xσ * βσ                 # log σ
+        ημ = Xμ * βμ; ησ = _guard_logsigma(Xσ * βσ, band)                 # log σ
         s = zero(eltype(θ))
         @inbounds for i in 1:n
             r = y[i] - ημ[i]
@@ -2676,6 +2679,8 @@ function _fit_fixed_gaussian(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol; prio
     θ0 = zeros(pμ + pσ)
     θ0[1:pμ] .= βμ0
     θ0[pμ+1] = log(std(y - Xμ * βμ0) + eps())
+    j0σ = findfirst(==("(Intercept)"), nmσ)
+    j0σ === nothing || _y_rescale_layout!(1:pμ, [pμ + j0σ])
     res = _ctl_optimize((x0, opts, method) -> Optim.optimize(nll, x0, method, opts; autodiff = :forward),
                        θ0; g_tol = g_tol, objective = nll)   # control: maxit / start / multi_start (#948 #994)
     θ̂ = Optim.minimizer(res)
@@ -2697,7 +2702,8 @@ function _fit_fixed_gaussian(fam::Gaussian, y, Xμ, Xσ, nmμ, nmσ, g_tol; prio
     names = [:mu => nmμ, :sigma => nmσ]
     means = Dict(:mu => Xμ * θ̂[1:pμ])
     obs = Dict(:mu => Vector{Float64}(y))
-    scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))
+    scales = Dict(:sigma => exp.(_guard_logsigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], band)))
+    _record_clamps!(scales; sigma = band)
     fit = _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, converged && !_scale_runoff(scales),
                         means, obs, scales), nll),
@@ -2719,7 +2725,8 @@ function _with_full_fixed_gaussian_rows(fit::DrmFit, y_full, Xμ_full, Xσ_full)
     rσ = _block_range(fit, :sigma)
     means = Dict(:mu => Xμ_full * fit.theta[rμ])
     obs = Dict(:mu => Vector{Float64}(y_full))
-    scales = Dict(:sigma => exp.(Xσ_full * fit.theta[rσ]))
+    scales = Dict(:sigma => _scored_sigma(fit, Xσ_full * fit.theta[rσ]))
+    _record_clamps!(scales; sigma = _clamp_band(fit, :sigma))
     return DrmFit(
         fit.family, fit.blocks, fit.coefnames, fit.theta, fit.vcov,
         fit.loglik, fit.nobs, fit.converged, means, obs, scales,
@@ -4387,10 +4394,11 @@ _caps_mean(fam) = fam isa Union{Poisson,NegBinomial2,TruncatedNegBinomial2,Trunc
 # sigma as the NB2 / Gamma / Beta likelihood scores it: the clamped predictor, not the raw `exp(η)`
 # (#1796; the fitters store the training rows that way, see `_reported_sigma`).
 function _scored_sigma(fit::DrmFit, η)
-    band = fit.family isa Union{NegBinomial2,TruncatedNegBinomial2,Gamma,Beta} ?
+    band = fit.family isa Union{Gaussian,NegBinomial2,TruncatedNegBinomial2,Gamma,Beta} ?
            _clamp_band(fit, :sigma) : nothing
     band === nothing && return exp.(η)
     lo, hi, margin = band
+    fit.family isa Gaussian && margin == 0 && return exp.(η)  # existing hard-clamp routes
     return margin > 0 ? _reported_sigma(η, lo, hi, margin) : _reported_sigma(η, lo, hi)
 end
 

@@ -47,9 +47,14 @@ function _restart_hessian_pd(H::AbstractMatrix)
     return all(>(flat), d) && _inverse_if_unit_diagonal_regular(Hs) !== nothing
 end
 
+# Distinguish an omitted band (legacy Julia likelihood) from explicitly
+# requesting the R defaults or disabling the limit with nothing.
+struct _UnsetSigmaLimit end
+
 """
     DRMControl(; maxit = nothing, start = nothing, multi_start = 1, se = true,
-                 seed = 1, jitter = 0.5, optimizer = :default)
+                 seed = 1, jitter = 0.5, optimizer = :default,
+                 logsigma_clamp = (-12, 12), logsigma_clamp_margin = 3)
 
 Optimiser and inference settings for [`drm`](@ref), passed as one keyword:
 `drm(f, family; data, control = DRMControl(...))`. The field names follow
@@ -57,6 +62,8 @@ drmTMB's `drm_control()`.
 
 | Field | Meaning |
 |:--|:--|
+| `logsigma_clamp` | Increasing pair of finite bounds for Gaussian log σ. Use `nothing` to disable the soft limit. |
+| `logsigma_clamp_margin` | Positive distance from each bound to its asymptote. Values inside the band are unchanged. |
 | `maxit` | Iteration cap of the outer optimiser (`nothing` = the route's default cap). |
 | `start` | Starting values: a vector on the internal parameter scale, in `coef(fit)` order of a default fit. `fit.coefnames` groups its labels by parameter block. `nothing` = the route's own start. |
 | `multi_start` | Positive whole number of starts (e.g. `2` or `2.0`). `1` = a single start. With `k > 1`, the first start is `start` (or the route's own start), and starts `2:k` add reproducible perturbations to it. The converged fit with a positive-definite Hessian and the lowest objective is kept. If there is none, the converged fit with the lowest objective is kept, and if no start converged, the fit with the lowest objective. A start at a flat or singular point can therefore be passed over although its log-likelihood is higher; `control_info(fit).start_logliks` shows every start. |
@@ -113,6 +120,17 @@ start, so the vectors of a `multi_start` fit can be replayed as explicit starts.
   selected fit until their refits can forward the method. Wald intervals remain
   available when standard errors were computed.
 
+Omit both log-scale keywords to keep the existing Julia likelihood. Supplying
+either selects drmTMB's soft limit, with `(-12, 12)` and margin `3` for omitted
+values. Custom limits apply to univariate Gaussian ML with fixed effects, one
+ordinary mean intercept, or independent mean and log-scale intercepts on the same
+group. For example, `DRMControl(logsigma_clamp = (-2, 2), logsigma_clamp_margin = 0.8)`
+leaves log σ unchanged from −2 to 2 and approaches ±2.8 in the tails. The limit
+acts after the group effect is added. If the standardized fit exceeds the
+band, the fit retries in the original units. Outside the response SD range
+0.01 to 100, an unstandardized fit widens the band by adding log SD to the
+lower or upper bound, respectively. Other routes reject custom limits.
+
 The default `DRMControl()` changes nothing: a fit with it is identical to a fit
 without `control`.
 
@@ -137,7 +155,11 @@ struct DRMControl
     seed::Int
     jitter::Float64
     optimizer::Symbol
-    function DRMControl(maxit, start, multi_start, se, seed, jitter, optimizer)
+    logsigma_clamp::Union{Nothing,NTuple{2,Float64}}
+    logsigma_clamp_margin::Float64
+    logsigma_clamp_set::Bool
+    function DRMControl(maxit, start, multi_start, se, seed, jitter, optimizer,
+                        logsigma_clamp = _UnsetSigmaLimit(), logsigma_clamp_margin = _UnsetSigmaLimit())
         maxit === nothing || maxit >= 1 ||
             throw(ArgumentError("DRMControl: `maxit` must be a positive integer or `nothing`; got $maxit"))
         # Julia's Bool is an Integer, but drm_control distinguishes flags from counts.
@@ -159,7 +181,20 @@ struct DRMControl
             throw(ArgumentError("DRMControl: `jitter` must be a positive finite number; got $jitter"))
         optimizer in (:default, :lbfgs, :bfgs) ||
             throw(ArgumentError("DRMControl: `optimizer` must be :default, :lbfgs or :bfgs; got $(repr(optimizer))"))
-        new(maxit, start, multi_start, se, seed, jitter, optimizer)
+        requested = !(logsigma_clamp isa _UnsetSigmaLimit && logsigma_clamp_margin isa _UnsetSigmaLimit)
+        logsigma_clamp isa _UnsetSigmaLimit && (logsigma_clamp = (-12.0, 12.0))
+        logsigma_clamp_margin isa _UnsetSigmaLimit && (logsigma_clamp_margin = 3.0)
+        finite_number(x) = x isa Real && !(x isa Bool) && isfinite(Float64(x))
+        if logsigma_clamp !== nothing
+            (logsigma_clamp isa Union{Tuple,AbstractVector} && length(logsigma_clamp) == 2 &&
+             all(finite_number, logsigma_clamp) &&
+             Float64(first(logsigma_clamp)) < Float64(last(logsigma_clamp))) ||
+                throw(ArgumentError("DRMControl: `logsigma_clamp` must be nothing or two finite numbers with lo < hi"))
+            logsigma_clamp = (Float64(first(logsigma_clamp)), Float64(last(logsigma_clamp)))
+        end
+        finite_number(logsigma_clamp_margin) && Float64(logsigma_clamp_margin) > 0 ||
+            throw(ArgumentError("DRMControl: `logsigma_clamp_margin` must be a positive finite number"))
+        new(maxit, start, multi_start, se, seed, jitter, optimizer, logsigma_clamp, logsigma_clamp_margin, requested)
     end
 end
 
@@ -169,18 +204,22 @@ DRMControl(maxit, start, multi_start, se, seed, jitter) =
 
 function DRMControl(; maxit = nothing, start = nothing, multi_start::Real = 1,
                     se::Bool = true, seed::Integer = 1, jitter::Real = 0.5,
-                    optimizer::Symbol = :default)
+                    optimizer::Symbol = :default, logsigma_clamp = _UnsetSigmaLimit(),
+                    logsigma_clamp_margin = _UnsetSigmaLimit())
     maxit === nothing || maxit isa Integer ||
         throw(ArgumentError("DRMControl: `maxit` must be a positive integer or `nothing`; got $(repr(maxit))"))
     return DRMControl(maxit === nothing ? nothing : Int(maxit), start, multi_start, se,
-                      Int(seed), Float64(jitter), optimizer)
+                      Int(seed), Float64(jitter), optimizer, logsigma_clamp, logsigma_clamp_margin)
 end
 
 function Base.show(io::IO, c::DRMControl)
     print(io, "DRMControl(maxit = ", repr(c.maxit), ", start = ",
           c.start === nothing ? "nothing" : "[$(length(c.start)) values]",
           ", multi_start = ", c.multi_start, ", se = ", c.se,
-          ", optimizer = ", repr(c.optimizer), ")")
+          ", optimizer = ", repr(c.optimizer))
+    c.logsigma_clamp_set && print(io, ", logsigma_clamp = ", repr(c.logsigma_clamp),
+                                  ", logsigma_clamp_margin = ", c.logsigma_clamp_margin)
+    print(io, ")")
 end
 
 _ctl_optim_requested(c::DRMControl) =
@@ -237,14 +276,18 @@ struct DRMControlReport
     discarded_curvature::Union{Nothing,NamedTuple}
 end
 
+_ctl_clamp_keywords(c::DRMControl) = c.logsigma_clamp_set ?
+    (; logsigma_clamp = c.logsigma_clamp, logsigma_clamp_margin = c.logsigma_clamp_margin) : (;)
+
 _ctl_control_snapshot(c::DRMControl) =
     DRMControl(; maxit = c.maxit, start = c.start === nothing ? nothing : copy(c.start),
                multi_start = c.multi_start, se = c.se, seed = c.seed,
-               jitter = c.jitter, optimizer = c.optimizer)
+               jitter = c.jitter, optimizer = c.optimizer, _ctl_clamp_keywords(c)...)
 
 _ctl_native_controls(c::DRMControl) =
-    (maxit = c.maxit, start = c.start === nothing ? nothing : Tuple(c.start),
-     multi_start = c.multi_start, seed = c.seed, jitter = c.jitter, se = c.se)
+    (; maxit = c.maxit, start = c.start === nothing ? nothing : Tuple(c.start),
+       multi_start = c.multi_start, seed = c.seed, jitter = c.jitter, se = c.se,
+       _ctl_clamp_keywords(c)...)
 
 # Preserve the solver-trace constructor used before discarded curvature was recorded.
 function DRMControlReport(c::DRMControl, lls::Vector{Float64}, kept::Int,
@@ -285,16 +328,38 @@ mutable struct _ControlScope
     # Rows of `data` when rows were dropped and `weights` had another length, so it was not cut
     # (`_drop_scope_weight_rows!`); 0 otherwise.
     weights_rows::Int
+    used_clamp::Bool
 end
 
 _ControlScope(control, weights, formula, used_optim, used_se, used_weights, start_nll, kept,
               optimizer_runs, stage) =
     _ControlScope(control, weights, formula, used_optim, used_se, used_weights, start_nll, kept,
-                  optimizer_runs, stage, nothing, 0)
+                  optimizer_runs, stage, nothing, 0, false)
 
 const _CTL_KEY = :DRModels_drm_control_scope
 
 _active_control_scope() = get(task_local_storage(), _CTL_KEY, nothing)
+
+# Capture the effective limits once. The stored objective can be evaluated after
+# the task-local scope has ended. Non-standardised fits widen only the far end.
+function _gaussian_sigma_band(y)
+    scope = _active_control_scope()
+    (scope === nothing || !scope.control.logsigma_clamp_set) && return nothing
+    scope.used_clamp = true
+    c = scope.control
+    c.logsigma_clamp === nothing && return nothing
+    lo, hi = c.logsigma_clamp
+    margin = c.logsigma_clamp_margin
+    s = _y_rescale_spread(y)
+    if s !== nothing
+        s < _RESCALE_WINDOW[1] && (lo += log(s))
+        s > _RESCALE_WINDOW[2] && (hi += log(s))
+    end
+    return (lo, hi, margin)
+end
+
+_guard_logsigma(η, ::Nothing) = η
+_guard_logsigma(η, band) = _softclamp.(η, band...)
 
 function _check_prior_weights(w)
     w === nothing && return nothing
@@ -443,6 +508,8 @@ end
 
 function _ctl_preflight(scope::_ControlScope, f, fam)
     c = scope.control
+    c.logsigma_clamp_set && !(fam isa Gaussian) &&
+        throw(ArgumentError("drm: custom `logsigma_clamp` settings require a Gaussian model"))
     wants_optim = _ctl_optim_requested(c)
     wants_w = scope.weights !== nothing
     (wants_optim || wants_w) || return nothing
@@ -701,6 +768,10 @@ end
 function _ctl_finish(fit, scope::_ControlScope, fam)
     c = scope.control
     route = "$(typeof(fam)) route"
+    if c.logsigma_clamp_set && !scope.used_clamp
+        throw(ArgumentError("drm: this $route does not support custom `logsigma_clamp` settings. " *
+            "Use Gaussian ML with fixed effects, a mean intercept or same-group mean and sigma intercepts."))
+    end
     if _ctl_optim_requested(c) && !scope.used_optim
         throw(ArgumentError("drm: this $route does not honour `control = DRMControl(maxit, " *
             "start, multi_start, optimizer)` (#1219 for mixed and structured routes). " *
