@@ -13,3 +13,6 @@
   response (each refused with a message). Two or more mean random effects, random slopes and labelled
   `(1 | p | g)` terms beside a σ-phylo term keep their refusal. The dense engine allows at most 600 latent
   coordinates (tips plus `h` levels). The test compares the fit with drmTMB 0.9.0 values computed on Totoro, both on a deterministic dataset and on the data of the issue.
+  Two things do not work on this shape yet: `bootstrap_ci` stops with an error (every refit fails), and
+  `vc` / `re_sd` return empty results. Read the two SDs from `coef(fit, :resd_mu)` and
+  `coef(fit, :resd_sigma)` (log scale).
