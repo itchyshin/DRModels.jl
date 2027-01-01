@@ -88,13 +88,32 @@ end
 
 """
     centile_chart(fit, data; covariate, prob = [0.03, 0.15, 0.5, 0.85, 0.97],
-                  dpar = nothing, n = 100, kwargs...)
+                  dpar = nothing, n = 100, rule = :native, kwargs...)
+    centile_chart(fit, covariate[, prob]; rule = :drmtmb, kwargs...)
+    centile_chart(fit; covariate, rule = :drmtmb, kwargs...)
 
 drmTMB-named model-conditional centile chart: [`centile_data`](@ref) then
 [`drm_figure`](@ref) (`kind = :centile`). `data` is the fitted data (a DRModels fit
-does not store it). Requires Makie + AlgebraOfGraphics.
+does not store it by default). Use `rule=:drmtmb` for response quantiles
+beyond Gaussian and Student fits. The forms without a fitted table require
+retained predictors. Requires Makie + AlgebraOfGraphics.
+
+```julia
+data = (; x=[0, 0, 1, 1], y=[1, 2, 3, 5])
+fit = drm(bf(@formula(y ~ x)), Poisson(); data)
+centile_chart(fit, data; covariate=:x, rule=:drmtmb)
+```
 """
+centile_chart(fit; rule=:drmtmb, kwargs...) =
+    centile_chart(fit, nothing; rule, kwargs...)
+
+centile_chart(fit, covariate::Union{AbstractString,Symbol}; kwargs...) =
+    centile_chart(fit; covariate, kwargs...)
+
+centile_chart(fit, covariate::Union{AbstractString,Symbol}, prob; kwargs...) =
+    centile_chart(fit; covariate, prob, kwargs...)
+
 function centile_chart(fit, data; covariate, prob=[0.03, 0.15, 0.5, 0.85, 0.97],
-                       dpar=nothing, n::Integer=100, kwargs...)
-    return drm_figure(centile_data(fit, data; covariate, prob, dpar, n); kind=:centile, kwargs...)
+                       dpar=nothing, n::Integer=100, rule=:native, kwargs...)
+    return drm_figure(centile_data(fit, data; covariate, prob, dpar, n, rule); kind=:centile, kwargs...)
 end

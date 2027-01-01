@@ -157,7 +157,8 @@ end
 
 """
     centile_data(fit, data; covariate, prob = [0.03, 0.15, 0.5, 0.85, 0.97],
-                 dpar = nothing, n = 100) -> NamedTuple
+                 dpar = nothing, n = 100, rule = :native) -> NamedTuple
+    centile_data(fit; covariate, rule = :drmtmb, ...) -> NamedTuple
 
 The numbers behind [`centile_chart`](@ref), mirroring drmTMB's `centile_chart()`:
 fitted response quantiles over one numeric `covariate`, with every other predictor
@@ -175,14 +176,28 @@ when there are at most `n`, otherwise `n` equally spaced points over the range.
 
 Returns `(x, prob, value, covariate, reference)` in drmTMB's long layout (`x`
 repeated for each `prob`); `reference` holds the values of the other predictors.
-`dpar` must be `nothing` or `:mu` (univariate fits). Supported families: Gaussian
-and Student. A `meta_V(v)` fit is refused: a new response there also needs its own
-known sampling variance, which the grid does not have. Model-conditional plug-in
-centiles, not a population reference standard.
+The native rule supports univariate Gaussian and Student fits with
+`dpar=nothing` or `:mu`. A `meta_V(v)` fit needs a known sampling variance for
+each new response, which this grid lacks. These centiles describe the fitted
+model. They do not establish a population reference standard.
+
+With `rule=:drmtmb`, use the fitted response distribution, including its point
+masses and truncation. For a bivariate Gaussian, `dpar=:mu1` (default) or
+`:mu2` selects the margin. Binomial models need a `trials` predictor on the grid.
+Use distinct probabilities. You can omit the table only if the fit already
+carries a predictor snapshot.
 """
+centile_data(fit::DrmFit; rule=:drmtmb, kwargs...) =
+    centile_data(fit, nothing; rule, kwargs...)
+
 function centile_data(fit::DrmFit, data; covariate,
-                      prob::AbstractVector{<:Real} = [0.03, 0.15, 0.5, 0.85, 0.97],
-                      dpar = nothing, n::Integer = 100)
+                      prob = [0.03, 0.15, 0.5, 0.85, 0.97],
+                      dpar = nothing, n::Integer = 100, rule=:native)
+    rule === :drmtmb && return _centile_data_drmtmb(fit, data; covariate, prob, dpar, n)
+    rule === :native || throw(ArgumentError("`rule` must be :native or :drmtmb"))
+    data === nothing && throw(ArgumentError("supply the fitted table for the native centile rule"))
+    prob isa AbstractVector{<:Real} ||
+        throw(TypeError(:centile_data, "prob", AbstractVector{<:Real}, prob))
     covariate = Symbol(covariate)
     dpar === nothing || dpar === :mu || throw(ArgumentError(
         "centile_data: `dpar` must be `nothing` or :mu (univariate fits only)"))
@@ -214,6 +229,11 @@ function centile_data(fit::DrmFit, data; covariate,
     for (j, p) in enumerate(prob), i in 1:m
         value[(j - 1) * m + i] = Distributions.quantile(_centile_dist(fit.family, pars, i), p)
     end
+    return _centile_rows(xs, prob, value, covariate, reference)
+end
+
+function _centile_rows(xs, prob, value, covariate, reference)
+    m = length(xs)
     return (; x = repeat(xs, length(prob)), prob = repeat(Float64.(prob); inner = m), value,
             covariate, reference, kind = :centile)
 end
@@ -226,5 +246,174 @@ function _centile_curves(d::NamedTuple)
     return map(sort(unique(d.prob))) do p
         idx = unique(i -> d.x[i], findall(==(p), d.prob))
         (; prob = p, x = Float64.(d.x[idx]), value = Float64.(d.value[idx]))
+    end
+end
+
+# Read the shared prediction-grid snapshot (ledger _GRID_REFERENCE_KEY).
+# Ordinary fits on main retain only a predictor digest. Never cache the
+# table here: use the caller's fitted rows and check them against that digest.
+function _centile_grid_columns(fit, data, predictors)
+    f = fit.formula
+    if data === nothing
+        stored = get(f.schema_cache[], :__r_prediction_grid_reference__, nothing)
+        stored === nothing && throw(ArgumentError("supply the fitted data as the second argument"))
+        return stored.reference
+    end
+    cols = Tables.columntable(data)
+    if f isa DrmFormula
+        cols = _centile_fitted_columns(fit, cols)
+    elseif haskey(cols, f.response1) && haskey(cols, f.response2)
+        mask = _used_row_masks(f, cols)
+        keep = _partly_observed_fit(fit) ? mask.partial : mask.complete
+        all(keep) || (cols = _subset_rows_narrowed(cols, keep))
+    end
+    digest = _predictor_digest(fit)
+    for key in predictors
+        haskey(cols, key) || throw(ArgumentError("centile_data: missing predictor $key"))
+        if digest !== nothing && haskey(digest, key) && !haskey(fit.scales, :response_included)
+            _column_digest(cols[key], eachindex(cols[key])) == digest[key] ||
+                throw(ArgumentError("the fitted rows for predictor $key do not match"))
+        end
+    end
+    return cols
+end
+
+function _centile_data_drmtmb(fit, data; covariate, prob, dpar, n)
+    probs = prob isa Real ? (prob,) : prob
+    probs isa Union{Tuple,AbstractVector} && !isempty(probs) &&
+        all(p -> p isa Real && 0 < Float64(p) < 1, probs) ||
+        throw(ArgumentError("centile_data: probabilities must lie strictly between 0 and 1"))
+    probs = collect(Float64, probs)
+    allunique(probs) || throw(ArgumentError("centile_data: duplicate centile labels"))
+    covariate isa Union{AbstractString,Symbol} && !isempty(String(covariate)) ||
+        throw(ArgumentError("centile_data: specify one predictor name"))
+    covariate = Symbol(covariate)
+    f = fit.formula
+    f isa Union{DrmFormula,BivariateDrmFormula} ||
+        throw(ArgumentError("centile_data: the fit must retain its formula"))
+    f isa DrmFormula && _has_meta_V(f) && throw(ArgumentError(
+        "centile_data: meta_V fits need a known sampling variance on the grid"))
+    predictors = intersect(_predictor_columns(f), _formula_predictor_symbols(f))
+    covariate in predictors || throw(ArgumentError("centile_data: $covariate is not a fitted predictor"))
+    cols = _centile_grid_columns(fit, data, predictors)
+    xs = _centile_focal_values(cols[covariate], n)
+    reference = (; (k => _centile_reference(cols[k]) for k in predictors if k !== covariate)...)
+    grid = prediction_grid(reference; (covariate => xs,)...)
+    pars = _predict_parameters_zero_re(fit, grid)
+    dpar isa Union{Nothing,Symbol,AbstractString} ||
+        throw(ArgumentError("centile_data: specify one distributional parameter"))
+    parameter = dpar === nothing ? (f isa BivariateDrmFormula ? :mu1 : :mu) : Symbol(dpar)
+    if f isa BivariateDrmFormula
+        fit.family isa Gaussian && parameter in (:mu1, :sigma1, :mu2, :sigma2) ||
+            throw(ArgumentError("centile_data: select a Gaussian response margin with mu1 or mu2"))
+        location, scale = parameter in (:mu1, :sigma1) ? (:mu1, :sigma1) : (:mu2, :sigma2)
+        pars = Dict(:mu => pars[location], :sigma => pars[scale])
+    elseif !haskey(pars, parameter)
+        throw(ArgumentError("centile_data: unknown distributional parameter $parameter"))
+    end
+    if fit.family isa Union{Binomial,BetaBinomial}
+        haskey(grid, :trials) && all(t -> isinteger(t) && t > 0, grid.trials) ||
+            throw(ArgumentError("centile_data: the grid needs the number of trials for every new row"))
+        pars[:trials] = grid.trials
+    end
+    value = Matrix{Float64}(undef, length(xs), length(probs))
+    for i in eachindex(xs)
+        q = _centile_quantile(fit, pars, i)
+        value[i, :] .= q.(probs)
+    end
+    return _centile_rows(xs, probs, vec(value), covariate, reference)
+end
+
+# Build one inverse CDF per grid row. The ordinary component uses the same
+# parameter conventions as the conditional quantile residuals.
+function _centile_quantile(fit, pars, i)
+    fam = fit.family
+    mu = pars[:mu][i]
+    if fam isa CumulativeLogit
+        cumulative = _logistic.(fit.scales[:ordinal_cuts] .- mu)
+        return p -> searchsortedfirst(cumulative, p)
+    elseif fam isa SkewNormal
+        return _centile_skew(mu, pars[:sigma][i], pars[:nu][i])
+    elseif fam isa Tweedie
+        return _centile_tweedie(mu, pars[:sigma][i], pars[:nu][i])
+    end
+    base = _conditional_dist(fam isa ZeroOneBeta ? Beta() : fam, i;
+                             μ=pars[:mu], scales=pars, obs=nothing,
+                             gamma_sigma_is_shape=_gamma_sigma_is_shape(fit))
+    if fam isa ZeroOneBeta
+        zoi, coi = pars[:zoi][i], pars[:coi][i]
+        zero = zoi * (1 - coi)
+        return p -> p <= zero ? 0.0 : p >= 1 - zoi * coi ? 1.0 :
+            Distributions.quantile(base, clamp((p - zero) / (1 - zoi), 0.0, 1.0))
+    elseif haskey(pars, :hu) || fam isa Union{TruncatedPoisson,TruncatedNegBinomial2}
+        hu = haskey(pars, :hu) ? pars[:hu][i] : 0.0
+        # Invert the positive tail directly so a tiny mean cannot round
+        # the adjusted lower-tail probability to one.
+        positive = Distributions.ccdf(base, 0)
+        return function (p)
+            p <= hu && return 0
+            positive == 0 && return 1
+            return max(1, Distributions.cquantile(base, positive * ((1-p)/(1-hu))))
+        end
+    elseif haskey(pars, :zi)
+        zi = pars[:zi][i]
+        return p -> p <= zi ? 0 : Distributions.quantile(base, (p - zi) / (1 - zi))
+    end
+    return p -> Distributions.quantile(base, p)
+end
+
+# Invert on the smaller tail, as in the shared distribution ledger.
+function _centile_bisect(below, lo, hi)
+    for _ in 1:56
+        mid = (lo + hi) / 2
+        if below(mid)
+            lo = mid
+        else
+            hi = mid
+        end
+    end
+    return (lo + hi) / 2
+end
+
+function _centile_skew(mu, sigma, nu)
+    shift = sqrt(2 / π) * nu / hypot(1, nu)
+    omega = sigma / sqrt(1 - shift^2)
+    xi = mu - omega * shift
+    # Integrate in standard units. Reflection avoids subtracting a tiny
+    # upper-tail area from one on the right of the location.
+    left, right = Distributions.SkewNormal(nu), Distributions.SkewNormal(-nu)
+    area(d, z) = first(QuadGK.quadgk(x -> Distributions.pdf(d, x), -40.0, z; rtol=1e-10))
+    return function (p)
+        below(z) = z <= 0 ? area(left, z) < p : area(right, -z) > 1 - p
+        return xi + omega * _centile_bisect(below, -40.0, 40.0)
+    end
+end
+
+function _centile_tweedie(mu, sigma, nu)
+    power = abs(nu - 1.5) <= 1e-4 ? 1.5 : nu
+    rate = mu^(2 - power) / (sigma^2 * (2 - power))
+    shape = (2 - power) / (power - 1)
+    scale = sigma^2 * (power - 1) * mu^(power - 1)
+    all(v -> isfinite(v) && v > 0, (rate, shape, scale)) ||
+        throw(ArgumentError("centile_data: invalid Tweedie compound-Poisson parameters"))
+    poisson = Distributions.Poisson(rate)
+    atom = Distributions.pdf(poisson, 0)
+    # Exclude the atom and omit at most 1e-14 Poisson mass on either side.
+    lower = max(1, Distributions.quantile(poisson, 1e-14))
+    upper = Distributions.quantile(poisson, 1 - 1e-14)
+    upper - lower < 100_000 || throw(ArgumentError("too many Tweedie mixture components"))
+    components = [(Distributions.pdf(poisson, k), Distributions.Gamma(k*shape, scale))
+                  for k in lower:upper]
+    return function (p)
+        p <= atom && return 0.0
+        below(y) = p > .5 ?
+            sum(w * Distributions.ccdf(d, y) for (w, d) in components) > 1-p :
+            atom + sum(w * Distributions.cdf(d, y) for (w, d) in components) < p
+        hi = mu + 8 * sigma * mu^(power/2)
+        while below(hi)
+            hi *= 2
+            isfinite(hi) || return Inf
+        end
+        return _centile_bisect(below, 0.0, hi)
     end
 end
