@@ -88,10 +88,13 @@ The margins are **frozen**: `fit_1` and `fit_2` are used as fitted and are never
 re-estimated. Reported uncertainty is therefore conditional on them.
 
 Fit both margins on the same complete rows in the same order. Pairing is
-positional. Each fit with `control=DRMControl()` records column digests for
-the complete input table, including for intercept-only fits. Other fits
-record fitted predictors. Shared columns are checked in row order. For legacy
-fits or margins with no shared evidence, you must verify alignment yourself.
+positional. A fit with `control=DRMControl()` that drops no rows records
+column digests for the complete input table, including for intercept-only
+fits. Other fits record fitted predictors. Shared columns are checked in row
+order. For legacy fits or margins with no shared evidence, you must verify
+alignment yourself. The same applies when a fit dropped rows, for example for
+a missing predictor: two margins that dropped different rows but kept the same
+number can be accepted although they pair different observations.
 An equal row count alone cannot establish that the observations match.
 
 Implemented pair classes are Gaussian × Bernoulli, Gaussian × NB2,
