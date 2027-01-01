@@ -1,0 +1,22 @@
+model = "y ~ x + (1 | g), sigma ~ 1, Gaussian, method = REML"
+data = "shared_ranef.csv"
+n_groups = 50
+n_obs = 500
+git_sha = "9d86c9719"
+julia_version = "1.12.7"
+converged = true
+reml_loglik = -428.5905149997822
+
+[estimate]
+mu_intercept = 0.31034037095689426
+mu_x = 0.5330630834765894
+log_sigma = -0.708822812847175
+log_sd_g = -0.487427009742848
+sigma = 0.49222329548047683
+sd_g = 0.6142047055470677
+
+[se]
+mu_intercept = 0.08961008377357582
+mu_x = 0.023108854137063078
+log_sigma = 0.033370167306821207
+log_sd_g = 0.10753495327405234

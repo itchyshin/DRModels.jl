@@ -204,15 +204,12 @@ end
         ml_by_hand = -sum(Distributions.logpdf.(Distributions.Normal.(X * θ[1:2], sqrt(σ2)), _FDT.y))
         reml_by_hand = ml_by_hand + 0.5 * logdet(X' * X / σ2) - log(2π)
         @test reml_by_hand ≈ -rfit.reml_loglik rtol = 1e-8       # the hand formula matches the stored REML value
-        # What the objective returns on a REML fit. The docstring says the negative REML
-        # criterion; today `fit.nll` stored on this route is the ML negative log-likelihood.
-        @test rfit.nll(θ) ≈ ml_by_hand rtol = 1e-10
-        @test_broken rfit.nll(θ) ≈ -rfit.reml_loglik
-        # So gradient(fit) is the ML gradient at the REML estimate, not ~0.
+        # The objective of a REML fit is the negative REML criterion, as the docstring says.
+        @test rfit.nll(θ) ≈ -rfit.reml_loglik rtol = 1e-10
         g = gradient(rfit)
         @test g ≈ _FD._fd_gradient(rfit.nll, θ) atol = 1e-5      # consistent with its own objective
-        @test_broken _fdt_small(g, rfit)                          # stationarity of the REML criterion
-        @test inv(hessian(rfit)) ≈ vcov(rfit) rtol = 1e-6         # vcov is the inverse of that same ML-objective Hessian
+        @test _fdt_small(g, rfit)                          # stationarity of the REML criterion
+        @test inv(hessian(rfit)) ≈ vcov(rfit) rtol = 1e-6         # vcov is the inverse of that same Hessian
     end
 
     @testset "_fit_objective refuses a fit with no stored objective" begin
