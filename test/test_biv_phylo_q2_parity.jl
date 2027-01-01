@@ -91,7 +91,8 @@ end
     H_exact = ForwardDiff.hessian(dnll, fit.theta)
     se_exact_active = sqrt.(diag(inv(Symmetric(H_exact[1:9, 1:9]))))
     @test all(isfinite, se_fit[1:9])
-    @test maximum(abs.(se_fit[1:9] .- se_exact_active) ./ se_exact_active) < 5e-5
+    # Julia 1.10 stops slightly earlier along the flat rank-1 log(L22) ridge (max rel ~6.1e-5 vs ~1.1e-5 on 1.12).
+    @test maximum(abs.(se_fit[1:9] .- se_exact_active) ./ se_exact_active) < 1e-4
 
     # REML on phylo_t2b: exact dense MVN REML agreement
     fr = drm(f, Gaussian(); data = d, tree = tree, method = :REML)
