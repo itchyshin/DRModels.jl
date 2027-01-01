@@ -1,0 +1,3 @@
+| Date | Slice | Command / Verification | Result | By |
+|---|---|---|---|---|
+| 2027-01-01 | Job 43 FIX: converged positive controls and untruncated refusals in `tools/parity_uncited_sd.R` (Job 44) | Totoro (`OPENBLAS_NUM_THREADS=1`, Julia 1.10.12, `drmTMB` `f2fc24f2f`, hash `2415fac2`): `PARITY_UNCITED_SD_REFUSALS_ONLY=1 Rscript tools/parity_uncited_sd.R` (`2m17.9s`), `Rscript --no-init-file tools/tests/test_parity_uncited_sd.R`, `python3 tools/parity_crosscheck.py` | TDD RED (`18` failures on `c48d579f0`) -> GREEN (`PARITY_UNCITED_SD_TEST_PASS`); `7/7` `REFUSED_BY_DRMTMB` (`0 OTHER`) with `conv=0` and `is_converged=TRUE` and full untruncated `refusal:` text in `parity-classc.tsv:32-38`; `CROSSCHECK: PASS` | Antigravity |

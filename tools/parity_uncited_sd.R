@@ -166,36 +166,61 @@ run_sd_cell <- function(capability_id, cell_id, label, form, fam, dat, dpars,
 
 run_refusal_cell <- function(capability_id, cell_id, label, refused_expr,
                              control_expr, control_desc) {
+  caller_env <- parent.frame()
   res <- empty_row(capability_id, cell_id, label)
   got <- tryCatch(
-    { eval(refused_expr); NULL },
+    { eval(refused_expr, envir = caller_env); NULL },
     error = function(e) one_line(conditionMessage(e))
   )
   ctl <- tryCatch(
     {
-      fit <- suppressWarnings(eval(control_expr))
-      sprintf("control fitted (conv=%d, ll=%.6f)",
-              as.integer(fit$opt$convergence), as.numeric(logLik(fit)))
+      fit <- suppressWarnings(eval(control_expr, envir = caller_env))
+      conv_code <- as.integer(fit$opt$convergence)
+      conv_ok <- isTRUE(conv_code == 0L)
+      is_conv <- isTRUE(is_converged(fit))
+      ll_val <- as.numeric(logLik(fit))
+      if (!conv_ok || !is_conv) {
+        sprintf(
+          "CONTROL_NOT_CONVERGED: conv=%d, is_converged=%s, ll=%.6f",
+          conv_code, as.character(is_conv), ll_val
+        )
+      } else {
+        sprintf(
+          "control fitted (conv=%d, is_converged=TRUE, ll=%.6f)",
+          conv_code, ll_val
+        )
+      }
     },
     error = function(e) paste0("CONTROL_FAILED: ", one_line(conditionMessage(e)))
   )
   if (is.null(got)) {
     res$status <- "NOT_REFUSED"
     res$note <- "expected pre-Julia refusal did not fire"
+  } else if (grepl("^CONTROL_NOT_CONVERGED:", ctl)) {
+    res$status <- "CONTROL_NOT_CONVERGED"
+    res$note <- one_line(sprintf(
+      "refusal: %s || positive control (%s): %s",
+      got, control_desc, ctl
+    ))
   } else if (grepl("^CONTROL_FAILED:", ctl)) {
     res$status <- "CONTROL_FAILED"
-    res$note <- sprintf("refusal: %s || %s", substr(got, 1L, 320L), substr(ctl, 1L, 220L))
+    res$note <- one_line(sprintf(
+      "refusal: %s || positive control (%s): %s",
+      got, control_desc, ctl
+    ))
   } else {
     res$status <- "REFUSED_BY_DRMTMB"
     res$note <- one_line(sprintf(
       "refusal: %s || positive control (%s): %s",
-      substr(got, 1L, 380L), control_desc, substr(ctl, 1L, 180L)
+      got, control_desc, ctl
     ))
   }
   report(res)
 }
 
 rows <- list()
+
+if (!identical(Sys.getenv("PARITY_UNCITED_SD_REFUSALS_ONLY"), "1")) {
 
 ## ---------------------------------------------------------------------
 ## 1. L79: Poisson animal slope-only SD (A, Ainv, pedigree)
@@ -484,40 +509,54 @@ rows[[length(rows) + 1L]] <- run_sd_cell(
   nbinom2(), dat_88n,
   c("mu", "sigma", 'sd(id, coef = "(Intercept)")', 'sd(id, coef = "x")')
 )
+}
 
 ## ---------------------------------------------------------------------
 ## 5. Seven pre-Julia registered-gate REFUSAL cells (with positive controls)
 ## ---------------------------------------------------------------------
 cat("\n--- 7 PRE-JULIA REGISTERED-GATE REFUSALS (WITH LIVE POSITIVE CONTROLS) ---\n")
 set.seed(20270120L)
-n_ref <- 80L; ng_ref <- 10L
-id_ref_lev <- paste0("r", seq_len(ng_ref))
-tr_ref <- ape::rcoal(ng_ref); tr_ref$tip.label <- id_ref_lev
-tr_ref$edge.length <- tr_ref$edge.length / max(ape::node.depth.edgelength(tr_ref))
+ng_ref <- 24L; n_each_ref <- 10L; n_ref <- ng_ref * n_each_ref
+id_ref_lev <- paste0("r", sprintf("%02d", seq_len(ng_ref)))
+tr_ref <- ape::compute.brlen(ape::rcoal(ng_ref), method = "Grafen", power = 0.7)
+tr_ref$tip.label <- id_ref_lev
+tr_ref$edge.length <- tr_ref$edge.length / max(diag(ape::vcv.phylo(tr_ref)))
+V_tr_ref <- ape::vcv.phylo(tr_ref, corr = TRUE)
+L_tr_ref <- t(chol(V_tr_ref))
 K_ref <- outer(seq_len(ng_ref), seq_len(ng_ref), function(i, j) 0.4^abs(i - j))
 dimnames(K_ref) <- list(id_ref_lev, id_ref_lev)
+L_K_ref <- t(chol(K_ref))
 coords_ref <- cbind(east = seq_len(ng_ref), north = sin(seq_len(ng_ref)))
 rownames(coords_ref) <- id_ref_lev
-idx_ref <- rep(seq_len(ng_ref), each = n_ref / ng_ref)
+idx_ref <- rep(seq_len(ng_ref), each = n_each_ref)
 x_ref <- stats::rnorm(n_ref)
-z_ref <- rep(c(-0.5, 0.5), length.out = ng_ref)[idx_ref]
+z_g_ref <- rep(c(-0.6, 0.6), length.out = ng_ref)
+z_ref <- z_g_ref[idx_ref]
+u_g_ref <- as.vector(L_K_ref %*% stats::rnorm(ng_ref)) * 0.75
+u_p_ref <- as.vector(L_K_ref %*% stats::rnorm(ng_ref)) * 0.65
+u_b_ref <- as.vector(L_tr_ref %*% stats::rnorm(ng_ref)) * 1.40
+u_b_ref <- u_b_ref - mean(u_b_ref)
+u_sd_ref <- stats::rnorm(ng_ref) * exp(log(0.60) + 0.45 * z_g_ref)
+is_zero_ref <- stats::rbinom(n_ref, 1L, 0.30)
 dat_ref <- data.frame(
   id = factor(id_ref_lev[idx_ref], levels = id_ref_lev),
   species = factor(id_ref_lev[idx_ref], levels = id_ref_lev),
   x = x_ref, z = z_ref,
-  y_g = 0.5 + 0.6 * x_ref + stats::rnorm(n_ref, 0, 0.6),
-  y_p = stats::rpois(n_ref, exp(0.6 + 0.3 * x_ref)),
-  y_b = stats::rbinom(n_ref, 1L, stats::plogis(0.2 + 0.5 * x_ref))
+  y_g = 0.5 + 0.6 * x_ref + u_g_ref[idx_ref] + stats::rnorm(n_ref, 0, 0.5),
+  y_p = stats::rpois(n_ref, exp(0.8 + 0.35 * x_ref + u_p_ref[idx_ref])),
+  y_zip = ifelse(is_zero_ref == 1L, 0L, stats::rpois(n_ref, exp(1.1 + 0.35 * x_ref))),
+  y_b = stats::rbinom(n_ref, 1L, stats::plogis(0.1 + 0.5 * x_ref + u_b_ref[idx_ref]))
 )
 dat_ref_miss <- dat_ref
+dat_ref_miss$y_p <- stats::rpois(n_ref, exp(0.8 + 0.35 * x_ref + u_sd_ref[idx_ref]))
 dat_ref_miss$y_p[1:4] <- NA_integer_
 
 rows[[length(rows) + 1L]] <- run_refusal_cell(
   "zip_plain_indep_slope", "zip_plain_indep_slope_fence",
   "ZIP, plain independent slope (0 + x | id) without sd() -- refused by ordinary_mean_re_unlabelled",
-  quote(drmTMB(bf(y_p ~ x + (0 + x | id), zi ~ 1), family = stats::poisson(),
+  quote(drmTMB(bf(y_zip ~ x + (0 + x | id), zi ~ 1), family = stats::poisson(),
                data = dat_ref, engine = "julia")),
-  quote(drmTMB(bf(y_p ~ x, zi ~ 1), family = stats::poisson(),
+  quote(drmTMB(bf(y_zip ~ x, zi ~ 1), family = stats::poisson(),
                data = dat_ref, engine = "julia")),
   "ZIP fixed-effect call with no random-effect bar"
 )
