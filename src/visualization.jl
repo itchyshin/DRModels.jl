@@ -42,7 +42,6 @@ function profile_curve(
     fit::DrmFit, k::Int; npoints::Int=41, span::Real=3.0, level::Real=0.95
 )
     _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("profile_curve: likelihood profiles are not qualified for $(_prior_kind_label(fit)) MAP fits"))
-    _refuse_reml_profile_biv_re(fit, "profile_curve")
     level = _validate_ci_level(level; what="profile_curve")
     fit.nll === nothing && throw(
         ArgumentError(
@@ -53,6 +52,7 @@ function profile_curve(
     1 <= k <= p || throw(ArgumentError("k must be an index in 1:$p"))
     _homtoep_refuse_nonmean_index(fit, "profile_curve", k)
     npoints >= 3 || throw(ArgumentError("npoints must be at least 3"))
+    _warn_ml_profile_of_reml(fit, "profile_curve")
     θ̂ = copy(fit.theta)
     nll = _public_order_objective(fit.nll)   # accepts `fit.theta` on every route (#1660)
     nllgrad = fit.nllgrad
@@ -138,6 +138,7 @@ function parameter_surface(fit::DrmFit, k1::Int, k2::Int; npoints::Int=25, span:
     (1 <= k1 <= p && 1 <= k2 <= p && k1 != k2) ||
         throw(ArgumentError("k1, k2 must be distinct indices in 1:$p"))
     _homtoep_refuse_nonmean_index(fit, "parameter_surface", k1, k2)
+    _warn_ml_profile_of_reml(fit, "parameter_surface")
     npoints >= 2 || throw(ArgumentError("npoints must be at least 2"))
     nll = _public_order_objective(fit.nll)
     nllgrad = fit.nllgrad

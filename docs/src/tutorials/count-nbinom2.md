@@ -5,8 +5,8 @@
     **In DRModels.jl today:** the **Poisson** family `Poisson()`, the
     **negative-binomial** family `NegBinomial2()` (overdispersed counts), and both
     the **`zi` zero-inflation** modifier on either count family (ZIP / ZINB)
-    and the **`hu` hurdle** modifier on `NegBinomial2()` (hurdle NB). There is no
-    hurdle Poisson: `hu` on `Poisson()` is refused, as in drmTMB (#726).
+    and the **`hu` hurdle** modifier on `NegBinomial2()` (hurdle NB). The hurdle Poisson is
+    `TruncatedPoisson()` with `hu`; `hu` on `Poisson()` is refused, as in drmTMB (#726).
 
 Counts — abundances, visit tallies, event counts — are non-negative integers, so
 a Gaussian model is the wrong shape. The **Poisson** family models the log of the
@@ -48,6 +48,60 @@ extrema(fitted(fit))        # fitted means λ̂ = exp(Xβ̂)
     Poisson forces variance = mean. Real counts are often **overdispersed**
     (variance > mean). The negative-binomial family `NegBinomial2()` relaxes that
     — read on. (For **extra zeros**, see the `zi` and `hu` modifiers below.)
+
+## The same Poisson model in drmTMB
+
+The two packages take the same formula. Here are 12 plots with a count, the water
+`depth`, a three-level `habitat`, and the `hours` of search effort, which enters as a
+known offset on the log scale.
+
+In R:
+
+```r
+library(drmTMB)
+plots <- data.frame(
+  count   = c(3, 5, 2, 8, 6, 9, 4, 11, 7, 12, 10, 21),
+  depth   = c(0.2, 0.9, 0.1, 1.4, 0.3, 1.1, 0.0, 1.6, 0.2, 0.8, 0.5, 1.7),
+  habitat = rep(c("bog", "fen", "marsh"), each = 4),
+  hours   = c(1, 1, 2, 2, 1, 2, 1, 2, 1, 1, 2, 2)
+)
+fit <- drmTMB(bf(count ~ depth + habitat + offset(log(hours))), family = poisson(), data = plots)
+summary(fit)$coefficients
+logLik(fit)
+new_plots <- data.frame(depth = c(0.5, 1), habitat = c("fen", "marsh"), hours = 1)
+predict(fit, new_plots, type = "response")
+```
+
+```text
+                 estimate std_error
+mu:(Intercept)  0.8484424 0.2721092
+mu:depth        0.3381604 0.1707377
+mu:habitatfen   0.4193448 0.3017361
+mu:habitatmarsh 0.9469798 0.2775678
+'log Lik.' -26.60607 (df=4)
+[1] 4.207495 8.445067
+```
+
+In Julia:
+
+```@example count
+plots = (;
+    count = [3, 5, 2, 8, 6, 9, 4, 11, 7, 12, 10, 21],
+    depth = [0.2, 0.9, 0.1, 1.4, 0.3, 1.1, 0.0, 1.6, 0.2, 0.8, 0.5, 1.7],
+    habitat = repeat(["bog", "fen", "marsh"], inner = 4),
+    hours = [1, 1, 2, 2, 1, 2, 1, 2, 1, 1, 2, 2],
+)
+fit_plots = drm(bf(@formula(count ~ depth + habitat + offset(log(hours)))), Poisson(); data = plots)
+new_plots = (; depth = [0.5, 1.0], habitat = ["fen", "marsh"], hours = [1, 1])
+(; estimate = coef(fit_plots), std_error = stderror(fit_plots), loglik = loglik(fit_plots),
+   response = predict(fit_plots, new_plots; type = :response))
+```
+
+The estimates are in the same order: intercept, depth, fen, marsh. Here both packages take
+bog as the reference habitat. With labels that mix capital and small letters they can choose
+different ones. `hours` must be in the prediction data because the offset is part of the mean. The predictions are the expected
+counts for one hour of search. The [Rosetta guide](../rosetta.md#GLM-quick-parity) lists the
+other calls, with the few differences to know about.
 
 ## Overdispersion: the negative-binomial (NB2) family
 
