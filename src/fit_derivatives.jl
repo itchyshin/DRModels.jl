@@ -14,7 +14,7 @@ the mean). `vcov(fit)` uses the same order and scale.
 The stored function `fit.nll` takes the parameters in this order too. For a
 location-scale fit with linked random effects, `(1 | p | g)` in both `mu` and
 `sigma`, `fit.nll` accepts public `fit.theta` order, so `fit.nll(fit.theta)`
-equals `-loglik(fit)` (#1660). The engine `LocScaleObjective` still reads the
+equals `-loglik(fit)` up to rounding (#1660). The engine `LocScaleObjective` still reads the
 last three values as `L11, L21, L22`.
 
 **Objective.** The objective is the negative log-likelihood the optimiser

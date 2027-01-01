@@ -2,7 +2,7 @@
 # in public :recov order [logL11, logL22, L21]. The engine `LocScaleObjective`
 # still reads [logL11, L21, logL22], and callers that need that packing unwrap it.
 using DRModels
-using Test, Random
+using Test, Random, LinearAlgebra
 import Distributions
 
 @testset "locscale public theta order (#1660)" begin
@@ -71,4 +71,25 @@ end
         @test pc.deviance[3] == 0
         @test all(d -> 0.05 < d < 4, pc.deviance[[1, 2, 4, 5]])
     end
+end
+
+# The stored value at `fit.theta` must be the same function the finite-difference
+# Hessian evaluates around it: pinning it to `-loglik(fit)` (a ~1e-11 offset) put
+# errors of order 1 into `hessian(fit)`.
+@testset "coupled location-scale hessian agrees with vcov (#1660)" begin
+    rng = MersenneTwister(1)
+    G, m = 10, 8
+    g = repeat(1:G, inner=m)
+    x = repeat(collect(range(-1, 1; length=m)), G)
+    a = randn(rng, G)
+    b = 0.5a .+ sqrt(0.75) .* randn(rng, G)
+    eta = 0.7 .+ 0.5 .* x .+ 0.4 .* a[g]
+    psi = 1.0 .+ 0.35 .* b[g]
+    y = [(s = exp(psi[i]); Float64(rand(rng, Distributions.Gamma(s, exp(eta[i]) / s))))
+         for i in eachindex(g)]
+    fit = drm(bf(@formula(y ~ x + (1 | p | species)), @formula(sigma ~ x + (1 | p | species))),
+              Gamma(); data=(; y, x, species=g))
+    se_vcov = sqrt.(diag(vcov(fit)))
+    se_hess = sqrt.(diag(inv(hessian(fit))))
+    @test maximum(abs.(se_hess .- se_vcov) ./ se_vcov) < 1e-3
 end

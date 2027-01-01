@@ -206,7 +206,7 @@ function _fit_locscale_frontend(kind, fam, f, rhs, lc, data; g_tol, se,
     # `fit.theta`. The engine object stays in engine packing; the profile router
     # unwraps it and permutes once (#1660).
     engine = LocScaleObjective(kind, y, Xμ, Xψ, gidx, G, Q; whitened=true)
-    return _withnll(fit, _locscale_public_nll(engine, fit.theta, -fit.loglik))
+    return _withnll(fit, _locscale_public_nll(engine))
 end
 
 # Record `scales[:cond_fit_eta_re]` at the converged location–scale θ using the

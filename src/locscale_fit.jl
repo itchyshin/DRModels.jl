@@ -72,18 +72,18 @@ _ls_recov_perm(o::LocScaleObjective) =
 # Public-order objective stored on a coupled location-scale `DrmFit`. Calling it
 # evaluates the engine at the permuted θ. `engine` stays in engine order so
 # profile, bootstrap, and the analytic gradient do not permute a second time.
+# The value is NOT pinned to `-loglik` (`_nll_pinned`): `hessian` differences
+# this function twice around `fit.theta`, and an offset of ~1e-11 at the centre
+# point alone gives errors of order 1.
 struct _LocScalePublicNLL{F,E}
     nll::F
     engine::E
 end
 (w::_LocScalePublicNLL)(θ) = w.nll(θ)
 
-function _locscale_public_nll(engine::LocScaleObjective, theta_public::AbstractVector{<:Real}, nll_hat::Real)
+function _locscale_public_nll(engine::LocScaleObjective)
     perm = _ls_recov_perm(engine)
-    length(theta_public) == length(perm) || throw(ArgumentError(
-        "location-scale public objective length $(length(theta_public)) does not match permutation length $(length(perm))"))
-    pinned = _nll_pinned(θ -> engine(θ[perm]), theta_public, nll_hat)
-    return _LocScalePublicNLL(pinned, engine)
+    return _LocScalePublicNLL(θ -> engine(θ[perm]), engine)
 end
 
 _locscale_engine(nll::_LocScalePublicNLL) = nll.engine
