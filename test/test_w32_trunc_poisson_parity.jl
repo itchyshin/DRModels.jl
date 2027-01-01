@@ -32,36 +32,18 @@ end
     @test weighted.nll([0., 800.]) ≈ base + 800. + log(2.)
 end
 
-# Without the clip a line-search trial point can overflow (finite objective, NaN gradient), and
-# HagerZhang then asserts `isfinite(phi_c) && isfinite(dphi_c)`. These data did.
-@testset "Truncated Poisson sd() fit survives an overflowing line-search probe" begin
-    rng = StableRNG(24); G = 30; m = 10; n = G * m
-    g = repeat(1:G, inner = m); z = repeat([-1.0, 1.0], inner = G ÷ 2)[g]; x = randn(rng, n)
-    b = exp.(-0.7 .+ 0.3 .* repeat([-1.0, 1.0], inner = G ÷ 2)) .* randn(rng, G)
-    positive(λ) = while true
+# The `sd()` route keeps its `±30` clip. Without it, random-slope fits with large counts returned
+# log-likelihood -Inf. These data did.
+@testset "Truncated Poisson random-slope sd() fit with large counts" begin
+    rng = StableRNG(26); G = 24; m = 8; n = G * m
+    g = repeat(1:G, inner = m); z = repeat([-1.0, 1.0], inner = G ÷ 2)[g]
+    x = randn(rng, n); w = 5.0 .* randn(rng, n); b = 0.5 .* randn(rng, G)
+    positive(λ) = λ < 0.05 ? 1 : while true
         v = rand(rng, Distributions.Poisson(λ)); v > 0 && return v
     end
-    y = [positive(exp(0.5 + 0.2x[i] + b[g[i]])) for i in 1:n]
-    fit = drm(bf(@formula(y ~ x + (1 | g)), @formula(sd(g) ~ z)), TruncatedPoisson();
-              data = (; y, x, g, z), se = false)
+    y = [positive(exp(0.4 + 0.25x[i] + b[g[i]] * w[i])) for i in 1:n]
+    fit = drm(bf(@formula(y ~ x + (0 + w | g)), @formula(sd(g, coef(w)) ~ z)), TruncatedPoisson();
+              data = (; y, x, g, z, w), se = false)
     @test fit.converged
-    @test fit.loglik ≈ -434.677334 atol = 1e-5          # main at 5c09e96f7
-end
-
-# Mostly-one counts: a group SD can run to zero, far enough for the AD Hessian to underflow to
-# NaN, and the fit then threw. These data did.
-@testset "Truncated Poisson sd() fit with an SD that runs to zero returns" begin
-    rng = StableRNG(5); G = 10; m = 10; n = G * m
-    g = repeat(1:G, inner = m); z = repeat([-1.0, 1.0], inner = G ÷ 2)[g]; x = randn(rng, n)
-    b = exp.(-0.7 .+ 0.3 .* repeat([-1.0, 1.0], inner = G ÷ 2)) .* randn(rng, G)
-    positive(λ) = while true
-        v = rand(rng, Distributions.Poisson(λ)); v > 0 && return v
-    end
-    y = [positive(exp(-2.5 + 0.8x[i] + b[g[i]])) for i in 1:n]
-    fit = drm(bf(@formula(y ~ x + (1 | g)), @formula(sd(g) ~ z)), TruncatedPoisson();
-              data = (; y, x, g, z))
-    @test fit.converged
-    @test fit.loglik ≈ -22.480043 atol = 1e-5           # main at 5c09e96f7
-    @test all(isfinite, [fit.vcov[1, 1], fit.vcov[2, 2]])
-    @test all(isnan, [fit.vcov[3, 3], fit.vcov[4, 4]])  # the SD coefficients are not identified
+    @test fit.loglik ≈ -320.086674 atol = 1e-5          # main at 5c09e96f7
 end

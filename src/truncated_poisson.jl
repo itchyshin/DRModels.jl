@@ -183,10 +183,12 @@ function _fit_truncated_poisson_sd_regression(fam::TruncatedPoisson, y, Xmu,
         beta = @view theta[1:pmu]
         alpha = @view theta[(pmu+1):(pmu+psd)]
         eta0 = Xmu * beta
-        # A group SD that has run to zero underflows the AD Hessian to NaN. Below exp(-100)
-        # the SD adds nothing to `eta` in Float64, so hold it there: same value, finite derivatives.
-        sdgroup = exp.(max.(Zg * alpha, -100.0))
-        ll = (i, eta) -> _truncated_poisson_logmass(y[i], eta, lf[i])
+        sdgroup = exp.(Zg * alpha)
+        ll = (i, eta) -> begin
+            etac = clamp(eta, -30.0, 30.0)
+            lambda = exp(etac)
+            y[i] * etac - lambda - lf[i] - _log1mexp(-lambda)
+        end
         total = zero(eltype(theta))
         for gi in 1:G
             Lg = reshape([sdgroup[gi]], 1, 1)
@@ -200,13 +202,12 @@ function _fit_truncated_poisson_sd_regression(fam::TruncatedPoisson, y, Xmu,
     theta0 = zeros(pmu + psd)
     theta0[1] = log(max(mean(y) * 0.6, 0.1))
     theta0[(pmu+1):end] .= Zg \ fill(log(0.5), G)
-    # Without a clip on eta a line-search probe can overflow (finite value, NaN gradient) and
-    # HagerZhang asserts. Only then is the fit rerun with BackTracking on the sentinel objective.
-    res = _optimize_or_backtrack(nll, theta0, Optim.Options(g_tol = g_tol), Optim.LBFGS())
+    res = Optim.optimize(nll, theta0, Optim.LBFGS(),
+        Optim.Options(g_tol = g_tol); autodiff = :forward)
     theta_hat = Optim.minimizer(res); capped = _optim_capped(res)
     # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
     H = (capped && !se) ? nothing : ForwardDiff.hessian(nll, theta_hat)
-    V = se ? _vcov_or_nan(H) :    # a runaway fit is returned with NaN SEs, not thrown
+    V = se ? _vcov_from_hessian(H) :
              fill(NaN, length(theta_hat), length(theta_hat))
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
     opt_converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, theta_hat))
