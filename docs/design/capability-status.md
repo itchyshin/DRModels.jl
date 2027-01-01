@@ -226,7 +226,9 @@ multi-ranef, and structured / phylo / meta stay `ArgumentError`), and
 `test/test_reml_ordinary_ranef.jl`, which is **in the default suite**
 (`test/runtests.jl`, wired by #445 "Option A" after #439/#440 landed);
 `test/test_reml.jl` retains the random-slope rejection. ML stays the
-default. This is not AI-REML, not a TSV flip, and not “parity complete.”
+default. This row records #439, before AI-REML. Since #2065 slopes, several terms, structured terms
+and `meta_V` also fit by REML, and AI-REML is the default search
+(`docs/src/developer-notes/aireml-gaussian.md`, section 13).
 
 `REML bivariate phylogenetic location-scale (q4, all axes)` is `implemented`:
 `src/reml_q4.jl` is included in the module (`src/DRModels.jl:65`) and
