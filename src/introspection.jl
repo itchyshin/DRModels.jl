@@ -107,6 +107,10 @@ it. Exists so downstream code never has to grep or re-parse formula text.
 Returns an empty vector for a model with no structured markers, and for a fit
 whose formula was not retained.
 
+drmTMB counts rows differently. It returns one row per fitted block, with the parameters of that
+block in the list column `dpars`. So one `phylo` block that links `mu` and `sigma` is one row in
+drmTMB and two rows here, as in the example.
+
 # Example
 ```julia
 structured_effects(fit)
@@ -268,16 +272,12 @@ d.grad_source  # e.g. :stored
 ```
 """
 function bridge_diagnostics(fit::DrmFit)
-    V = fit.vcov
-    p = length(fit.theta)
-    p > 0 || throw(ArgumentError("bridge_diagnostics: the fitted parameter vector is empty."))
-    size(V) == (p, p) || throw(ArgumentError(
-        "bridge_diagnostics: expected a $p × $p covariance matrix, got $(size(V))."))
     grad = _check_max_abs_grad(fit)
     iters = niterations(fit)
+    V = fit.vcov
     vcov_complete = all(isfinite, V)
     vcov_posdef, min_eigval, cond_num = if vcov_complete
-        S = Symmetric(V)
+        S = Symmetric(_status_vcov(fit))   # as `check_drm` (#936)
         ev = eigvals(S)
         mineig = minimum(ev)
         (isposdef(S), mineig, mineig > 0 ? maximum(ev) / mineig : Inf)

@@ -94,7 +94,8 @@ end
     @test abs(fla.nll(θ̂) - fit.nll(θ̂)) > 1e-3
     # population-level predictions and fitted values: same as the default route's definition
     @test predict(fit, d) ≈ d.x .* coef(fit, :mu)[1]
-    @test predict(fit, merge(d, (g = fill("NEW", n),))) ≈ predict(fit, d)
+    @test predict(fit, (; d.x)) ≈ predict(fit, d)
+    @test_throws "NEW not seen" predict(fit, merge(d, (g = fill("NEW", n),)))   # #1564
     @test length(fitted(fit)) == n && all(1 .<= fitted(fit) .<= 3)
     @test length(simulate(fit; data = d, rng = Random.Xoshiro(1))) == n
     @test length(simulate(fit; data = d, re = :zero, rng = Random.Xoshiro(1))) == n
