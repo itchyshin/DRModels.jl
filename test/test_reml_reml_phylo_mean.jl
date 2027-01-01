@@ -166,12 +166,13 @@ end
     # sigma carries a predictor -> DRModels.jl routes to the DENSE structured fitter.
     data_lss = (y = y, x = x, z = z, species = species)
     f_lss = bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ z))
-    @test_throws ArgumentError drm(f_lss, Gaussian(); data = data_lss, tree = phy,
-                                   method = :REML)
+    # It has a restricted objective since #2065: an REML fit, not an ML fit under that label.
+    fit_lss = drm(f_lss, Gaussian(); data = data_lss, tree = phy, method = :REML)
+    @test estimation_method(fit_lss) === :REML && reml_loglik(fit_lss) != ml_loglik(fit_lss)
 
     # relmat(1 | id) with a constant sigma now fits under REML (dense structured fitter,
-    # Gaussian REML-routes wave; test_gaussian_reml_routes.jl checks it against R). A sigma
-    # predictor beside it is still refused (below).
+    # Gaussian REML-routes wave; test_gaussian_reml_routes.jl checks it against R). So
+    # does a sigma predictor beside it (below).
     G = 6
     idx = repeat(1:G, inner = 4)
     m = length(idx)
@@ -186,11 +187,9 @@ end
     f_ord_fit = drm(bf(@formula(y ~ x + (1 | id)), @formula(sigma ~ 1)), Gaussian();
                     data = (y = yr, x = xr, id = string.(idx)), method = :REML)
     @test reml_loglik(f_rel_fit) ≈ reml_loglik(f_ord_fit) atol = 1e-6
-    err_rs = try
-        drm(bf(@formula(y ~ x + relmat(1 | id)), @formula(sigma ~ x)),
-            Gaussian(); data = data_rel, K = Kmat, method = :REML); nothing
-    catch e; e; end
-    @test err_rs isa ArgumentError && occursin("method = :REML is not implemented", err_rs.msg)
+    fit_rs(f, d; kw...) = drm(bf(f, @formula(sigma ~ x)), Gaussian(); data = d, method = :REML, kw...)
+    @test reml_loglik(fit_rs(@formula(y ~ x + relmat(1 | id)), data_rel; K = Kmat)) ≈
+          reml_loglik(fit_rs(@formula(y ~ x + (1 | id)), (y = yr, x = xr, id = string.(idx)))) atol = 1e-6
 
     # algorithm = :em is the conjugate-EM variant: no REML objective either.
     data_em = (y = y, x = x, species = species)

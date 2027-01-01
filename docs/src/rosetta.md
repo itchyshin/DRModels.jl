@@ -45,7 +45,8 @@ distributional parameter (`sigma` defaults to `~ 1`).
 | `gaussian()` | `Gaussian()` | `sigma` |
 | `student()` | `Student()` | `sigma`, `nu` |
 | `skew_normal()` | `SkewNormal()` | `sigma`, `nu` (slant `alpha`; moment form on both sides) |
-| `poisson()` | `Poisson()` | — (mean only); `zi` on both sides; `hu` is refused on both sides (no hurdle Poisson, #726) |
+| `poisson()` | `Poisson()` | — (mean only); `zi` on both sides; `hu` is refused on both sides (#726; the hurdle Poisson is the next row) |
+| `truncated_poisson()` | `TruncatedPoisson()` | — (mean only); add `hu` for the hurdle Poisson model on both sides |
 | `nbinom2()` | `NegBinomial2()` | `sigma` (dispersion `θ = 1/σ²`); `zi` on both sides; Julia also accepts `hu` here (the R hurdle is the next row) |
 | `truncated_nbinom2()` | `TruncatedNegBinomial2()` | `sigma` (dispersion `θ = 1/σ²`); add `hu` for the hurdle NB2 model on both sides |
 | `beta_family()` | `Beta()` | `sigma` (precision `φ = 1/σ²`) |
@@ -136,7 +137,7 @@ These coefficients are on the log residual standard-deviation scale.
 | build a covariate grid for prediction | `prediction_grid(reference; predictor = values, …)` |
 | `simulate(fit)` (fresh random effects, `re.form = NA`) | `simulate(fit; data)` (fresh random effects, `re = :marginal`; `re = :zero` sets them to zero; random-effect fits need `data`, except temporal fits can simulate their full marginal chain without it) |
 | `summary(fit)` | `summary(fit)` (prints the Wald coefficient table) |
-| `weights(fit)` | `weights(fit)`: the prior weights from `drm(...; weights = w)`, or `nothing` (fixed-effect ML routes, Gaussian or Poisson with one `(1 | g)`, Gaussian `meta_V`, the residual bivariate Gaussian, Student-t and lognormal, and the bivariate Gaussian with the same `(1 | p | g)` on both means, ML and REML; other routes refuse `weights =`) |
+| `weights(fit)` | `weights(fit)`: the prior weights from `drm(...; weights = w)`, or `nothing` (fixed-effect ML routes, Gaussian or Poisson with one `(1 | g)` (Poisson also with `zi`), Gaussian `meta_V`, the residual bivariate Gaussian, Student-t and lognormal, and the bivariate Gaussian with the same `(1 | p | g)` on both means, ML and REML; other routes refuse `weights =`) |
 | `drm_control(maxit =, start =, multi_start =, se =)` | `control = DRMControl(maxit =, start =, multi_start =, se =)`; `maxit` / `start` / `multi_start` on fixed-effect routes and on one mean random intercept `(1 | g)` (Gaussian, Poisson, NegBinomial2, Gamma, Beta, LogNormal, Student, Binomial; other mixed models refuse them, #1219), `se = false` on every route (`control_info(fit)` reports what it did) |
 | `obj$gr(opt$par)` / `sdreport()$cov.fixed` | `gradient(fit)` / `hessian(fit)` (negative log-likelihood, `coef(fit)` order and scale) |
 | `family(fit)` | `family(fit)` |
@@ -214,7 +215,9 @@ distributional parameters:
   Poisson, zero-inflated NB2 and zero-truncated NB2 fits with one `(1 | g)` and the
   `CumulativeLogit` fit with `(1 | g) + (0 + x | g)`: `fitted(fit)` is
   `(1 - zi) * mu`, `mu / (1 - P(0))` or the expected category score, with the modes
-  in `mu` or in the linear predictor, as drmTMB's `fitted()`. The Gamma
+  in `mu` or in the linear predictor, as drmTMB's `fitted()`. So do a BetaBinomial fit with an
+  `sd(g)` formula on its mean random effect, and a `marginal = :VA` fit, whose modes are the
+  means of the fitted normal approximations. The Gamma
   `animal(1 + x | g)` fit with `sigma ~ 1` and one `sd()` formula each for the intercept
   and the slope keeps them as well (see
   [Fitted means for a Gamma animal model](#Fitted-means-for-a-Gamma-animal-model)).
@@ -419,56 +422,124 @@ For the optional R-to-Julia route, see [Coming from R](coming-from-r.md).
 It is limited to the documented admitted models; ordinary `drmTMB` use
 continues to use the default R engine.
 
-## GLM quick parity (#1829)
+## GLM quick parity
 
-Audit revisions: **drmTMB `508e262b`** and **DRModels.jl `d1a00b38`**.
-Use the native R engine and Julia's default ML fits. The paired examples use
-identical observations `d`, prediction rows `nd`, and treatment contrasts for
-`f` (levels `a`, `b`, `c`, with `a` as the reference).
+These calls fit the same model in both packages and return the same numbers. They were
+checked on 25 December 2026 with **drmTMB 0.9.0 (`5adfdaf9b`)** and **DRModels.jl `ba1fceb85`**,
+using the native R engine and Julia's default ML fits. The paired examples use identical
+observations `d`, prediction rows `nd`, and treatment contrasts for `f` (levels `a`, `b`,
+`c`, with `a` as the reference).
 
 | Model or operation | drmTMB (R) | DRModels.jl (Julia) |
 | --- | --- | --- |
 | Gaussian, identity | `drmTMB(bf(y ~ x + f), family = gaussian(), data = d)` | `drm(bf(@formula(y ~ x + f)), Gaussian(); data = d)` |
 | Bernoulli, logit | `drmTMB(bf(y_bin ~ x + f), family = binomial(), data = d)` | `drm(bf(@formula(y_bin ~ x + f)), Binomial(); data = d)` |
-| Grouped binomial, logit | `drmTMB(bf(cbind(k, n - k) ~ x + f), family = binomial(), data = d)` | `drm(bf(@formula(cbind(k, fail) ~ x + f)), Binomial(); data = d)` |
+| Grouped binomial, logit | `drmTMB(bf(cbind(k, n - k) ~ x + f), family = binomial(), data = d)` | `drm(bf(@formula(cbind(k, n - k) ~ x + f)), Binomial(); data = d)` |
 | Poisson, log | `drmTMB(bf(y_cnt ~ x + f), family = poisson(), data = d)` | `drm(bf(@formula(y_cnt ~ x + f)), Poisson(); data = d)` |
 | Known offset | `drmTMB(bf(y_cnt ~ x + f + offset(off)), family = poisson(), data = d)` | `drm(bf(@formula(y_cnt ~ x + f + offset(off))), Poisson(); data = d)` |
 | Prior weights | `drmTMB(bf(y_cnt ~ x + f), family = poisson(), data = d, weights = w)` | `drm(bf(@formula(y_cnt ~ x + f)), Poisson(); data = d, weights = w)` |
-| Incomplete model rows | `drmTMB(bf(y ~ x + f), family = gaussian(), data = na.omit(d_na))` | `drm(bf(@formula(y ~ x + f)), Gaussian(); data = d_na)` |
+| Incomplete model rows | `drmTMB(bf(y ~ x + f), family = gaussian(), data = d_na)` | `drm(bf(@formula(y ~ x + f)), Gaussian(); data = d_na)` |
 | Fitted log-likelihood | `as.numeric(logLik(fit))` | `loglik(fit)` |
 | Coefficients | `coef(fit)` | `coef(fit)` |
 | Wald standard errors | `summary(fit)` | `stderror(fit)` |
 | Linear predictor | `predict(fit, nd, type = "link")` | `predict(fit, nd; type = :link)` |
 | Response mean | `predict(fit, nd, type = "response")` | `predict(fit, nd; type = :response)` |
 
-- **Trials (R vs. Julia):** R accepts inline arithmetic in `cbind(k, n - k)`,
-  but DRModels.jl requires two column names in `cbind`. In Julia, precompute
-  `fail = n .- k`, include `fail` in the data table `d`, and use
-  `@formula(cbind(k, fail) ~ x + f)`. In both languages the two arguments
-  supply successes and failures, not successes and totals. The response
-  prediction is a probability, not `n` times that probability. With `n = 1`
-  this is the Bernoulli likelihood.
+- **Trials:** both packages accept `cbind(k, n - k)`. The two arguments are successes
+  and failures, not successes and totals. The response prediction is a probability, not
+  `n` times that probability. With `n = 1` this is the Bernoulli likelihood. Both refuse
+  a proportion with the number of trials in `weights`.
 - **Links:** for linear predictor `eta`, the response is `eta` (Gaussian),
   `1 / (1 + exp(-eta))` (both binomial forms), or `exp(eta)` (Poisson).
-- **Offsets and weights:** supply `off` in prediction data too. Adding a constant
-  to the training and prediction offsets shifts the fitted intercept by its
-  negative without changing predictions. A Poisson prior weight of two per
-  observation gives the same likelihood and coefficients as duplicating rows.
-- **Missing data:** `d_na` contains the model columns `y`, `x`, and `f` only.
-  Compare Julia's complete-case fit with R's explicit `na.omit(d_na)`.
-- **Inference:** compare the mean-model coefficients and their Wald SEs in
-  intercept, `x`, `b`, `c` order. Gaussian ML estimates the residual variance
-  using the number of observations, not the residual degrees of freedom.
+- **Offsets and weights:** supply `off` in the prediction data too; both packages stop
+  without it. Adding a constant to the training and prediction offsets shifts the fitted
+  intercept by its negative without changing predictions. A Poisson prior weight of two
+  per observation gives the same likelihood and coefficients as duplicating rows.
+- **Missing data:** both packages drop a row with a missing response or predictor.
+  Julia prints a warning with the number of rows dropped.
+- **Inference:** Gaussian ML estimates the residual variance using the number of
+  observations, not the residual degrees of freedom, so its standard errors are smaller
+  than those of R's `lm()`.
 
-The reproducible checks are `test/test_glm_api_parity_1829.jl` and its optional
-R companion `test/glm_api_parity_1829.R`. Both construct the same deterministic
-180-row design. The Julia checks use closed-form likelihoods and information
-matrices; the R companion checks the native fits against `stats::glm` with the
-Gaussian ML adjustment. To replay the audit, install drmTMB from `508e262b`
-and run the following from this checkout, pointing Julia at an instantiated
-DRModels.jl checkout of `d1a00b38`:
+Three things differ:
+
+| What | drmTMB (R) | DRModels.jl (Julia) | Effect |
+| --- | --- | --- | --- |
+| Predictor that is an *ordered* factor | Polynomial contrasts (`f.L`, `f.Q`), R's default for ordered factors | Treatment contrasts, as for any other factor | Same likelihood and predictions, different coefficients. To compare them, use `factor(f, ordered = FALSE)` in R. |
+| Level order of a *text* predictor, and so its reference level | The sorting rules of the computer's language setting. In English, `apple`, `Banana`, `cherry`: the reference is `apple`. | Character codes: capital letters come before small ones, and accented letters after both. `Banana`, `apple`, `cherry`: the reference is `Banana`. | Same likelihood and predictions, but the coefficients can differ in value and sign. It matters when the labels mix capital and small letters or have accents. Set the order yourself, as shown below. |
+| Coefficient names | `fb`, `x:fb` | `f: b`, `x & f: b` | Labels only |
+
+To give a text predictor the same reference level in both languages, state the level order.
+The first level is the reference:
+
+```r
+dat$f <- factor(dat$f, levels = c("apple", "Banana", "cherry"))
+```
+
+```julia
+using CategoricalArrays: categorical
+dat = merge(dat, (; f = categorical(dat.f; levels = ["apple", "Banana", "cherry"])))   # dat is a named tuple
+```
+
+### Worked example: the same data in both languages
+
+Plant height with a numeric and a three-level predictor. In R:
+
+```r
+library(drmTMB)
+plants <- data.frame(
+  height = c(3, 5, 2, 8, 6, 9, 4, 11, 7, 12, 10, 21),
+  light  = c(0.2, 0.9, 0.1, 1.4, 0.3, 1.1, 0.0, 1.6, 0.2, 0.8, 0.5, 1.7),
+  site   = rep(c("a", "b", "c"), each = 4)
+)
+fit <- drmTMB(bf(height ~ light + site), family = gaussian(), data = plants)
+summary(fit)$coefficients
+logLik(fit)
+new_plants <- data.frame(light = c(0.5, 1), site = c("b", "c"))
+predict(fit, new_plants)
+```
+
+```text
+                   estimate std_error
+mu:(Intercept)    0.7137500 0.8305651
+mu:light          5.8250000 0.6963820
+mu:siteb          2.4175000 0.9872919
+mu:sitec          7.1262500 0.9903571
+sigma:(Intercept) 0.3312903 0.2041241
+'log Lik.' -21.00275 (df=5)
+[1]  6.04375 13.66500
+```
+
+In Julia:
+
+```@example glm
+using DRModels
+plants = (;
+    height = [3, 5, 2, 8, 6, 9, 4, 11, 7, 12, 10, 21],
+    light = [0.2, 0.9, 0.1, 1.4, 0.3, 1.1, 0.0, 1.6, 0.2, 0.8, 0.5, 1.7],
+    site = repeat(["a", "b", "c"], inner = 4),
+)
+fit_plants = drm(bf(@formula(height ~ light + site)), Gaussian(); data = plants)
+new_plants = (; light = [0.5, 1.0], site = ["b", "c"])
+(; estimate = coef(fit_plants), std_error = stderror(fit_plants), loglik = loglik(fit_plants),
+   response = predict(fit_plants, new_plants))
+```
+
+The last estimate is `log(sigma)`, the log of the residual SD. The tutorials have the
+same pair for [Poisson counts with an offset](tutorials/count-nbinom2.md) and for
+[successes out of trials](tutorials/proportion-beta-binomial.md).
+
+### How this was checked
+
+`test/test_glm_api_parity_1829.jl` compares the Julia calls of the first table with
+closed-form likelihoods and information matrices on a fixed 180-row design, checks the
+Julia side of the three differences above, and compares the Julia code of the three
+worked examples with the R output printed beside it.
+`test/glm_api_parity_1829.R` compares the native R fits of the same design with
+`stats::glm`, checks the R side of the three differences, and runs the R code of the worked
+examples again to confirm the output printed here. The test suite does not run the R
+file; from a checkout of DRModels.jl, with drmTMB installed:
 
 ```sh
 Rscript test/glm_api_parity_1829.R
-julia --project=/path/to/DRModels.jl-d1a00b38 test/test_glm_api_parity_1829.jl
 ```
