@@ -213,10 +213,11 @@ _fitted_link(::Tweedie) = (μ -> log(max(μ, floatmin())), exp)   # no floor at 
 
 # A single length-n Dict sliced down to a length-1 Dict at row `i`, so the
 # per-family `_conditional_dist(fam, 1; μ, scales, obs, …)` builder can be
-# reused unchanged to construct one quadrature node's conditional distribution. The clamp bands
-# (`_CLAMP_KEYS`) and the failed-mode flag have no value per row and no builder reads them.
+# reused unchanged to construct one quadrature node's conditional distribution. Bookkeeping
+# entries are left out: some have no value per row (clamp bands, the failed-mode flag, the
+# per-group `:va_inner_ratio`) and no builder reads any of them but `:trials`.
 _at_index(d::Dict, i) = Dict(k => (v isa AbstractVector ? [v[i]] : v) for (k, v) in d
-                             if !(k in _CLAMP_KEYS || k === :cond_fit_failed))
+                             if !(_scales_bookkeeping_key(k) && k !== :trials))
 
 # The single ordinary `(1 | g)` block and the axis its intercept is on (`:mu`,
 # or `:sigma` for a `<g>_logsigma` block that the sigma formula actually puts
@@ -420,7 +421,7 @@ end
 # Zero-truncated Poisson PIT interval [F_t(y−1), F_t(y)], y ≥ 1, with
 # F_t(k) = P(1 ≤ Y ≤ k) / (1 − P(0)), in log space (running `_logaddexp` of the
 # pmf terms; `_log1mexp(-λ)` for the divisor) so a tiny λ cannot make it 0/0.
-# Used by `TruncatedPoisson()`.
+# Used by `TruncatedPoisson()`, with and without `hu`.
 function _ztpois_pit_interval(λ, yi)
     log1mF0 = _log1mexp(-λ)
     lpmf(j) = j * log(λ) - λ - _logfactorial(j)
@@ -481,9 +482,9 @@ function _ztnb2_marginal_pit_interval(fit::DrmFit, i, yi; mix)
 end
 
 # PIT interval [F(y−1), F(y)] of a zero-inflated Poisson / NB2 (`scales[:zi]`) or
-# hurdle NB2 (`scales[:hu]`) fit, from the FULL mixture CDF (#922). Both
+# hurdle Poisson / NB2 (`scales[:hu]`) fit, from the FULL mixture CDF (#922). Both
 # probabilities are stored on the probability scale (logit link) by
-# `_fit_poisson_zi` / `_fit_negbin2_zi` / `_fit_negbin2_hu`,
+# `_fit_poisson_zi` / `_fit_negbin2_zi` / `_fit_negbin2_hu` / `_fit_hurdle_poisson`,
 # and `μ` is the COUNT-component mean (`means[:mu]`):
 #   zero-inflated: F(y) = π + (1 − π)·F_c(y),               y ≥ 0;
 #   hurdle:        F(0) = p0, F(y) = p0 + (1 − p0)·F_t(y),   y ≥ 1,
@@ -652,7 +653,7 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
             end
         end
         return r
-    elseif fam isa TruncatedPoisson
+    elseif fam isa TruncatedPoisson && !haskey(fit.scales, :hu)
         @inbounds for i in 1:n
             a, b = _ztpois_pit_interval(max(μ[i], eps()), round(Int, y[i]))
             u[i] = clamp(a + (b - a) * rand(rng), lo, hi)
@@ -675,7 +676,7 @@ function _quantile_residuals(fit::DrmFit, rng; reference::Symbol = :marginal)
             u[i] = clamp(a + (b - a) * rand(rng), lo, hi)
         end
     elseif haskey(fit.scales, :zi) || haskey(fit.scales, :hu)
-        # Zero-inflated Poisson / NB2 or hurdle NB2: the full mixture CDF (#922).
+        # Zero-inflated or hurdle Poisson / NB2: the full mixture CDF (#922).
         @inbounds for i in 1:n
             a, b = _zi_hurdle_pit_interval(fit, fam, i, round(Int, y[i]); μ = μ, gsis = gsis, mix = mix)
             u[i] = clamp(a + (b - a) * rand(rng), lo, hi)

@@ -406,7 +406,7 @@ function _loconly_reml_components(prob::LocOnlyProblem, lσ::Real, lσ_phy::Real
         return (nll = _LOCONLY_PENALTY, ml_nll = ml_nll, penalty = _LOCONLY_PENALTY,
                 beta = β, info = info, converged = false)
     end
-    penalty = sum(log, diag(ch.U))            # 0.5 * logdet(X'V^{-1}X)
+    penalty = sum(log, diag(ch.U); init = 0.0)  # 0.5 * logdet(X'V^{-1}X)
     nll = ml_nll + penalty - _loconly_reml_constant_offset(prob)
     ok = isfinite(nll) && nll < _LOCONLY_PENALTY
     return (nll = ok ? nll : _LOCONLY_PENALTY, ml_nll = ml_nll, penalty = penalty,
@@ -3545,13 +3545,17 @@ function _loconly_em_vcov(prob::LocOnlyProblem, θ̂::AbstractVector, pμ::Int, 
     end
 end
 
+# `sigma ~ 1`. One column is not enough: `sigma ~ 0 + x` also has one, and the sparse phylo
+# fitters below read no `sigma` design, so they would ignore `x`.
+_is_intercept_design(X::AbstractMatrix) = size(X, 2) == 1 && all(isone, X)
+
 function _fit_structured_gaussian_em(
     fam::Gaussian, y, Xμ, Xσ, gidx, G, phy::AugmentedPhy, nmμ, nmσ, grp, g_tol
 )
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
-    pσ == 1 || error(
+    _is_intercept_design(Xσ) || error(
         "algorithm = :em supports a CONSTANT residual scale only " *
-        "(`sigma ~ 1`); got a $(pσ)-column `sigma` design",
+        "(`sigma ~ 1`); got a `sigma` design with $(pσ) column(s) that is not an intercept",
     )
     G == phy.n_leaves || error(
         "algorithm = :em: the number of `$grp` levels ($G) must equal the tree's " *
@@ -3639,9 +3643,9 @@ function _fit_structured_gaussian_sparse_lbfgs(
     # byte-for-byte the path it was.
     (!reml || penalty === nothing) || throw(ArgumentError(
         "drm: `penalty` and `method = :REML` cannot be combined on the sparse phylo-mean route"))
-    pσ == 1 || error(
+    _is_intercept_design(Xσ) || error(
         "algorithm = :sparse_lbfgs supports a CONSTANT residual scale only " *
-        "(`sigma ~ 1`); got a $(pσ)-column `sigma` design",
+        "(`sigma ~ 1`); got a `sigma` design with $(pσ) column(s) that is not an intercept",
     )
     G == phy.n_leaves || error(
         "algorithm = :sparse_lbfgs: the number of `$grp` levels ($G) must equal " *
@@ -3683,23 +3687,42 @@ function _fit_structured_gaussian_sparse_lbfgs(
         return F === nothing ? nothing : val
     end
 
+    # REML by AI steps on the same sparse tree precision (src/aireml.jl); `present` is its fallback.
+    function fast()
+        p = _aireml_problem(prob.Q_cond, prob.leaf_pos[prob.species], y ./ s0, Matrix(qr(Xμ).Q))
+        best = nothing
+        for v in starts
+            r = _aireml_search(p, [v[2], v[1]] .- log(s0); lo = [-14.0, -Inf])
+            r.state === nothing || (best !== nothing && r.state.nll >= best.state.nll - 1e-9) || (best = r)
+        end
+        best === nothing && return nothing
+        phi = best.state.phi
+        # A residual SD this small beside the phylo SD is outside the range of the stored likelihood.
+        _loconly_resolvable_scales(phi[2], phi[1]) || return nothing
+        return (; theta = [phi[2], phi[1]] .+ log(s0), steps = best.steps,
+                converged = best.ok && _scale_relative_stationary(best.score, phi, best.state.nll))
+    end
     ls = Optim.LBFGS(; linesearch=Optim.LineSearches.BackTracking(; order=3))
     opts = Optim.Options(; g_tol=g_tol, iterations=500, f_reltol=1e-9)
     od = Optim.NLSolversBase.only_fg!(fg!)
-    best_res = nothing
-    best_val = Inf
-    for start in starts
-        res = Optim.optimize(od, start, ls, opts)
-        val = _objective_at_minimizer_fg(fg!, res)   # NOT Optim.minimum(res): see optim_minimum_guard.jl
-        if isfinite(val) && val < best_val
-            best_res = res
-            best_val = val
+    function present(from)
+        best_res = nothing
+        best_val = Inf
+        for start in (from === nothing ? starts : [from])
+            res = Optim.optimize(od, start, ls, opts)
+            val = _objective_at_minimizer_fg(fg!, res)   # NOT Optim.minimum(res): see optim_minimum_guard.jl
+            if isfinite(val) && val < best_val
+                best_res = res
+                best_val = val
+            end
         end
+        best_res === nothing &&
+            error("algorithm = :sparse_lbfgs failed to find a finite sparse phylo optimum")
+        return (; theta = Optim.minimizer(best_res), converged = Optim.converged(best_res),
+                steps = Optim.iterations(best_res))
     end
-    best_res === nothing &&
-        error("algorithm = :sparse_lbfgs failed to find a finite sparse phylo optimum")
-
-    v̂ = Optim.minimizer(best_res)
+    found = reml ? _reml_fit(fast, present, reml_obj) : present(nothing)
+    v̂ = found.theta
     β̂, nllhat, chM = _loconly_profile_beta(prob, v̂[1], v̂[2])
     β̂ === nothing && error("algorithm = :sparse_lbfgs optimum could not be evaluated")
     θ̂ = vcat(β̂, v̂[1], v̂[2])
@@ -3772,6 +3795,11 @@ function _fit_structured_gaussian_sparse_lbfgs(
         # Not positive definite (e.g. a non-identified variance split, #697): keep the
         # value-based path, whose vcov guard reports that case as before.
         Hv = prof_ok[] && all(isfinite, Hg) && isposdef(Symmetric(Hg)) ? Hg : nothing
+        # REML with the phylo SD at zero: the likelihood is flat in its log, so the differences there are
+        # rounding of either sign. Set them to their limit, zero, which keeps the residual SD's own variance.
+        if reml && Hv === nothing && prof_ok[] && isfinite(Hg[1, 1]) && Hg[1, 1] > 0 && vhat[2] - vhat[1] < -10
+            Hv = [Hg[1, 1] 0.0; 0.0 0.0]
+        end
         Hv === nothing && (Hv = _finite_hessian(fv, vhat; h = _fd_hessian_step(n)))
         Vvv = _vcov_from_fd_hessian(Hv; context = "sparse phylo-mean variance block")
         Gβ = zeros(pμ, 2)
@@ -3814,7 +3842,7 @@ function _fit_structured_gaussian_sparse_lbfgs(
     # in `fit$logLik`. The penalty at the optimum is recorded separately, giving
     # the drmTMB identity  -objective == loglik - phylo_penalty.
     fit = DrmFit(
-        fam, blocks, names, θ̂, V, -nllhat, n, Optim.converged(best_res), means, obs, scales
+        fam, blocks, names, θ̂, V, -nllhat, n, found.converged, means, obs, scales
     )
     # OBJECTIVE HONESTY. `loc_obj` / `nllgrad!` are the ML marginal and its analytic
     # score. Attaching them to a REML fit would hand every downstream consumer
