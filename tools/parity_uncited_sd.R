@@ -594,6 +594,42 @@ rows[[length(rows) + 1L]] <- run_refusal_cell(
   "same Poisson ordinary SD call with missing = miss_control(response = 'drop')"
 )
 
+# L86: Gamma animal correlated q2 (labelled animal(1 + x | p | id)) -- refused
+# pre-Julia by structured_marker_slope (drm_julia_gamma_animal_sd_slope_route_admitted
+# rejects covariance_label so the correlation is never silently dropped); positive
+# control is the unlabelled independent animal(1 + x | id) call on the same data.
+set.seed(20261186L)
+n_g86 <- 24L; m_g86 <- 8L
+id_g86 <- paste0("a", sprintf("%02d", seq_len(n_g86)))
+A_g86 <- 0.35^abs(outer(seq_len(n_g86), seq_len(n_g86), `-`))
+dimnames(A_g86) <- list(id_g86, id_g86)
+dat_g86 <- data.frame(
+  id = factor(rep(id_g86, each = m_g86), levels = id_g86),
+  x = stats::rnorm(n_g86 * m_g86),
+  z = rep(seq(-1, 1, length.out = n_g86), each = m_g86)
+)
+L_g86 <- t(chol(A_g86))
+u0_g86 <- as.vector(L_g86 %*% stats::rnorm(n_g86)) * 0.4
+u1_g86 <- as.vector(L_g86 %*% stats::rnorm(n_g86)) * 0.3
+eta_g86 <- 0.5 + 0.3 * dat_g86$x + u0_g86[as.integer(dat_g86$id)] +
+  u1_g86[as.integer(dat_g86$id)] * dat_g86$x
+dat_g86$y <- stats::rgamma(nrow(dat_g86), shape = 1 / 0.35^2,
+                           rate = (1 / 0.35^2) / exp(eta_g86))
+
+rows[[length(rows) + 1L]] <- run_refusal_cell(
+  "gamma_animal_corr_q2_sd", "gamma_animal_corr_q2_sd_fence",
+  "Gamma(log), labelled correlated animal(1 + x | p | id) q2 with coef-specific SDs -- refused by structured_marker_slope",
+  quote(drmTMB(bf(y ~ x + animal(1 + x | p | id, A = A_g86), sigma ~ 1,
+                  sd(id, level = "animal", coef = "(Intercept)") ~ z,
+                  sd(id, level = "animal", coef = "x") ~ z),
+               family = Gamma(link = "log"), data = dat_g86, engine = "julia")),
+  quote(drmTMB(bf(y ~ x + animal(1 + x | id, A = A_g86), sigma ~ 1,
+                  sd(id, level = "animal", coef = "(Intercept)") ~ z,
+                  sd(id, level = "animal", coef = "x") ~ z),
+               family = Gamma(link = "log"), data = dat_g86, engine = "julia")),
+  "Gamma unlabelled independent animal(1 + x | id, A = A) with coef-specific SDs"
+)
+
 ## ---------------------------------------------------------------------
 ## Merge into docs/dev-log/evidence/parity-classc.tsv
 ## ---------------------------------------------------------------------
