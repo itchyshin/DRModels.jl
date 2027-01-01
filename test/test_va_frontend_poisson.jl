@@ -15,6 +15,7 @@
 # Issue #136 stays OPEN (Rung 1 wires Binomial/NB2/Gamma/Beta `(1|g)`; 136e later).
 
 using DRModels
+using StableRNGs
 using Test
 using Random
 import Distributions
@@ -24,7 +25,7 @@ const DV = DRModels
 @testset "Poisson public VA frontend (#136 Arc 0)" begin
 
     @testset "marginal=:VA routes to _fit_poisson_ranef_va" begin
-        rng = MersenneTwister(20260611)
+        rng = StableRNG(20260611)
         G = 60; per = 12; n = G * per
         g = repeat(1:G, inner = per); x = randn(rng, n)
         β = [0.5, -0.4]; σb = 0.6
@@ -52,7 +53,7 @@ const DV = DRModels
     end
 
     @testset "method=:VA is rejected with pointer to marginal" begin
-        rng = MersenneTwister(3)
+        rng = StableRNG(3)
         G = 20; per = 8; n = G * per
         g = repeat(1:G, inner = per); x = randn(rng, n)
         y = Float64.([rand(rng, Distributions.Poisson(exp(0.3 + 0.4 * xi))) for xi in x])
@@ -69,7 +70,7 @@ const DV = DRModels
     end
 
     @testset "unsupported VA rejects citing #136" begin
-        rng = MersenneTwister(7)
+        rng = StableRNG(7)
         G = 20; per = 10; n = G * per
         g = repeat(1:G, inner = per); h = repeat(1:G, inner = per)[randperm(rng, n)]
         x = randn(rng, n)
@@ -116,7 +117,7 @@ const DV = DRModels
     end
 
     @testset "mixed LA/VA AIC and LRT error" begin
-        rng = MersenneTwister(11)
+        rng = StableRNG(11)
         G = 40; per = 8; n = G * per
         g = repeat(1:G, inner = per); x = randn(rng, n)
         y = Float64.([rand(rng, Distributions.Poisson(exp(0.3 + 0.5 * x[i] + 0.5 * randn(rng)))) for i in 1:n])
@@ -132,7 +133,7 @@ const DV = DRModels
     end
 
     @testset "marginal=:LA reproduces the default Laplace fit" begin
-        rng = MersenneTwister(99)
+        rng = StableRNG(99)
         G = 40; per = 8; n = G * per
         g = repeat(1:G, inner = per); x = randn(rng, n)
         y = Float64.([rand(rng, Distributions.Poisson(exp(0.3 + 0.5 * x[i] + 0.5 * randn(rng)))) for i in 1:n])
