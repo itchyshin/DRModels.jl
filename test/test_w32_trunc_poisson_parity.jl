@@ -47,3 +47,21 @@ end
     @test fit.converged
     @test fit.loglik ≈ -434.677334 atol = 1e-5          # main at 5c09e96f7
 end
+
+# Mostly-one counts: a group SD can run to zero, far enough for the AD Hessian to underflow to
+# NaN, and the fit then threw. These data did.
+@testset "Truncated Poisson sd() fit with an SD that runs to zero returns" begin
+    rng = StableRNG(5); G = 10; m = 10; n = G * m
+    g = repeat(1:G, inner = m); z = repeat([-1.0, 1.0], inner = G ÷ 2)[g]; x = randn(rng, n)
+    b = exp.(-0.7 .+ 0.3 .* repeat([-1.0, 1.0], inner = G ÷ 2)) .* randn(rng, G)
+    positive(λ) = while true
+        v = rand(rng, Distributions.Poisson(λ)); v > 0 && return v
+    end
+    y = [positive(exp(-2.5 + 0.8x[i] + b[g[i]])) for i in 1:n]
+    fit = drm(bf(@formula(y ~ x + (1 | g)), @formula(sd(g) ~ z)), TruncatedPoisson();
+              data = (; y, x, g, z))
+    @test fit.converged
+    @test fit.loglik ≈ -22.480043 atol = 1e-5           # main at 5c09e96f7
+    @test all(isfinite, [fit.vcov[1, 1], fit.vcov[2, 2]])
+    @test all(isnan, [fit.vcov[3, 3], fit.vcov[4, 4]])  # the SD coefficients are not identified
+end

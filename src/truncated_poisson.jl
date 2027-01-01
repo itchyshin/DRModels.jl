@@ -183,7 +183,9 @@ function _fit_truncated_poisson_sd_regression(fam::TruncatedPoisson, y, Xmu,
         beta = @view theta[1:pmu]
         alpha = @view theta[(pmu+1):(pmu+psd)]
         eta0 = Xmu * beta
-        sdgroup = exp.(Zg * alpha)
+        # A group SD that has run to zero underflows the AD Hessian to NaN. Below exp(-100)
+        # the SD adds nothing to `eta` in Float64, so hold it there: same value, finite derivatives.
+        sdgroup = exp.(max.(Zg * alpha, -100.0))
         ll = (i, eta) -> _truncated_poisson_logmass(y[i], eta, lf[i])
         total = zero(eltype(theta))
         for gi in 1:G
@@ -204,7 +206,7 @@ function _fit_truncated_poisson_sd_regression(fam::TruncatedPoisson, y, Xmu,
     theta_hat = Optim.minimizer(res); capped = _optim_capped(res)
     # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
     H = (capped && !se) ? nothing : ForwardDiff.hessian(nll, theta_hat)
-    V = se ? _vcov_from_hessian(H) :
+    V = se ? _vcov_or_nan(H) :    # a runaway fit is returned with NaN SEs, not thrown
              fill(NaN, length(theta_hat), length(theta_hat))
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
     opt_converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, theta_hat))
