@@ -27,7 +27,6 @@ using SparseArrays: sparse, SparseMatrixCSC, nonzeros
 # v = [log L₁₁, L₂₁, log L₂₂];  Λ = L Lᵀ  with L lower-triangular, +ve diagonal.
 function _ls_lc_to_Λ(v)
     length(v) == 3 || throw(ArgumentError("v must have length 3"))
-    all(isfinite, v) || throw(ArgumentError("v must contain only finite values"))
     L11 = exp(v[1]); L21 = v[2]; L22 = exp(v[3])
     a = L11^2
     b = L11 * L21

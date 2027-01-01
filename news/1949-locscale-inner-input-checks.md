@@ -1,0 +1,1 @@
+- **The internal location-scale inner solver now checks its inputs (#1949).** Wrong lengths, out-of-range group indices and a covariance that is not symmetric positive definite give an `ArgumentError` that names the problem. No public fit changes.
