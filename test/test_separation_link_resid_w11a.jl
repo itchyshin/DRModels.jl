@@ -315,15 +315,19 @@ const lr = D.link_residual
             @test_throws DomainError lr(g; dispersion = bad)
             @test_throws DomainError lr(p, bad)
             @test_throws DomainError lr(beta, bad; dispersion = 1.0)
+        end
+        for bad in (-1.0, NaN, -Inf, -0.0)
             @test_throws DomainError lr(beta, 0.5; dispersion = bad)
             @test_throws DomainError lr(gamma; dispersion = bad)
             @test_throws DomainError lr(nb; dispersion = bad)
         end
-        for bad in (0.0, -0.0)
-            @test_throws DomainError lr(beta, 0.5; dispersion = bad)
-            @test_throws DomainError lr(gamma; dispersion = bad)
-            @test_throws DomainError lr(nb; dispersion = bad)
-        end
+        # Boundary dispersions keep their limiting values.
+        @test lr(gamma; dispersion = 0.0) == 0.0
+        @test lr(nb; dispersion = Inf) == 0.0
+        @test lr(beta, 0.5; dispersion = Inf) == 0.0
+        @test lr(nb; dispersion = 0.0) == Inf
+        @test lr(beta, 0.5; dispersion = 0.0) == Inf
+        @test lr(gamma; dispersion = Inf) == Inf
         for μ in (0.0, 1.0, 1.1)
             @test_throws DomainError lr(beta, μ; dispersion = 2.0)
         end
@@ -335,10 +339,9 @@ const lr = D.link_residual
             @test_throws ArgumentError lr(gamma; dispersion = bad)
             @test_throws ArgumentError lr(nb; dispersion = bad)
         end
-        @test_throws DomainError lr(beta, 0.5; dispersion = nextfloat(0.0))
-        @test_throws DomainError lr(beta, 0.5; dispersion = 2e-154)
-        @test_throws DomainError lr(nb; dispersion = 1e-200)
-        @test_throws DomainError lr(gamma; dispersion = 1e200)
+        # A variance too large for Float64 is reported as Inf, not refused.
+        @test lr(nb; dispersion = 1e-200) == Inf
+        @test lr(gamma; dispersion = 1e200) == Inf
         @test_throws UndefKeywordError lr(g)
         @test_throws UndefKeywordError lr(beta, 0.5)
         @test_throws UndefKeywordError lr(gamma)

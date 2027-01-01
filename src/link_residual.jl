@@ -18,13 +18,13 @@ function _link_residual_parameter(x, label; allow_zero = false)
     return x
 end
 
-# A positive shape can underflow to zero in a product, or be so small that
-# trigamma exceeds the representable range. Neither is a usable finite variance.
-function _link_residual_trigamma(x)
-    isfinite(x) && x > 0 || throw(DomainError(x, "trigamma requires a finite positive shape"))
-    v = trigamma(x)
-    isfinite(v) && v > 0 || throw(DomainError(x, "link-scale variance is not representable"))
-    return v
+# Dispersion or precision of Beta, Gamma and NegBinomial2. The limits 0 and Inf
+# are kept: a fit at a dispersion boundary can reach them, and trigamma there
+# gives the limiting variance (Inf or 0). Negative and NaN values have no meaning.
+function _link_residual_dispersion(x, label)
+    x isa Real || throw(ArgumentError("$label must be a real scalar"))
+    !isnan(x) && !signbit(x) || throw(DomainError(x, "$label must be non-negative"))
+    return float(x)
 end
 
 """
@@ -40,9 +40,9 @@ Distribution-specific observation variance `v` of `fam` on its link (latent) sca
 - `NegBinomial2` → `trigamma(θ)`; log link, `dispersion = θ` (the size/dispersion).
 
 Gaussian variance and Poisson means must be finite and non-negative. The
-Poisson mean is floored at `1e-12` for reporting. Beta requires `0 < μ̂ < 1`;
-Beta, Gamma and NegBinomial2 require finite, strictly positive dispersion.
-Arguments unused by a family's formula are ignored.
+Poisson mean is floored at `1e-12` for reporting. Beta requires `0 < μ̂ < 1`.
+Beta, Gamma and NegBinomial2 require a non-negative, non-`NaN` dispersion; the
+limits 0 and `Inf` give the limiting variance. Arguments unused by a family's formula are ignored.
 
 Feeds the cross-family latent correlation `ρ = λ1 λ2 / sqrt((λ1²+v1)(λ2²+v2))`.
 """
@@ -67,28 +67,19 @@ link_residual(::Binomial, μ̂ = 0.0; dispersion = nothing) = (π^2) / 3
 function link_residual(::Beta, μ̂; dispersion)
     _link_residual_parameter(μ̂, "Beta mean")
     μ̂ < 1 || throw(DomainError(μ̂, "Beta mean must be strictly between zero and one"))
-    _link_residual_parameter(dispersion, "Beta dispersion")
-    a = μ̂ * dispersion
-    b = (1 - μ̂) * dispersion
-    v = _link_residual_trigamma(a) + _link_residual_trigamma(b)
-    isfinite(v) || throw(DomainError((μ̂, dispersion), "Beta link-scale variance is not representable"))
-    return v
+    φ = _link_residual_dispersion(dispersion, "Beta dispersion")
+    return trigamma(μ̂ * φ) + trigamma((1 - μ̂) * φ)
 end
 
 function link_residual(::Gamma, μ̂ = 0.0; dispersion)
-    _link_residual_parameter(dispersion, "Gamma dispersion")
-    shape = inv(dispersion)
-    if isinf(shape)
-        # At a reciprocal overflow, trigamma(1/φ) = φ + O(φ²). The correction
-        # is below floating-point resolution, but φ itself is representable.
-        return float(dispersion)
-    end
-    return _link_residual_trigamma(shape)
+    φ = _link_residual_dispersion(dispersion, "Gamma dispersion")
+    shape = inv(φ)
+    # At a reciprocal overflow, trigamma(1/φ) = φ + O(φ²). The correction is
+    # below floating-point resolution, but φ itself is representable.
+    return isinf(shape) ? φ : trigamma(shape)
 end
 
 # NB2 (log link): the lognormal-approximation distribution-specific variance term
 # contributed by the size/dispersion θ, matching gllvmTMB's `nbinom2` entry.
-function link_residual(::NegBinomial2, μ̂ = 0.0; dispersion)
-    _link_residual_parameter(dispersion, "NegBinomial2 dispersion")
-    return _link_residual_trigamma(float(dispersion))
-end
+link_residual(::NegBinomial2, μ̂ = 0.0; dispersion) =
+    trigamma(_link_residual_dispersion(dispersion, "NegBinomial2 dispersion"))
