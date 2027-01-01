@@ -49,6 +49,7 @@ _n3_cases() = [
     ("ZeroOneBeta", ZeroOneBeta(), bf(@formula(y ~ 1 + x), @formula(sigma ~ 1), @formula(zoi ~ 1), @formula(coi ~ 1)), idx -> (y = _N3.yzo[idx], x = _N3.x[idx])),
     ("Tweedie", Tweedie(), bf(@formula(y ~ 1 + x), @formula(sigma ~ 1), @formula(nu ~ 1)), idx -> (y = _N3.ytw[idx], x = _N3.x[idx])),
     ("CumulativeLogit", CumulativeLogit(), bf(@formula(y ~ x)), idx -> (y = _N3.yord[idx], x = _N3.x[idx])),
+    ("TruncatedPoisson hu", TruncatedPoisson(), bf(@formula(y ~ 1 + x), @formula(hu ~ 1)), idx -> (y = _N3.ypois[idx], x = _N3.x[idx])),
 ]
 
 _n3_quiet(f) = redirect_stderr(devnull) do; f(); end
