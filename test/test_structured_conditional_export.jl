@@ -15,6 +15,7 @@
 # (population-level value, reversed group order) must sit far above 1e-6.
 # One fixture per family; no calibration or broad parity claim.
 using DRModels, Test, Random, LinearAlgebra
+using StableRNGs
 import Distributions
 
 const _B34_TOL = 1e-6
@@ -62,7 +63,7 @@ function _b34_oracle(family, y, Xmu, beta, sdobs, gidx, K, sigma)
 end
 
 function _b34_fixture(family::Symbol; G = 14, m = 8, seed = 20261103, slope = false)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     labels_pool = ["id_$(i)" for i in randperm(rng, G)]
     rows = shuffle(rng, repeat(1:G, inner = m))            # shuffled data rows
     first_seen = unique(rows)                              # matrix order
@@ -102,7 +103,9 @@ _b34_family(f::Symbol) = f === :gaussian ? Gaussian() : f === :poisson ? Poisson
     for family in (:gaussian, :poisson, :nbinom2, :gamma, :binomial),
         slope in (false, true)
         @testset "$(family) $(slope ? "relmat slope" : "relmat intercept")" begin
-            fx = _b34_fixture(family; slope, seed = 20261103 + 7 * slope)
+            # Slope cells: at 20261110 the NB2 fit has a zero SD, so its field is zero and the
+            # emulated-bug checks below have nothing to detect. All five are interior at 20261111.
+            fx = _b34_fixture(family; slope, seed = 20261103 + 8 * slope)
             data, K = fx.data, fx.K
             term = slope ? @formula(y ~ x + relmat(0 + x | g)) :
                            @formula(y ~ x + relmat(1 | g))
