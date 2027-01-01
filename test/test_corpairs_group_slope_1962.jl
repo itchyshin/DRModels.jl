@@ -36,6 +36,13 @@ using Test, Random
     # so corpairs() reports no interval; this records the target for when one exists.
     @test_skip false
 
+    @testset "the R bridge payload does not carry it" begin
+        # drmTMB reads a non-empty `corpairs` payload as residual rho12.
+        b = DRModels.drm_bridge("bf(y ~ x + (1 + x | g))", "gaussian";
+                                data = Dict("y" => y, "x" => x, "g" => g))
+        @test isempty(b["corpairs"])
+    end
+
     @testset "other fits are unchanged" begin
         # Random intercept only: no correlation, still the empty Dict.
         fit_int = drm(bf(@formula(y ~ x + (1 | g))), Gaussian(); data = (; y, x, g))
