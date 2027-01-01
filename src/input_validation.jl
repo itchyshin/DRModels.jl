@@ -566,7 +566,7 @@ function _require_sd_group_levels(f::DrmFormula, data)
         grp = item.target.group
         col = _maybe_table_column(data, grp)
         col isa AbstractVector || continue
-        nlev = length(unique(skipmissing(col)))
+        nlev = length(unique(_group_key.(skipmissing(col))))
         nlev >= 2 && continue
         throw(ArgumentError("drm: `sd($grp) ~ …` models the SD of the random effects over the levels of " *
             "`$grp`, but `$grp` has $(nlev == 0 ? "no observed level" : "only one level") in the data. " *
@@ -714,7 +714,7 @@ function _ainv_as_labelled_A(f::DrmFormula, data, A, Ainv, ids)
         "drm: `Ainv = …` was supplied but the formula has no `animal(…)` term, so `Ainv` " *
         "would be ignored. Add the marker to the formula or drop the `Ainv` argument."))
     Ainv isa AbstractMatrix || throw(ArgumentError("drm: `Ainv` must be a numeric matrix."))
-    levels = unique(collect(_table_column(data, grp)))
+    levels = unique(_group_key.(_table_column(data, grp)))
     G = length(levels)
     size(Ainv) == (G, G) || throw(ArgumentError(
         "drm: animal `Ainv` must be a $(G)×$(G) precision matrix ordered by the first-seen levels of `$(grp)`."))
@@ -774,12 +774,12 @@ function _resolve_relatedness_labels(f::DrmFormula, data, A, ids; coords = nothi
             "give one label per row."))
     pos = Dict{String,Int}()
     for (i, l) in enumerate(labels_A)
-        k = string(l)
+        k = string(_group_key(l))
         haskey(pos, k) &&
             throw(ArgumentError("drm: the label \"$k\" appears more than once in the labels of `A`."))
         pos[k] = i
     end
-    levels = unique(collect(_table_column(data, grp)))   # `_group_index` order
+    levels = unique(_group_key.(_table_column(data, grp)))   # `_group_index` order
     absent = [string(l) for l in levels if !haskey(pos, string(l))]
     isempty(absent) ||
         throw(ArgumentError("drm: $(length(absent)) level(s) of `$grp` have no row in `A` " *
@@ -843,12 +843,12 @@ function _resolve_coords_labels(f::DrmFormula, data, coords, ids)
             "give one label per row."))
     pos = Dict{String,Int}()
     for (i, l) in enumerate(labels_c)
-        k = string(l)
+        k = string(_group_key(l))
         haskey(pos, k) &&
             throw(ArgumentError("drm: the label \"$k\" appears more than once in the labels of `coords`."))
         pos[k] = i
     end
-    levels = unique(collect(_table_column(data, grp)))   # `_group_index` order
+    levels = unique(_group_key.(_table_column(data, grp)))   # `_group_index` order
     absent = [string(l) for l in levels if !haskey(pos, string(l))]
     isempty(absent) ||
         throw(ArgumentError("drm: $(length(absent)) level(s) of `$grp` have no row in `coords` " *
