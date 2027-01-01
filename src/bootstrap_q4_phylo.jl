@@ -38,9 +38,10 @@ Returns a `NamedTuple` with
   unidentified and comes back with a wide interval (e.g. ρ_a(μ1,μ2) spanning the
   sign when a σ-axis pins).
 - `status` — `"bootstrap"` when every replicate is kept, `"bootstrap_incomplete"`
-  when any is dropped and at least two remain, `"bootstrap_at_boundary"` when the
-  retained draws also sit on an SD or correlation bound, or
-  `"bootstrap_unavailable"` when fewer than two remain. A dropped replicate warns.
+  when some are dropped, `"bootstrap_at_boundary"` when the retained draws also sit
+  on an SD or correlation bound, or `"bootstrap_unavailable"` when fewer than
+  `max(10, attempted ÷ 2)` remain. In that last case every `lower` and `upper` is
+  `NaN` and a warning gives the counts. A dropped replicate warns.
 - `estimate_outside_interval` — names of the SDs whose estimate lies outside its own
   interval or is below 1e-4. A warning names them; the interval and `status` are not changed.
 - `attempted`, `used`, `failed`, `failures`, `level`, `draws` (the `used × 4`
@@ -48,13 +49,26 @@ Returns a `NamedTuple` with
 - `prior_ridge` — the absolute ridge added to `Σ_a` before the replicate random
   effects are drawn: `0.0` unless `Σ_a` is numerically singular, in which case a
   warning names it. A correlation draw whose axis SD is exactly 0 is `NaN` and
-  is left out of that correlation's interval.
+  is left out of that correlation's interval, whose limits are `NaN` when fewer than
+  `max(10, attempted ÷ 2)` draws are left.
 
 The interval is the honest report at a boundary: when a scale axis carries no
 phylogenetic signal its SD collapses and the percentile interval includes ~0,
-where the Hessian-based SE / profile is undefined. `data` must be the table the
+where the Hessian-based SE / profile is undefined.
+
+A bivariate fit with one structured intercept on `mu1` and `mu2` only (`phylo`, `relmat`,
+`animal` or `spatial`, constant `sigma1`, `sigma2` and `rho12`; ML or REML) is covered too. It
+has two axes, so `summary` has the rows `:sd_mu1` and `:sd_mu2`, `cor_summary` has
+`:cor_mu1_mu2`, and `coef_summary` adds the rows of the means, log residual SDs and
+atanh `rho12` on the scale of `coef(fit)`. The tree or matrix is read from the fit, no ridge is
+used, and the `q4_*` controls do not apply.
+
+`data` must be the table the
 fit was estimated on (the covariate / grouping columns are reused; the two
 response columns are overwritten per replicate).
+
+Refits stop at `q4_g_tol = 1e-4` and `q4_f_reltol = 1e-7`, looser than an ML [`drm`](@ref) fit:
+what is left to go is small beside the spread of the draws, and a tight rule takes longer.
 
 With `failures = :warn` (default) failed refits are dropped and reported in
 `failures`; `failures = :error` rethrows on the first failure.
@@ -67,15 +81,20 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
         "bootstrap_sigma_a: pass `data =` with the table used to fit the model. " *
         "The fit object does not retain observations."))
     B = _validate_bootstrap_B(B)
+    _inform_small_bootstrap(B)
     (failures === :warn || failures === :error) ||
         throw(ArgumentError("failures must be :warn or :error"))
     level = _validate_ci_level(level; what="bootstrap_sigma_a")
     re = fit.ranef
+    if re isa NamedTuple && haskey(re, :axes) && re.axes == (:mu1, :mu2) &&
+       haskey(re, :structured_type) && fit.formula isa BivariateDrmFormula
+        return _bootstrap_sigma_a_q2(fit, data, B, level, rng, failures, check_converged)
+    end
     (re isa NamedTuple && haskey(re, :Sigma_a) && haskey(re, :Q_cond) &&
      haskey(re, :phy) && re.phy isa AugmentedPhy && haskey(re, :species) &&
      !isempty(re.species)) || throw(ArgumentError(
         "bootstrap_sigma_a currently supports only tree-driven q=4 phylo fits " *
-        "(fit.ranef with Sigma_a / Q_cond / AugmentedPhy phy / species). " *
+        "(fit.ranef with Sigma_a / Q_cond / AugmentedPhy phy / species) and q=2 structured fits. " *
         "Non-tree structured providers (spatial / relmat / animal; issue #189) " *
         "do not yet have a bootstrap path."))
     fit.formula isa BivariateDrmFormula || throw(ArgumentError(
@@ -143,7 +162,7 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
             datab = merge(cols0,
                           NamedTuple{(form.response1, form.response2)}((y1, y2)))
             fitb = drm(form, fam; data = datab, tree = phy,
-                       q4_g_tol = q4_g_tol, q4_iterations = q4_iterations,
+                       q4_g_tol = q4_g_tol, q4_f_reltol = 1e-7, q4_iterations = q4_iterations,
                        q4_vcov = false, method = fit.estim_method)
             # FX3b: keep boundary draws; #1570 binomial separation geometry
             if check_converged && !_bootstrap_refit_ok(fitb)
@@ -192,11 +211,11 @@ function bootstrap_sigma_a(fit::DrmFit; data = nothing, B::Real = 300, level::Re
                       Tuple{Symbol,String,Float64,Float64,Float64,Float64}}
     summary = RowT[]
     for a in 1:4
-        push!(summary, _q4_boot_row(axes[a], est[a], @view(used_sd[:, a]), α))
+        push!(summary, _q4_boot_row(axes[a], est[a], @view(used_sd[:, a]), α, B))
     end
     cor_summary = RowT[]
     for c in 1:6
-        push!(cor_summary, _q4_boot_row(cor_names[c], cor_est[c], @view(used_cor[:, c]), α))
+        push!(cor_summary, _q4_boot_row(cor_names[c], cor_est[c], @view(used_cor[:, c]), α, B))
     end
 
     boundary_params = String[]
@@ -231,13 +250,14 @@ end
 
 # One percentile row over the finite draws of a column. A correlation draw is
 # NaN when an axis SD is exactly 0 in that replicate (#1004); those draws are
-# left out of the interval instead of entering as fake zeros. Fewer than two
-# finite draws give NaN limits.
-function _q4_boot_row(param::Symbol, estimate::Real, col::AbstractVector, α::Real)
+# left out of the interval instead of entering as fake zeros. Fewer finite draws
+# than `_bootstrap_floor(attempted)` give NaN limits, whatever the run's own status.
+function _q4_boot_row(param::Symbol, estimate::Real, col::AbstractVector, α::Real,
+                      attempted::Integer = length(col))
     v = filter(isfinite, col)
-    ok = length(v) >= 2
+    ok = length(v) >= _bootstrap_floor(attempted)
     return (param = param, coef = String(param), estimate = Float64(estimate),
-            std_error = ok ? (allequal(v) ? 0.0 : Statistics.std(v)) : NaN,
+            std_error = length(v) >= 2 ? (allequal(v) ? 0.0 : Statistics.std(v)) : NaN,
             lower = ok ? _bootstrap_percentile(v, α) : NaN,
             upper = ok ? _bootstrap_percentile(v, 1 - α) : NaN)
 end
@@ -274,4 +294,113 @@ function _q4_re_prior_chol(Q_cond, Σa::AbstractMatrix)
     end
     error("bootstrap_sigma_a: could not form a positive-definite tip-RE prior " *
           "precision from Σ_a (an axis is fully collapsed); try fewer axes")
+end
+
+# The same bootstrap for a q=2 structured fit: one `phylo` / `relmat` / `animal` / `spatial`
+# intercept shared by mu1 and mu2, with constant residual SDs and correlation. The refit calls
+# the route's own fitter with the tree or covariance stored on the fit, so the caller need not
+# supply `K` / `A` / `coords` again.
+function _bootstrap_sigma_a_q2(fit::DrmFit, data, B::Int, level::Real, rng, failures::Symbol,
+                               check_converged::Bool)
+    re = fit.ranef
+    form = fit.formula
+    # the rows the fit used, as `drm` selects them (the fit has already reported any it dropped)
+    cols0 = Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+        d = _drop_missing_predictor_rows(form, Tables.columntable(data))
+        Tables.columntable(_apply_bivariate_response_policy(form, d, nothing))
+    end
+    n = length(fit.means[:mu1])
+    length(getproperty(cols0, form.response1)) == n || throw(ArgumentError(
+        "bootstrap_sigma_a: `data` gives $(length(getproperty(cols0, form.response1))) usable rows but " *
+        "the fit used $n; pass the table the model was fitted to"))
+    fixed, _ = _bivariate_q4_marker(Dict(form.forms))
+    is_tree = re.structured_type === :phylo
+    marker = (:structured_q2, is_tree ? :phylo : :relmat, re.group)
+    tree = is_tree ? re.phy : nothing
+    C = is_tree ? nothing : Matrix(Symmetric(inv(cholesky(Symmetric(Matrix{Float64}(re.Q_cond))))))
+    refit(datab) = _fit_bivariate_q2_structured(form, fit.family, datab, fixed, marker, tree, C,
+                                                nothing, nothing; g_tol = 1e-8, method = fit.estim_method)
+
+    Λ = Matrix{Float64}(re.Sigma_a)
+    E = eigen(Symmetric(Λ))
+    root = E.vectors * Diagonal(sqrt.(max.(E.values, 0.0)))   # root * root' = Λ, also when singular
+    chQ = cholesky(Symmetric(SparseMatrixCSC{Float64,Int}(sparse(re.Q_cond))))
+    node = if is_tree
+        keep = setdiff(1:re.phy.n_total, [re.phy.root_index])
+        pos = Dict(v => i for (i, v) in enumerate(keep))
+        [pos[re.phy.leaf_indices[s]] for s in re.species]
+    else
+        collect(Int, re.group_index)
+    end
+    σ1, σ2, ρ = first(fit.scales[:sigma1]), first(fit.scales[:sigma2]), first(fit.scales[:rho12])
+
+    est = coef(fit)
+    sd_draws = Matrix{Float64}(undef, B, 2)
+    cor_draws = Matrix{Float64}(undef, B, 1)
+    coef_draws = Matrix{Float64}(undef, B, length(est))
+    ok = fill(false, B)
+    messages = Vector{Union{Nothing,String}}(nothing, B)
+    refit_error = fill(false, B)
+    seeds = rand(rng, UInt, B)
+    elapsed = @elapsed for b in 1:B
+        rr = Random.MersenneTwister(seeds[b])
+        try
+            U = (chQ.UP \ randn(rr, size(chQ, 1), 2)) * root'
+            e1, e2 = randn(rr, n), randn(rr, n)
+            y1 = fit.means[:mu1] .+ U[node, 1] .+ σ1 .* e1
+            y2 = fit.means[:mu2] .+ U[node, 2] .+ σ2 .* (ρ .* e1 .+ sqrt(1 - ρ^2) .* e2)
+            datab = merge(cols0, NamedTuple{(form.response1, form.response2)}((y1, y2)))
+            fitb = _without_boundary_warnings(() -> refit(datab))
+            if check_converged && !_bootstrap_refit_ok(fitb)
+                messages[b] = _BOOTSTRAP_UNCONVERGED
+                continue
+            end
+            Λb = Matrix{Float64}(fitb.ranef.Sigma_a)
+            sd_draws[b, :] = sqrt.(max.(diag(Λb), 0.0))
+            cor_draws[b, :] = _q4_cor_offdiag(Λb, ((1, 2),))
+            coef_draws[b, :] = coef(fitb)
+            ok[b] = true
+        catch err
+            err isa InterruptException && rethrow()   # a Ctrl-C must stop the bootstrap (#1705)
+            messages[b] = sprint(showerror, err)
+            refit_error[b] = true
+        end
+    end
+
+    failure_rows = NamedTuple{(:replicate, :seed, :message),Tuple{Int,UInt,String}}[
+        (replicate = b, seed = seeds[b], message = messages[b]) for b in 1:B if messages[b] !== nothing]
+    if failures === :error && any(refit_error)
+        b = findfirst(refit_error)
+        throw(ErrorException("bootstrap_sigma_a failed in $(count(refit_error)) of $B replicates; " *
+            "first failure replicate $b, seed $(seeds[b]): $(messages[b])"))
+    end
+    used = count(ok)
+    used == 0 && throw(ErrorException("all $B bootstrap_sigma_a replicates failed; first failure " *
+        "replicate 1, seed $(seeds[1]): $(messages[1])"))
+    used_sd, used_cor = sd_draws[ok, :], cor_draws[ok, :]
+    α = (1 - level) / 2
+    axes = (:sd_mu1, :sd_mu2)
+    cor_names = (:cor_mu1_mu2,)
+    summary = [_q4_boot_row(axes[a], sqrt(max(Λ[a, a], 0.0)), used_sd[:, a], α, B) for a in 1:2]
+    cor_summary = [_q4_boot_row(cor_names[1], _q4_cor_offdiag(Λ, ((1, 2),))[1], used_cor[:, 1], α, B)]
+    coef_summary = filter(r -> r.param !== :phylocov,
+                          _bootstrap_summary_rows(fit, coef_draws[ok, :], est, level, B))
+    boundary_params = String[]
+    if used >= _BOOTSTRAP_BOUNDARY_MIN_DRAWS
+        for (nm, col) in ((axes[1], used_sd[:, 1]), (axes[2], used_sd[:, 2]),
+                          (cor_names[1], map(v -> isfinite(v) ? v : 1.0, used_cor[:, 1])))
+            _bootstrap_param_at_boundary(nm, col) && push!(boundary_params, String(nm))
+        end
+    end
+    status = _finish_bootstrap_status(used, length(failure_rows), boundary_params)
+    estimate_outside_interval = String[String(r.param) for r in summary
+                                       if _bootstrap_estimate_outside(r, identity)]
+    _warn_bootstrap_estimate_outside(estimate_outside_interval)
+    return (summary = summary, cor_summary = cor_summary, coef_summary = coef_summary,
+            failures = failure_rows, attempted = B, used = used, failed = length(failure_rows),
+            seeds = seeds, level = level, draws = used_sd, cor_draws = used_cor, axes = axes,
+            cor_pairs = cor_names, elapsed = elapsed, status = status,
+            boundary_params = boundary_params,
+            estimate_outside_interval = estimate_outside_interval,
+            check_converged = check_converged, prior_ridge = 0.0)
 end

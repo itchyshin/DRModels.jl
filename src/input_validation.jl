@@ -81,8 +81,27 @@ function _has_no_fixed_effects(rhs)
         (t isa FunctionTerm && (t.f === (|) || _is_structured_or_temporal_marker(t))), terms)
 end
 
+# `sd(g) ~ …` as the user wrote it, for a stored key of `f.forms`; `nothing` for any other.
+function _sd_formula_label(f::DrmFormula, key::Symbol)
+    startswith(String(key), "sdphy_") && return "sd($(chopprefix(String(key), "sdphy_")), phylogenetic)"
+    haskey(f.sd_targets, key) || return nothing
+    t = f.sd_targets[key]
+    parts = [string(t.group)]
+    t.level === :iid || push!(parts, string(t.level))
+    t.member === nothing || push!(parts, "coef($(t.member))")
+    t.dpar === :mu || push!(parts, string(t.dpar))
+    return "sd($(join(parts, ", ")))"
+end
+
 function _require_dpar_fixed_effects(f::DrmFormula, fam)
     for (p, rhs) in f.forms
+        # An `sd(g) ~ 0` formula leaves the random-effect SD with nothing to estimate; every
+        # family's `sd()` route indexed its empty design (`BoundsError`), Gaussian included.
+        label = _sd_formula_label(f, p)
+        label !== nothing && _has_no_fixed_effects(rhs) && throw(ArgumentError(
+            "drm: the `$label` formula has no fixed effects (`$label ~ 0`), which would fix the " *
+            "random-effect SD at 1. Use `$label ~ 1` for a constant SD, or add predictors " *
+            "(e.g. `$label ~ 0 + x`)."))
         (_models_dpar(fam, p) && _has_no_fixed_effects(rhs)) || continue
         value = p in (:sigma, :nu) ? "" : " (a probability of 0.5)"
         throw(ArgumentError("drm: the `$p` formula has no fixed effects (`$p ~ 0`), which would " *
@@ -547,7 +566,7 @@ function _require_sd_group_levels(f::DrmFormula, data)
         grp = item.target.group
         col = _maybe_table_column(data, grp)
         col isa AbstractVector || continue
-        nlev = length(unique(skipmissing(col)))
+        nlev = length(unique(_group_key.(skipmissing(col))))
         nlev >= 2 && continue
         throw(ArgumentError("drm: `sd($grp) ~ …` models the SD of the random effects over the levels of " *
             "`$grp`, but `$grp` has $(nlev == 0 ? "no observed level" : "only one level") in the data. " *
@@ -584,13 +603,31 @@ end
 # the ignored triangle, passed. Same rule as the univariate
 # `_checked_relmat_symmetric`, plus an explicit finite check that names the cell.
 function _require_symmetric_finite_covariance(C::AbstractMatrix, label::AbstractString)
+    size(C, 1) == size(C, 2) || throw(ArgumentError(
+        "drm: $label must be a square covariance matrix; got $(size(C, 1))×$(size(C, 2))."))
     for I in CartesianIndices(C)
-        isfinite(C[I]) ||
-            throw(ArgumentError("drm: $label contains a non-finite value ($(C[I])) at row " *
+        v = C[I]
+        v isa Real || throw(ArgumentError(
+            "drm: $label must contain real numeric values; row $(I[1]), column $(I[2]) has $(repr(v))."))
+        isfinite(v) ||
+            throw(ArgumentError("drm: $label contains a non-finite value ($v) at row " *
                 "$(I[1]), column $(I[2])."))
     end
     Cm = Matrix{Float64}(C)
-    isapprox(Cm, Cm'; rtol = sqrt(eps(Float64))) ||
+    # A finite entry outside the Float64 range (e.g. BigFloat 1e400) becomes Inf
+    # on conversion, so the returned matrix is checked too (W10D-04-F5).
+    for I in CartesianIndices(Cm)
+        isfinite(Cm[I]) ||
+            throw(ArgumentError("drm: $label has a value at row $(I[1]), column $(I[2]) " *
+                "that is outside the Float64 range ($(C[I]))."))
+    end
+    # Compare on a power-of-two-scaled matrix: norm(Cm) can overflow for finite
+    # entries near floatmax and make the tolerance infinite (W10D-04-F3). The
+    # scaling is exact (ldexp) and the tolerance relative, so ordinary matrices
+    # get the same verdict.
+    s = maximum(abs, Cm; init = 0.0)
+    Cs = s > 0 ? ldexp.(Cm, -exponent(s)) : Cm
+    isapprox(Cs, Cs'; rtol = sqrt(eps(Float64))) ||
         throw(ArgumentError("drm: $label is not symmetric (outside a sqrt(eps) relative " *
             "tolerance); only one triangle would be used. Check how the matrix was built."))
     return Cm
@@ -602,9 +639,12 @@ function _require_meta_V_variances(vv, name)
     # non-finite values; a zero-variance study is legitimate). The fitted variance
     # is v + σ², so a zero v is numerically safe.
     for (i, v) in pairs(vv)
-        (isfinite(v) && v >= 0) ||
+        (v isa Real && isfinite(v) && v >= 0) ||
             throw(ArgumentError("drm: `meta_V($name)` sampling variances must be finite and " *
-                "non-negative; row $i has $v."))
+                "non-negative real numbers; row $i has $(repr(v))."))
+        # A finite BigFloat or BigInt can overflow the fitters' Float64 arithmetic.
+        isfinite(Float64(v)) || throw(ArgumentError(
+            "drm: `meta_V($name)` sampling variance at row $i is outside the Float64 range ($v)."))
     end
     return nothing
 end
@@ -674,7 +714,7 @@ function _ainv_as_labelled_A(f::DrmFormula, data, A, Ainv, ids)
         "drm: `Ainv = …` was supplied but the formula has no `animal(…)` term, so `Ainv` " *
         "would be ignored. Add the marker to the formula or drop the `Ainv` argument."))
     Ainv isa AbstractMatrix || throw(ArgumentError("drm: `Ainv` must be a numeric matrix."))
-    levels = unique(collect(_table_column(data, grp)))
+    levels = unique(_group_key.(_table_column(data, grp)))
     G = length(levels)
     size(Ainv) == (G, G) || throw(ArgumentError(
         "drm: animal `Ainv` must be a $(G)×$(G) precision matrix ordered by the first-seen levels of `$(grp)`."))
@@ -720,6 +760,8 @@ function _resolve_relatedness_labels(f::DrmFormula, data, A, ids; coords = nothi
     if labels_A === nothing
         # once per bootstrap_ci / profile call: its refits run under `_without_boundary_warnings`
         get(task_local_storage(), :drm_quiet_boundary, false) === true && return M
+        # the R bridge already matched `A` to this grouping column by label
+        get(task_local_storage(), :drm_labels_aligned_A, nothing) === grp && return M
         @warn "drm: `A` has no labels, so its rows and columns are taken to be the levels " *
               "of `$grp` in order of first appearance in the data. Pass `ids = …` (the " *
               "label of each row of `A`), or `A` as a table whose column names are the " *
@@ -732,12 +774,12 @@ function _resolve_relatedness_labels(f::DrmFormula, data, A, ids; coords = nothi
             "give one label per row."))
     pos = Dict{String,Int}()
     for (i, l) in enumerate(labels_A)
-        k = string(l)
+        k = string(_group_key(l))
         haskey(pos, k) &&
             throw(ArgumentError("drm: the label \"$k\" appears more than once in the labels of `A`."))
         pos[k] = i
     end
-    levels = unique(collect(_table_column(data, grp)))   # `_group_index` order
+    levels = unique(_group_key.(_table_column(data, grp)))   # `_group_index` order
     absent = [string(l) for l in levels if !haskey(pos, string(l))]
     isempty(absent) ||
         throw(ArgumentError("drm: $(length(absent)) level(s) of `$grp` have no row in `A` " *
@@ -801,12 +843,12 @@ function _resolve_coords_labels(f::DrmFormula, data, coords, ids)
             "give one label per row."))
     pos = Dict{String,Int}()
     for (i, l) in enumerate(labels_c)
-        k = string(l)
+        k = string(_group_key(l))
         haskey(pos, k) &&
             throw(ArgumentError("drm: the label \"$k\" appears more than once in the labels of `coords`."))
         pos[k] = i
     end
-    levels = unique(collect(_table_column(data, grp)))   # `_group_index` order
+    levels = unique(_group_key.(_table_column(data, grp)))   # `_group_index` order
     absent = [string(l) for l in levels if !haskey(pos, string(l))]
     isempty(absent) ||
         throw(ArgumentError("drm: $(length(absent)) level(s) of `$grp` have no row in `coords` " *

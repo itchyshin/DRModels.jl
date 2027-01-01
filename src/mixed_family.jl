@@ -358,22 +358,17 @@ function _mf_boot_ci(fits, B, level)
         push!(ρs, fb.rho_latent)
     end
     filter!(isfinite, ρs)
-    if length(ρs) >= max(10, B ÷ 2)
+    if length(ρs) >= _bootstrap_floor(B)
         α = (1 - level) / 2
         return (_bootstrap_percentile(ρs, α), _bootstrap_percentile(ρs, 1 - α)), length(ρs)
     end
     return (NaN, NaN), length(ρs)
 end
 
-# Completion status for the cross-family bootstrap (#1051), on the same rules as
-# `_finish_bootstrap_status` (src/ci_args.jl): any dropped refit is
-# `bootstrap_incomplete` (and warns). The retained-draw floor is the one
-# `_mf_boot_ci` already applies (it returns a NaN interval below it); no new
-# minimum-success threshold is introduced here.
-function _mf_boot_status(attempted::Integer, kept::Integer)
-    kept >= max(10, attempted ÷ 2) || return "bootstrap_unavailable"
-    return _finish_bootstrap_status(kept, attempted - kept, ())
-end
+# Completion status for the cross-family bootstrap (#1051), on the same rules and the
+# same retained-refit floor as every other bootstrap route (src/ci_args.jl).
+_mf_boot_status(attempted::Integer, kept::Integer) =
+    _finish_bootstrap_status(kept, attempted - kept, ())
 
 """
     fit_mixed_family(; y1, X1, fam1, y2, X2, fam2,
@@ -590,11 +585,18 @@ function fit_mixed_family(; y1, X1, fam1, y2, X2, fam2,
     v2 = _mf_disp_v(fam2, s2 ? dot(vec(mean(Xsigma2, dims = 1)), βσ2) : nothing,
                     mean(_mf_mean.(Ref(fam2), X2 * β2)))
 
+    # #1050: judge stationarity in SE units using the selected GHQ/AGHQ
+    # objective. The Hessian also feeds the Wald CI; only a capped fit with
+    # intervals disabled can skip it.
+    capped = _optim_capped(res)
+    H = (capped && !confint) ? nothing : ForwardDiff.hessian(objfn, copy(θ̂))
+    opt_converged = !capped &&
+        _unitfree_converged(H, ForwardDiff.gradient(objfn, copy(θ̂)))
+
     # Fisher-z Wald CI: delta method on atanh(ρ(θ)) with the observed-information
     # vcov. NaN interval if the Hessian is not invertible / variance non-positive.
     rho_ci_wald = (NaN, NaN)
     if confint
-        H = ForwardDiff.hessian(objfn, copy(θ̂))
         # #956: guarded constructor, so an indefinite H (saddle / ridge stop)
         # gives a NaN interval instead of a Wald CI from a non-PD curvature.
         V = _vcov_from_fd_hessian(H; context = "cross-family rho Wald CI")
@@ -623,6 +625,7 @@ function fit_mixed_family(; y1, X1, fam1, y2, X2, fam2,
     n_boot_kept = 0
     boot_status = "none"
     if B > 0
+        _inform_small_bootstrap(B)
         η1f = X1 * β1; η2f = X2 * β2
         # Per-observation natural dispersion at θ̂ (constant = σ1/σ2 under the default
         # ones-column Xσ, so the sampler reduces to the old scalar bootstrap).
@@ -649,11 +652,14 @@ function fit_mixed_family(; y1, X1, fam1, y2, X2, fam2,
         boot_status = _mf_boot_status(length(fits), n_boot_kept)
     end
 
+    # #966: the flat 1e10 sentinel has zero derivatives, but is not a fit.
+    # Reject it for matrix callers, formula callers and bootstrap refits alike.
+    loglik = -objfn(θ̂)
     return (; β1, β2, λ1, λ2, σ1, σ2, βσ1, βσ2, v1, v2, rho_latent = ρ,
             rho_ci_wald = rho_ci_wald, rho_ci_profile = rho_ci_profile,
             rho_ci_boot = rho_ci_boot, n_boot_kept = n_boot_kept,
             n_boot_failed = B > 0 ? B - n_boot_kept : 0, boot_status = boot_status,
-            loglik = -objfn(θ̂), converged = drm_optim_converged(res),
+            loglik = loglik, converged = opt_converged && loglik > -1e9,
             iterations = res.iterations,
             fam1 = fam1, fam2 = fam2)   # carried for post-fit accessors (mf_fitted)
 end
@@ -779,8 +785,6 @@ This route is **experimental** — see the `cross_family_latent` capability row.
     # Carry the designs so the post-fit surface works WITHOUT them being handed
     # back by the user. `mf_fitted(fit, X1, X2)` demanding the matrices is the
     # same API mismatch in post-fit form: a formula user has no X1 to give it.
-    # #966: the objective maps a non-finite total to the flat 1e10 sentinel (loglik
-    # = -1e10); an optimum on that plateau is not a converged fit. Applied here, not
-    # in `fit_mixed_family`'s return tuple, which #1055 also edits.
-    return (; fit..., X1 = X1, X2 = X2, converged = fit.converged && fit.loglik > -1e9)
+    # The shared fitter already rejects the flat likelihood sentinel (#966).
+    return (; fit..., X1 = X1, X2 = X2)
 end

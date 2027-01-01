@@ -171,6 +171,9 @@ function _drm_negbinomial2_fit(f::DrmFormula, fam::NegBinomial2; data, tree = no
     end
     _drm_entry_guard(f, fam, data; tree = tree, K = K, A = A, Ainv = Ainv, coords = coords)   # #1027 #1022 #1010
     _reject_method_as_marginal(fam, method)
+    # #1219 / #1508: `maxit` / `start` / `multi_start` with a random intercept are honoured by
+    # the default `(1 | g)` fitter only.
+    _ctl_require_default_route(fam, marginal === :LA && nAGQ === nothing, "`marginal` or `nAGQ`")
     if ssq !== nothing        # NB2 structured sigma intercept + slope, fixed SDs (native drmTMB fits it)
         marginal === :LA || throw(ArgumentError(
             "NegBinomial2 structured sigma `$(ssq[1])(1 + $(ssq[2].slope) | $(ssq[2].group))` supports `marginal = :LA` only."))
@@ -196,8 +199,9 @@ function _drm_negbinomial2_fit(f::DrmFormula, fam::NegBinomial2; data, tree = no
         return _drm_ordinary_laplace(f, fam; data = data, tree = tree, K = K, A = A,
                                      coords = coords, g_tol = g_tol, se = se, method = method)
     missing_fit = _fit_observed_response_rows(f, data) do data_observed
-        drm(f, fam; data = data_observed, tree = tree, K = K, A = A,
-            coords = coords, g_tol = g_tol, se = se, marginal = marginal, method = method, ids = ids)
+        K_o, A_o, coords_o = _relatedness_for_observed_rows(f, data, data_observed, K, A, coords, ids)
+        drm(f, fam; data = data_observed, tree = tree, K = K_o, A = A_o,
+            coords = coords_o, g_tol = g_tol, se = se, marginal = marginal, method = method, ids = ids)
     end
     missing_fit !== nothing && return missing_fit
     A = _resolve_relatedness_labels(f, data, A, ids; coords = coords)   # #957: match `A` by label
@@ -858,6 +862,7 @@ function _fit_negbin2_sigma_sd_regression(fam::NegBinomial2, y, Xmu,
         :sigma_population => exp.(eta_sigma),   # sigma with the random effect set to zero (`simulate(re = :zero)`)
         :sigma_random_effect => modes, :sd_group => tau, :sd => tau[gidx],
         :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
+    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-4.0, 4.0))
     blocks = [:mu => (1:pmu), :sigma => ((pmu+1):(pmu+psigma))]
     names = [:mu => nmmu, :sigma => nmsigma]
     if has_zi
@@ -961,6 +966,7 @@ function _fit_negbin2_hu_sd_regression(fam::NegBinomial2, y, Xmu, Xsigma,
                   :hu => _logistic.(Xhu * theta_hat[hu_range]),
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
+    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, theta_hat, V, -nll(theta_hat), n,
             Optim.converged(result), Dict(:mu => exp.(Xmu * theta_hat[1:pmu])),
@@ -1153,10 +1159,11 @@ function _fit_nb2_animal_sd_laplace(fam::NegBinomial2, y, Xmu, Xsigma, Zg,
         fill(NaN, length(theta_hat), length(theta_hat))
     sd_range = (pmu + 2):(pmu + 1 + psd)
     sd_group = exp.(Zg * theta_hat[sd_range])
-    sigma = exp.(Xsigma * [theta_hat[pmu + 1]])
+    sigma = fill(_sparse_scored_sigma(theta_hat[pmu + 1]), n)   # the scored value (#1770)
     scales = Dict{Symbol,Vector{Float64}}(:sigma => sigma,
                   :sd_group => sd_group, :sd => sd_group[gidx],
                   :sd_group_index => Float64.(gidx))
+    _record_clamps!(scales; sigma = (-4.0, 4.0))
     if ok_hat
         _attach_conditional_structured!(
             scales, Float64.(weight) .* sd_group[gidx] .* u_hat[gidx], u_hat)
@@ -1169,6 +1176,7 @@ function _fit_nb2_animal_sd_laplace(fam::NegBinomial2, y, Xmu, Xsigma, Zg,
     fit = DrmFit(fam, blocks, names, theta_hat, Matrix(V), -nll_hat, n,
         converged, Dict(:mu => exp.(Xmu * theta_hat[1:pmu])),
         Dict(:mu => Vector{Float64}(y)), scales)
+    _warn_laplace_clamp(fit; logsigma = theta_hat[pmu+1:pmu+1])   # #959: say when the size clamp is active
     return _withiterations(_withnll(fit, _nll_pinned(nll, theta_hat, nll_hat)), Optim.iterations(result))
 end
 
@@ -1233,6 +1241,7 @@ function _fit_negbin2_sd_regression(fam::NegBinomial2, y, Xmu, Xsigma, Zg,
     scales = Dict(:sigma => exp.(Xsigma * theta_hat[(pmu+1):(pmu+psigma)]),
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(K)])
+    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0, 3.0))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, theta_hat, V, -nll(theta_hat), n,
                         Optim.converged(res), means, obs, scales), nll),
@@ -1250,6 +1259,27 @@ end
 # log sigma at or below this is the Poisson limit: size r = exp(-2 log sigma) > ~1e7,
 # so the NB2 and Poisson log-likelihoods differ by far less than any tolerance.
 const _NB2_POISSON_LIMIT_LOGSIGMA = -8.0
+const _NB2_POISSON_LIMIT_EXCESS = 1e-3
+const _NB2_POISSON_LIMIT_RANK_TOL = 1e-8
+
+# Twin rule with drmTMB `drm_nb2_poisson_limit_params` (#1072 / drmTMB #1535 / #1554):
+# Var(y) = mu + sigma^2 * mu^2, so a row sits at the Poisson limit only when
+# log(sigma) <= -8 AND the relative excess variance sigma^2 * mu = exp(2*eta_sigma + eta_mu) < 1e-3.
+# A fixed-effect NB2 fit is at the dispersion boundary when the rows away from the
+# limit leave at least one column of X_sigma undetermined (singular value <= tol * max(d)).
+function _nb2_poisson_limit_undetermined(Xσ::AbstractMatrix{<:Real}, ησ::AbstractVector{<:Real}, ημ::AbstractVector{<:Real})
+    n, p = size(Xσ)
+    (n == 0 || p == 0 || length(ησ) != n || length(ημ) != n) && return false
+    at_limit = [isfinite(ησ[i]) && isfinite(ημ[i]) && ησ[i] <= _NB2_POISSON_LIMIT_LOGSIGMA &&
+                exp(2 * ησ[i] + ημ[i]) < _NB2_POISSON_LIMIT_EXCESS for i in 1:n]
+    any(at_limit) || return false
+    keep = findall(!, at_limit)
+    # Only existence matters here. A nontrivial null space leaves at least one
+    # coefficient undetermined, so we can skip computing the singular vectors.
+    length(keep) < p && return true
+    d = svdvals(Matrix{Float64}(Xσ[keep, :]))
+    return minimum(d) <= _NB2_POISSON_LIMIT_RANK_TOL * maximum(d)
+end
 # interior start used to test whether the plateau hides a higher-likelihood sigma
 const _NB2_INTERIOR_LOGSIGMA = -4.0
 
@@ -1274,10 +1304,11 @@ end
 # dispersion coefficients in θ; `Xσ` is the dispersion design. Skipped when the user took
 # control of the optimiser (`maxit` / `start` / `multi_start` / `optimizer`), so a requested
 # cap or start is honoured.
-function _nb2_interior_refit(nll, res, θ0, iσ, Xσ, g_tol)
+function _nb2_interior_refit(nll, res, θ0, iσ, Xσ, g_tol; force::Bool = false)
     _nb2_at_poisson_limit(Xσ * Optim.minimizer(res)[iσ]) || return res
     s = _active_control_scope()
-    s !== nothing && _ctl_optim_requested(s.control) && return res
+    # `force`: the first start of `multi_start` on the `(1 | g)` route is the default fit (#1508)
+    !force && s !== nothing && _ctl_optim_requested(s.control) && return res
     θi = copy(θ0); θi[iσ] .= 0.0; θi[first(iσ)] = _NB2_INTERIOR_LOGSIGMA
     res2 = try
         Optim.optimize(nll, θi, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
@@ -1362,13 +1393,23 @@ function _fit_negbin2_ranef(fam::NegBinomial2, y, Xμ, Xσ, gidx, G, nmμ, nmσ,
     θ0[pμ+1] = -0.5 * log(max(m^2 / max(v - m, 0.1 * m + eps()), 0.5))
     θ0[pμ+pσ+1] = log(0.5)
     θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset)   # #938
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    # control: maxit / start / multi_start (#1219). With `multi_start` alone the first start
+    # is the default fit, interior refit included; a requested `start` or `maxit` skips that
+    # refit, as on the fixed-effect route.
+    res = _ctl_optimize_nll(nll, θ0; g_tol = g_tol, cache = bcache, converged = Optim.converged,
+        first_run = (x0, opts, method) -> begin
+            r = Optim.optimize(nll, x0, method, opts; autodiff = :forward)
+            c = _active_control_scope().control
+            (c.start === nothing && c.maxit === nothing) ?
+                _nb2_interior_refit(nll, r, θ0, (pμ+1):(pμ+pσ), Xσ, g_tol; force = true) : r
+        end)
     res = _nb2_interior_refit(nll, res, θ0, (pμ+1):(pμ+pσ), Xσ, g_tol)   # #1069
     θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -20.0, 20.0, 3.0))
+    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0, 3.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _warn_nb2_poisson_limit(_withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
@@ -1410,6 +1451,7 @@ function _fit_negbin2_corr_ranef(fam::NegBinomial2, y, Xμ, Xσ, xs, gidx, G, nm
     names = [:mu => nmμ, :sigma => nmσ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))   # population μ (b=0)
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -20.0, 20.0, 3.0))
+    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0, 3.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
@@ -1453,6 +1495,7 @@ function _fit_negbin2_zi(fam::NegBinomial2, y, Xμ, Xσ, Xzi, nmμ, nmσ, nmzi, 
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -20.0, 20.0),
                   :zi => _logistic.(Xzi * θ̂[(pμ+pσ+1):(pμ+pσ+pz)]))
+    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
         Optim.iterations(res))
@@ -1568,6 +1611,7 @@ function _fit_negbin2_hu(fam::NegBinomial2, y, Xμ, Xσ, Xhu, nmμ, nmσ, nmhu, 
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -20.0, 20.0),
                   :hu => _logistic.(Xhu * θ̂[(pμ+pσ+1):(pμ+pσ+ph)]))
+    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
         Optim.iterations(res))
@@ -1607,9 +1651,15 @@ function _fit_negbin2(fam::NegBinomial2, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset 
     θ̂ = Optim.minimizer(res); V = _ctl_se(() -> _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂)), θ̂)
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     names = [:mu => nmμ, :sigma => nmσ]
-    means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))  # response-scale μ̂
+    ημ_hat = _eta_with_offset(Xμ, θ̂[1:pμ], offset)
+    ησ_hat = Xσ * θ̂[(pμ+1):(pμ+pσ)]
+    means = Dict(:mu => exp.(ημ_hat)); obs = Dict(:mu => Vector{Float64}(y))
     V, nonexistent = _count_mle_existence_guard(Xμ, y, V, nmμ; idx = 1:pμ)   # sibling of #1109
-    scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -20.0, 20.0, 3.0))
+    scales = Dict{Symbol,Vector{Float64}}(:sigma => _reported_sigma(ησ_hat, -20.0, 20.0, 3.0))
+    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0, 3.0))
+    if !nonexistent && all(isfinite, θ̂) && _nb2_poisson_limit_undetermined(Xσ, ησ_hat, ημ_hat)
+        scales[:nb2_poisson_limit] = Float64[1.0]
+    end
     fit = _warn_nb2_poisson_limit(_withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
         Optim.iterations(res)))   # #1072
@@ -1837,6 +1887,7 @@ function _fit_truncated_negbin2_sd_regression(fam::TruncatedNegBinomial2,
     scales = Dict(:sigma => exp.(Xsigma * theta_hat[(pmu+1):(pmu+psigma)]),
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
                   :sd_group_index => Float64.(gidx), :aghq_nodes => [Float64(nAGQ)])
+    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0, 3.0))
     return _withiterations(_withnll(DrmFit(fam, blocks, names, theta_hat,
         V, -nll(theta_hat), n, Optim.converged(res), means, obs, scales), nll),
         Optim.iterations(res))
@@ -1877,6 +1928,7 @@ function _fit_truncated_negbin2(fam::TruncatedNegBinomial2, y, Xμ, Xσ, nmμ, n
     names = [:mu => nmμ, :sigma => nmσ]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))  # untruncated NB mean μ̂
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -20.0, 20.0))
+    _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, Optim.converged(res), means, obs, scales), nll),
         Optim.iterations(res))
@@ -2228,7 +2280,8 @@ function _fit_nb2_animal_intercept_slope_laplace(fam, y, Xmu, Xsigma, Zgs, gidx,
     end
     sd0 = exp.(Zgs[1] * theta[ranges[1]])
     sd1 = exp.(Zgs[2] * theta[ranges[2]])
-    scales = Dict{Symbol,Vector{Float64}}(:sigma => fill(exp(theta[pmu + 1]), length(y)))
+    scales = Dict{Symbol,Vector{Float64}}(:sigma => fill(_sparse_scored_sigma(theta[pmu + 1]), length(y)))   # the scored value (#1770)
+    _record_clamps!(scales; sigma = (-4.0, 4.0))
     scales[blocks[1]] = sd0[gidx]
     scales[blocks[2]] = sd1[gidx]
     scales[Symbol(string(blocks[1]), "_group")] = sd0
@@ -2249,5 +2302,6 @@ function _fit_nb2_animal_intercept_slope_laplace(fam, y, Xmu, Xsigma, Zgs, gidx,
         length(y), _laplace_outer_converged(result, nll_hat, gf, theta,
         length(y), g_tol), Dict(:mu => exp.(Xmu * theta[1:pmu])),
         Dict(:mu => Vector{Float64}(y)), scales)
+    _warn_laplace_clamp(fit; logsigma = theta[pmu+1:pmu+1])   # #959: say when the size clamp is active
     return _withiterations(_withnll(fit, _nll_pinned(nll, theta, nll_hat)), Optim.iterations(result))
 end

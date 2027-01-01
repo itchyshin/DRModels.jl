@@ -20,7 +20,7 @@
 # general interval calibration. The initial staged design is recorded in
 # `docs/dev-log/design/2026-08-15-a3c-design-staged-association.md`.
 
-using Distributions: Normal, cdf, logcdf, logccdf, logpdf, pdf, quantile
+using Distributions: Normal, cdf, logcdf, logccdf, logpdf, pdf, quantile, cquantile
 import Distributions
 import QuadGK
 
@@ -181,11 +181,26 @@ end
 # is one bounded coordinate, so this needs no gradient and cannot leave the box
 # (mirroring drmTMB's `nlminb` bounds).
 function _assoc_optimise_scalar(objective, start::Float64)
-    lo, hi = -_ASSOC_BOUND, _ASSOC_BOUND
     # Bracket around the start so a multistart actually explores different basins.
     width = 4.0
-    lo = max(lo, start - width)
-    hi = min(hi, start + width)
+    lo = max(-_ASSOC_BOUND, start - width)
+    hi = min(_ASSOC_BOUND, start + width)
+    a = _assoc_golden(objective, lo, hi)
+    # W7D-W01-F2: an optimum on an INTERIOR bracket edge is not a maximum of the
+    # [-8, 8] problem (drmTMB's nlminb box): the objective is still falling there,
+    # so continue the search from that edge out to the box edge on that side.
+    if hi < _ASSOC_BOUND && hi - a < 1e-8
+        b = _assoc_golden(objective, a, _ASSOC_BOUND)
+        objective(b) < objective(a) && (a = b)
+    elseif lo > -_ASSOC_BOUND && a - lo < 1e-8
+        b = _assoc_golden(objective, -_ASSOC_BOUND, a)
+        objective(b) < objective(a) && (a = b)
+    end
+    return a
+end
+
+# Golden-section minimisation of `objective` on [lo, hi].
+function _assoc_golden(objective, lo::Float64, hi::Float64)
     invphi = (sqrt(5.0) - 1) / 2
     c = hi - invphi * (hi - lo)
     d = lo + invphi * (hi - lo)
@@ -268,7 +283,7 @@ function _assoc_bernoulli_endpoints(y::AbstractVector, p::AbstractVector)
     upper = Vector{Float64}(undef, n)
     Z = Normal()
     @inbounds for i in 1:n
-        thr = quantile(Z, 1 - p[i])                # qnorm(p, lower = FALSE)
+        thr = cquantile(Z, p[i])                   # qnorm(p, lower = FALSE), no 1 - p rounding
         if y[i] == 1
             lower[i], upper[i] = thr, Inf
         else
@@ -489,7 +504,7 @@ function _assoc_loglik_gaussian_bernoulli(alpha, c)
     total = 0.0
     @inbounds for i in eachindex(c.gaussian_y)
         z = (c.gaussian_y[i] - c.gaussian_mu[i]) / c.gaussian_sigma[i]
-        thr = quantile(Z, 1 - c.binary_p[i])          # qnorm(p, lower = FALSE)
+        thr = cquantile(Z, c.binary_p[i])             # qnorm(p, lower = FALSE), no 1 - p rounding
         cz = (thr - η * z) / s
         lb = c.binary_y[i] == 1 ? logcdf(Z, -cz) : logcdf(Z, cz)
         total += logpdf(Normal(c.gaussian_mu[i], c.gaussian_sigma[i]), c.gaussian_y[i]) + lb
@@ -583,4 +598,50 @@ function association(a::PairAssociation)
             multistart_disagreement = a.multistart_disagreement,
             nobs = a.nobs, loglik = a.loglik,
             uncertainty = "conditional on frozen margins; experimental")
+end
+
+
+"""
+    biv_associate(formula_1, formula_2, family; data,
+                  kernel = latent_normal(), association = nothing,
+                  control_1 = nothing, control_2 = nothing,
+                  marginal::Symbol = :LA) -> PairAssociation
+
+Convenience wrapper mirroring drmTMB's `biv_associate()`: fits the two margins
+separately via [`drm`](@ref) (`formula_1` with `family[1]`, `formula_2` with
+`family[2]`) and passes them to [`associate_pairs`](@ref). `family` must be a
+two-element tuple or vector of families, for example `(Gaussian(), Binomial())`.
+
+# Keywords
+
+- `data`: the table both margins are fitted to.
+- `kernel`: the association kernel, [`latent_normal()`](@ref) (default).
+- `association`: the association formula; only the intercept-only form (or `nothing`) is accepted.
+- `control_1`, `control_2`: an optional `DRMControl` for the first and second margin fit.
+- `marginal`: passed to [`associate_pairs`](@ref); `:AGHQ` is refused.
+"""
+function biv_associate(formula_1, formula_2, family;
+                       data,
+                       kernel = latent_normal(),
+                       association = nothing,
+                       control_1 = nothing,
+                       control_2 = nothing,
+                       marginal::Symbol = :LA)
+    for (nm, fml) in (("formula_1", formula_1), ("formula_2", formula_2))
+        fml isa DrmFormula || fml isa BivariateDrmFormula || throw(ArgumentError(
+            "biv_associate: `$nm` must be created with `bf()` or `drm_formula()` " *
+            "(got $(typeof(fml))). Wrap it, e.g. `bf(@formula(y ~ x))`; a bare `@formula(...)` " *
+            "is not a formula bundle."))
+    end
+    (family isa Tuple || family isa AbstractVector) && length(family) == 2 ||
+        throw(ArgumentError(
+            "biv_associate: `family` must be a two-element tuple or vector, e.g. `(Gaussian(), Binomial())`."))
+    fit_1 = control_1 === nothing ?
+        drm(formula_1, family[1]; data = data) :
+        drm(formula_1, family[1]; data = data, control = control_1)
+    fit_2 = control_2 === nothing ?
+        drm(formula_2, family[2]; data = data) :
+        drm(formula_2, family[2]; data = data, control = control_2)
+    return associate_pairs(fit_1, fit_2; kernel = kernel,
+                           association = association, marginal = marginal)
 end

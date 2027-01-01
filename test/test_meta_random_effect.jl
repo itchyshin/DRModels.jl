@@ -248,7 +248,7 @@ end
     # simulator and brackets the estimate.
     ds = _mre_phylo_data(phy, shapes.subset)
     fs = drm(fmeta, Gaussian(); data = ds, tree = phy)
-    res = bootstrap_result(fs; data = ds, tree = phy, B = 8, rng = StableRNG(11),
+    res = bootstrap_result(fs; data = ds, tree = phy, B = 10, rng = StableRNG(11),
                            failures = :skip, check_converged = false)
     @test all(r -> isfinite(r.lower) && isfinite(r.upper), res.summary)
 end
@@ -376,9 +376,9 @@ end
     mv(f) = drm(f, Gaussian(); data = d2)
     @test_throws ArgumentError mv(bf(@formula(y ~ x + meta_V(v) + (0 + x | study)), @formula(sigma ~ 1)))
     @test_throws ArgumentError mv(bf(@formula(y ~ x + meta_V(v) + (1 + x | study)), @formula(sigma ~ 1)))
-    # REML with `(1 | study)` and a constant sigma is now supported (test_meta_v_reml.jl); the neighbours stay refused.
-    @test_throws ArgumentError drm(bf(@formula(y ~ x + meta_V(v) + (1 | study)), @formula(sigma ~ x)),
-        Gaussian(); data = d, method = :REML)
+    # REML with `(1 | study)` is supported, with predictors of sigma too (test_meta_v_reml.jl); slopes stay refused.
+    @test estimation_method(drm(bf(@formula(y ~ x + meta_V(v) + (1 | study)), @formula(sigma ~ x)),
+        Gaussian(); data = d, method = :REML)) === :REML
     @test_throws ArgumentError drm(bf(@formula(y ~ x + meta_V(v) + (0 + x | study)), @formula(sigma ~ 1)),
         Gaussian(); data = d, method = :REML)
     @test_throws ArgumentError drm(bf(@formula(y ~ x + meta_V(v) + (1 | study)), @formula(sigma ~ 1)),

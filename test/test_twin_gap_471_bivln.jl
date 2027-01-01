@@ -47,9 +47,12 @@ using Test, Random, LinearAlgebra, Statistics
                   sigma1 = @formula(sigma1 ~ 1 + animal(1 | id)),
                   sigma2 = @formula(sigma2 ~ 1 + animal(1 | id)),
                   rho12 = @formula(rho12 ~ 1))
-        fit  = drm(form, LogNormal(); data = dat, A = A, q4_vcov = false)
+        # The data have no animal effect, so the ML default (#1798) runs on to a singular group
+        # covariance (condition number 1e12) and `converged` is false. The looser rule stops before that.
+        tol = (; q4_g_tol = 1e-4, q4_f_reltol = 1e-7)
+        fit  = drm(form, LogNormal(); data = dat, A = A, q4_vcov = false, tol...)
         gfit = drm(form, Gaussian();  data = (; y1 = log.(y1), y2 = log.(y2), x = x, id = grp),
-                   A = A, q4_vcov = false)
+                   A = A, q4_vcov = false, tol...)
         @test fit.converged && gfit.converged
         @test convergence_status(fit) === convergence_status(gfit)
         @test DRModels._relative_objective_gradient(fit) ≈ DRModels._relative_objective_gradient(gfit)

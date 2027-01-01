@@ -1,0 +1,6 @@
+parm,level,lower,upper,scale,transformation,bootstrap_n
+fixef:mu:(Intercept),0.95,0.47476771598957329,0.73138483211723748,link,linear_predictor,40
+fixef:mu:x,0.95,0.35651717050789894,0.58349450993777374,link,linear_predictor,40
+fixef:mu:fb,0.95,0.058641736629832956,0.55627976673957047,link,linear_predictor,40
+fixef:sigma:(Intercept),0.95,-0.17402968607008326,0.038301696489895454,link,linear_predictor,40
+fixef:sigma:z,0.95,0.1305724748374455,0.29508444159806757,link,linear_predictor,40

@@ -1,0 +1,1 @@
+- **Internal sparse-Laplace Poisson fitter: the analytic gradient now weights random-effect loadings (W12D-06-F1).** The selected-inverse term z'H⁻¹z summed the inverse entries as if every loading were 1. Public formulas reach this fitter only with plain random intercepts, where all loadings are 1, so public fits do not change.

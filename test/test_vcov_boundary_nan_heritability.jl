@@ -33,11 +33,12 @@ using Logging
         fit.vcov[1, :] .= NaN
         fit.vcov[:, 1] .= NaN
         r = repeatability(fit, nd)
-        @test r.se_logit == r0.se_logit
+        # Not `==`: the last digit differs between processor paths of the BLAS library.
+        @test r.se_logit ≈ r0.se_logit rtol = 1e-12
         @test all(isfinite, r.lower) && all(isfinite, r.upper)
         @test r.status === :ok
         # Both public aliases take the same path.
-        @test icc(fit, nd).se_logit == r0.se_logit
+        @test icc(fit, nd).se_logit ≈ r0.se_logit rtol = 1e-12
         # A flagged coordinate the ratio does depend on keeps its NaN (no invented value).
         fit.vcov .= V0
         # Coordinate 3 is the sigma intercept, which every row uses.
