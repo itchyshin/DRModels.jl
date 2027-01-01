@@ -213,10 +213,11 @@ _fitted_link(::Tweedie) = (μ -> log(max(μ, floatmin())), exp)   # no floor at 
 
 # A single length-n Dict sliced down to a length-1 Dict at row `i`, so the
 # per-family `_conditional_dist(fam, 1; μ, scales, obs, …)` builder can be
-# reused unchanged to construct one quadrature node's conditional distribution. The clamp bands
-# (`_CLAMP_KEYS`) and the failed-mode flag have no value per row and no builder reads them.
+# reused unchanged to construct one quadrature node's conditional distribution. Bookkeeping
+# entries are left out: some have no value per row (clamp bands, the failed-mode flag, the
+# per-group `:va_inner_ratio`) and no builder reads any of them but `:trials`.
 _at_index(d::Dict, i) = Dict(k => (v isa AbstractVector ? [v[i]] : v) for (k, v) in d
-                             if !(k in _CLAMP_KEYS || k === :cond_fit_failed))
+                             if !(_scales_bookkeeping_key(k) && k !== :trials))
 
 # The single ordinary `(1 | g)` block and the axis its intercept is on (`:mu`,
 # or `:sigma` for a `<g>_logsigma` block that the sigma formula actually puts
