@@ -31,7 +31,7 @@ end
 # ---------------------------------------------------------------- NB2 structured
 function _sll_nb2_fixture(; G = 20, m = 12, alpha = [-0.65, 0.4], seed = 20261102,
                           slope = false)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     g = repeat(1:G, inner = m)
     zgroup = repeat([-1.0, 1.0], inner = G ÷ 2)
     x = randn(rng, length(g))
@@ -144,7 +144,7 @@ end
 _sll_bern(rng, eta) = Float64[rand(rng, Distributions.Bernoulli(1 / (1 + exp(-v)))) for v in eta]
 
 function _sll_animal_fixture(; G = 24, m = 12, seed = 20261104, rho = 0.4)
-    rng = MersenneTwister(seed)
+    rng = StableRNG(seed)
     ids = ["animal_$(i)" for i in randperm(rng, G)]
     R = rho .^ abs.(reshape(1:G, :, 1) .- reshape(1:G, 1, :))
     scale = collect(range(0.7, 1.5; length = G))
@@ -209,7 +209,7 @@ end
     _sll_check("Binomial animal q2", fit)
 
     # Binomial animal + IID SD regressions
-    rng = MersenneTwister(20261108)
+    rng = StableRNG(20261108)
     G, H, m = 18, 14, 4
     ai = repeat(1:G, inner = H * m); si = repeat(repeat(1:H, inner = m), outer = G)
     zl, wl = collect(range(-1.0, 1.0; length = G)), collect(range(-1.0, 1.0; length = H))
