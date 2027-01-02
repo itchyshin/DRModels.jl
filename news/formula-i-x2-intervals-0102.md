@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `formula_I_x2` (`bf(y ~ x + I(x^2), sigma ~ 1), family = gaussian()`), closing the interval evidence gap for an arithmetic `I(x^2)` term on `mu` (Refs #563, Refs #473).
