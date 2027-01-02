@@ -71,7 +71,10 @@ function _drm_count_ordinary_q2_sd(f::DrmFormula, fam::Union{Poisson,NegBinomial
             item.target.dpar === :mu && item.target.block === nothing, targets) ||
             throw(ArgumentError("$who requires ordinary `sd($group, coef(…))` mean targets."))
         chosen = [item.target.member for item in targets]
-        (all(m -> m in (:intercept, slope), chosen) && length(unique(chosen)) == length(chosen)) ||
+        all(m -> m in (:intercept, slope), chosen) ||
+            throw(ArgumentError("$who: SD formulas must select `coef(intercept)` and `coef($slope)`, each at most once."))
+        _check_sd_block_member_ambiguity(group, Symbol[:intercept, slope], chosen, who)
+        length(unique(chosen)) == length(chosen) ||
             throw(ArgumentError("$who: SD formulas must select `coef(intercept)` and `coef($slope)`, each at most once."))
     end
     isempty(_sdphylo_parts(f)) || throw(ArgumentError(
