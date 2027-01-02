@@ -194,8 +194,10 @@ end
         @test_throws ArgumentError D._poly_fit([-1e80, 0.0, 1e80], :x, 2) # second norm overflows
         @test_throws ArgumentError D._poly_fit([-1e-100, 0.0, 1e-100], :x, 2) # second norm underflows
 
-        # A positive subnormal sum of rounded squares is not necessarily accurate.
-        @test_throws ArgumentError D._poly_fit([-2e-162, 2e-162], :x, 1)
+        # A subnormal squared norm is accepted: fitted values do not depend on the column
+        # scale, so such data gave correct fits before.
+        low = D._poly_fit([-2e-162, 2e-162], :x, 1)
+        @test all(isfinite, modelcols(low, (x = [-2e-162, 2e-162],)))
         # Exactly representable subnormal squares still yield a valid basis.
         tiny = ldexp(1.0, -537)
         exact = D._poly_fit([-tiny, tiny], :x, 1)

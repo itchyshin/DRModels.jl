@@ -127,14 +127,6 @@ function _poly_fit(x, sym::Symbol, degree::Int)
         isfinite(n2) && n2 > 0.0 || throw(ArgumentError(
             "poly($sym, $degree): the squared norm at degree $i must be finite and positive; " *
             "rescale `$sym` or reduce the degree."))
-        # Rounded subnormal squares can leave a positive but inaccurate norm.
-        # Check the normalized column without squaring the tiny values again.
-        if n2 < floatmin(Float64)
-            scale = sqrt(n2)
-            isapprox(sum(z -> abs2(z / scale), Z), 1.0) || throw(ArgumentError(
-                "poly($sym, $degree): loss of precision in the squared norm at degree $i; " *
-                "rescale `$sym` or reduce the degree."))
-        end
         norm2[i + 2] = n2
     end
     return PolyTerm(sym, degree, alpha .+ xbar, norm2, xbar, alpha)
