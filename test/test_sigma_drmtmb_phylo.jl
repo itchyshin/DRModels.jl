@@ -25,13 +25,12 @@ using DRModels, Test
     @test sigma(fit; rule=:native) == population
     @test conditional[:rho12] == population[:rho12]
 
-    modes = Dict((String(r[2]), String(r[4])) => parse(Float64, r[5])
+    modes = Dict(String(r[3]) => parse(Float64, r[4])
                  for r in read_tsv("scale_modes_r_99bb72f65.tsv"))
     for (key, r_mean) in ((:sigma1, 0.4918709855), (:sigma2, 0.3646688791))
-        term = only(unique(first(k) for k in keys(modes) if startswith(first(k), string(key))))
         # Row by row, so a wrong species-to-row mapping cannot pass on the mean alone.
-        r_log_ratio = [modes[(term, "$key:$t")] for t in taxon]
-        @test log.(conditional[key] ./ population[key]) ≈ r_log_ratio atol=5e-5
+        r_log_ratio = [modes["$key:$t"] for t in taxon]
+        @test maximum(abs, log.(conditional[key] ./ population[key]) .- r_log_ratio) < 5e-5
         @test sum(conditional[key]) / length(taxon) ≈ r_mean atol=5e-6
     end
 
