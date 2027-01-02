@@ -34,7 +34,8 @@
 
 using DRModels
 using LinearAlgebra, Random, Statistics, SparseArrays, Printf
-using Optim, ForwardDiff
+# Take Optim from DRModels: the test project, which also includes this file, does not list it.
+using DRModels.Optim, ForwardDiff
 const D = DRModels
 
 include("aireml_parity.jl")
