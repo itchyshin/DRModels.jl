@@ -69,8 +69,9 @@ comparison valid.
 
 ### REML with predictors on the residual SD
 
-If the residual SD varies with a predictor, specify the constant phylogenetic
-SD explicitly with `sd(species, phylogenetic) ~ 1`. The model still has one
+If the residual SD varies with a predictor, `method = :REML` fits the model as
+written with `sigma ~ x`. You can also name the constant phylogenetic SD with
+`sd(species, phylogenetic) ~ 1`, as below; it is the same model. There is one
 phylogenetic intercept variance, shared across all tips. The `sigma` formula
 models a separate quantity, the log residual SD for each observation.
 
@@ -85,7 +86,6 @@ exp(only(coef(fit_reml, :sd_phylo)))  # phylogenetic SD on the tip correlation s
 
 On the ultrametric example in [DRModels.jl #2121](https://github.com/itchyshin/DRModels.jl/issues/2121),
 this formula gives the same restricted likelihood as drmTMB's two-formula fit.
-The explicit SD formula is required for this Julia route.
 
 ## Non-Gaussian responses (counts, proportions, …)
 
