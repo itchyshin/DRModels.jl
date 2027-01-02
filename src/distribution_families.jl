@@ -21,3 +21,23 @@ function _check_family_object(fam::Union{Poisson,Gamma,Beta,LogNormal,SkewNormal
         "data. Pass `$name()` instead" *
         (fam isa Distributions.Binomial ? " (trials go in the response, `cbind(successes, failures)`)." : ".")))
 end
+
+_family_hint(::Distributions.Normal) = "Pass `Gaussian()` instead."
+_family_hint(::Distributions.Bernoulli) = "Pass `DRModels.Binomial()` with a 0/1 response."
+_family_hint(::Distributions.NegativeBinomial) = "Pass `NegBinomial2()` instead."
+_family_hint(::Distributions.TDist) = "Pass `Student()` instead."
+_family_hint(::Distributions.BetaBinomial) = "Pass `DRModels.BetaBinomial()` instead."
+_family_hint(::Distributions.Distribution) =
+    "Choose a DRModels family constructor such as `Gaussian()`, `Student()` or `Poisson()`."
+
+function _check_family_object(fam::Distributions.Distribution)
+    name = nameof(typeof(fam))
+    throw(ArgumentError("drm does not accept `Distributions.$name` as a family. " * _family_hint(fam)))
+end
+
+# Unsupported distributions cannot reach the guard inside a family-specific @drm_entry.
+function drm(f::Union{DrmFormula,BivariateDrmFormula}, fam::Distributions.Distribution; kwargs...)
+    _check_family_object(fam)
+    # A valid marker can still lack a method for this formula (e.g. bivariate Poisson).
+    throw(ArgumentError("drm does not support `$(nameof(typeof(fam)))()` with $(nameof(typeof(f)))."))
+end
