@@ -207,7 +207,19 @@ function _indep_fixed_start(::Val{:tweedie}, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ,
 end
 function _indep_fixed_start(::Val{:beta}, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol)
     # Throwaway start: its clamp warning would not describe the random-slope fit (#1225).
-    return _without_boundary_warnings(() -> _fit_beta(fam, yv, Xμ, Xσ, nmμ, nmσ, g_tol)).theta
+    θ = copy(_without_boundary_warnings(() -> _fit_beta(fam, yv, Xμ, Xσ, nmμ, nmσ, g_tol)).theta)
+    pμ, pσ = size(Xμ, 2), size(Xσ, 2)
+    σi = (pμ + 1):(pμ + pσ)
+    ησ = Xσ * θ[σi]
+    m = maximum(abs, ησ)
+    # Keep the start strictly inside the Beta log-sigma guard so an unbounded-likelihood
+    # fixed fit (exact ties, #2154) does not begin on the `1e18` guard plateau.
+    cap = 30.0
+    if m > cap
+        βσ = Xσ \ clamp.(ησ, -cap, cap)
+        θ[σi] .= maximum(abs, Xσ * βσ) <= 34.0 ? βσ : (cap / m) .* θ[σi]
+    end
+    return θ
 end
 
 _indep_primal(x::ForwardDiff.Dual) = _indep_primal(ForwardDiff.value(x))
@@ -358,7 +370,8 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         any(l -> abs(_indep_primal(l)) > _INDEP_LOGSD_GUARD, lsg) && return T(1e18)
         η0 = _eta_with_offset(Xμ, βμ, offset)          # #938: offset at coefficient 1
         ησ, ην = _indep_aux_eta(kind, yv, has_sigma ? Xσ : nothing, has_nu ? Xν : nothing, θ, pμ, pσ, k0, T)
-        any(l -> abs(_indep_primal(l)) > _INDEP_LOGSD_GUARD, ησ) && return T(1e18)
+        ησ_guard = kind isa Val{:beta} ? 35.0 : _INDEP_LOGSD_GUARD
+        any(l -> abs(_indep_primal(l)) > ησ_guard, ησ) && return T(1e18)
         # Below -6.9 the large-shape form can apply; above 12 in size the soft limit does.
         kind isa Val{:beta} && any(l -> !(-6.9 <= _indep_primal(l) <= 12), ησ) && (parted[] = true)
         invs = exp.(-2 .* lsg)
