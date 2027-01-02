@@ -767,6 +767,10 @@ end
 
 
 """
+    biv_associate(formula_1, formula_2, family, data;
+                  kernel = latent_normal(), association = nothing,
+                  control_1 = nothing, control_2 = nothing,
+                  marginal::Symbol = :LA) -> PairAssociation
     biv_associate(formula_1, formula_2, family; data,
                   kernel = latent_normal(), association = nothing,
                   control_1 = nothing, control_2 = nothing,
@@ -774,17 +778,33 @@ end
 
 Convenience wrapper mirroring drmTMB's `biv_associate()`: fits the two margins
 separately via [`drm`](@ref) (`formula_1` with `family[1]`, `formula_2` with
-`family[2]`) and passes them to [`associate_pairs`](@ref). `family` must be a
-two-element tuple or vector of families, for example `(Gaussian(), Binomial())`.
+`family[2]`) and passes them to [`associate_pairs`](@ref). Both `formula_1` and
+`formula_2` must be univariate [`bf`](@ref) or [`drm_formula`](@ref) objects,
+`family` must be a two-element tuple or vector of families such as
+`(Gaussian(), Binomial())`, and `data` must already be the complete paired
+analysis table for both margins (neither margin may drop rows).
 
-# Keywords
+# Arguments & Keywords
 
-- `data`: the table both margins are fitted to.
+- `data`: the complete paired table both margins are fitted to (positional or keyword).
 - `kernel`: the association kernel, [`latent_normal()`](@ref) (default).
-- `association`: the association formula; only the intercept-only form (or `nothing`) is accepted. A formula that removes the intercept is refused.
-- `control_1`, `control_2`: an optional `DRMControl` for the first and second margin fit.
+- `association`: the association formula passed to [`associate_pairs`](@ref).
+- `control_1`, `control_2`: an optional [`DRMControl`](@ref) (or `nothing`) for the first and second margin fit.
 - `marginal`: passed to [`associate_pairs`](@ref); `:AGHQ` is refused.
 """
+function biv_associate(formula_1, formula_2, family, data;
+                       kernel = latent_normal(),
+                       association = nothing,
+                       control_1 = nothing,
+                       control_2 = nothing,
+                       marginal::Symbol = :LA)
+    return biv_associate(formula_1, formula_2, family;
+                         data = data, kernel = kernel,
+                         association = association,
+                         control_1 = control_1, control_2 = control_2,
+                         marginal = marginal)
+end
+
 function biv_associate(formula_1, formula_2, family;
                        data,
                        kernel = latent_normal(),
@@ -793,20 +813,55 @@ function biv_associate(formula_1, formula_2, family;
                        control_2 = nothing,
                        marginal::Symbol = :LA)
     for (nm, fml) in (("formula_1", formula_1), ("formula_2", formula_2))
-        fml isa DrmFormula || fml isa BivariateDrmFormula || throw(ArgumentError(
-            "biv_associate: `$nm` must be created with `bf()` or `drm_formula()` " *
+        if fml isa BivariateDrmFormula
+            throw(ArgumentError(
+                "biv_associate: `$nm` must be a univariate formula created with `bf()` or " *
+                "`drm_formula()`, not a bivariate formula."))
+        end
+        fml isa DrmFormula || throw(ArgumentError(
+            "biv_associate: `$nm` must be a univariate formula created with `bf()` or `drm_formula()` " *
             "(got $(typeof(fml))). Wrap it, e.g. `bf(@formula(y ~ x))`; a bare `@formula(...)` " *
             "is not a formula bundle."))
     end
     (family isa Tuple || family isa AbstractVector) && length(family) == 2 ||
         throw(ArgumentError(
             "biv_associate: `family` must be a two-element tuple or vector, e.g. `(Gaussian(), Binomial())`."))
+    for (idx, fam) in ((1, family[1]), (2, family[2]))
+        (fam isa Union{Gaussian,Binomial,NegBinomial2,Poisson,Gamma,Beta,LogNormal,Student,
+                       BetaBinomial,ZeroOneBeta,Tweedie,CumulativeLogit,SkewNormal,
+                       TruncatedPoisson,TruncatedNegBinomial2}) ||
+            throw(ArgumentError(
+                "biv_associate: `family[$idx]` must be a DRModels family object (got $(typeof(fam)))."))
+    end
+    for (nm, ctl) in (("control_1", control_1), ("control_2", control_2))
+        (ctl === nothing || ctl isa DRMControl) || throw(ArgumentError(
+            "biv_associate: `$nm` must be `nothing` or a `DRMControl` (got $(typeof(ctl)))."))
+    end
+    Tables.istable(data) || throw(ArgumentError(
+        "biv_associate: `data` must be a Tables.jl-compatible table (got $(typeof(data)))."))
+    cols = Tables.columntable(data)
+    isempty(cols) && throw(ArgumentError("biv_associate: `data` must contain at least one column."))
+    n_raw = length(first(cols))
+    n_raw > 0 || throw(ArgumentError("biv_associate: `data` must contain at least one row."))
+    all(c -> length(c) == n_raw, values(cols)) || throw(ArgumentError(
+        "biv_associate: all columns in `data` must have equal length."))
+
     fit_1 = control_1 === nothing ?
-        drm(formula_1, family[1]; data = data) :
-        drm(formula_1, family[1]; data = data, control = control_1)
+        drm(formula_1, family[1]; data = cols) :
+        drm(formula_1, family[1]; data = cols, control = control_1)
     fit_2 = control_2 === nothing ?
-        drm(formula_2, family[2]; data = data) :
-        drm(formula_2, family[2]; data = data, control = control_2)
+        drm(formula_2, family[2]; data = cols) :
+        drm(formula_2, family[2]; data = cols, control = control_2)
+    if nobs(fit_1) != n_raw
+        throw(ArgumentError(
+            "biv_associate: margin 1 dropped rows (nobs = $(nobs(fit_1)), data has $n_raw rows). " *
+            "Construct the complete-pair analysis data before calling `biv_associate` (e.g. via `drm_listwise`)."))
+    end
+    if nobs(fit_2) != n_raw
+        throw(ArgumentError(
+            "biv_associate: margin 2 dropped rows (nobs = $(nobs(fit_2)), data has $n_raw rows). " *
+            "Construct the complete-pair analysis data before calling `biv_associate` (e.g. via `drm_listwise`)."))
+    end
     return associate_pairs(fit_1, fit_2; kernel = kernel,
                            association = association, marginal = marginal)
 end
