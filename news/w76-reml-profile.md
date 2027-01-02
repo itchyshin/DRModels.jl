@@ -1,0 +1,1 @@
+- Gaussian REML fits with one `relmat`, `animal` or `spatial` intercept and constant residual SD now check for a second likelihood peak between search points (#2065). This can change the reported SDs and standard errors even when the earlier fit reported convergence.

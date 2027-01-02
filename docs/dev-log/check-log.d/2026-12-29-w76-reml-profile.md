@@ -1,0 +1,1 @@
+| 2026-12-29 | Gaussian REML with two nearby peaks (#2065) | Julia 1.13.5 with bounds checking and R 4.6.2 with drmTMB 0.9.0 | 117 focused and 529 neighboring checks passed. The first 109 had 34 failures on the original code. Two R starts per case gave three reference rows, reproduced byte for byte. | Codex |
