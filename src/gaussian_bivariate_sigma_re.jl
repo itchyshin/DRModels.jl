@@ -171,6 +171,9 @@ function _fit_bivariate_sigma_re(f::BivariateDrmFormula, fam::Gaussian, data, fi
     rng(k) = (offs[k]+1):offs[k+1]
     gidx, G = _group_index(getproperty(data, grp); col = grp)
     G >= 2 || throw(ArgumentError("drm: grouping factor `$grp` needs at least 2 levels"))
+    G == n && throw(ArgumentError(
+        "drm: grouping factor `$grp` has only singleton groups. " *
+        "At least one group must have repeated observations."))
     rows_of = [findall(==(k), gidx) for k in 1:G]
 
     # Internal units: theta = t0 .+ dT .* z (see the head of this file).
