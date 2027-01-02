@@ -22,10 +22,11 @@
 # always clamped.
 #
 # Scope: the closed-form / sparse structured-Gaussian models where the variance
-# components are clean named quantities (`re_sd`/`vc` populate them). We do NOT
-# reach into the non-Gaussian Laplace routes or the q4 PLSM here — there the
-# "variance components" are a 4×4 Λ and the decomposition is not a single scalar
-# ratio (tracked separately).
+# components are clean named quantities (`re_sd`/`vc` populate them), plus the
+# Gaussian location-scale phylo route (`phylo(1 | g)` on both `mu` and `sigma`;
+# coupled and separate blocks, see `_glsp_ratio_layout`). We do NOT reach into the
+# non-Gaussian Laplace routes or the q4 PLSM here — there the "variance components"
+# are a 4×4 Λ and the decomposition is not a single scalar ratio (tracked separately).
 
 using LinearAlgebra: dot
 import ForwardDiff
@@ -42,9 +43,13 @@ _require_gaussian_ratio(fit::DrmFit) = fit.family isa Gaussian ||
 # ---------------------------------------------------------------------------
 # Variance-component bookkeeping: map each grouping factor to the WORKING-scale
 # θ index that carries its log σ, plus the residual log σ index. Returns
-#   (comps::Vector{Pair{Symbol,Int}}, resid_idx::Int, omega::Vector{Int})
+#   (comps::Vector{Pair{Symbol,Int}}, resid_idx::Int, omega::Vector{Int},
+#    omega_raw::Vector{Int}, logc::Float64)
 # Works for both two-structured paths (:resid + :resd) and the single-structured
 # closed-form path (:sigma intercept + :resd), guarding the heteroscedastic case.
+# `omega_raw` and `logc` are only set by the location-scale phylo route
+# (`_glsp_ratio_layout`); every other route returns `Int[]` and `0.0`, which leave
+# the ratio exactly as before.
 #
 # A random intercept on the SCALE (`sigma ~ (1 | g)`) also lands in :resd, under
 # `<group>_logsigma`, but its SD ω lives on the log-σ axis: it is NOT a variance
@@ -55,6 +60,10 @@ _require_gaussian_ratio(fit::DrmFit) = fit.family isa Gaussian ||
 # ---------------------------------------------------------------------------
 function _variance_component_indices(fit::DrmFit)
     _require_gaussian_ratio(fit)
+    # `phylo(1 | g)` on both mu and sigma: the SDs live in `:recov` / `:resd_mu` /
+    # `:resd_sigma`, not `:resd` (see `_glsp_ratio_layout`).
+    glsp = _glsp_ratio_layout(fit)
+    glsp === nothing || return glsp
     # Location-scale-scale fits (#544): group-varying RE SD makes "the" variance
     # component ill-defined, exactly like the heteroscedastic-residual rejection below.
     _split_logsd_decode(fit) === nothing && _has_sd_regression_block(fit) &&
@@ -125,7 +134,138 @@ function _variance_component_indices(fit::DrmFit)
         "intercepts; have blocks $(first.(fit.blocks)))")
     resid_idx === nothing && error("heritability/repeatability: no residual scale " *
         "found in this fit")
-    return comps, resid_idx, omega
+    return comps, resid_idx, omega, Int[], 0.0
+end
+
+# ---------------------------------------------------------------------------
+# The Gaussian location-scale phylo route (`_fit_gaussian_locscale_phylo`):
+# `y ~ … + phylo(1 | g)`, `sigma ~ 1 + phylo(1 | g)`. One 2-D phylo field
+# (a_g, b_g) on the tree, a_g on the mean and b_g on log σ, with
+# Cov(a, b) = Λ ⊗ C. The route stores Λ in one of three layouts:
+#
+#   coupled   (`phylo_coupled = true`, the model drmTMB fits for this formula):
+#             `:recov` = [log L11, log L22, L21] with L = [L11 0; L21 L22],
+#             Λ = L Lᵀ, so σ_a² = L11² and ω² = Λ22 = L21² + L22²;
+#   separate  (the default): `:resd_mu` = log σ_a, `:resd_sigma` = log ω;
+#   asymmetric (`y ~ x`, `sigma ~ phylo(1 | g)`): `:resd_sigma` only — no mean
+#             component, refused like any scale-only fit.
+#
+# σ_a² is the response-scale component; ω² is the variance of log σ, which makes
+# the residual entry the marginal E[σ²] = exp(2 b₀ + 2 ω²) (drmTMB's definition).
+# The ratio is a function of (log L11, log L22, L21, b₀) jointly, so the delta
+# method runs through all of them with the full covariance — L21 included, which
+# is what carries the covariance between the two SDs in this parameterisation.
+#
+# Tree scale: the route reports SDs on the raw branch-length scale (#952). A tip of
+# an ultrametric tree of height c then has variance c·σ² (drmTMB's SD, on
+# `vcv(tree, corr = TRUE)`, is the tip SD). The route records c as
+# `scales[:phylo_tree_height]` when it is not 1; `logc = log c` lifts both σ_a² and
+# ω² to the tip scale. Returns the `_variance_component_indices` tuple, or
+# `nothing` for any other fit.
+# ---------------------------------------------------------------------------
+function _glsp_ratio_kind(fit::DrmFit)
+    bl = first.(fit.blocks)
+    :resd_mu in bl && :resd_sigma in bl && return :separate
+    :resd_sigma in bl && return :asymmetric
+    if :recov in bl && haskey(fit.scales, :lambda_cor)
+        nms = _block_coefnames(fit, :recov)
+        (nms !== nothing && length(nms) == 3 && endswith(nms[1], ":L11") &&
+         endswith(nms[2], ":L22") && endswith(nms[3], ":L21")) && return :coupled
+    end
+    return nothing
+end
+
+# Tip variance of a unit-SD field on the fitted tree (its height); 1 when absent.
+function _glsp_tree_height(fit::DrmFit)
+    h = get(fit.scales, :phylo_tree_height, nothing)
+    (h isa AbstractVector && length(h) >= 1 && isfinite(h[1]) && h[1] > 0) || return 1.0
+    return Float64(h[1])
+end
+
+function _glsp_ratio_layout(fit::DrmFit)
+    kind = _glsp_ratio_kind(fit)
+    kind === nothing && return nothing
+    kind === :asymmetric && error("heritability/repeatability: this fit has a " *
+        "phylogenetic random effect only on the scale (`sigma ~ phylo(1 | g)`). Its SD " *
+        "lives on the log σ scale and is not a variance component of the response, so " *
+        "there is no mean random-effect variance to put in the ratio. Add " *
+        "`phylo(1 | g)` to the mean as well (e.g. `y ~ x + phylo(1 | g)`), as drmTMB requires too.")
+    have = Dict(p => r for (p, r) in fit.blocks)
+    haskey(have, :sigma) || error("heritability/repeatability: no residual scale " *
+        "found in this fit")
+    nmσ = _block_coefnames(fit, :sigma)
+    (length(have[:sigma]) == 1 && nmσ == ["(Intercept)"]) ||
+        error("heritability/repeatability: the fixed part of `sigma` in this " *
+            "location-scale phylo fit has the coefficients $(nmσ). The ratio needs an " *
+            "intercept only (`sigma ~ 1 + phylo(1 | g)`); with covariates E[σ²] depends " *
+            "on them and is not a single scalar.")
+    resid_idx = first(have[:sigma])
+    logc = log(_glsp_tree_height(fit))
+    if kind === :coupled
+        r = have[:recov]                          # [log L11, log L22, L21]
+        nm = first(_block_coefnames(fit, :recov))
+        grp = Symbol(chop(String(nm); tail = length(":L11")))
+        return [grp => r[1]], resid_idx, [r[2]], [r[3]], logc
+    else                                          # :separate
+        nm = first(_block_coefnames(fit, :resd_mu))
+        grp = Symbol(endswith(nm, ":sd_mu") ? chop(String(nm); tail = length(":sd_mu")) : nm)
+        return [grp => first(have[:resd_mu])], resid_idx, [first(have[:resd_sigma])],
+               Int[], logc
+    end
+end
+
+# `method = :profile` refusals on the location-scale phylo route.
+#
+# (1) A REML fit keeps the ML likelihood as its stored profile objective
+# (`_glsp_attach_reml_diagnostics`), and the REML estimates do not minimise it, so a
+# likelihood-ratio interval around them would mix two surfaces.
+#
+# (2) A coupled fit whose mean-scale phylo correlation sits on drmTMB's bound
+# (|rho| = `_GLSP_COR_CAP`; `convergence_status` `:boundary`). The stored objective
+# has no bound on rho, and the profile re-fits leave the bound towards the singular
+# |rho| -> 1 edge, where the inner solve fails, so the arms come back unresolved.
+# drmTMB has no profile interval for these ratios at all. The delta method works
+# there (`_glsp_bound_ratio_vcov`).
+function _refuse_glsp_profile(fit::DrmFit, method::Symbol, what::String)
+    (method === :profile && _glsp_ratio_kind(fit) !== nothing) || return nothing
+    fit.estim_method === :REML && throw(ArgumentError("$what(method = :profile) is not " *
+        "available for a REML location-scale phylo fit (`phylo(1 | g)` on mu and sigma): " *
+        "the stored objective is the ML likelihood, which the REML estimates do not " *
+        "maximise. Use `method = :delta`, or refit with `method = :ML` for a profile interval."))
+    _glsp_on_cor_bound(fit) && throw(ArgumentError("$what(method = :profile) is not " *
+        "available for this coupled location-scale phylo fit: the mean-scale phylogenetic " *
+        "correlation is on its bound (|cor| = $(_GLSP_COR_CAP); `convergence_status(fit)` is " *
+        ":boundary), and the profile re-fits cannot keep to that bound. Use `method = :delta` " *
+        "(as drmTMB does), whose standard error holds the correlation at the bound."))
+    return nothing
+end
+
+# Is this a coupled location-scale phylo fit with |cor(mu, sigma)| on drmTMB's bound?
+function _glsp_on_cor_bound(fit::DrmFit)
+    _glsp_ratio_kind(fit) === :coupled || return false
+    r = get(fit.scales, :lambda_cor, Float64[])
+    return length(r) >= 1 && isfinite(r[1]) && abs(r[1]) >= _GLSP_COR_CAP - 1e-9
+end
+
+# The covariance the delta method uses for a coupled ML fit on the correlation bound.
+# Its Wald `vcov` is NaN throughout (no interior curvature in the correlation), so
+# the route keeps the covariance with the correlation held at the bound,
+# `scales[:phylo_vcov_cor_fixed]` (`_glsp_coupled_edge_vcov`, which explains why this
+# is the block of drmTMB's `sdreport` covariance its delta method reads). In drmTMB's
+# coordinates (log SDs, beta_sigma, eta_cor) the ratio does not involve the
+# correlation, so this delta SE is drmTMB's. `nothing` for every
+# other fit, and whenever the fit has a finite Wald covariance of its own, which then
+# wins; the caller then uses `vcov(fit)` as before.
+function _glsp_bound_ratio_vcov(fit::DrmFit)
+    _glsp_ratio_kind(fit) === :coupled || return nothing
+    v = get(fit.scales, :phylo_vcov_cor_fixed, nothing)
+    v === nothing && return nothing
+    p = length(fit.theta)
+    length(v) == p * p || return nothing
+    any(isfinite, vcov(fit)) && return nothing
+    V = reshape(Vector{Float64}(v), p, p)
+    all(isfinite, V) || return nothing
+    return V
 end
 
 # Is the `:resd` entry `nm` a random effect on log σ? The routes name an intercept
@@ -173,18 +313,33 @@ function _sigma_re_stored_names(rhs)
 end
 
 # Variance contributed by θ index `idx` to a ratio. A component's variance is
-# exp(2 θ_idx). The residual entry (`idx == resid`) is exp(2 b₀) for a constant
-# scale and, when the scale carries random intercepts with log SDs θ[omega], the
-# marginal residual variance E[σ²] = exp(2 b₀ + 2 Σ_k exp(2 θ_ωk)) (log σ ~
-# N(b₀, Σ ω²) ⇒ E[exp(2 log σ)] = exp(2 b₀ + 2 Σ ω²)).
-@inline function _vc_logvar(θ, idx::Int, resid::Int, omega::Vector{Int})
-    (idx == resid && !isempty(omega)) || return 2 * θ[idx]
-    s = 2 * θ[idx]
+# c·exp(2 θ_idx) (c = exp(logc), the tip variance of a unit-SD phylo field; 1
+# outside the location-scale phylo route). The residual entry (`idx == resid`) is
+# exp(2 b₀) for a constant scale and, when the scale carries random effects, the
+# marginal residual variance E[σ²] = exp(2 b₀ + 2 ω²) (log σ ~ N(b₀, ω²) ⇒
+# E[exp(2 log σ)] = exp(2 b₀ + 2 ω²)), where
+#   ω² = c · ( Σ_k exp(2 θ[omega_k]) + Σ_j θ[omega_raw_j]² ):
+# `omega` holds log SDs, `omega_raw` raw Cholesky loadings onto the scale axis (the
+# coupled block's L21, so that ω² = L21² + L22²).
+const _NO_RATIO_IDX = Int[]
+
+@inline function _vc_logvar(θ, idx::Int, resid::Int, omega::Vector{Int},
+                            omega_raw::Vector{Int}, logc::Real)
+    idx == resid || return 2 * θ[idx] + logc
+    (isempty(omega) && isempty(omega_raw)) && return 2 * θ[idx]
+    ω² = zero(θ[idx])
     @inbounds for w in omega
-        s += 2 * exp(2 * θ[w])
+        ω² += exp(2 * θ[w])
     end
-    return s
+    @inbounds for l in omega_raw
+        ω² += θ[l]^2
+    end
+    return 2 * θ[idx] + 2 * exp(logc) * ω²
 end
+@inline _vc_logvar(θ, idx::Int, resid::Int, omega::Vector{Int}) =
+    _vc_logvar(θ, idx, resid, omega, _NO_RATIO_IDX, 0.0)
+@inline _vc_var(θ, idx::Int, resid::Int, omega::Vector{Int}, omega_raw::Vector{Int},
+                logc::Real) = exp(_vc_logvar(θ, idx, resid, omega, omega_raw, logc))
 @inline _vc_var(θ, idx::Int, resid::Int, omega::Vector{Int}) = exp(_vc_logvar(θ, idx, resid, omega))
 
 # σ²_k(θ) = exp(2 θ_k) on the working scale. Kept as a one-liner so ForwardDiff
@@ -197,25 +352,27 @@ end
 # keeps the denominator strictly positive so the map is smooth at the σ→0 boundary
 # (the ratio still tends to its correct limit).
 function _ratio_closure(focal::Int, denom::Vector{Int}; resid::Int = 0,
-                        omega::Vector{Int} = Int[])
+                        omega::Vector{Int} = Int[], omega_raw::Vector{Int} = Int[],
+                        logc::Real = 0.0)
+    lc = Float64(logc)
     return θ -> begin
         # Normalise by the largest log variance before exponentiating, so equal very large
         # or very small variances give the ratio, not Inf/Inf or 0/0 (W15D-01-F5).
-        lnum = 2 * θ[focal]
+        lnum = 2 * θ[focal] + lc            # the focal entry is always a component
         m = lnum
         @inbounds for idx in denom
-            m = max(m, _vc_logvar(θ, idx, resid, omega))
+            m = max(m, _vc_logvar(θ, idx, resid, omega, omega_raw, lc))
         end
         if !isfinite(m)                     # an infinite log variance: keep the plain ratio
             pden = zero(lnum)
             @inbounds for idx in denom
-                pden += exp(_vc_logvar(θ, idx, resid, omega))
+                pden += exp(_vc_logvar(θ, idx, resid, omega, omega_raw, lc))
             end
             return exp(lnum) / pden
         end
         den = zero(lnum)
         @inbounds for idx in denom
-            den += exp(_vc_logvar(θ, idx, resid, omega) - m)
+            den += exp(_vc_logvar(θ, idx, resid, omega, omega_raw, lc) - m)
         end
         exp(lnum - m) / den
     end
@@ -231,9 +388,13 @@ end
 # Delta / epsilon-method ratio with CI, via the merged bias_correct infra.
 # ---------------------------------------------------------------------------
 function _ratio_delta(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real,
-                      resid::Int = 0, omega::Vector{Int} = Int[])
-    g = _ratio_closure(focal, denom; resid = resid, omega = omega)
-    bc = bias_correct(fit, g; level = level)
+                      resid::Int = 0, omega::Vector{Int} = Int[],
+                      omega_raw::Vector{Int} = Int[], logc::Real = 0.0)
+    g = _ratio_closure(focal, denom; resid = resid, omega = omega,
+                       omega_raw = omega_raw, logc = logc)
+    Vb = _glsp_bound_ratio_vcov(fit)
+    bc = Vb === nothing ? bias_correct(fit, g; level = level) :
+                          bias_correct(coef(fit), Vb, g; level = level)
     # #1007: a non-finite SE means "no uncertainty estimate". Clamping its (-Inf, Inf)
     # interval would report a finite, valid-looking (0, 1), so the interval is NaN.
     # D11: the Wald interval is centred on the PLUG-IN estimate (drmTMB's construction),
@@ -268,14 +429,17 @@ end
 # is missing (handled by the caller error) — otherwise the true profile is used.
 # ---------------------------------------------------------------------------
 function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real,
-                        resid::Int = 0, omega::Vector{Int} = Int[])
+                        resid::Int = 0, omega::Vector{Int} = Int[],
+                        omega_raw::Vector{Int} = Int[], logc::Real = 0.0)
     nll = fit.nll
     nll === nothing && error("profile ratio CI needs the stored NLL closure " *
         "(fit.nll); this fit does not carry one")
     nll = _public_order_objective(nll)   # #1660
     θ̂ = copy(coef(fit))
     others = [idx for idx in denom if idx != focal]
-    g = _ratio_closure(focal, denom; resid = resid, omega = omega)
+    lc = Float64(logc)
+    g = _ratio_closure(focal, denom; resid = resid, omega = omega,
+                       omega_raw = omega_raw, logc = lc)
     r̂ = g(θ̂)
     nllhat = nll(θ̂)
 
@@ -283,9 +447,12 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
     # except the focal log σ, which is pinned by the ratio constraint.
     free = setdiff(1:length(θ̂), focal)
 
-    # Random-effect log-SDs (the `:resd` block) that the fit put at or near zero.
-    sd_floor = [i for (p, r) in fit.blocks if p === :resd for i in r
-                if i != focal && θ̂[i] <= log(1e-4)]
+    # Random-effect log-SDs that the fit put at or near zero: the `:resd` block, the
+    # location-scale phylo route's `:resd_mu` / `:resd_sigma`, and the scale-axis log
+    # SDs in `omega` (the coupled block's log L22). Raw loadings (L21) are not log SDs.
+    logsd_idx = union(Int[i for (p, r) in fit.blocks if p in (:resd, :resd_mu, :resd_sigma)
+                          for i in r], omega)
+    sd_floor = [i for i in logsd_idx if i != focal && θ̂[i] <= log(1e-4)]
 
     # Map a free-parameter vector `z` (in `free` order) + trial ratio `v` to the
     # full θ, deriving θ[focal] from the ratio and the CURRENT (re-optimised) others.
@@ -299,9 +466,11 @@ function _ratio_profile(fit::DrmFit, focal::Int, denom::Vector{Int}; level::Real
         elseif v >= 1
             θ[focal] = 50.0                        # σ²_focal → ∞ (all-variance limit)
         else
-            S_others = sum(_vc_var(θ, idx, resid, omega) for idx in others; init = 0.0)
+            S_others = sum(_vc_var(θ, idx, resid, omega, omega_raw, lc) for idx in others;
+                           init = 0.0)
             σ²focal = v / (1 - v) * (S_others <= 0 ? eps() : S_others)
-            θ[focal] = σ²focal <= 0 ? -50.0 : 0.5 * log(σ²focal)
+            # The focal variance is exp(2 θ_focal + logc), so invert that map.
+            θ[focal] = σ²focal <= 0 ? -50.0 : 0.5 * (log(σ²focal) - lc)
         end
         return θ
     end
@@ -504,6 +673,32 @@ with a Wald-on-logit interval; see [`repeatability`](@ref) for the definition.
 A random intercept on `sigma` is not a component: it turns `σ²_resid` into the
 marginal residual variance `E[σ²]`; see [`repeatability`](@ref).
 
+# Phylogenetic location–scale fits
+
+For `bf(@formula(y ~ x + phylo(1 | g)), @formula(sigma ~ phylo(1 | g)))` the mean
+field `a_g` (SD `σ_a`) is the component and the scale field `b_g` on log σ (SD `ω`)
+makes the residual entry the marginal `E[σ²] = exp(2 b₀ + 2 ω²)`:
+
+    h² = σ_a² / ( σ_a² + exp(2 b₀ + 2 ω²) ).
+
+With `phylo_coupled = true` (the mean–scale phylo correlation is estimated, as in
+drmTMB) `σ_a² = Λ₁₁` and `ω² = Λ₂₂` of the 2 × 2 phylo covariance `Λ = L Lᵀ`; the
+default separate block fixes that correlation at 0. The delta-method gradient runs
+through every working parameter the ratio depends on (`log L11`, `log L22`, `L21`
+and `b₀`) with their full covariance, so `heritability`, `icc` and `repeatability`
+agree (one component). The SDs are taken at the tips: on an ultrametric tree that is
+not of unit height the fitted SDs (on raw branch lengths) are multiplied by `√height`
+first, which is drmTMB's correlation-scale SD. `method = :profile` re-maximises the ML
+likelihood (ML fits only; a REML fit refuses it, because its stored objective is the
+ML likelihood, which the REML estimates do not maximise). A `sigma` formula with
+fixed covariates, or `phylo(1 | g)` on `sigma` only, is refused.
+
+When the fitted mean–scale correlation is on drmTMB's bound `|cor| = 0.999999`
+(`convergence_status(fit)` is `:boundary`), `vcov(fit)` is `NaN` and stays so. The
+delta-method SE then uses the covariance of the other parameters with the correlation
+held at the bound, which is the part of drmTMB's covariance its delta method reads, so
+the SE and interval match drmTMB's. `method = :profile` is refused on such a fit.
+
 `heritability`, `icc` and `repeatability` stop with an error for a family other than
 `Gaussian()`, for a `sigma` formula that is not an intercept (this includes
 `sigma ~ 0 + x`; the two-argument form allows covariates), and for a random slope on `sigma`.
@@ -539,11 +734,13 @@ marginal residual variance `E[σ²]`; see [`repeatability`](@ref).
 function icc(fit::DrmFit; component::Union{Symbol,Nothing} = nothing,
              level::Real = 0.95, method::Symbol = :delta)
     level = _validate_ci_level(level; what="icc")
-    comps, resid_idx, omega = _variance_component_indices(fit)
+    comps, resid_idx, omega, omega_raw, logc = _variance_component_indices(fit)
     focal = _resolve_component(comps, component, "icc")
+    _refuse_glsp_profile(fit, method, "icc")
     denom = [focal, resid_idx]
     return _emit_ratio(fit, focal, denom; level = level, method = method,
-                       resid = resid_idx, omega = omega)
+                       resid = resid_idx, omega = omega, omega_raw = omega_raw,
+                       logc = logc)
 end
 
 """
@@ -690,11 +887,13 @@ heritability(fit::DrmFit, newdata; level::Real = 0.95) =
 # Shared body for the full-variance "signal" ratio (heritability / phylogenetic
 # signal): numerator one component, denominator ALL components + residual.
 function _signal_ratio(fit::DrmFit; component, level, method, what)
-    comps, resid_idx, omega = _variance_component_indices(fit)
+    comps, resid_idx, omega, omega_raw, logc = _variance_component_indices(fit)
     focal = _resolve_component(comps, component, what)
+    _refuse_glsp_profile(fit, method, what)
     denom = vcat([idx for (_, idx) in comps], resid_idx)
     return _emit_ratio(fit, focal, denom; level = level, method = method,
-                       resid = resid_idx, omega = omega)
+                       resid = resid_idx, omega = omega, omega_raw = omega_raw,
+                       logc = logc)
 end
 
 # Resolve the focal grouping factor to its θ index; default to the sole component.
@@ -715,16 +914,19 @@ end
 
 # Dispatch to the requested CI method and assemble the public NamedTuple.
 function _emit_ratio(fit::DrmFit, focal::Int, denom::Vector{Int}; level, method,
-                     resid::Int = 0, omega::Vector{Int} = Int[])
+                     resid::Int = 0, omega::Vector{Int} = Int[],
+                     omega_raw::Vector{Int} = Int[], logc::Real = 0.0)
     _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError(
         "variance-ratio intervals are not qualified for $(_prior_kind_label(fit)) MAP fits; covariance is local curvature"))
     if method === :delta
-        r = _ratio_delta(fit, focal, denom; level = level, resid = resid, omega = omega)
+        r = _ratio_delta(fit, focal, denom; level = level, resid = resid, omega = omega,
+                         omega_raw = omega_raw, logc = logc)
         st = _ratio_status(fit, isfinite(r.se) ? :ok : :vcov_unavailable)
         return (estimate = r.estimate, corrected = r.corrected, bias = r.bias,
                 se = r.se, ci = r.ci, level = r.level, method = :delta, status = st)
     elseif method === :profile
-        r = _ratio_profile(fit, focal, denom; level = level, resid = resid, omega = omega)
+        r = _ratio_profile(fit, focal, denom; level = level, resid = resid, omega = omega,
+                           omega_raw = omega_raw, logc = logc)
         lo, hi = r.ci.lower, r.ci.upper
         ci_st = (isnan(lo) || isnan(hi)) ? :profile_unresolved :
                 (lo <= 1e-6 || hi >= 1 - 1e-6) ? :profile_edge : :ok   # nll_at_ratio(1) = Inf, so the upper arm ends near 1 - 5e-7
