@@ -35,7 +35,9 @@ The parameters are those drmTMB uses:
 
 - `newdata` omitted: the fitted rows, **conditional** on the random-effect
   modes, as in [`predict`](@ref)`(fit)`. A route that does not keep its modes
-  throws an `ArgumentError`.
+  throws an `ArgumentError`. A fixed-effect `Gaussian()` fit returns every row of
+  the data, including rows whose response is missing; other fits return the rows
+  used in the fit.
 - `newdata` given: **population level**, with random and structured effects at
   zero, as in [`predict_parameters`](@ref)`(fit, newdata)`. It is not averaged
   over the random effect. `Binomial()` and `BetaBinomial()` also need a
@@ -128,6 +130,14 @@ function _exceedance_rows(fit::DrmFit, newdata)
         cuts = _cumulative_cuts(coef(fit, :cutpoints))
         return (rows = eachindex(eta),
                 p = (i, t, lower) -> _exceedance_ordinal(t, eta[i], cuts, lower))
+    end
+    # A fixed-effect Gaussian keeps every stored row, including rows whose response is
+    # missing; `predict` returns only the rows used in the fit.
+    if fam isa Gaussian && newdata === nothing &&
+       !any(_rhs_has_random_term, last.(fit.formula.forms))
+        mu, sigma = fit.means[:mu], fit.scales[:sigma]
+        return (rows = eachindex(mu),
+                p = (i, t, lower) -> _exceedance_probability(t, mu[i], sigma[i], lower))
     end
     # `mu` on the scale of `fit.means[:mu]`, which for LogNormal is the median.
     mu = newdata !== nothing ? predict_parameters(fit, newdata)[:mu] :

@@ -232,3 +232,13 @@ end
     bin = _ex2050_fit("binomial", data)
     @test_throws ArgumentError exceedance(bin, 4, nd)          # no `trials` column
 end
+
+@testset "exceedance: fixed-effect Gaussian keeps rows with a missing response" begin
+    x = collect(range(-1.0, 1.0; length = 40))
+    y = Vector{Union{Missing,Float64}}(0.3 .+ 0.5 .* x .+ sin.(1:40))
+    y[1:4] .= missing
+    fit = drm(bf(@formula(y ~ x), @formula(sigma ~ x)), Gaussian(); data = (; y, x))
+    p = exceedance(fit, 0.5)
+    @test length(p) == 40
+    @test p ≈ exceedance(fit, 0.5, (; x)) rtol = 1e-12
+end
