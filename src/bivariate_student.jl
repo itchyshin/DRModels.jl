@@ -157,6 +157,20 @@ weighted_fit = drm(f, Student(); data = dat, weights = dat.w)  # dat.w holds pri
     return _warn_student_nu_boundary(_fit_bivariate_residual(f, fam, data, rhs, g_tol))
 end
 
+# Coefficients `a` with `X * a == 1`, or `nothing` when the constant is not in the column
+# span of `X`. This is `[1, 0, ...]` with an intercept and all ones for `0 + factor`.
+function _biv_const_coef(X)
+    n, p = size(X)
+    p >= 1 || return nothing
+    if all(isone, @view X[:, 1])
+        a = zeros(p)
+        a[1] = 1.0
+        return a
+    end
+    a = X \ ones(n)
+    return all(v -> abs(v - 1) < 1e-8, X * a) ? a : nothing
+end
+
 # ((ν + 2) / 2) * log1p(d2 / ν) with ν = 2 + exp(ην), overflow-free for all ην.
 # For ην > 709.78, `exp(ην)` overflows to `Inf` and naive `((Inf + 2) / 2) * 0`
 # returns `NaN`. Mirroring `_student_logpdf_std` in `student.jl`, write
@@ -286,21 +300,21 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     nll = _make_nll(y1, y2)
 
     # Internal affine response standardization for scale-invariant optimization
-    # and Hessian conditioning. Only shift when the mean design has an intercept
-    # column, and only rescale when the corresponding log-scale design has an
-    # intercept column so the reparameterization is exact.
+    # and Hessian conditioning. Only shift when the constant is in the column span of
+    # the mean design, and only rescale when it is in that of the log-scale design
+    # (an intercept or `0 + factor`), so the reparameterization is exact.
     X1_obs = Matrix{Float64}(X1[obs1, :]); y1_obs = Vector{Float64}(y1[obs1])
     X2_obs = Matrix{Float64}(X2[obs2, :]); y2_obs = Vector{Float64}(y2[obs2])
     β1_raw = X1_obs \ y1_obs
     β2_raw = X2_obs \ y2_obs
-    has_int1 = size(X1, 2) >= 1 && all(isone, @view X1[:, 1])
-    has_int2 = size(X2, 2) >= 1 && all(isone, @view X2[:, 1])
-    has_int_s1 = size(Xs1, 2) >= 1 && all(isone, @view Xs1[:, 1])
-    has_int_s2 = size(Xs2, 2) >= 1 && all(isone, @view Xs2[:, 1])
+    a1 = _biv_const_coef(X1)
+    a2 = _biv_const_coef(X2)
+    as1 = _biv_const_coef(Xs1)
+    as2 = _biv_const_coef(Xs2)
     has_int_nu = size(Xν, 2) >= 1 && all(isone, @view Xν[:, 1])
 
-    c1 = has_int1 ? mean(y1_obs) : 0.0
-    c2 = has_int2 ? mean(y2_obs) : 0.0
+    c1 = a1 === nothing ? 0.0 : mean(y1_obs)
+    c2 = a2 === nothing ? 0.0 : mean(y2_obs)
     r1_rms = sqrt(mean(abs2, y1_obs - X1_obs * β1_raw))
     r2_rms = sqrt(mean(abs2, y2_obs - X2_obs * β2_raw))
     s1_fallback = std(y1_obs)
@@ -309,8 +323,8 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
              ((isfinite(s1_fallback) && s1_fallback > 0) ? s1_fallback : 1.0)
     s2_est = (isfinite(r2_rms) && r2_rms > 0) ? r2_rms :
              ((isfinite(s2_fallback) && s2_fallback > 0) ? s2_fallback : 1.0)
-    s1 = has_int_s1 ? s1_est : 1.0
-    s2 = has_int_s2 ? s2_est : 1.0
+    s1 = as1 === nothing ? 1.0 : s1_est
+    s2 = as2 === nothing ? 1.0 : s2_est
 
     y1_s = [obs1[i] ? (y1[i] - c1) / s1 : y1[i] for i in 1:n]
     y2_s = [obs2[i] ? (y2[i] - c2) / s2 : y2[i] for i in 1:n]
@@ -323,8 +337,8 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     β2_s = X2_obs \ y2_s_obs
     θ0_s[rng(1)] .= β1_s
     θ0_s[rng(2)] .= β2_s
-    has_int_s1 && (θ0_s[rng(3)][1] = _seed_ls(y1_s_obs - X1_obs * β1_s, y1_s_obs))
-    has_int_s2 && (θ0_s[rng(4)][1] = _seed_ls(y2_s_obs - X2_obs * β2_s, y2_s_obs))
+    as1 === nothing || (θ0_s[rng(3)] .= _seed_ls(y1_s_obs - X1_obs * β1_s, y1_s_obs) .* as1)
+    as2 === nothing || (θ0_s[rng(4)] .= _seed_ls(y2_s_obs - X2_obs * β2_s, y2_s_obs) .* as2)
     if has_int_nu
         θ0_s[rng(5)][1] = log(6.0)     # ν ≈ 8: heavy-tailed but comfortably finite-variance
     else
@@ -360,11 +374,11 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     # Map scaled parameters and covariance back to original response units exactly.
     θ̂ = copy(θ̂_s)
     θ̂[rng(1)] .= s1 .* θ̂_s[rng(1)]
-    has_int1 && (θ̂[rng(1)[1]] += c1)
+    a1 === nothing || (θ̂[rng(1)] .+= c1 .* a1)
     θ̂[rng(2)] .= s2 .* θ̂_s[rng(2)]
-    has_int2 && (θ̂[rng(2)[1]] += c2)
-    has_int_s1 && (θ̂[rng(3)[1]] += log(s1))
-    has_int_s2 && (θ̂[rng(4)[1]] += log(s2))
+    a2 === nothing || (θ̂[rng(2)] .+= c2 .* a2)
+    as1 === nothing || (θ̂[rng(3)] .+= log(s1) .* as1)
+    as2 === nothing || (θ̂[rng(4)] .+= log(s2) .* as2)
 
     d_scale = ones(offs[end])
     d_scale[rng(1)] .= s1

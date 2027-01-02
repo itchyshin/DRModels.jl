@@ -245,3 +245,23 @@ const _F_BIV_STD = bf(
     end
 
 end
+
+# `0 + factor` is the same model as an intercept plus the factor, so it must be standardized
+# the same way (the constant is in the column span of both designs).
+@testset "bivariate Student: 0 + factor designs at large response scale" begin
+    rng = Xoshiro(2143)
+    n = 120; s = 1e5
+    x = randn(rng, n); g = [iseven(i) ? "a" : "b" for i in 1:n]
+    u = [sqrt(8 / sum(abs2, randn(rng, 8))) for _ in 1:n]
+    z1 = randn(rng, n); z2 = 0.5 .* z1 .+ sqrt(0.75) .* randn(rng, n)
+    d = (; y1 = s .* (2 .+ 0.5 .* x .+ ifelse.(g .== "a", 1.0, 3.0) .* z1 .* u),
+         y2 = s .* (1 .- 0.3 .* x .+ z2 .* u), x, g)
+    coded(m1, s1) = drm(bf(mu1 = m1, mu2 = @formula(y2 ~ x), sigma1 = s1,
+        sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1)), Student(); data = d)
+    ref = coded(@formula(y1 ~ g + x), @formula(sigma1 ~ g))
+    cell = coded(@formula(y1 ~ 0 + g + x), @formula(sigma1 ~ 0 + g))
+    @test convergence_status(cell) === convergence_status(ref)
+    @test convergence_status(cell) === :converged
+    @test loglikelihood(cell) ≈ loglikelihood(ref) atol = 1e-6
+    @test all(isfinite, cell.vcov)
+end
