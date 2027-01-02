@@ -123,10 +123,15 @@ function _q2_profile_and_schur(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
                                β0::AbstractMatrix)
     prob.q == 2 || error("q2 REML requires q = 2")
     q = 2; k = prob.k
+    nu = q * prob.N; nbeta = k * q
+    if !(all(isfinite, D) && isposdef(Symmetric(D)))
+        Sz = Symmetric(zeros(nbeta, nbeta))
+        return (β̂ = β0, û = zeros(nu), S = Sz,
+                ch_S = cholesky(Sz; check = false), ok = false)
+    end
     Dinv = inv(Symmetric(D))
     L = Matrix{Float64}(chΛ.L)
     size(L) == (q, q) || error("Λ factor has size $(size(L)); expected ($q, $q)")
-    nu = q * prob.N; nbeta = k * q
     if !all(isfinite, L)
         Sz = Symmetric(zeros(nbeta, nbeta))
         return (β̂ = β0, û = zeros(nu), S = Sz,
@@ -280,7 +285,8 @@ end
 
 function _q2_reml_ll(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
                      Λ::AbstractMatrix, D::AbstractMatrix, chΛ::Cholesky, β0::AbstractMatrix)
-    _q2_lambda_admissible(Λ, D) || return -Inf, β0, zeros(prob.q * prob.N)
+    (_q2_lambda_admissible(Λ, D) && all(isfinite, D) && isposdef(Symmetric(D))) ||
+        return -Inf, β0, zeros(prob.q * prob.N)
     local prof
     try
         prof = _q2_profile_and_schur(prob, Q_cond, chΛ, D, β0)

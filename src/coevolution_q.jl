@@ -377,8 +377,17 @@ function coevo_marginal_cov(prob::CoevoProblem, Q_cond::SparseMatrixCSC,
     all(isfinite, L) || return (-Inf, zeros(q * prob.N), nothing, nothing)
     Iq = Matrix{Float64}(I, q, q)
     Pw = prior_precision(Q_cond, Iq)              # Q ⊗ I (full axis blocks)
-    Li = inv(LowerTriangular(L))
-    P = prior_precision(Q_cond, Matrix(Li' * Li)) # Q ⊗ Λ⁻¹, returned only (API)
+    # `P = Q ⊗ Λ⁻¹` is returned only for API compatibility and never used in the
+    # whitened solve below. On a rank-1 boundary (`exp(logL_ii) == 0`) or when
+    # `L⁻¹' L⁻¹` overflows, skip forming `P` (`nothing`) rather than throwing
+    # `SingularException` or returning a non-finite sparse matrix.
+    P = if all(i -> L[i, i] > 0, 1:q)
+        Li = inv(LowerTriangular(L))
+        Λinv = Matrix(Li' * Li)
+        all(isfinite, Λinv) ? prior_precision(Q_cond, Λinv) : nothing
+    else
+        nothing
+    end
     W = q == 2 ? _q2_whitening_root(L, D) : L     # W W' = Λ
     H = coevo_Huu(prob, Pw, W' * Dinv * W)        # whitened H̃
     # #503 (follow-up): this was `cholesky(Symmetric(H))`, unguarded, behind the
