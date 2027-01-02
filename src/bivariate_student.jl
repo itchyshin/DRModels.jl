@@ -171,6 +171,8 @@ function _biv_const_coef(X)
     return all(v -> abs(v - 1) < 1e-8, X * a) ? a : nothing
 end
 
+_biv_student_kernel_plain(d2, ην) = (ν = 2 + exp(ην); ((ν + 2) / 2) * log1p(d2 / ν))
+
 # ((ν + 2) / 2) * log1p(d2 / ν) with ν = 2 + exp(ην), overflow-free for all ην.
 # For ην > 709.78, `exp(ην)` overflows to `Inf` and naive `((Inf + 2) / 2) * 0`
 # returns `NaN`. Mirroring `_student_logpdf_std` in `student.jl`, write
@@ -220,24 +222,20 @@ function _biv_student_candidate(obj, nll, θ, d, res)
     H = ForwardDiff.hessian(obj, z)
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
     converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(obj, z))
-    V = all(isfinite, H) ?
-        Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
-            _vcov_from_hessian(H)
-        end : nothing
-    se_ok = V !== nothing && all(v -> isfinite(v) && v >= 0, diag(V) .* d .^ 2)
-    return (; θ, d, res, H, converged, se_ok, loglik = -nll(θ))
+    return (; θ, d, res, H, converged, loglik = -nll(θ))
 end
 
-# Keep the raw-scale solution unless the standardized one is higher, or is at the same
-# log-likelihood and is the only one of the two that converged or has standard errors.
-function _biv_student_raw_better(raw, std; tol = 1e-6)
-    isfinite(raw.loglik) || return false
-    isfinite(std.loglik) || return true
-    all(isfinite, raw.H) || return false      # no covariance can be computed from it
-    all(isfinite, std.H) || return true
-    std.loglik > raw.loglik + tol && return false
-    raw.loglik > std.loglik + tol && return true
-    return !((std.converged && !raw.converged) || (std.se_ok && !raw.se_ok))
+# Whether the standardized solution is better than the raw-scale one: never with a lower
+# log-likelihood or a worse status (`rank`). At the same log-likelihood it needs a better
+# status or more finite standard errors; a small gain does not justify losing some.
+function _biv_student_better(std, raw)
+    isfinite(std.loglik) || return false
+    isfinite(raw.loglik) || return true
+    std.rank >= raw.rank || return false
+    gain = std.loglik - raw.loglik
+    gain > (std.nbad > raw.nbad ? 1e-2 : 1e-6) && return true
+    return gain >= -1e-6 && std.nbad <= raw.nbad &&
+           (std.rank > raw.rank || std.nbad < raw.nbad)
 end
 
 function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs,
@@ -274,7 +272,7 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     offs = cumsum([0, ps...])
     rng(k) = (offs[k]+1):offs[k+1]
 
-    function _make_nll(y1_vec, y2_vec)
+    function _make_nll(y1_vec, y2_vec, kernel = _biv_student_kernel)
         return function (θ)
             b1 = θ[rng(1)]; b2 = θ[rng(2)]; bs1 = θ[rng(3)]
             bs2 = θ[rng(4)]; bν = θ[rng(5)]; br = θ[rng(6)]
@@ -302,7 +300,7 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
                     # the correct bivariate-Normal limit. Reproduced and fixed on branch
                     # claude/twin-gap-bivstudent (test/test_bivariate_student_large_nu.jl).
                     c = log(2π) + ls1[i] + ls2[i] + 0.5 * log(om) +
-                        _biv_student_kernel(d2, ην[i])
+                        kernel(d2, ην[i])
                     s += pw === nothing ? c : pw[i] * c
                 elseif obs1[i]
                     # A margin of a bivariate-t is a univariate t with the SAME ν. This
@@ -423,42 +421,58 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
         θ0[rng(3)][1] = _seed_ls(y1r - X1r * β1, y1r)
         θ0[rng(4)][1] = _seed_ls(y2r - X2r * β2, y2r)
         θ0[rng(5)][1] = log(6.0)
-        raw = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol);
+        # The unguarded kernel of earlier releases, so that this is their solution.
+        plain = _make_nll(y1, y2, _biv_student_kernel_plain)
+        raw = Optim.optimize(plain, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol);
                              autodiff = :forward)
-        _biv_student_candidate(nll, nll, Optim.minimizer(raw), ones(offs[end]), raw)
+        _biv_student_candidate(plain, nll, Optim.minimizer(raw), ones(offs[end]), raw)
     catch err
         err isa InterruptException && rethrow()
         nothing
     end
 
-    best = raw_fit === nothing || !_biv_student_raw_better(raw_fit, std_fit) ?
-        std_fit : raw_fit
-    isfinite(best.loglik) || throw(ArgumentError(
-        "bivariate Student-t: the log-likelihood is not finite at the fitted point; " *
-        "check the data for extreme values and rescale the responses."))
-    θ̂ = best.θ
-    V = (best.d .* _vcov_from_hessian(best.H; context = "bivariate Student-t")) .* best.d'
-    opt_converged = best.converged
-    res = best.res
-
     blocks = [:mu1 => rng(1), :mu2 => rng(2), :sigma1 => rng(3), :sigma2 => rng(4),
               :nu => rng(5), :rho12 => rng(6)]
     names = [:mu1 => nm1, :mu2 => nm2, :sigma1 => nms1, :sigma2 => nms2,
              :nu => nmν, :rho12 => nmr]
-    means = Dict(:mu1 => X1 * θ̂[rng(1)], :mu2 => X2 * θ̂[rng(2)])
-    obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
-    ην_hat = Float64.(Xν * θ̂[rng(5)])
-    scales = Dict(:sigma1 => exp.(Xs1 * θ̂[rng(3)]),
-                  :sigma2 => exp.(Xs2 * θ̂[rng(4)]),
-                  :nu => _student_nu_response.(ην_hat),
-                  :eta_nu => ην_hat,
-                  :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(6)]),
-                  :eta_rho12 => Xr * θ̂[rng(6)])
-    return _withiterations(
-        _withformula(
-            _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n_like,
-                            opt_converged, means, obs, scales), nll), f),
-        Optim.iterations(res))
+    function assemble(c, V)
+        θ̂ = c.θ
+        means = Dict(:mu1 => X1 * θ̂[rng(1)], :mu2 => X2 * θ̂[rng(2)])
+        obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
+        ην_hat = Float64.(Xν * θ̂[rng(5)])
+        scales = Dict(:sigma1 => exp.(Xs1 * θ̂[rng(3)]),
+                      :sigma2 => exp.(Xs2 * θ̂[rng(4)]),
+                      :nu => _student_nu_response.(ην_hat),
+                      :eta_nu => ην_hat,
+                      :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(6)]),
+                      :eta_rho12 => Xr * θ̂[rng(6)])
+        return _withiterations(
+            _withformula(
+                _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n_like,
+                                c.converged, means, obs, scales), nll), f),
+            Optim.iterations(c.res))
+    end
+    vcov_of(c) = (c.d .* _vcov_from_hessian(c.H; context = "bivariate Student-t")) .* c.d'
+
+    # The standardized solution replaces the raw-scale one only when it is better.
+    best = raw_fit === nothing ? std_fit : raw_fit
+    if raw_fit !== nothing && all(isfinite, std_fit.H)
+        judge(c) = Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+            fit = assemble(c, vcov_of(c))
+            status = convergence_status(fit)
+            rank = status === :converged ? 2 : status === :boundary ? 1 : 0
+            (; loglik = c.loglik, rank, nbad = count(!isfinite, diag(fit.vcov)))
+        end
+        if !all(isfinite, raw_fit.H)
+            best = std_fit      # no covariance can be computed from the raw solution
+        elseif _biv_student_better(judge(std_fit), judge(raw_fit))
+            best = std_fit
+        end
+    end
+    isfinite(-nll(best.θ)) || throw(ArgumentError(
+        "bivariate Student-t: the log-likelihood is not finite at the fitted point; " *
+        "check the data for extreme values and rescale the responses."))
+    return assemble(best, vcov_of(best))
 end
 
 # --- Parametric-bootstrap replicate draw (#766) ------------------------------
