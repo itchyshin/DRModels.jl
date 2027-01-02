@@ -16,7 +16,8 @@ import Distributions
     ZeroOneBeta()
 
 Zero-one-inflated beta family for proportions on the closed interval `[0,1]`
-(values may be exactly 0 or 1). Parameters: `mu` (logit; beta mean on the
+with at least one observed value strictly between 0 and 1.
+Parameters: `mu` (logit; beta mean on the
 interior), `sigma` (log; precision `φ = 1/σ²`), `zoi` (logit; probability the
 value is a boundary 0/1), `coi` (logit; probability of 1 given a boundary).
 Mirrors `drmTMB`'s `zero_one_beta`. `fitted` returns the unconditional mean
@@ -47,6 +48,11 @@ fit_phy = drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ 1),
 ```
 """
 struct ZeroOneBeta end
+
+function _zeroonebeta_require_interior(y)
+    any(yi -> 0 < yi < 1, y) || throw(ArgumentError(
+        "ZeroOneBeta() requires at least one interior response (0 < y < 1) to estimate mu and sigma."))
+end
 
 # `marginal` on `ZeroOneBeta`: `:LA` (the default, any case) keeps every route as it was; `:Laplace` is admitted
 # for exactly one ordinary random intercept `(1 | g)` on the mean (fixed-effect `sigma`, `zoi` and `coi` formulas
@@ -123,6 +129,7 @@ function _drm_zeroonebeta_fit(f::DrmFormula, fam::ZeroOneBeta; data, tree = noth
     _, Xc, nmc = _design(f.response, get(rhs, :coi, ConstantTerm(1)), data)
     all(yi -> 0 <= yi <= 1, y) ||
         error("ZeroOneBeta() requires responses in the closed interval [0, 1]")
+    _zeroonebeta_require_interior(y)
     if st !== nothing
         isempty(re) ||
             error("ZeroOneBeta() phylo structured effects cannot be combined with ordinary random effects yet")
@@ -210,6 +217,7 @@ function _drm_zeroonebeta_sd_regression(f::DrmFormula, fam::ZeroOneBeta;
     _, Xc, nmc = _design(f.response, get(rhs, :coi, ConstantTerm(1)), data)
     all(yi -> 0 <= yi <= 1, y) || throw(ArgumentError(
         "ZeroOneBeta() requires responses in the closed interval [0, 1]"))
+    _zeroonebeta_require_interior(y)
     gidx, G = _group_index(getproperty(data, grp))
     Zg, nmsd = _sd_group_design(f.response, target.rhs, data, gidx, G, grp;
         schema_cache = f.schema_cache, schema_key = target.key)
@@ -283,6 +291,7 @@ function _fit_zeroonebeta(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, nmμ, nmσ, nmz
                   :sigma => exp.(Xσ * θ̂[(pμ+1):i1]),
                   :zoi => zoî,
                   :coi => coî)
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _warn_at_clamp("zero-one beta", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0)])   # #959
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
@@ -381,6 +390,7 @@ function _fit_zeroonebeta_sd_regression(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc,
                   :sd_group => τgroup, :sd => τgroup[gidx],
                   :sd_group_index => Float64.(gidx),
                   :aghq_nodes => [Float64(K)])
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _warn_at_clamp("zero-one beta", ["log sigma" =>
         (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0)])
     return _withiterations(_withnll(DrmFit(fam, blocks, names, θ̂, V,
@@ -452,6 +462,7 @@ function _fit_zeroonebeta_ranef(fam::ZeroOneBeta, y, Xμ, Xσ, Xz, Xc, gidx, G, 
                   :sigma => exp.(Xσ * θ̂[(pμ+1):i1]),
                   :zoi => zoî,
                   :coi => coî)
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _warn_at_clamp("zero-one beta", ["log sigma" => (Xσ * θ̂[(pμ+1):i1], -15.0, 15.0)])   # #959
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
@@ -537,7 +548,7 @@ function _fit_zeroonebeta_phylo_laplace(fam, y, Xμ, nmμ, nmσ, nmz, nmc, label
     aux_from, θβ0, θσ0, zoi, coi = _zeroonebeta_laplace_setup(y, Xμ)
     fit = _fit_phylo_mean_laplace_nuisance(
         fam, Val(:zeroonebeta_fixed), aux_from, n, Xμ, labels, tree, nmμ, nmσ,
-        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = exp,
+        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = _sparse_scored_sigma,
         se = se, polish_iterations = polish_iterations
     )
     return _augment_zeroonebeta_fit(fit, zoi, coi, nmz, nmc, y, n, nb)
@@ -561,7 +572,7 @@ function _fit_zeroonebeta_relmat_laplace(fam, y, Xμ, nmμ, nmσ, nmz, nmc, C,
     aux_from, θβ0, θσ0, zoi, coi = _zeroonebeta_laplace_setup(y, Xμ)
     fit = _fit_general_mean_laplace_nuisance(
         fam, Val(:zeroonebeta_fixed), aux_from, n, Xμ, Q, leaf_node, nmμ, nmσ,
-        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = exp,
+        grp, g_tol; θβ0 = θβ0, θσ0 = θσ0, sigma_scale = _sparse_scored_sigma,
         se = se, polish_iterations = polish_iterations
     )
     return _augment_zeroonebeta_fit(fit, zoi, coi, nmz, nmc, y, n, nb)

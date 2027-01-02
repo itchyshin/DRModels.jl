@@ -54,7 +54,13 @@ function _extract_ordinary_biv_re(rhs, axes::Tuple{Symbol,Symbol} = (:mu1, :mu2)
             if !haskey(spec, p) && inner isa FunctionTerm && inner.f === (|) &&
                inner.args[1] isa ConstantTerm && inner.args[1].n == 1 &&
                inner.args[2] isa Term && t.args[2] isa Term
-                spec[p] = (inner.args[2].sym, t.args[2].sym)
+                label = inner.args[2].sym
+                # Match drmTMB's validate_random_mu_covariance_label for both mean and scale pairs.
+                label in (:mu, :mu1, :mu2, :sigma, :sigma1, :sigma2, :rho, :rho12, :nu,
+                          :skew, :kurtosis, :shape, :zi, :hu, :zoi, :coi, :phi) && throw(ArgumentError(
+                    "drm: covariance-block label `$label` is reserved for a model parameter. " *
+                    "Use a neutral label such as `p` or `q`."))
+                spec[p] = (label, t.args[2].sym)
             else
                 push!(keep, t)
             end
@@ -506,10 +512,31 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
 
     # Both branches work in internal units and end with the internal estimate `ẑ` and its covariance `Vz`.
     if method === :REML
-        res = _biv_re_best_start(nll_reml, φ0) do x
-            Optim.optimize(nll_reml, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+        function present(start)
+            r = _biv_re_best_start(nll_reml, something(start, φ0)) do x
+                Optim.optimize(nll_reml, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+            end
+            return (; theta = Optim.minimizer(r), converged = Optim.converged(r), steps = Optim.iterations(r))
         end
-        φz = Optim.minimizer(res)
+        # The two-response AI-REML engine (src/aireml.jl) with independent levels. It needs the same mean
+        # design for both responses, one number for each of sigma1, sigma2 and rho12, no missing cell and
+        # no weights; any other fit stays with the search above.
+        function fast()
+            X1 == X2 && all(A -> size(A, 2) == 1 && all(==(1), A), (Xs1, Xs2, Xr)) && all(obs1) && all(obs2) &&
+                unit_w || return nothing
+            # as `make_coevo_problem`, with the levels as nodes
+            f2 = _fit_q2_aireml(CoevoProblem(2, G, G, p1, gidx, Y, X1), sparse(1.0I, G, G), zeros(p1, 2),
+                                [std(Y[:, 1]), std(Y[:, 2])], clamp(cor(Y[:, 1], Y[:, 2]), -0.95, 0.95))
+            f2 === nothing && return nothing
+            z = [log.(f2.σ_res); atanh(f2.rho12 / RHO_GUARD); cov_to_lc(Matrix(f2.Λ))]
+            all(isfinite, z) || return nothing
+            # `nll_reml` loses its digits where a residual SD is tiny beside the group SD. An end point where
+            # it does not reproduce the engine's own value is not used: the fit would report a wrong one.
+            abs(nll_reml(z) + f2.reml_loglik) < 1e-5 || return nothing
+            return (; theta = z, converged = f2.converged, steps = f2.iterations)
+        end
+        found = _reml_fit(fast, present, nll_reml)
+        φz = found.theta
         pc = pieces(φz)
         ẑ = vcat(pc[4] \ pc[3], φz)                           # GLS mean coefficients, internal units
         Vφ = _vcov_from_hessian(ForwardDiff.hessian(nll_reml, φz);
@@ -524,6 +551,7 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
         res = _biv_re_best_start(nll_centred, vcat(zeros(pβ), φ0)) do x
             Optim.optimize(nll_centred, x, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
         end
+        found = (; converged = Optim.converged(res), steps = Optim.iterations(res))
         ẑ = Optim.minimizer(res)
         Vz = _vcov_from_hessian(ForwardDiff.hessian(nll_centred, ẑ);
                                 context = "bivariate Gaussian ordinary random-effect")
@@ -571,7 +599,7 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
     scales = Dict(:sigma1 => exp.(ls1), :sigma2 => exp.(ls2), :rho12 => ρv)
     # Reorder to the public layout [b_mu1, b_mu2, sigma1, sigma2, rho12, lc] (already so).
-    fit = DrmFit(fam, blocks, names, θ̂, V, ll, d.n_like, Optim.converged(res), means, obs, scales)
+    fit = DrmFit(fam, blocks, names, θ̂, V, ll, d.n_like, found.converged, means, obs, scales)
     fit = method === :REML ? _withreml(fit, ll, ml_ll) : fit
     # `internal` is the change of units of this fit, `theta = shift .+ scale .* z`, and the constant
     # that the objective the optimiser minimised differs by. `convergence_status` judges the gradient
@@ -579,10 +607,8 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
     re = (; effects = Dict(Symbol(grp) => U), Sigma_g = L * L', axes = (:mu1, :mu2),
           kind = :ordinary, tag = tag, group = grp, group_index = gidx,
           internal = (shift = t0, scale = dT, constant = method === :REML ? jac_reml : jac_ml))
-    # `fit.nll(theta)` is the ML objective on the full theta (profile and inference code call it). A REML fit
-    # minimised the restricted objective over the variance parameters, so the convergence status must read
-    # that objective and its score: the ML score is not zero at a REML optimum (its derivative along a
-    # common rescaling of all SDs is the number of mean coefficients). The profiled mean slots have score 0.
+    # `fit.nll(theta)` of a REML fit is the restricted objective at the mean coefficients in theta. The
+    # convergence status reads it with the mean profiled out, whose mean slots have score 0.
     stored = nll_full
     if method === :REML
         reml_full_nll(θ) = reml_theta(θ[(pβ+1):end])
@@ -591,9 +617,17 @@ function _fit_bivariate_ordinary_re(f::BivariateDrmFormula, fam::Gaussian, data,
             g[(pβ+1):end] .= ForwardDiff.gradient(reml_theta, θ[(pβ+1):end])
             g
         end
-        stored = _FitObjectiveGradient(reml_full_nll, reml_full_grad!, nll_full)
+        function reml_joint(θ)
+            local z, v, F
+            z = to_internal(θ)
+            v = nll_centred(z)
+            v < _BIV_RE_REJECT || return v
+            F = cholesky(pieces(z[(pβ+1):end])[4]; check = false)
+            return issuccess(F) ? v + logdet(F) / 2 - 0.5 * pβ * log(2π) + jac_reml : oftype(v, 1e18)
+        end
+        stored = _FitObjectiveGradient(reml_full_nll, reml_full_grad!, reml_joint)
     end
-    return _withiterations(_withranef(_withformula(_withnll(fit, stored), f), re), Optim.iterations(res))
+    return _withiterations(_withranef(_withformula(_withnll(fit, stored), f), re), found.steps)
 end
 
 # Conditional fitted values for `fitted(fit)` (the default `re = :conditional`): the fixed-effect mean of
@@ -614,17 +648,6 @@ end
 _is_biv_ordinary_re_fit(fit) =
     fit.formula isa BivariateDrmFormula && fit.ranef isa NamedTuple &&
     get(fit.ranef, :kind, nothing) === :ordinary && haskey(fit.ranef, :Sigma_g)
-
-# A likelihood profile on a REML fit of this route would profile the stored ML likelihood from the REML
-# estimate, an interval of neither estimator. Refused by name.
-function _refuse_reml_profile_biv_re(fit, entrypoint::AbstractString)
-    fit isa DrmFit && _is_biv_ordinary_re_fit(fit) && estimation_method(fit) === :REML && throw(ArgumentError(
-        "$entrypoint: likelihood profiles are not available for a REML fit of the bivariate " *
-        "`(1 | p | g)` route. The stored objective is the ML likelihood, so the profile would be an ML " *
-        "profile centred on the REML estimate. Use `method = :wald`, `bootstrap_ci` / " *
-        "`bootstrap_result`, or refit with `method = :ML` and profile that."))
-    return nothing
-end
 
 function _biv_ordinary_re_simulator(fit::DrmFit, data)
     gidx, G, Lg = _biv_re_redraw(fit, data)

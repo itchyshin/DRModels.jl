@@ -424,9 +424,35 @@ function _split_ranef(rhs; allow_phylo_slope::Bool = false,
             push!(fixed, t)
         end
     end
+    _refuse_repeated_re(re)
     fixed_rhs = isempty(fixed) ? ConstantTerm(1) :
                 length(fixed) == 1 ? fixed[1] : Tuple(fixed)
     return fixed_rhs, re, metav, structured, structured_slope, temporal_term, animal_slope
+end
+
+# The coefficients of a random-effect lhs as a sorted list, whatever the spelling: `0 + x` and `x + 0`
+# are the same term. `nothing` for a form that the routes refuse themselves.
+function _re_coefficients(lhs)
+    args = lhs isa FunctionTerm && lhs.f === (+) ? lhs.args : [lhs]
+    all(a -> a isa Term || (a isa ConstantTerm && a.n in (0, 1)), args) || return nothing
+    vars = String[string(a.sym) for a in args if a isa Term]
+    const_ = [a.n for a in args if a isa ConstantTerm]
+    return sort!(1 in const_ && !(0 in const_) ? push!(vars, "(Intercept)") : vars)
+end
+
+# The same coefficients twice on one grouping put one variance in the model twice: only the sum of the
+# two is determined, and the fit can still report convergence. drmTMB refuses it too. An exact repeat
+# does not reach this check, because StatsModels' `@formula` keeps one copy.
+function _refuse_repeated_re(re)
+    seen = Set{Tuple{Vector{String},Symbol}}()
+    for (lhs, grp) in re
+        coefs = _re_coefficients(lhs)
+        coefs === nothing && continue
+        (coefs, grp) in seen && throw(ArgumentError(
+            "drm: repeated random-effect term on `$grp`: the coefficient(s) `$(join(coefs, "`, `"))` " *
+            "appear in two terms, so their variance would enter the model twice. Keep one of them."))
+        push!(seen, (coefs, grp))
+    end
 end
 
 # Collect EVERY structured marker on a right-hand side, in source order, as a
@@ -464,8 +490,7 @@ function _re_kind(re_lhs)
         vars = filter(t -> t isa Term, re_lhs.args)
         length(vars) == 1 || error("DRModels.jl supports `(1 | g)`, `(0 + x | g)`, `(1 + x | g)` and " *
                                    "the correlated blocks `(1 + x + z [+ w] | g)` (an intercept plus 2 to 3 slopes), which are " *
-                                   "fitted by maximum likelihood only and with no random effect on `sigma` " *
-                                   "(so method = :REML is not implemented for the q3/q4 blocks)")
+                                   "fitted without `meta_V(v)` and with no random effect on `sigma`")
         v = vars[1].sym
         any(c -> c.n == 0, consts) && return (:slope, v)      # 0 + x  → slope only
         any(c -> c.n == 1, consts) && return (:corr, v)       # 1 + x  → correlated intercept+slope
@@ -475,6 +500,11 @@ function _re_kind(re_lhs)
               "only when one term carries it and `sigma` has no random effect")
     error("unsupported random-effect term: `($re_lhs | …)`")
 end
+
+# The value a group label is compared by. R's factor() groups both signs of numeric
+# zero together; `Dict` and `unique` distinguish them. Every level list built beside
+# `_group_index` must go through this, or a matrix is paired with the wrong groups.
+_group_key(l) = l isa AbstractFloat && iszero(l) ? zero(l) : l
 
 # Map group labels to 1:G (stable first-seen order), O(n).
 #
@@ -495,7 +525,7 @@ function _group_index(labels; col = nothing)
     lvl = Dict{eltype(labels),Int}()
     gidx = Vector{Int}(undef, length(labels))
     for (i, l) in enumerate(labels)
-        gidx[i] = get!(lvl, l, length(lvl) + 1)
+        gidx[i] = get!(lvl, _group_key(l), length(lvl) + 1)
     end
     return gidx, length(lvl)
 end
@@ -675,6 +705,38 @@ function _ranef_sdg_mom_start(res0::AbstractVector, gidx::AbstractVector{<:Integ
     return 0.5 * log(max(σb2_mom, σb2_floor))
 end
 
+# #936: with an uncentred predictor (`year` beside `year^2`) the objective is so flat along one
+# direction that LBFGS can stop a fraction of a standard error short of the optimum, and where it
+# stops depends on the BLAS kernel. Finish with full Newton steps, each kept only if it lowers the
+# objective. A point that met `g_tol`, whose Newton step is within `_UNITFREE_SE_TOL` standard
+# errors, or whose Hessian is not positive definite, is returned unchanged, and so is the point of
+# a run that stopped at a user's `maxit`, which stays the limit of the work done. A `maxit` that
+# the run did not reach changes nothing.
+function _newton_finish(nll, res, g_tol::Real; maxsteps::Int = 5)
+    θ = Optim.minimizer(res)
+    scope = _active_control_scope()
+    scope !== nothing && scope.control.maxit !== nothing && _optim_capped(res) && return θ
+    x, fx = θ, nll(θ)
+    isfinite(fx) || return θ
+    for _ in 1:maxsteps
+        g = ForwardDiff.gradient(nll, x)
+        all(isfinite, g) && maximum(abs, g) > g_tol || break
+        H = ForwardDiff.hessian(nll, x)
+        all(isfinite, H) && all(>(0), diag(H)) || break
+        D = 1 ./ sqrt.(diag(H))
+        C = cholesky(Symmetric(H .* (D * D')); check = false)
+        issuccess(C) || break
+        V = inv(C)                                     # covariance in units of `D`
+        δ = V * (D .* g)
+        maximum(abs.(δ) ./ sqrt.(abs.(diag(V)))) > _UNITFREE_SE_TOL || break
+        xn = x .- D .* δ
+        fn = nll(xn)
+        fn < fx || break
+        x, fx = xn, fn
+    end
+    return x
+end
+
 # One restart, deterministic, keep the best objective (mirrors the boundary-
 # restart pattern in `_fit_correlated_ranef_gaussian`, #762/#837). `θ0` is the
 # data-driven start; `θ0_restart` is always-interior (the historical default).
@@ -707,6 +769,7 @@ function _re_lbfgs_with_restart(nll, θ0::AbstractVector, θ0_restart::AbstractV
     scope = _active_control_scope()
     if scope !== nothing && _ctl_starts_requested(scope.control)
         return _ctl_optimize_nll(nll, θ0; g_tol = g_tol,
+            finish = res -> _newton_finish(nll, res, g_tol),
             first_run = (x0, opts, method) -> _re_lbfgs_restart_run(
                 nll, x0, θ0_restart, g_tol, lσb_idx, scale_ref, nothing, :default, method, opts))
     end
@@ -984,9 +1047,15 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
     # the mean block, the sigma intercept and the log SD sit (a no-op off the rescaled route).
     j0σ = findfirst(==("(Intercept)"), nmσ)
     _y_rescale_layout!(1:pμ, j0σ === nothing ? [pμ + pσ + 1] : [pμ + j0σ, pμ + pσ + 1])
-    res = _re_lbfgs_with_restart(nll, θ0, θ0_restart, g_tol, pμ + pσ + 1, std(res0))
-    θ̂ = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll, θ̂)
+    function present(start)
+        r = _re_lbfgs_with_restart(nll, something(start, θ0), θ0_restart, g_tol, pμ + pσ + 1, std(res0))
+        θ = _newton_finish(nll, r, g_tol)
+        return (; theta = θ, H = ForwardDiff.hessian(nll, θ), converged = true, steps = Optim.iterations(r))
+    end
+    # Priors, row weights and optimiser controls stay with the present search.
+    found = reml && pw === nothing && prior_rows === nothing && sd_prior === nothing && _active_control_scope() === nothing ?
+        _reml_fit(() -> _fit_aireml_general(y, Xμ, Xσ, [_AITerm(gidx, G, w)]), present, nll_reml) : present(nothing)
+    θ̂, H = found.theta, found.H
     # #1114 (#968 convention): sigma running off to 0 overflows the Hessian; withhold
     # the vcov and report converged = false instead of the LAPACK ArgumentError.
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))   # residual σ (RE excluded)
@@ -1060,13 +1129,8 @@ function _fit_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, w, nmμ, nmσ,
         _unitfree_converged(H, score) &&
         (sd_prior === nothing || (_sd_prior_interior(θ̂[end]) &&
             _sd_prior_stationary(score, θ̂, map_objective)))
-    # Profile intervals use the full ML objective, while stationarity for an
-    # unpenalized REML fit is assessed against the restricted objective that was
-    # optimized. Keep both roles in a callable objective so inference still sees
-    # ML and the convergence gate sees REML.
-    reml_full_grad!(g, θ) = ForwardDiff.gradient!(g, nll_reml, θ)
     fit_nll = if reml && prior_rows === nothing && sd_prior === nothing
-        _FitObjectiveGradient(nll_reml, reml_full_grad!, nll_ml)
+        _reml_fit_nll(nll_reml)
     else
         prior_rows === nothing ? nll_ml : nll
     end
@@ -1258,6 +1322,13 @@ function _fit_correlated_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, xs,
         θ[pμ+pσ+3] = Σ21 / L11
         θ
     end
+    # Its inverse, for a start in the reported parameters.
+    function centred_theta(θ)
+        L = [exp(θ[pμ+pσ+1]) 0.0; θ[pμ+pσ+3] exp(θ[pμ+pσ+2])]
+        l11, l21 = L[1, 1] + x̄ * L[2, 1], L[2, 1]; l12 = x̄ * L[2, 2]
+        a = hypot(l11, l12)
+        return [Rμ * θ[1:pμ]; θ[pμ+1:pμ+pσ]; log(a); θ[pμ+pσ+1] + θ[pμ+pσ+2] - log(a); (l11 * l21 + l12 * L[2, 2]) / a]
+    end
     prior_value(θ) = (isempty(prior_rows) ? zero(eltype(θ)) : _fixed_prior_value(prior_rows, θ)) +
         (correlation_row === nothing ? zero(eltype(θ)) : _random_effect_correlation_prior_value(correlation_row, θ))
     nllc(φ) = begin
@@ -1280,29 +1351,39 @@ function _fit_correlated_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, xs,
     opts = Optim.Options(g_tol = g_tol,
                          x_abstol = NaN, x_reltol = NaN,
                          f_abstol = NaN, f_reltol = NaN)
-    res = Optim.optimize(nllc, φ0, Optim.LBFGS(), opts; autodiff = :forward)
-    # BOUNDARY RESTART. Σ_re depends on l22 only through l22², so ρ = ±1 (l22 → 0,
-    # log l22 → −∞) is ALWAYS a stationary limit of this parametrisation: the
-    # gradient in log l22 vanishes there whether or not an interior optimum is
-    # better. LBFGS can drift into it (measured: 3/60 H0 refits stopped 0.003–0.005
-    # logLik short of drmTMB with ||g|| ≈ 1e-9). When the fit lands on that edge,
-    # restart once from an interior point (l22 = l11/2, ρ reset to 0) and keep
-    # the better objective; a genuine boundary optimum returns to the edge.
-    let φ̂1 = Optim.minimizer(res), ia = pμ + pσ + 1
-        if φ̂1[ia+1] - φ̂1[ia] < log(1e-3)
-            φr = copy(φ̂1); φr[ia+1] = φ̂1[ia] + log(0.5); φr[ia+2] = 0.0
-            res2 = Optim.optimize(nllc, φr, Optim.LBFGS(), opts; autodiff = :forward)
-            res = _better_restart(nllc, res, res2)   # NOT Optim.minimum: see optim_minimum_guard.jl
+    function present(start)
+        res = Optim.optimize(nllc, start === nothing ? φ0 : centred_theta(start), Optim.LBFGS(), opts; autodiff = :forward)
+        # BOUNDARY RESTART. Σ_re depends on l22 only through l22², so ρ = ±1 (l22 → 0,
+        # log l22 → −∞) is ALWAYS a stationary limit of this parametrisation: the
+        # gradient in log l22 vanishes there whether or not an interior optimum is
+        # better. LBFGS can drift into it (measured: 3/60 H0 refits stopped 0.003–0.005
+        # logLik short of drmTMB with ||g|| ≈ 1e-9). When the fit lands on that edge,
+        # restart once from an interior point (l22 = l11/2, ρ reset to 0) and keep
+        # the better objective; a genuine boundary optimum returns to the edge.
+        let φ̂1 = Optim.minimizer(res), ia = pμ + pσ + 1
+            if φ̂1[ia+1] - φ̂1[ia] < log(1e-3)
+                φr = copy(φ̂1); φr[ia+1] = φ̂1[ia] + log(0.5); φr[ia+2] = 0.0
+                res2 = Optim.optimize(nllc, φr, Optim.LBFGS(), opts; autodiff = :forward)
+                res = _better_restart(nllc, res, res2)   # NOT Optim.minimum: see optim_minimum_guard.jl
+            end
         end
+        θ = reported_theta(Optim.minimizer(res))
+        H = ForwardDiff.hessian(nll, θ)
+        # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
+        # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
+        # rescaled predictor trips on the same stationary fit.
+        return (; theta = θ, H, converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ)),
+                steps = Optim.iterations(res))
     end
-    φ̂ = Optim.minimizer(res)
-    θ̂ = reported_theta(φ̂)
-    H = ForwardDiff.hessian(nll, θ̂)
-    # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
-    # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
-    # rescaled predictor trips on the same stationary fit.
-    converged = !_optim_capped(res) &&
-        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    # The AI-REML engine has the same Cholesky factor in the order L11, L21, L22.
+    function fast()
+        new = _fit_aireml_general(y, Xμ, Xσ, [_AITerm(gidx, G, [ones(n) xs])])
+        new === nothing && return nothing
+        o = [1:(pμ+pσ+1); pμ + pσ + 3; pμ + pσ + 2]
+        return merge(new, (; theta = new.theta[o], H = new.H[o, o]))
+    end
+    found = reml && isempty(prior_rows) && correlation_row === nothing ? _reml_fit(fast, present, nll) : present(nothing)
+    θ̂, H, converged = found.theta, found.H, found.converged
     # `V` is assigned after the gradient call: the objective closure assigns an
     # outer `V`, which a Dual-valued call would otherwise leave in the fit.
     V = _vcov_from_hessian(H)
@@ -1386,6 +1467,8 @@ Random-effect covariance summary per grouping factor.
   a 1×1 matrix holding that component's variance `σ²`. A fit with two structured
   components (e.g. `phylo(1|species) + relmat(1|id)`) reports both, keyed by
   grouping factor.
+- Gaussian `phylo(1 | g)` on `sigma`, alone or beside one on `mu`: a 1×1 matrix under
+  `:g_logsigma` (the variance on the log σ scale) and, when `mu` has one, another under `:g`.
 """
 function vc(fit::DrmFit)
     # Location-scale-scale fits (#544): the RE variance varies by group-level
@@ -1431,6 +1514,9 @@ function vc(fit::DrmFit)
             Σ = [l11^2 cc*l11; cc*l11 cc^2+l22^2]
             nm = first(cn[2] for cn in fit.coefnames if cn[1] === :recov)[1]   # "g:L11"
             d[Symbol(split(nm, ":")[1])] = Σ
+        elseif p === :resd_mu || p === :resd_sigma
+            name, sd = _phylo_block_sd(fit, p, r)
+            d[name] = fill(sd^2, 1, 1)
         elseif p === :resd
             nms = first(cn[2] for cn in fit.coefnames if cn[1] === :resd)
             for (j, nm) in enumerate(nms)
@@ -1610,18 +1696,23 @@ function _fit_multi_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ
         Z̃ = _zdense() .* [σk[colcomp[c]] for c in 1:q]'
         return _reml_add_restriction(val, _reml_xtvinvx_qr(Z̃, exp.(-ησ), Xμ), pμ)
     end
-    if reml
-        q <= _MULTI_RE_DENSE_HESSIAN_MAXQ ||
-            throw(ArgumentError("drm: method = :REML on several random-effect terms supports at most " *
-                "$(_MULTI_RE_DENSE_HESSIAN_MAXQ) random-effect columns in total (got $q); use method = :ML."))
-        nll_opt = nll_reml
-        od = Optim.OnceDifferentiable(nll_reml, θ0; autodiff = :forward)
-    else
-        nll_opt = nll
-        od = Optim.OnceDifferentiable(nll, grad!, θ0)
+    # The AI-REML engine has no such limit, so REML refuses a larger q only where that engine did not finish.
+    nll_opt = reml ? nll_reml : nll
+    function present(start)
+        reml && q > _MULTI_RE_DENSE_HESSIAN_MAXQ &&
+            throw(ArgumentError("drm: the L-BFGS search for method = :REML on several random-effect terms supports at " *
+                "most $(_MULTI_RE_DENSE_HESSIAN_MAXQ) random-effect columns in total (got $q)" *
+                (_reml_engine_request().request === :lbfgs ? "; use the default `algorithm = :auto`." :
+                 ", and the default AI-REML search did not converge on these data; use method = :ML.")))
+        s = something(start, θ0)
+        od = reml ? Optim.OnceDifferentiable(nll_reml, s; autodiff = :forward) : Optim.OnceDifferentiable(nll, grad!, s)
+        r = Optim.optimize(od, s, Optim.LBFGS(), Optim.Options(g_tol = g_tol))
+        return (; theta = Optim.minimizer(r), H = nothing, converged = !_optim_capped(r), steps = Optim.iterations(r))
     end
-    res = Optim.optimize(od, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol))
-    θ̂ = Optim.minimizer(res)
+    found = reml && !penalized ?
+        _reml_fit(() -> _fit_aireml_general(y, Xμ, Xσ, [_AITerm(c[2], c[3], c[1]) for c in comps]), present, nll_reml) :
+        present(nothing)
+    θ̂ = found.theta
     if penalized && any(row -> abs(θ̂[row.index]) >= 30.0, sd_priors)
         throw(ArgumentError("targeted random-effect SD reached the likelihood clamp; no interior prior fit is available"))
     end
@@ -1635,7 +1726,7 @@ function _fit_multi_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ
     # QR is O((n + q) q²) per Hessian column, so the Hessian is instead a central
     # difference of the exact sparse analytic gradient (same guards below).
     pen = oftype(sum(θ̂), 1e18)
-    Hθ = q <= _MULTI_RE_DENSE_HESSIAN_MAXQ ? ForwardDiff.hessian(nll_opt, θ̂) :
+    Hθ = found.H !== nothing ? found.H : q <= _MULTI_RE_DENSE_HESSIAN_MAXQ ? ForwardDiff.hessian(nll_opt, θ̂) :
          _multi_re_fd_hessian(grad!, θ̂)
     V = let
         if nll_opt(θ̂) >= pen || !all(isfinite, Hθ) || !isposdef(Symmetric(Hθ))
@@ -1660,6 +1751,7 @@ function _fit_multi_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ
               "objective is flat there, so the reported σ is the clamped value and the " *
               "scale-coefficient Wald SEs are unreliable."
     scales = Dict(:sigma => exp.(clamp.(ησ̂, -30.0, 30.0)))
+    _record_clamps!(scales; sigma = (-30.0, 30.0))
     # Conditional RE estimates (BLUPs) per component. The whitened solve C\ZtDir is
     # in σ-scaled units; the BLUP is b̂ = σ_col ⊙ (C \ ZtDir), split back per factor.
     blup = let
@@ -1692,21 +1784,21 @@ function _fit_multi_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ
     # gradient is the analytic one the optimiser used (`grad!` is the ML nll), or
     # the AD gradient of the REML objective. A penalty leak or unusable Hessian
     # is not converged (V is NaN there).
-    score_opt = reml ? ForwardDiff.gradient(nll_opt, θ̂) : (g_opt = zeros(length(θ̂)); grad!(g_opt, θ̂); g_opt)
-    converged = !_optim_capped(res) && nll_opt(θ̂) < pen &&
-        _unitfree_converged(Hθ, score_opt)
+    # The AI-REML engine has made the same test on its exact score.
+    converged = found.converged && nll_opt(θ̂) < pen && (found.H !== nothing || _unitfree_converged(Hθ,
+        reml ? ForwardDiff.gradient(nll_opt, θ̂) : (g_opt = zeros(length(θ̂)); grad!(g_opt, θ̂); g_opt)))
     if penalized && !isempty(sd_priors)
         score = zeros(length(θ̂)); grad!(score, θ̂)
         # `grad!` differentiates the penalized `nll`, including under REML,
         # where the optimiser itself targets `nll_opt`.
         converged = _multi_sd_prior_converged(converged, score, θ̂, sd_priors, nll(θ̂))
     end
-    fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, converged, means, obs, scales), nll, grad!), blup)
+    fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -data_nll(θ̂), n, converged, means, obs, scales),
+        reml && !penalized ? nll_reml : nll, reml && !penalized ? nothing : grad!), blup)
     if penalized
         return isempty(sd_priors) ? _with_fixed_priors(fit, prior_rows, data_nll; preserve_grad=true) :
                _with_multi_sd_priors(fit, prior_rows, sd_priors, data_nll, prior_specs)
     end
-    # Profile intervals reuse the ML nll (same convention as the `(1 | g)` REML route).
     reml && return _withreml(fit, -nll_reml(θ̂), -nll(θ̂))
     return fit
 end

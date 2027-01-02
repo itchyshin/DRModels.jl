@@ -342,6 +342,7 @@ function _fit_lognormal_ranef(fam::LogNormal, y, Xμ, Xσ, gidx, G, nmμ, nmσ, 
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
@@ -408,6 +409,7 @@ function _fit_lognormal_corr_ranef(fam::LogNormal, y, Xμ, Xσ, xs, gidx, G, nm�
     names = [:mu => nmμ, :sigma => nmσ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => exp.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]))
+    _record_clamps!(scales; sigma = (-15.0, 15.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, opt_converged, means, obs, scales), nll),
@@ -424,8 +426,10 @@ function _fit_lognormal(fam::LogNormal, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset =
         ημ = _eta_with_offset(Xμ, βμ, offset); ησ = Xσ * βσ                   # ησ = log σ
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            r = ly[i] - ημ[i]
-            s += w[i] * (ησ[i] + 0.5 * r * r * exp(-2 * ησ[i]))
+            iszero(w[i]) && continue
+            # Standardize first: σ can be representable even when 1/σ² overflows.
+            z = (ly[i] - ημ[i]) / exp(ησ[i])
+            s += w[i] * (ησ[i] + 0.5 * z * z)
         end
         return s + 0.5 * sw * log(2π) + sumlogy        # Gaussian-on-log-y nll + Σ log y
     end

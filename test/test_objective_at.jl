@@ -97,7 +97,7 @@ end
             reml && @test_throws "restricted likelihood" objective_at(fit, Dict("fixef:mu:x" => 0.5))
         end
     end
-    # This route keeps the ML objective next to a REML log-likelihood.
+    # A crossed REML fit used to keep its ML objective next to a REML log-likelihood, and was refused.
     crossed = quiet(() -> drm(bf(@formula(yg ~ x + (1 | g) + (1 | h)), s1), G_; data = d, method = :REML))
-    @test_throws "not the objective behind" objective_at(crossed, Dict("fixef:sigma:(Intercept)" => 0.1))
+    @test objective_at(crossed, Dict("fixef:sigma:(Intercept)" => 0.1)) > -crossed.loglik
 end
