@@ -1623,7 +1623,7 @@ function _fit_poisson(fam::Poisson, y, Xμ, nmμ, g_tol; offset::AbstractVector{
     converged = !capped && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ]; names = [:mu => nmμ]
     means = Dict(:mu => exp.(Xμ * θ̂ .+ off)); obs = Dict(:mu => Vector{Float64}(y))   # response-scale λ
-    V, nonexistent = _count_mle_existence_guard(Xμ, y, V, nmμ)   # #1109: detect + warn, SE → Inf
+    V, nonexistent = _count_mle_existence_guard(Xμ, y, V, nmμ; weights = w)   # #1109, Refs #2063: detect + warn, SE → Inf
     scales = Dict{Symbol,Vector{Float64}}()
     fit = _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),

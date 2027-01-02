@@ -178,22 +178,38 @@ function _sep_lstsq(E::Matrix{Float64}, f::Vector{Float64})
 end
 
 """
-    _detect_separation(X, s, ntr) -> NamedTuple
+    _detect_separation(X, s, ntr; maxiter = nothing, weights = nothing) -> NamedTuple
 
 Separation screen for a Bernoulli/Binomial fixed-effect design `X` (successes
 `s` out of `ntr` trials per row). Returns
 `(separated::Bool, flagged::Vector{Int}, conclusive::Bool)` where `flagged` are
 the column indices of `X` whose coefficients some separating direction moves,
-and `conclusive = false` means the iteration budget ran out (the verdict is then
-incomplete and is warned about). `maxiter` overrides the NNLS budget
-(`20q + 200` inner steps, `q` the screened rank); tests only. Rank-deficient
-(aliased) columns are not screened.
+and `conclusive = false` means the iteration budget ran out (or no active
+constraint rows remain for a non-empty design; the verdict is then incomplete
+and is warned about). `weights`, when given, screens only positive-weight rows
+(`weights .> 0`) because zero-weight rows do not enter the likelihood.
+`maxiter` overrides the NNLS budget (`20q + 200` inner steps, `q` the screened
+rank); tests only. Rank-deficient (aliased) columns are not screened.
 """
-function _detect_separation(X::AbstractMatrix, s, ntr; maxiter = nothing)
-    none = (separated = false, flagged = Int[], conclusive = true)
+function _detect_separation(X::AbstractMatrix, s, ntr; maxiter = nothing, weights = nothing)
+    if weights !== nothing
+        length(weights) == size(X, 1) || throw(DimensionMismatch(
+            "_detect_separation: weights length ($(length(weights))) != rows of X ($(size(X, 1)))"))
+        if !all(>(0), weights)
+            pos_w = findall(>(0), weights)
+            X = view(X, pos_w, :)
+            s = view(s, pos_w)
+            ntr = view(ntr, pos_w)
+        end
+    end
     A, keep, alias, alias_coef = _sep_constraints(Matrix{Float64}(X), Float64.(s), Float64.(ntr))
     q = length(keep)
-    (q == 0 || size(A, 1) == 0) && return none
+    if q == 0 || size(A, 1) == 0
+        # When columns exist to screen but no active constraint rows remain
+        # (for example, all rows have zero weight/trials or zero predictors),
+        # do not report a conclusive finite-MLE verdict (Refs #2063).
+        return (separated = false, flagged = Int[], conclusive = size(X, 2) == 0)
+    end
     m = size(A, 1)
     budget = maxiter === nothing ? _sep_max_iter(q) : maxiter
     pos = falses(m)          # rows some cone direction separates strictly
@@ -264,7 +280,18 @@ end
 _separation_guard(args...; kwargs...) = first(_separation_check(args...; kwargs...))
 
 function _separation_check(X, s, ntr, θ̂, V, μ̂, names; maxiter = nothing,
-                           near_logit::Bool = true)
+                           near_logit::Bool = true, weights = nothing)
+    if weights !== nothing
+        length(weights) == size(X, 1) || throw(DimensionMismatch(
+            "_separation_check: weights length ($(length(weights))) != rows of X ($(size(X, 1)))"))
+    end
+    if (weights !== nothing && !all(>(0), weights)) || !all(>(0), ntr)
+        keep = findall(i -> (weights === nothing || weights[i] > 0) && ntr[i] > 0, 1:size(X, 1))
+        X = view(X, keep, :)
+        s = view(s, keep)
+        ntr = view(ntr, keep)
+        μ̂ = view(μ̂, keep)
+    end
     det = _detect_separation(X, s, ntr; maxiter = maxiter)
     kind = :none
     flagged = det.flagged
@@ -276,9 +303,13 @@ function _separation_check(X, s, ntr, θ̂, V, μ̂, names; maxiter = nothing,
         # Wald SE is the real curvature: a tiny |z| there is a legitimate
         # (Hauck–Donner) result, not separation (#914 review: a far x outlier
         # made a null slope look near-separated).
-        se = [_boundary_se(V[j, j]) for j in 1:length(θ̂)]
-        xrange = [maximum(view(X, :, j)) - minimum(view(X, :, j)) for j in 1:size(X, 2)]
-        fl = near_logit ? _near_separation(μ̂, θ̂, se, xrange) : Int[]
+        fl = if near_logit && size(X, 1) > 0
+            se = [_boundary_se(V[j, j]) for j in 1:length(θ̂)]
+            xrange = [maximum(view(X, :, j)) - minimum(view(X, :, j)) for j in 1:size(X, 2)]
+            _near_separation(μ̂, θ̂, se, xrange)
+        else
+            Int[]
+        end
         if !isempty(fl)
             kind = :near; flagged = fl
         else
@@ -288,9 +319,11 @@ function _separation_check(X, s, ntr, θ̂, V, μ̂, names; maxiter = nothing,
     kind === :none && return V, false
     quiet = get(task_local_storage(), :drm_quiet_boundary, false)
     if kind === :inconclusive
+        reason = size(X, 1) == 0 ? "no positive-likelihood rows remain to screen" :
+                 "its iteration budget ran out"
         quiet || @warn """
               The separation check for this Binomial fixed-effect fit was inconclusive
-              (its iteration budget ran out). Separation is neither confirmed nor ruled
+              ($reason). Separation is neither confirmed nor ruled
               out; inspect large coefficients and standard errors, or compare with a
               penalised (Firth / MSPL) fit.
               """ separation = kind flagged_coefficients = String[]
@@ -324,17 +357,29 @@ end
 # `converged` is left unchanged (#1109). Returns `(V, nonexistent)`; the fitter
 # records `nonexistent` as `DrmFit.geometry`, which `convergence_status` reads
 # as `:degenerate` (FX3b; the twin contract is drmTMB #1554).
-function _count_mle_existence_guard(X, y, V, names; idx = 1:size(X, 2))
+function _count_mle_existence_guard(X, y, V, names; idx = 1:size(X, 2),
+                                    weights = nothing, maxiter = nothing)
+    if weights !== nothing
+        length(weights) == size(X, 1) || throw(DimensionMismatch(
+            "_count_mle_existence_guard: weights length ($(length(weights))) != rows of X ($(size(X, 1)))"))
+        if !all(>(0), weights)
+            keep = findall(>(0), weights)
+            X = view(X, keep, :)
+            y = view(y, keep)
+        end
+    end
     s = Float64.(y .> 0)
     ntr = 1 .+ s
-    det = _detect_separation(X, s, ntr)
+    det = _detect_separation(X, s, ntr; maxiter = maxiter)
     if !det.separated
         if !det.conclusive
             quiet = get(task_local_storage(), :drm_quiet_boundary, false)
+            reason = size(X, 1) == 0 ? "no positive-weight rows remain to screen" :
+                     "its iteration budget ran out"
             quiet || @warn """
-                  The Poisson / NB2 MLE-existence check was inconclusive (its
-                  iteration budget ran out). Existence is neither confirmed
-                  nor ruled out; inspect large coefficients and standard errors.
+                  The Poisson / NB2 MLE-existence check was inconclusive ($reason).
+                  Existence is neither confirmed nor ruled out; inspect large
+                  coefficients and standard errors.
                   """ separation = :inconclusive flagged_coefficients = String[]
         end
         return V, false

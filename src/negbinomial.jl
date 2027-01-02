@@ -1654,7 +1654,7 @@ function _fit_negbin2(fam::NegBinomial2, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset 
     ημ_hat = _eta_with_offset(Xμ, θ̂[1:pμ], offset)
     ησ_hat = Xσ * θ̂[(pμ+1):(pμ+pσ)]
     means = Dict(:mu => exp.(ημ_hat)); obs = Dict(:mu => Vector{Float64}(y))
-    V, nonexistent = _count_mle_existence_guard(Xμ, y, V, nmμ; idx = 1:pμ)   # sibling of #1109
+    V, nonexistent = _count_mle_existence_guard(Xμ, y, V, nmμ; idx = 1:pμ, weights = w)   # sibling of #1109, Refs #2063
     scales = Dict{Symbol,Vector{Float64}}(:sigma => _reported_sigma(ησ_hat, -20.0, 20.0, 3.0))
     _record_clamps!(scales; mu = (-20.0, 20.0), sigma = (-20.0, 20.0, 3.0))
     if !nonexistent && all(isfinite, θ̂) && _nb2_poisson_limit_undetermined(Xσ, ησ_hat, ημ_hat)
