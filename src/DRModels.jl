@@ -214,7 +214,7 @@ export AugProblem, make_problem,
 
 # Public API — the Gaussian distributional-regression front end.
 export AbstractDrmPrior, drm_priors, drm_prior_normal, drm_prior_student_t, drm_prior_ridge, drm_prior_sd_gamma, drm_prior_residual_sd_gamma, drm_prior_lkj, resolve_priors, drm_resolve_priors
-export @formula, poly, I, bf, drm_formula, drm, Gaussian, Student, SkewNormal, NegBinomial2, TruncatedNegBinomial2, TruncatedPoisson, BetaBinomial, Binomial, ZeroOneBeta, Tweedie, CumulativeLogit, cbind, meta_V, relmat, animal, phylo, spatial, temporal, phylo_interaction, offset, sd, sd_phylo, DrmFormula, BivariateDrmFormula, DrmFit,
+export @formula, poly, I, bf, drm_formula, drm, Gaussian, BivGaussian, biv_gaussian, Student, SkewNormal, NegBinomial2, TruncatedNegBinomial2, TruncatedPoisson, BetaBinomial, Binomial, ZeroOneBeta, Tweedie, CumulativeLogit, cbind, meta_V, relmat, animal, phylo, spatial, temporal, phylo_interaction, offset, sd, sd_phylo, DrmFormula, BivariateDrmFormula, DrmFit,
        coef, coefnames, vcov, loglik, loglikelihood, nobs, dof, aic, bic, fixef, re_sd, vc, ranef, sigma, corpairs, rho12, stderror, confint, coeftable, fitted, residuals, predict, predict_parameters, marginal_parameters, prediction_grid, simulate, bootstrap_ci, bootstrap_summary, bootstrap_result, bootstrap_sigma_a, check_drm, family,
        profile_result, profile_curve, parameter_surface, corpairs_data,
        drm_figure, plot_profile, plot_parameter_surface, plot_corpairs,

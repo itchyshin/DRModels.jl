@@ -32,6 +32,25 @@ exp(coef(fit, :resd)[1])      # SD of the sigma random intercept
 struct Gaussian end
 
 """
+    BivGaussian()
+
+Bivariate Gaussian family marker, drmTMB's `biv_gaussian()`. Use with a
+[`BivariateDrmFormula`](@ref) built by `bf(mu1 = …, mu2 = …, …)`; the fitter is
+the same as [`Gaussian()`](@ref) on that formula.
+"""
+struct BivGaussian end
+
+"""
+    biv_gaussian() -> BivGaussian
+
+drmTMB's spelling of the bivariate Gaussian family. `drm(f, biv_gaussian(); data)` and
+`drm(f; family = biv_gaussian(), data)`, with `f` a [`BivariateDrmFormula`](@ref), fit the
+same model as `drm(f, Gaussian(); data)`. These two forms also accept
+`missing = miss_control(rule = :drmtmb, ...)`.
+"""
+biv_gaussian() = BivGaussian()
+
+"""
     DrmFormula
 
 A bundle of one linear-predictor formula per distributional parameter, built by

@@ -21,6 +21,12 @@ struct JointMissingControl
     predictor::Symbol
 end
 
+"""drmTMB-parity spelling of `miss_control(...)` before translation to [`JointMissingControl`](@ref)."""
+struct DrmTMBMissingControl
+    response::Symbol
+    predictor::Symbol
+end
+
 function _joint_control_value(value, name::AbstractString, allowed::Tuple)
     value isa Symbol || value isa AbstractString ||
         throw(ArgumentError("miss_control: `$name` must be one of $(join(string.(allowed), ", "))"))
@@ -31,7 +37,7 @@ function _joint_control_value(value, name::AbstractString, allowed::Tuple)
 end
 
 """
-    miss_control(; response = "fail", predictor = "fail")
+    miss_control(; response = "fail", predictor = "fail", rule = nothing)
 
 Declare missing-data handling. For the joint missing-predictor frontend, the
 currently verified admission requires `predictor = "model"` and, when responses
@@ -47,12 +53,36 @@ Without an `mi(x)` term, two kinds of fit take a response policy, as in drmTMB:
 - Bivariate: `response = "drop"` (the default when no `missing` is given) keeps complete
   cases, `response = "include"` keeps partly observed rows, and `response = "fail"`
   refuses data with a missing response.
+
+With `rule = :drmtmb`, returns a drmTMB-shaped control object. Only the bivariate
+`drm(f, biv_gaussian(); ...)` and `drm(f; family = biv_gaussian(), ...)` entry points
+translate it; other `drm` routes refuse it, so leave `rule` unset there.
 """
-function miss_control(; response = "fail", predictor = "fail")
-    return JointMissingControl(
-        _joint_control_value(response, "response", (:fail, :drop, :include)),
-        _joint_control_value(predictor, "predictor", (:fail, :model)),
-    )
+function miss_control(; response = "fail", predictor = "fail", rule = nothing)
+    resp = _joint_control_value(response, "response", (:fail, :drop, :include))
+    pred = _joint_control_value(predictor, "predictor", (:fail, :model))
+    if rule === nothing
+        return JointMissingControl(resp, pred)
+    end
+    rule === :drmtmb ||
+        throw(ArgumentError("miss_control: `rule` must be :drmtmb (got $(repr(rule)))"))
+    return DrmTMBMissingControl(resp, pred)
+end
+
+"""
+    _resolve_drmTMB_missing_control(missing) -> Union{Nothing, JointMissingControl}
+
+Translate a drmTMB-parity `miss_control(rule = :drmtmb, …)` before the native
+bivariate fitter, which accepts only `JointMissingControl`.
+"""
+function _resolve_drmTMB_missing_control(missing)
+    missing === nothing && return nothing
+    missing isa JointMissingControl && return missing
+    missing isa DrmTMBMissingControl &&
+        return JointMissingControl(missing.response, missing.predictor)
+    throw(ArgumentError(
+        "drm: `missing` must be created with `miss_control(response = \"drop\" | \"include\" | \"fail\")` " *
+        "or `miss_control(rule = :drmtmb, response = …, predictor = …)`"))
 end
 
 """Predictor-only multinomial-logit marker for finite categorical imputation."""
