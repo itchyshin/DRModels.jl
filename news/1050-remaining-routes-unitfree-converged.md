@@ -11,16 +11,17 @@
   and `fit_phylo_interaction`. Estimates, log-likelihoods and covariances do not change.
   A fit stopped at its start by a loose `g_tol` now reads not converged on these routes.
   With `se = false` the Hessian is still computed for this check, unless the fit hit the
-  iteration limit. Still on the absolute rule: the flag of the sparse Gaussian
-  location-scale fits (`gaussian_sparse_lss.jl`, two places), the `sigma` random-effect
-  Laplace fits (`gaussian_locscale_phylo.jl`, and the internal fitters in `locscale_sigma.jl` and
-  `locscale_corr.jl`, which `drm()` does not reach), the
-  mixed-family pair fit (`mixed_family.jl`) and the three joint missing-data fitters
-  (`joint_missing_finite.jl`, `joint_missing_two_predictor.jl`,
-  `joint_missing_predictor.jl`), and the places where the rule only decides whether a
-  restart is run. `gaussian_rs_sigma_ranef.jl` accepts the absolute rule or a looser
-  gradient bound scaled by the objective, which still depends on predictor units.
-  Issue #1050 stays open for these. One false alarm is known: a `Gamma()` fit with
+  iteration limit. Not covered by this entry, and not yet moved
+  when it was written: the flag of the sparse Gaussian location-scale fits
+  (`gaussian_sparse_lss.jl`, two places), the `sigma` random-effect Laplace fits
+  (`gaussian_locscale_phylo.jl`, and the internal fitters in `locscale_sigma.jl` and
+  `locscale_corr.jl`, which `drm()` does not reach), the mixed-family pair fit
+  (`mixed_family.jl`), the three joint missing-data fitters (`joint_missing_finite.jl`,
+  `joint_missing_two_predictor.jl`, `joint_missing_predictor.jl`),
+  `gaussian_rs_sigma_ranef.jl` (which accepted the absolute rule or a looser gradient
+  bound that still depended on predictor units), and the places where the rule only
+  decides whether a restart is run. A later move of any of these has its own entry.
+  Issue #1050 was left open for them. One false alarm is known: a `Gamma()` fit with
   `sigma ~ 1 + (1 | g)` read `:converged` at `x` and `:not_converged` at `x * 1e6`, with the same
   log-likelihood. That fit goes through `sigma_ranef_blocks_laplace.jl`, which has a unit-free
   test of its own after the absolute one; the false alarm there is not yet explained.
