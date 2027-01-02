@@ -132,7 +132,9 @@ import ForwardDiff
     end
 
     @testset "σ-RE still rejected under REML, a correlated block beside a slope term fits" begin
-        @test_throws ArgumentError drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1 + (1 | g))),
+        # One sigma intercept with a fixed-effect mean is fitted since #2180
+        # (test_2180_reml_sigma_only.jl); a sigma slope is still refused.
+        @test_throws ArgumentError drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1 + (0 + x | g))),
                                        Gaussian(); data, method = :REML)
         # (slope-only `(0 + x | g)` REML is admitted: test/test_gaussian_reml_routes.jl)
         dh = merge(data, (; h = repeat(1:4, outer = length(data.y) ÷ 4)))

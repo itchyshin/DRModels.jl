@@ -1393,13 +1393,16 @@ implemented for:
     integrates the phylo effects and BOTH the mean and scale fixed effects — the
     restricted likelihood native drmTMB maximises, and
 (f) the Gaussian structured q2 SD routes `kind(1 + x | g)` with one `sd(g, level,
-    coef(...))` formula per coefficient (labelled or not, fixed-effect `sigma` of any shape), and
+    coef(...))` formula per coefficient (labelled or not, fixed-effect `sigma` of any shape),
 (g) any other set of Gaussian random effects on the mean that ML fits, with fixed effects on
     `sigma`: random slopes, correlated blocks, several terms, structured terms alone or (except
     `spatial`) beside ordinary ones, and `meta_V`. `β_μ` is integrated out exactly (`0.5·logdet(Xμ′V⁻¹Xμ) −
-    0.5·pμ·log 2π`).
+    0.5·pμ·log 2π`), and
+(h) one ordinary random intercept on `sigma`, `sigma ~ … + (1 | g)`, with a fixed-effect
+    mean (#2180): one joint Laplace approximation over the sigma effects and both
+    coefficient blocks, as native drmTMB.
 
-A random effect on `sigma` other than (e) and the labelled `(1 | p | g)` pair, an ordinary correlated block
+A random effect on `sigma` other than (e), (h), and the labelled `(1 | p | g)` pair, an ordinary correlated block
 with `sd()` formulas, and temporal terms stay rejected. REML likelihoods are
 not comparable across fixed-effect structures.
 
@@ -2119,7 +2122,8 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         # REML (opt-in) is implemented for (a) the fixed-effect univariate
         # Gaussian location–scale cell and (b) a single mean random intercept
         # `(1 | g)` on the Woodbury spine (#439), plus the shapes (c)-(g) below
-        # (including `meta_V(v)` with ordinary `(1 | g)` intercepts, (g)). σ-RE,
+        # (including `meta_V(v)` with ordinary `(1 | g)` intercepts, (g)), and one ordinary sigma
+        # intercept with a fixed-effect mean, (h). Other σ-RE shapes,
         # structured / phylo + meta, and non-Gaussian REML stay rejected.
         # The bivariate q=4 path has its own REML gate.
         # `_re_kind` stops at q = 2; a q = 3, 4 correlated block `(1 + x + z | g)` is classified here.
@@ -2200,9 +2204,20 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             length(all_structured) == 1 && !isempty(re) && all(k -> k in (:intercept, :slope), re_kinds_reml)
         reml_two_structured = reml_gauss_ok && length(all_structured) == 2 && isempty(re) &&
             structured_slope === nothing && _is_intercept_design(Xσ) && algorithm in (:auto, :gls, :lbfgs)
+        # (i) #2180: ONE ordinary random intercept on sigma, `sigma ~ … + (1 | g)`, with a fixed-effect
+        # mean. drmTMB moves beta_mu and beta_sigma into TMB's random block and reports one Laplace
+        # approximation over (u, beta_mu, beta_sigma); `_fit_sigma_ranef_gaussian_reml` computes that
+        # restricted objective. No mean random effect, label, structured term, meta_V, temporal term or
+        # missing response; sigma slopes, two sigma terms and `sd(g, sigma) ~ …` stay refused.
+        reml_sigma_only = isempty(re) && length(sigma_re) == 1 &&
+            _kind_reml(sigma_re[1][1]) === :intercept && _gsl_re_label(sigma_re[1][1]) === nothing &&
+            structured === nothing && structured_sigma === nothing && metav === nothing &&
+            sigma_meta === nothing && temporal_term === nothing && isempty(all_structured) &&
+            length(_collect_structured(rhs[:mu])) == 0 && !has_missing_response
         (ordinary_mean_intercept || corr_mean_slope || phylo_mean_only ||
          reml_scalar_slope || reml_multi_scalar || reml_dense_structured || reml_phylo_slope ||
          reml_corr_multi || reml_corr_crossed || reml_meta || reml_structured_plus || reml_two_structured ||
+         reml_sigma_only ||
          (isempty(re) && isempty(sigma_re) && structured === nothing &&
           metav === nothing && length(_collect_structured(rhs[:mu])) == 0)) ||
             throw(ArgumentError("drm: method = :REML is not implemented for this model on the " *
@@ -2211,7 +2226,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 "terms, phylo / relmat / animal / spatial terms alone, the first three beside ordinary ones, two structured " *
                 "intercepts with `sigma ~ 1`, and `meta_V(v)` with random intercepts; for every sd() LSS route; and for " *
                 "the bivariate structured routes (q=2 and q=4). Not available: a random " *
-                "effect on `sigma` (except the labelled pair `(1 | p | g)` in both mu and sigma, and `phylo` " *
+                "effect on `sigma` (except one ordinary intercept with a fixed-effect mean, the labelled pair `(1 | p | g)` in both mu and sigma, and `phylo` " *
                 "on `sigma`) and most models with missing responses. Use method = :ML (the default) for this " *
                 "model."))
     end
@@ -2404,6 +2419,11 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             return _drm_gaussian_sigma_ranef_blocks(f, fam, y, Xμ, Xσ, re, sigma_re, nmμ, nmσ, data, g_tol, true)
         sgrp = sigma_re[1][2]
         gidx, G = _group_index(getproperty(data, sgrp); col = sgrp)
+        # #2180: admitted by the REML gate above (`reml_sigma_only`); the restricted objective is
+        # always drmTMB's Laplace one (`marginal` other than `:LA` is refused with REML).
+        method === :REML &&
+            return _withformula(_fit_sigma_ranef_gaussian_reml(fam, y, Xμ, Xσ, gidx, G, nmμ, nmσ,
+                                                               sgrp, g_tol), f)
         return _withformula(_fit_sigma_ranef_gaussian(fam, y, Xμ, Xσ, gidx, G, nmμ, nmσ, sgrp, g_tol;
                                                       laplace = laplace, aghq = aghq), f)
     end
