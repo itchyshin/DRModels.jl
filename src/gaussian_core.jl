@@ -4926,7 +4926,10 @@ _reference_scalar(v) = v
                     margin = :mean_reference, n = 50, weights = :equal)
 
 Build a column table for [`predict`](@ref) or [`predict_parameters`](@ref)
-using caller-supplied fitted rows. `focal` names predictors to sweep, and `at`
+using caller-supplied fitted rows. The grid holds the predictors of the fixed-effect
+terms of the fit's formulas; grouping columns and variables that are only random slopes
+are left out, so `predict` on the grid gives the value with random effects at zero. A
+fit with no fixed-effect predictor gives an empty grid. `focal` names predictors to sweep, and `at`
 overrides the automatic sweep values for those predictors. `n` limits the
 number of automatically generated values for a numeric predictor.
 
@@ -5024,9 +5027,11 @@ function _prediction_grid_predictors(formula, columns)
         end
     end
     predictors = Symbol[]
+    # Fixed-effect terms only, as drmTMB: a grouping column, or a variable that is only a
+    # random slope, is not in the grid, and `predict` without it gives the population value.
     for (_, form) in formula.forms
         rhs = form isa StatsModels.FormulaTerm ? form.rhs : form
-        for k in StatsModels.termvars(rhs)
+        for k in _fixed_columns(rhs)
             haskey(columns, k) && !(k in responses) && push!(predictors, k)
         end
     end

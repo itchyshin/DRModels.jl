@@ -71,6 +71,39 @@ using Statistics
         @test all(v -> isfinite(v) && v > 0, params[:sigma])
     end
 
+    @testset "Grouping columns are left out, as in drmTMB" begin
+        n = 120
+        id = repeat(1:10, inner = 12)
+        g2 = repeat(["u", "v", "w"], 40)
+        xr = randn(rng, n)
+        s = randn(rng, n)
+        w = collect(range(-1, 1; length = 10))[id]
+        u = randn(rng, 10)
+        yr = 1.0 .+ 0.5 .* xr .+ u[id] .+ 0.3 .* randn(rng, n)
+        d = (; y = yr, x = xr, s, w, id, g2)
+        s1 = @formula(sigma ~ 1)
+        cases = [
+            (bf(@formula(y ~ x + (1 | id)), s1), (:x,)),
+            (bf(@formula(y ~ x + (1 | id) + (1 | g2)), s1), (:x,)),
+            (bf(@formula(y ~ x + (1 + s | id)), s1), (:x,)),
+            (bf(@formula(y ~ x + (0 + s | id)), s1), (:x,)),
+            (bf(@formula(y ~ x + (1 | id)), s1, @formula(sd(id) ~ w)), (:x, :w)),
+            # a grouping column that is also a fixed predictor stays
+            (bf(@formula(y ~ x + g2 + (1 | g2)), s1), (:x, :g2)),
+        ]
+        for (form, names) in cases
+            m = DRModels.drm(form, Gaussian(); data = d)
+            for kw in ((;), (; focal = :x, n = 4), (; margin = :empirical))
+                grid = prediction_grid(m, d; kw...)
+                @test keys(grid) == names
+                @test DRModels.predict(m, grid) == DRModels.predict(m, merge(grid, (; id = fill(1, length(grid.x)))))
+                params = DRModels.predict_parameters(m, grid)
+                @test all(isfinite, params[:mu])
+            end
+            @test_throws ArgumentError prediction_grid(m, d; focal = :id)
+        end
+    end
+
     @testset "Validation" begin
         @test_throws ArgumentError prediction_grid(fit, data; margin = :other)
         @test_throws ArgumentError prediction_grid(fit, data; weights = :other)
