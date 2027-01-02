@@ -38,7 +38,13 @@ function dense_binomial_animal_iid_laplace(y, X, animal_index, iid_index,
             end
             rate *= 0.5
         end
-        rate > 1e-8 || error("independent animal-plus-IID Laplace mode did not converge")
+        # No descent step: accept a floating-point rounding stall at the optimum
+        # only when the Newton decrement is negligible (matching #2135 and the
+        # crossed Binomial dense Laplace reference).
+        if rate <= 1e-8
+            dot(grad, step) < 1e-9 && break
+            error("independent animal-plus-IID Laplace mode did not converge")
+        end
     end
     eta = eta_fixed + M * u
     p = 1.0 ./ (1.0 .+ exp.(-eta))

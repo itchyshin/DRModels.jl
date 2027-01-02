@@ -1,0 +1,1 @@
+- Accepted negligible-Newton-decrement rounding stalls (`dot(grad, step) < 1e-9`) in the independent dense Laplace references in `test/test_binomial_animal_slope_iid_sd_regression.jl` and its sibling `test/test_binomial_animal_iid_sd_regression.jl`, matching `test_binomial_crossed_sd_regression.jl` (Refs #2135).
