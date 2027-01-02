@@ -115,8 +115,12 @@ end
         @test_throws ErrorException grouping(bad)
     end
     # Unusual but valid levels stay accepted.
-    for labels in ([Inf, 1.0], [-Inf, 1.0], ["", "a"], ["a", "  "])
+    for labels in (["", "a"], ["a", "  "])
         @test grouping(labels)[3] == 2
+    end
+    # Infinite labels are refused by the shared `_group_index` rule.
+    for labels in ([Inf, 1.0], [-Inf, 1.0])
+        @test_throws ArgumentError grouping(labels)
     end
     for bad in (nothing, "g", 1, Symbol(""), Symbol("  "), :absent)
         @test_throws ErrorException grouping([1, 2]; group = bad)

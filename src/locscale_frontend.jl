@@ -205,7 +205,7 @@ function _ls_frontend_grouping(lc, data, tree, K, A, coords)
     labels = getproperty(data, lc.group)
     labels isa AbstractVector && !isempty(labels) ||
         error("location–scale grouping column must be a non-empty vector")
-    # `""` and `Inf` are ordinary levels; only a missing-value code is refused.
+    # `""` is an ordinary level. `_group_index` refuses non-finite numeric labels.
     all(x -> !ismissing(x) && x !== nothing && (!(x isa Number) || !isnan(x)), labels) ||
         error("location–scale group labels must not be missing or NaN")
     if lc.structkind === :iid
