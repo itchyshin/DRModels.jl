@@ -421,6 +421,14 @@ df <- do.call(rbind, lapply(rows, function(r) as.data.frame(r, stringsAsFactors 
 df$drmtmb_version <- as.character(utils::packageVersion("drmTMB"))
 df$R_boot <- R_boot
 df$seed <- boot_seed
+# Provenance stamp (#473): record WHICH drmTMB build produced these rows, from the
+# single definition in drmtmb_provenance_lib.R (same convention as parity_classc.R).
+.tools_dir <- tryCatch({
+  f <- grep("^--file=", commandArgs(FALSE), value = TRUE)
+  if (length(f)) dirname(sub("^--file=", "", f[1])) else "tools"
+}, error = function(e) "tools")
+source(file.path(.tools_dir, "drmtmb_provenance_lib.R"))
+df$drmtmb_code_hash <- drmtmb_code_hash()
 write.table(df, out_path, sep = "\t", row.names = FALSE, quote = FALSE)
 cat(sprintf("\nwrote %s\n", out_path))
 
