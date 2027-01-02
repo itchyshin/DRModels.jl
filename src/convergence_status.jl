@@ -203,10 +203,10 @@ end
 # Positive definiteness does not change when each coordinate is divided by a positive scale, but the
 # eigenvalue test loses it to rounding when the coordinates differ by many orders of magnitude (two
 # responses in units 1e9 apart gave variances from 1e-10 to 1e10, and 27 of 60 good fits read
-# `:degenerate`). The bivariate ordinary `(1 | p | g)` routes are tested on the covariance in the
-# units of `_twin_se_scales`; every other fit is tested on its covariance as it is.
+# `:degenerate`). Every bivariate fit is tested on the covariance in the units of
+# `_twin_se_scales`; every other fit is tested on its covariance as it is.
 function _twin_vcov_for_pd_test(fit, V::AbstractMatrix)
-    ((_is_biv_ordinary_re_fit(fit) || _is_biv_sigma_re_fit(fit)) &&
+    (fit.formula isa BivariateDrmFormula &&
      size(V, 1) == size(V, 2) == length(fit.theta)) || return V
     sc = _twin_se_scales(fit)
     return V ./ (sc * sc')
@@ -290,6 +290,11 @@ function _twin_small_re_sds(fit::DrmFit)
     catch err
         err isa ArgumentError || rethrow()
         return small
+    end
+    # `re_sd` also lists the SDs of the Gaussian phylo location-scale blocks (#2167). They are
+    # not part of this rule, so the status of those fits is what it was.
+    for (p, r) in fit.blocks
+        (p === :resd_mu || p === :resd_sigma) && delete!(d, first(_phylo_block_sd(fit, p, r)))
     end
     direct_keys = Set{Symbol}()
     for (p, r) in fit.blocks
@@ -383,8 +388,13 @@ _diagnostic_objective(nll) = nll
 
 function _fit_objective_gradient(fit::DrmFit)
     nll = fit.nll
-    nll === nothing && return nothing
     θ = Vector{Float64}(fit.theta)
+    if nll === nothing
+        restricted = fit.nllgrad
+        restricted isa _IntegratedREMLObjective || return nothing
+        g = restricted.gradient(θ)
+        return g !== nothing && all(isfinite, g) ? g : nothing
+    end
 
     if nll isa _FitObjectiveGradient
         g = zeros(length(θ))
@@ -477,9 +487,11 @@ end
 
 # `NaN` when the fit stores no objective or it cannot be evaluated.
 function _fitting_objective_value(fit::DrmFit)
-    fit.nll === nothing && return NaN
+    restricted = fit.nllgrad
+    integrated = fit.nll === nothing && restricted isa _IntegratedREMLObjective
+    fit.nll === nothing && !integrated && return NaN
     return try
-        Float64(_fitting_objective(fit)(fit.theta))
+        Float64(integrated ? restricted.objective(fit.theta) : _fitting_objective(fit)(fit.theta))
     catch err
         err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         NaN
@@ -557,11 +569,40 @@ function _objective_hessian(objective, score!, θ::Vector{Float64})
     return all(isfinite, H) ? Matrix{Float64}(H) : nothing
 end
 
+# The curvature of an integrated REML criterion, over the parameters it was minimised in. The
+# integrated-out coefficients have no variance here (NaN), so the Newton step leaves them unscored.
+function _integrated_reml_curvature(fit::DrmFit)
+    restricted = fit.nllgrad
+    restricted isa _IntegratedREMLObjective || return nothing
+    θ = Vector{Float64}(fit.theta)
+    outer = restricted.outer
+    function score!(g, α)
+        t = copy(θ); t[outer] = α
+        full = restricted.gradient(t)
+        g .= full === nothing ? NaN : full[outer]
+        return g
+    end
+    try
+        H = _finite_hessian_from_gradient(score!, θ[outer]; require_pd = false)
+        all(isfinite, H) || return nothing
+        F = cholesky(Symmetric(H); check = false)
+        isposdef(F) || return (positive_definite=false, finite_se=false, inflated_se=false)
+        V = fill(NaN, length(θ), length(θ))
+        V[outer, outer] = inv(F)
+        se = _twin_standard_errors(V[outer, outer])
+        return (positive_definite=true, finite_se=!isempty(se) && all(isfinite, se),
+                inflated_se=_twin_inflated_se(se), covariance=V)
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
+    end
+end
+
 # Check curvature only when requested for a fit that deliberately skipped SEs.
 # The covariance is temporary and is not attached to the returned fit.
 function _twin_objective_curvature(fit::DrmFit)
     nll = fit.nll
-    nll === nothing && return nothing
+    nll === nothing && return _integrated_reml_curvature(fit)
     reml = nll isa _FitObjectiveGradient && fit.estim_method !== :MAP
     score! = fit.estim_method === :MAP ? nothing : reml ? nll.gradient! :
         nll isa LocScaleObjective ? _ls_public_score(nll) : fit.nllgrad
@@ -641,9 +682,11 @@ parameters held by prior curvature.
 [`is_converged`](@ref) and [`converged`](@ref) are `true` only for
 `:converged`. The raw optimiser flag is `fit.converged`. A [`Student`](@ref) fit
 (univariate or bivariate) whose fitted degrees of freedom exceed `1000` in every
-row (`1/nu < 1e-3`, the Gaussian limit) is `:boundary` instead of `:converged`;
-a fit already `:not_converged` or `:degenerate` keeps that status. If standard
-errors were skipped, this check evaluates the objective Hessian when available;
+row (`1/nu < 1e-3`, the Gaussian limit) or reach the lower finite-variance boundary
+in every row (`nu - 2 < 1e-6` on the working coordinate while published `nu > 2`) is
+`:boundary` instead of `:converged`; a fit already `:not_converged` or `:degenerate`
+(including one with an invalid response-scale `nu <= 2` or `NaN`) keeps that status.
+If standard errors were skipped, this check evaluates the objective Hessian when available;
 it does not add standard errors to the fit. This curvature check can be expensive
 for models with many parameters.
 
@@ -681,6 +724,9 @@ function _status_boundary_params(fit::DrmFit, active_bounds, geometry_ok::Bool)
     # #969: the likelihood is flat in the nu coefficients there, so there is no
     # interior optimum and no valid Wald SE. A failed geometry stays `:degenerate`.
     geometry_ok && _student_all_gaussian_limit(fit) && add("nu", :gaussian_limit)
+    # Refs #2070: Student ν at the lower finite-variance boundary (ν → 2⁺, η → −∞).
+    # Gated on geometry_ok so an invalid response-scale nu <= 2 or NaN stays :degenerate.
+    geometry_ok && _student_all_lower_boundary(fit) && add("nu", :finite_variance_boundary)
     geometry_ok && haskey(fit.scales, :nb2_poisson_limit) && add("sigma", :nb2_poisson_limit)
     return unique!(out)
 end
@@ -769,7 +815,7 @@ end
 - `converged`: `convergence_status === :converged`, as [`is_converged`](@ref).
 - `convergence_status`: the status.
 - `boundary_params`: a vector of `(name, kind)`, one for each parameter at a boundary. `kind` is
-  `:re_sd`, `:re_cor`, `:rho12`, `:heywood`, `:temporal`, `:gaussian_limit`, `:nb2_poisson_limit` or `:zero_mass`.
+  `:re_sd`, `:re_cor`, `:rho12`, `:heywood`, `:temporal`, `:gaussian_limit`, `:finite_variance_boundary`, `:nb2_poisson_limit` or `:zero_mass`.
 - `pd_hessian`: whether the Hessian is positive definite; `missing` when it was not computed.
 - `max_gradient`: how far one more Newton step would move any parameter, in standard errors,
   `max_i |(H⁻¹ g)_i| / SE_i`. The status needs at most `0.001`. This is not the raw gradient. It is

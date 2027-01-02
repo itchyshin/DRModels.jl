@@ -45,7 +45,8 @@ distributional parameter (`sigma` defaults to `~ 1`).
 | `gaussian()` | `Gaussian()` | `sigma` |
 | `student()` | `Student()` | `sigma`, `nu` |
 | `skew_normal()` | `SkewNormal()` | `sigma`, `nu` (slant `alpha`; moment form on both sides) |
-| `poisson()` | `Poisson()` | — (mean only); `zi` on both sides; `hu` is refused on both sides (no hurdle Poisson, #726) |
+| `poisson()` | `Poisson()` | — (mean only); `zi` on both sides; `hu` is refused on both sides (#726; the hurdle Poisson is the next row) |
+| `truncated_poisson()` | `TruncatedPoisson()` | — (mean only); add `hu` for the hurdle Poisson model on both sides |
 | `nbinom2()` | `NegBinomial2()` | `sigma` (dispersion `θ = 1/σ²`); `zi` on both sides; Julia also accepts `hu` here (the R hurdle is the next row) |
 | `truncated_nbinom2()` | `TruncatedNegBinomial2()` | `sigma` (dispersion `θ = 1/σ²`); add `hu` for the hurdle NB2 model on both sides |
 | `beta_family()` | `Beta()` | `sigma` (precision `φ = 1/σ²`) |
@@ -136,7 +137,7 @@ These coefficients are on the log residual standard-deviation scale.
 | build a covariate grid for prediction | `prediction_grid(reference; predictor = values, …)` |
 | `simulate(fit)` (fresh random effects, `re.form = NA`) | `simulate(fit; data)` (fresh random effects, `re = :marginal`; `re = :zero` sets them to zero; random-effect fits need `data`, except temporal fits can simulate their full marginal chain without it) |
 | `summary(fit)` | `summary(fit)` (prints the Wald coefficient table) |
-| `weights(fit)` | `weights(fit)`: the prior weights from `drm(...; weights = w)`, or `nothing` (fixed-effect ML routes, Gaussian or Poisson with one `(1 | g)`, Gaussian `meta_V`, the residual bivariate Gaussian, Student-t and lognormal, and the bivariate Gaussian with the same `(1 | p | g)` on both means, ML and REML; other routes refuse `weights =`) |
+| `weights(fit)` | `weights(fit)`: the prior weights from `drm(...; weights = w)`, or `nothing` (fixed-effect ML routes, Gaussian or Poisson with one `(1 | g)` (Poisson also with `zi`), Gaussian `meta_V`, the residual bivariate Gaussian, Student-t and lognormal, and the bivariate Gaussian with the same `(1 | p | g)` on both means, ML and REML; other routes refuse `weights =`) |
 | `drm_control(maxit =, start =, multi_start =, se =)` | `control = DRMControl(maxit =, start =, multi_start =, se =)`; `maxit` / `start` / `multi_start` on fixed-effect routes and on one mean random intercept `(1 | g)` (Gaussian, Poisson, NegBinomial2, Gamma, Beta, LogNormal, Student, Binomial; other mixed models refuse them, #1219), `se = false` on every route (`control_info(fit)` reports what it did) |
 | `obj$gr(opt$par)` / `sdreport()$cov.fixed` | `gradient(fit)` / `hessian(fit)` (negative log-likelihood, `coef(fit)` order and scale) |
 | `family(fit)` | `family(fit)` |
