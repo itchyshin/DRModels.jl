@@ -31,7 +31,8 @@ to use the fitted rows. `response` must be omitted on a univariate model.
 
 For a bivariate Gaussian marginal use `rule=:drmtmb` and `response=1` or
 `response=2`. The probabilities use the same sampling variance as
-[`fitted_distribution`](@ref).
+[`fitted_distribution`](@ref). With `rule=:drmtmb` a `Bool` threshold is refused, as
+drmTMB refuses it.
 
 Only fixed-effect fits are covered, as in [`fitted_distribution`](@ref): a univariate fit
 with a random or structured term on `mu` or `sigma`, or with [`meta_V`](@ref),
@@ -61,6 +62,9 @@ exceedance(fit::DrmFit, threshold, newdata, lower_tail::Bool; response=nothing, 
 
 function exceedance(fit::DrmFit, threshold, newdata, lower_tail::Bool, response; rule=:native)
     if rule === :drmtmb
+        values = threshold isa Union{AbstractArray,Tuple} ? threshold : (threshold,)
+        any(v -> v isa Bool, values) && throw(ArgumentError(
+            "exceedance: with rule=:drmtmb the threshold must be numeric, not Bool"))
         fd = fitted_distribution(fit, newdata, response; rule)
         return ExceedanceVector(fd.p(threshold; lower_tail), false)
     end
