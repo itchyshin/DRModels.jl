@@ -88,6 +88,16 @@ Bernoulli × NB2 exception. A formula that removes the intercept (`~ 0`,
 The margins are **frozen**: `fit_1` and `fit_2` are used as fitted and are never
 re-estimated. Reported uncertainty is therefore conditional on them.
 
+Fit both margins on the same complete rows in the same order. Pairing is
+positional. A fit with `control=DRMControl()` that drops no rows records
+column digests for the complete input table, including for intercept-only
+fits. Other fits record fitted predictors. Shared columns are checked in row
+order. For legacy fits or margins with no shared evidence, you must verify
+alignment yourself. The same applies when a fit dropped rows, for example for
+a missing predictor: two margins that dropped different rows but kept the same
+number can be accepted although they pair different observations.
+An equal row count alone cannot establish that the observations match.
+
 Implemented pair classes are Gaussian × Bernoulli, Gaussian × NB2,
 Bernoulli × Bernoulli, Bernoulli × NB2, and NB2 × NB2. A Binomial margin must
 represent Bernoulli observations on these routes. The accepted classes have
@@ -121,6 +131,7 @@ function associate_pairs(fit_1::DrmFit, fit_2::DrmFit; kernel = nothing,
     _assoc_guard_margin(fit_2, "fit_2")
 
     pc, comps = _assoc_components(fit_1, fit_2)
+    _check_pair_alignment(fit_1, fit_2)
     loglik, n = _assoc_loglik_for(pc, comps)
 
     # Multistart on a bounded scalar: the profile is not assumed unimodal, and
@@ -480,6 +491,43 @@ function _assoc_guard_margin(f::DrmFit, name::AbstractString)
 end
 
 # ── shared margin extractors ─────────────────────────────────────────────────
+
+const _PAIR_SOURCE_KEY = :__pair_source_digest__
+
+# Store order-sensitive column digests, not a reference to mutable input data.
+function _record_pair_source!(fit, data)
+    fit isa DrmFit && fit.formula isa DrmFormula &&
+        fit.family isa Union{Gaussian,Binomial,NegBinomial2} || return
+    data === nothing && return
+    try
+        cols = Tables.columntable(data)
+        n = nobs(fit)
+        all(col -> length(col) == n, values(cols)) || return
+        fit.formula.schema_cache[][_PAIR_SOURCE_KEY] =
+            Dict(k => _column_digest(col, 1:n) for (k, col) in pairs(cols))
+    catch err
+        # As with _record_predictor_digest!, an unreadable auxiliary column
+        # must not invalidate an otherwise successful fit.
+        err isa InterruptException && rethrow()
+    end
+    return
+end
+
+function _pair_row_digest(fit)
+    fit.formula isa DrmFormula || return nothing
+    source = get(fit.formula.schema_cache[], _PAIR_SOURCE_KEY, nothing)
+    return source === nothing ? _predictor_digest(fit) : source
+end
+
+function _check_pair_alignment(a, b)
+    left, right = _pair_row_digest(a), _pair_row_digest(b)
+    (left === nothing || right === nothing) && return
+    for k in keys(left)
+        haskey(right, k) && left[k] != right[k] || continue
+        throw(ArgumentError("associate_pairs: the two margins must be fitted on identical " *
+            "complete analysis data in identical row order. Recorded values differ for `$k`."))
+    end
+end
 
 function _assoc_same_rows(n1::Int, n2::Int)
     n1 == n2 || throw(ArgumentError("associate_pairs: the two fits must share the " *
