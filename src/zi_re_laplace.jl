@@ -212,14 +212,30 @@ function _drm_zi_re_laplace(f::DrmFormula, fam; data, g_tol::Real = 1e-8, start 
     # Prior `weights` (#2169): admitted for Poisson + `zi` only (`_ctl_weights_latent_ok`); every
     # fit and restart below minimises the same weighted objective.
     pw = fam isa Poisson ? _ctl_weights_or_nothing(n) : nothing
-    run = st -> _fit_indep_re_laplace(fitfam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol; start = st, offset = off, prior_w = pw)
-    run_sharp = kind isa Val{:zip} && pν >= 2 ?
-        (st -> _fit_indep_re_laplace(fitfam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, min(g_tol, 1e-10); start = st, offset = off, prior_w = pw)) :
-        run
-    fit = run(start)
-    start === nothing && kind isa Union{Val{:zip},Val{:zinb},Val{:tnb},Val{:hnb}} &&
-        (fit = _zi_re_restarts(fit, run, run_sharp, kind, fitfam, y, Xμ, Xσ, Xν, nmμ, nmν, g_tol, off))
-    start === nothing && kind isa Val{:skew} && (fit = _skew_re_slant_restarts(fit, run, size(Xμ, 2) + size(Xσ, 2) + 1, pν))
+    run_at = (st, tol; warn_wall = true) ->
+        _fit_indep_re_laplace(fitfam, kind, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, tol; start = st, offset = off, prior_w = pw, warn_wall)
+    if kind isa Val{:skew}
+        run = st -> run_at(st, g_tol)
+        fit = run(start)
+        start === nothing && (fit = _skew_re_slant_restarts(fit, run, size(Xμ, 2) + size(Xσ, 2) + 1, pν))
+    else
+        # Each run warns into its own records, keyed by its covariance, and only those of the
+        # returned fit are kept: nobody sees a discarded restart (#2060).
+        records = IdDict{Any,_GuardRecords}()
+        quiet = tol -> st -> begin
+            recs = _GuardRecords()
+            f_st = _with_own_guard_records(() -> run_at(st, tol; warn_wall = false), recs)
+            records[f_st.vcov] = recs
+            f_st
+        end
+        run = quiet(g_tol)
+        run_sharp = kind isa Val{:zip} && pν >= 2 ? quiet(min(g_tol, 1e-10)) : run
+        fit = run(start)
+        start === nothing &&
+            (fit = _zi_re_restarts(fit, run, run_sharp, kind, fitfam, y, Xμ, Xσ, Xν, nmμ, nmν, g_tol, off))
+        _keep_guard_records!(records[fit.vcov])
+        haskey(fit.scales, :cond_logsd_wall) && _warn_indep_logsd_wall()
+    end
     return _withformula(fit, f)
 end
 
@@ -263,7 +279,8 @@ end
 # 0, -1, 1, random-effect log SD log(0.3). Refits run only on default starts.
 # A refit replaces the first fit only if its log-likelihood is higher (or equal and it converged).
 # If restarts find no valid candidate, `converged` is cleared so a spike with non-PD vcov is not
-# returned as converged. One exception (#1470): a fit whose only fault is the zero-mass predictor
+# returned as converged. A fit whose only fault is a random-effect SD at zero also keeps the
+# flag (#2060, `_zi_re_collapsed_sd_only`). One more exception (#1470): a fit whose only fault is the zero-mass predictor
 # at 15 or beyond keeps the optimiser flag and is marked as a boundary fit (`:boundary`).
 # Zero-inflated Poisson with `zi ~ x` on `(1 | g)` can converge at a worse mode (DRModels.jl#1371);
 # restarts run whenever the default fit fails the validity gate (including converged defaults with
@@ -302,6 +319,21 @@ function _zi_re_restart_valid(ft::DrmFit, ok)
     ll2 = _zi_re_loglik_at_theta(ft)
     isfinite(ll2) || return false
     return abs(ll2 - ll) <= _ZI_RE_RESTART_LL_RTOL * max(1.0, abs(ll))
+end
+
+# #2060: a fit whose only fault is a random-effect SD at zero. The covariance is NaN in that
+# log-SD coordinate, so `_zi_re_restart_valid` refuses it, but the optimiser did finish: the rest
+# of the covariance is positive definite and the log-likelihood is reproduced. A fit at the
+# log-SD search wall is not covered.
+function _zi_re_collapsed_sd_only(fit::DrmFit, ok)
+    ok(fit) && !haskey(fit.scales, :cond_logsd_wall) || return false
+    any(p -> first(p) === :resd, fit.blocks) || return false
+    zero_sd = [k for k in _block_range(fit, :resd) if fit.theta[k] < _TWIN_LOG_RE_SD_BOUNDARY]
+    isempty(zero_sd) && return false
+    keep = setdiff(eachindex(fit.theta), zero_sd)
+    _twin_vcov_positive_definite(fit.vcov[keep, keep]) || return false
+    ll = _zi_re_loglik_at_theta(fit)
+    return isfinite(ll) && abs(ll - fit.loglik) <= _ZI_RE_RESTART_LL_RTOL * max(1.0, abs(fit.loglik))
 end
 
 function _zi_re_pick_best(best::DrmFit, cand::DrmFit, valid)
@@ -413,7 +445,7 @@ function _zi_re_restarts(fit::DrmFit, run, run_sharp, kind::Val, fam, y, Xμ, X�
     if best.converged && !valid(best) && at_boundary(best) &&
             _zi_re_restart_valid(best, ft -> ft.converged && isfinite(ft.loglik) && ft.loglik > -1e17)
         best.scales[:zi_eta_boundary] = [maximum(abs, Xν * best.theta[νr])]
-    elseif best.converged && !valid(best)
+    elseif best.converged && !valid(best) && !_zi_re_collapsed_sd_only(best, ok)
         best = DrmFit(best.family, best.blocks, best.coefnames, best.theta,
             best.vcov, best.loglik, best.nobs, false, best.means, best.obs, best.scales, best.formula,
             best.nll, best.nllgrad, best.ranef, best.estim_method, best.reml_loglik, best.ml_loglik,
