@@ -1,0 +1,1 @@
+| 2027-01-01 | **Phylogenetic penalty sweep** (Refs #2138) | Julia 1.13.5, one thread, five files | 291/291 passed. Compared repeated scales and custom settings with drmTMB 58d51ecda on Totoro. | Codex |
