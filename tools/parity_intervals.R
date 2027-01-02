@@ -268,6 +268,35 @@ list(
     },
     formula = function() bf(y ~ x, sigma ~ 1, zoi ~ 1, coi ~ 1),
     family  = function() zero_one_beta()
+  ),
+  # fe_biv_lognormal. Bivariate lognormal (mu1 = y1 ~ x, mu2 = y2 ~ x,
+  # sigma1 = ~ 1, sigma2 = ~ 1, rho12 = ~ 1), fixed effects. The draw is the
+  # committed Workflow G fixture (drmTMB tests/testthat/test-julia-family-biv_lognormal.R,
+  # n = 600, seed 20260905), so this interval receipt sits on the same fit as
+  # the point/SE receipts. Target for profile and bootstrap is fixef:mu1:x
+  # (bivariate models have mu1/mu2 rather than univariate mu).
+  list(
+    id    = "fe_biv_lognormal",
+    label = "Bivariate lognormal (mu1/mu2 ~ x, sigma1/sigma2/rho12 ~ 1), fixed effects",
+    parm  = "fixef:mu1:x",
+    build = function() {
+      set.seed(20260905L)
+      n <- 600L
+      x <- rnorm(n)
+      s1 <- 0.5
+      s2 <- 0.8
+      rho <- 0.6
+      z1 <- rnorm(n)
+      z2 <- rho * z1 + sqrt(1 - rho^2) * rnorm(n)
+      data.frame(
+        y1 = exp(0.4 + 0.9 * x + s1 * z1),
+        y2 = exp(-0.2 + 0.5 * x + s2 * z2),
+        x = x
+      )
+    },
+    formula = function() bf(mu1 = y1 ~ x, mu2 = y2 ~ x,
+                            sigma1 = ~ 1, sigma2 = ~ 1, rho12 = ~ 1),
+    family  = function() biv_lognormal()
   )
 )
 
@@ -377,7 +406,8 @@ for (cell in cells) {
       # recorded UNSUPPORTED_JULIA -- a DRIVER convention gap that was being read as
       # an engine limitation. Measured otherwise: with an explicit parm the bridge
       # returns finite bootstrap intervals for 7 non-Gaussian families.
-      parm_m <- if (m %in% c("profile", "bootstrap")) "fixef:mu:x" else NULL
+      cell_parm <- if (!is.null(cell$parm)) cell$parm else "fixef:mu:x"
+      parm_m <- if (m %in% c("profile", "bootstrap")) cell_parm else NULL
       a <- get_ci(ft, m, parm_m); b <- get_ci(fj, m, parm_m)
       if (!a$ok && !b$ok) {
         rec$status <- "UNSUPPORTED_BOTH"; rec$note <- one_line(a$note)
