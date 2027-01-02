@@ -599,8 +599,8 @@ function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;
     end
     od = Optim.NLSolversBase.only_fg!(fg!)
 
-    res = Optim.optimize(
-        od, θ0,
+    run_lbfgs(start, iters) = Optim.optimize(
+        od, start,
         # alphaguess scaled=true: the FIRST step is α/‖g‖ (gradient-normalised),
         # so a huge init gradient (fresh/poorly-scaled data) can't make the first
         # step overshoot → fixes the 1-iter quit AND the at-scale Λ→NaN blow-up.
@@ -612,9 +612,37 @@ function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;
         # correct criterion is RELATIVE OBJECTIVE CHANGE (info-geometry-scout.md,
         # pain #3). Require 2 successive sub-tol steps to avoid a premature stop.
         Optim.Options(g_tol = g_tol, f_reltol = f_reltol, successive_f_tol = 3,
-                      iterations = iterations,
+                      iterations = iters,
                       show_trace = show_trace, show_every = 1),
     )
+    res = run_lbfgs(θ0, iterations)
+    n_iterations = Optim.iterations(res)
+    n_f_calls, n_g_calls = Optim.f_calls(res), Optim.g_calls(res)
+    # A pivot of L can collapse to 0 on the wrong side of the optimum (#1988). Continue from
+    # the reflected column, at most three times (one per pivot with entries below it), within
+    # the caller's iteration budget.
+    # Trial points start their inner Newton cold: the mode at `res` is a poor start for them, and
+    # theirs must not become the start of the final evaluation at `res`.
+    cold_fg!(F, G, θ) = (u_cache[] = nothing; fg!(F, G, θ))
+    for _ in 1:3
+        n_iterations < iterations || break
+        û_res = u_cache[]
+        f_res = _objective_at_minimizer_fg(cold_fg!, res)
+        start = _q4_reflect_collapsed_pivot(cold_fg!, Optim.minimizer(res), o6)
+        if start !== nothing
+            u_cache[] = nothing
+            next = run_lbfgs(start, iterations - n_iterations)
+            n_iterations += Optim.iterations(next)
+            n_f_calls += Optim.f_calls(next)
+            n_g_calls += Optim.g_calls(next)
+            if _objective_at_minimizer_fg(fg!, next) < f_res
+                res = next
+                continue
+            end
+        end
+        u_cache[] = û_res
+        break
+    end
 
     θ_hat = Optim.minimizer(res)
     β_hat, lc_hat = unpack_theta(prob, θ_hat)
@@ -630,11 +658,50 @@ function fit_q4_sparse_tmb(prob::AugProblem, Q_cond::SparseMatrixCSC;
             _q4_fit_status(prob, Q_cond, θ_hat, -nll_mean * length(prob.leaf_node),
                            Optim.converged(res); pinned = θ_zero, n_newton = n_newton) :
             :not_assessed,
-        iterations = Optim.iterations(res),
+        iterations = n_iterations,
         g_residual = Optim.g_residual(res),
-        f_calls = Optim.f_calls(res),
-        g_calls = Optim.g_calls(res),
+        f_calls = n_f_calls,
+        g_calls = n_g_calls,
     )
+end
+
+"""
+    _q4_reflect_collapsed_pivot(fg!, θ, o6) -> Union{Vector{Float64}, Nothing}
+
+A point with a lower objective than `θ`, found by reflecting a collapsed column of the Cholesky
+factor `L`, or `nothing` when there is none. `θ[o6+1:o6+10]` is the log-Cholesky vector and
+`fg!(F, G, θ)` the objective of `fit_q4_sparse_tmb`.
+
+`Λ = LLᵀ` does not change when a whole column of `L` changes sign, so the Λ on the far side of
+`L[j, j] = 0` are those with `L[j, j] > 0` and the entries below it negated. `log(L[j, j])`
+cannot cross 0: if the objective still falls towards negative `L[j, j]`, the optimiser drives
+`L[j, j]` to 0 and stops, because the gradient in `log(L[j, j])` is `L[j, j] * ∂f/∂L[j, j]`.
+Negating the entries below then gives nearly the same Λ, from which the objective falls as
+`L[j, j]` grows.
+"""
+function _q4_reflect_collapsed_pivot(fg!, θ::Vector{Float64}, o6::Int)
+    G = fill(NaN, length(θ))
+    f = fg!(true, G, θ)
+    isfinite(f) || return nothing
+    noise = 1e-9 * (1 + abs(f))                     # rounding error must not restart the fit
+    for (j, k) in ((1, 1), (2, 5), (3, 8))          # k: position of L[j, j] in lc
+        below = (o6 + k + 1):(o6 + k + 4 - j)
+        # The objective must fall towards negative L[j, j]; a zero column has no other side.
+        (G[o6 + k] > 0 && any(!iszero, @view θ[below])) || continue
+        # Grow L[j, j] tenfold at a time for as long as the objective does not rise. Away from a
+        # collapsed pivot the first trial is already worse, so this costs one evaluation.
+        best, f_best = nothing, f
+        trial = copy(θ)
+        trial[below] .*= -1
+        for _ in 1:40
+            trial[o6 + k] += log(10)
+            f_trial = fg!(true, nothing, trial)
+            f_trial <= f_best + noise || break
+            f_trial < f_best && ((best, f_best) = (copy(trial), f_trial))
+        end
+        f_best < f - noise && return best
+    end
+    return nothing
 end
 
 # `_engine_fit_status` (convergence_status.jl) for the q=4 engine at θ = [β; log-Cholesky Λ],
