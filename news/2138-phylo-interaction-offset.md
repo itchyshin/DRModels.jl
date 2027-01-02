@@ -1,0 +1,1 @@
+- **Two-tree `phylo_interaction` fits accept mean `offset(...)` terms (Refs #2138).** Gaussian (intercept, varying `sigma`, and slope), Poisson, and NegBinomial2 `phylo_interaction` formulas now honor `offset(...)` on `mu` during fitting, conditional mode recovery, and `predict(fit, newdata)`, matching `drmTMB`. Offsets on `sigma` remain refused.
