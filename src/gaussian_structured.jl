@@ -22,8 +22,14 @@ Structured random-intercept marker with a user-supplied relatedness matrix:
 drm(bf(@formula(y ~ x + relmat(1 | id)), @formula(sigma ~ 1)), Gaussian(); data, K = K)
 ```
 
-`K` is the correlation/relatedness matrix over the levels of `id`, ordered as
-they first appear in `data`. The marginal stays Gaussian (closed-form).
+For a univariate Gaussian model, supply the covariance `K` or its precision
+`Q`. Use `ids` to label the rows and columns in matrix order. Without labels
+the order is that of first appearance in `data`. With a mean intercept or
+independent intercept and slope, `V` adds a known sampling covariance in
+observation order. For example, `drm(f, Gaussian(); data, Q, ids, V)`.
+A dense `V` with REML requires a constant residual scale. Matching
+`relmat(1 | id)` intercepts on the mean and log scale estimate their
+correlation by maximum likelihood with a Laplace approximation.
 """
 relmat(x) = x   # marker; intercepted during formula parsing
 
@@ -534,7 +540,7 @@ end
 # structured marker last. DENSE assembly (n×n), like
 # `_fit_two_structured_gaussian`; a sparse/Woodbury spine is a follow-up.
 function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol;
-                                        reml::Bool = false)
+                                        reml::Bool = false, sampling = nothing)
     n = length(y)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     m = length(comps)
@@ -548,11 +554,11 @@ function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ,
     end
     const_2pi = 0.5 * n * log(2π)
 
-    function nll(θ)
+    function nll(θ, restrict = false)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
         ημ = Xμ * βμ; ησ = Xσ * βσ
         T = eltype(θ)
-        V = zeros(T, n, n)
+        V = sampling === nothing ? zeros(T, n, n) : Matrix{T}(sampling)
         for k in 1:m
             V .+= exp(2 * θ[pμ+pσ+k]) .* ZKZt[k]
         end
@@ -564,12 +570,16 @@ function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ,
         Vfac = cholesky(Symmetric(V); check = false)
         issuccess(Vfac) || return convert(T, 1e18)
         r = y .- ημ
-        return 0.5 * (logdet(Vfac) + dot(r, Vfac \ r)) + const_2pi
+        val = 0.5 * (logdet(Vfac) + dot(r, Vfac \ r)) + const_2pi
+        restrict || return val
+        return _reml_add_restriction(val, Symmetric(Xμ' * (Vfac \ Xμ)), pμ)
     end
 
     # REML (exact for Gaussian): nll_ML + ½ logdet(Xμ′V⁻¹Xμ) − ½ pμ log(2π), as in the other routes.
-    ZFs = reml ? [c[4] === nothing ? Zs[k] : Zs[k] * _psd_factor(c[4]) for (k, c) in enumerate(comps)] : Zs
+    ZFs = reml && sampling === nothing ? [c[4] === nothing ? Zs[k] : Zs[k] * _psd_factor(c[4]) for (k, c) in enumerate(comps)] : Zs
     function nll_reml(θ)
+        # The diagonal-error QR and AI solvers cannot absorb off-diagonal sampling error.
+        sampling === nothing || return nll(θ, true)
         Z̃ = reduce(hcat, [exp(θ[pμ+pσ+k]) .* ZFs[k] for k in 1:m])
         return _reml_add_restriction(nll(θ), _reml_xtvinvx_qr(Z̃, exp.(-(Xσ * θ[pμ+1:pμ+pσ])), Xμ), pμ)
     end
@@ -586,7 +596,7 @@ function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
     # rescaled predictor trips on the same stationary fit.
     present(start) = _present_search(reml ? nll_reml : nll, something(start, θ0), g_tol)
-    found = reml ? _reml_fit(() -> _fit_aireml_general(y, Xμ, Xσ, [_AITerm(c[2], c[3], c[1], c[4]) for c in comps]),
+    found = reml && sampling === nothing ? _reml_fit(() -> _fit_aireml_general(y, Xμ, Xσ, [_AITerm(c[2], c[3], c[1], c[4]) for c in comps]),
                              present, nll_reml) : present(nothing)
     θ̂, H, converged = found.theta, found.H, found.converged
     # `V` is assigned after the gradient call: the objective closure assigns an
@@ -603,7 +613,7 @@ function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ,
     eta_rows = zeros(n)
     blup = let
         βμ = θ̂[1:pμ]; βσ = θ̂[(pμ+1):(pμ+pσ)]
-        Vh = zeros(n, n)
+        Vh = sampling === nothing ? zeros(n, n) : copy(sampling)
         for k in 1:m
             Vh .+= exp(2 * θ̂[pμ+pσ+k]) .* ZKZt[k]
         end
@@ -642,7 +652,7 @@ end
 # every `:resd` name (and `re_sd`/`vc`/`ranef` key) stays unique.
 function _drm_gaussian_structured_plus_ranef(fam::Gaussian, structured, re, metav, y, Xμ, Xσ,
         nmμ, nmσ, data; K, A, tree, algorithm::Symbol, penalty, g_tol,
-        reml::Bool = false)
+        reml::Bool = false, sampling = nothing, provider_index = nothing, slope = nothing)
     kind, sgrp = structured
     marker = "$(kind)(1 | $(sgrp))"
     metav === nothing ||
@@ -683,6 +693,16 @@ function _drm_gaussian_structured_plus_ranef(fam::Gaussian, structured, re, meta
         # Rows → tree leaves BY NAME / tip index (#482), never first-seen order.
         gidx = _phylo_mean_leaf_index(phy, getproperty(data, sgrp))
         push!(comps, (ones(n), gidx, phy.n_leaves, _phylo_correlation(phy), String(sgrp)))
+    elseif provider_index !== nothing
+        G = size(K, 1)
+        push!(comps, (ones(n), provider_index, G, K, String(sgrp)))
+        if slope !== nothing
+            _require_finite_data_column(data, slope)
+            w = Float64.(_table_column(data, slope))
+            label = "$(sgrp):$(slope)"
+            any(c -> c[5] == label, comps) && throw(ArgumentError("duplicate slope `$label`"))
+            push!(comps, (w, provider_index, G, K, label))
+        end
     else  # :relmat / :animal — K over the levels in first-seen order
         gidx, G = _group_index(getproperty(data, sgrp); col = sgrp)
         Kmat = _resolve_structured_matrix(kind, sgrp, G; K = K, A = A, tree = nothing, coords = nothing)
@@ -690,7 +710,7 @@ function _drm_gaussian_structured_plus_ranef(fam::Gaussian, structured, re, meta
         _checked_relmat_symmetric(Kmat, sgrp)
         push!(comps, (ones(n), gidx, G, Kmat, String(sgrp)))
     end
-    return _fit_structured_ranef_gaussian(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; reml)
+    return _fit_structured_ranef_gaussian(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; reml, sampling)
 end
 
 # Coordinate-spatial structured intercept: K(ρ) = exp(-d/ρ) from site distances,
@@ -1185,4 +1205,191 @@ function _remap_resid_block(fit::DrmFit)
                   fit.nobs, fit.converged, fit.means, fit.obs, fit.scales,
                   fit.formula, fit.nll, fit.nllgrad, fit.ranef,
                   fit.estim_method, fit.reml_loglik, fit.ml_loglik, fit.marginal)
+end
+
+# Invert the full precision before selecting levels. Inverting Q[observed,observed]
+# would condition on the absent effects instead of integrating them out.
+function _relmat_provider(data, grp, K, Q, ids)
+    (K === nothing) != (Q === nothing) ||
+        throw(ArgumentError("drm: supply exactly one of `K` and `Q` for relmat"))
+    input = something(K, Q)
+    name = K === nothing ? "Q" : "K"
+    if ids === nothing
+        ids = if !(input isa AbstractMatrix) && Tables.istable(input)
+            Tables.columnnames(Tables.columns(input))
+        else
+            unique(_group_key.(_table_column(data, grp)))
+        end
+    end
+    any(ismissing, ids) && throw(ArgumentError("drm: missing relmat label"))
+    labels = string.(_group_key.(collect(ids)))
+    allunique(labels) || throw(ArgumentError("drm: relmat labels must be unique"))
+    M = _finite_user_matrix(input, name)
+    size(M) == (length(labels), length(labels)) ||
+        throw(ArgumentError("drm: supply one label per row and column of `$name`"))
+    factor = _checked_relmat_chol(M, grp)
+    return Q === nothing ? M : Matrix(inv(factor)), labels
+end
+
+function _relmat_indices(labels, levels, grp)
+    pos = Dict(label => i for (i, label) in enumerate(labels))
+    return map(levels) do level
+        get(pos, string(_group_key(level))) do
+            throw(ArgumentError("drm: level `$level` of `$grp` has no relmat row"))
+        end
+    end
+end
+
+function _fit_relmat_sampling(f, fam, data, grp, K, labels, V, method, algorithm, g_tol)
+    _drm_entry_guard(f, fam, data; K)
+    _ctl_require_default_route(fam, false, "dense sampling covariance")
+    method in (:ML, :REML) || throw(ArgumentError("drm: use :ML or :REML"))
+    rhs = Dict(f.forms)
+    fixed, re, meta, marker, _, _, slope =
+        _split_ranef(rhs[:mu]; allow_relmat_intercept_slope=true)
+    scale, sre, smeta, smarker = _split_ranef(rhs[:sigma])
+    paired = smarker === (:relmat, grp) && isempty(re) && slope === nothing &&
+        length(_collect_structured(rhs[:sigma])) == 1
+    (length(f.forms) == 2 && marker == (:relmat, grp) &&
+     length(_collect_structured(rhs[:mu])) == 1 && meta === nothing &&
+     isempty(sre) && smeta === nothing && (smarker === nothing || paired)) ||
+        throw(ArgumentError("drm: use one relmat mean term with fixed sigma predictors or matching relmat intercepts"))
+
+    cols = Tables.columntable(data)
+    keep = _formula_response_observed_mask(f, cols)
+    n = length(keep)
+    V === nothing || (V isa AbstractMatrix && size(V) == (n, n)) ||
+        throw(ArgumentError("drm: `V` needs one row and column per observation"))
+    # The sampling matrix follows observations by position. Group effects still
+    # use the full provider, even for a level with no measured response.
+    predictors = union(_predictor_columns(f), [grp], last.(re))
+    slope === nothing || push!(predictors, slope)
+    for (lhs, _) in re
+        append!(predictors, StatsModels.termvars(lhs))
+    end
+    for col in unique(predictors)
+        haskey(cols, col) || throw(ArgumentError("drm: missing column `$col`"))
+        keep .&= map(v -> !(ismissing(v) || (v isa AbstractFloat && isnan(v))), cols[col])
+    end
+    any(keep) || throw(ArgumentError("drm: no complete observations for relmat"))
+    if !all(keep)
+        _warn_dropped_response("drm: dropped $(count(!, keep)) of $n incomplete rows and their sampling covariances")
+        _drop_scope_weight_rows!(keep)
+        cols = _subset_rows_narrowed(cols, keep)
+    end
+    _ctl_refuse_cut_weights()
+    all(isone, _ctl_weights(count(keep))) || throw(ArgumentError(
+        "drm: weights cannot be combined with a full sampling covariance"))
+    sampling = if V === nothing
+        zeros(count(keep), count(keep))
+    else
+        S = _require_symmetric_finite_covariance(V[keep, keep], "sampling covariance V")
+        _require_meta_V_variances(diag(S), "V")
+        eigmin(Symmetric(S)) >= -sqrt(eps(Float64)) * maximum(abs, S) ||
+            throw(ArgumentError("drm: `V` must be positive semidefinite"))
+        S
+    end
+    index = _relmat_indices(labels, cols[grp], grp)
+    y, Xμ, nmμ = _design(f.response, fixed, cols; schema_cache=f.schema_cache, schema_key=:mu)
+    _, Xσ, nmσ = _design(f.response, scale, cols; schema_cache=f.schema_cache, schema_key=:sigma)
+    size(Xσ, 2) > 0 || throw(ArgumentError("drm: sigma needs at least one fixed effect"))
+    method === :REML && !_is_intercept_design(Xσ) &&
+        throw(ArgumentError("drm: REML with relmat on the mean and dense V requires sigma ~ 1"))
+    _check_fixed_design_rank((:mu, Xμ, nmμ), (:sigma, Xσ, nmσ))
+    if paired
+        method === :ML && algorithm === :auto || throw(ArgumentError(
+            "drm: matching relmat mean and scale intercepts require ML and algorithm = :auto"))
+        return _withformula(_fit_relmat_pair(fam, y, Xμ, Xσ, nmμ, nmσ, grp, K, index, sampling, g_tol), f)
+    end
+    fit = _drm_gaussian_structured_plus_ranef(fam, marker, re, nothing, y, Xμ, Xσ,
+        nmμ, nmσ, cols; K, A=nothing, tree=nothing, algorithm, penalty=nothing,
+        g_tol, reml=method === :REML, sampling, provider_index=index, slope)
+    return _withformula(fit, f)
+end
+
+# Conditional observation covariance S = V + diag(exp(2η)). With t = S⁻¹r,
+# the log-scale score of the negative log density is exp(2η) .* (diag(S⁻¹) - t²).
+# Differentiate it before projecting the two scores onto the whitened fields.
+function _relmat_pair_joint(v, deriv, r0, eta0, M, D, sampling)
+    r = r0 - M * v
+    e = exp.(2 .* (eta0 + D * v))
+    S = cholesky(Symmetric(sampling + Diagonal(e)); check=false)
+    if !issuccess(S) || !all(isfinite, e)
+        return Inf, fill(NaN, length(v)), zeros(length(v), length(v))
+    end
+    t = S \ r
+    value = (length(r)*log(2π) + logdet(S) + dot(r, t) + dot(v, v)) / 2
+    deriv || return value, nothing, nothing
+    P = inv(S)
+    ge = e .* (diag(P) .- t.^2)
+    gradient = v - M' * t + D' * ge
+    cross = M' * (P .* (2 .* e .* t)') * D
+    Hscale = Diagonal(2 .* ge) + 2 .* (e * e') .* P .* (2 .* (t * t') .- P)
+    H = I + M' * P * M + cross + cross' + D' * Hscale * D
+    return value, gradient, H
+end
+
+function _fit_relmat_pair(fam, y, Xμ, Xσ, nmμ, nmσ, grp, K, index, sampling, g_tol)
+    n, p = size(Xμ)
+    s = p+1:p+size(Xσ, 2)
+    G = size(K, 1)
+    2G <= _GSL_MAX_LATENT || throw(ArgumentError("drm: too many levels for dense relmat Laplace"))
+    L = Matrix(cholesky(Symmetric(K)).L)
+    Z = L[index, :]
+    function joint(θ)
+        r0 = y - Xμ * θ[1:p]
+        eta0 = Xσ * θ[s]
+        M = exp(θ[end-1]) .* hcat(Z, zeros(n, G))
+        ρ = _GLSP_COR_CAP * tanh(θ[end-2])
+        D = exp(θ[end]) .* hcat(ρ .* Z, sqrt(1 - ρ^2) .* Z)
+        return (v, deriv) -> _relmat_pair_joint(v, deriv, r0, eta0, M, D, sampling)
+    end
+
+    # One Newton update at the mode supplies its implicit first derivative
+    # for the log determinant, as in the Gaussian sigma SD fitter.
+    function laplace(θ, mode)
+        evaluate = joint(θ)
+        _, g, H = evaluate(mode, true)
+        v = mode - cholesky(Symmetric(H)) \ g
+        value, _, Hv = evaluate(v, true)
+        return value + logdet(cholesky(Symmetric(Hv))) / 2
+    end
+    function fg(θ, start, grad)
+        evaluate = joint(θ)
+        isfinite(first(evaluate(start, false))) ||
+            return grad ? (1e18, fill(NaN, length(θ)), start, false) : (1e18, start, false)
+        v, ok = _gsl_mode(evaluate, start)
+        value, _, H = evaluate(v, true)
+        if !ok || !isfinite(value) || !isposdef(Symmetric(H))
+            return grad ? (1e18, fill(NaN, length(θ)), v, false) : (1e18, v, false)
+        end
+        ll = value + logdet(cholesky(Symmetric(H))) / 2
+        grad || return ll, v, true
+        g = ForwardDiff.gradient(t -> laplace(t, v), θ)
+        return ll, g, v, all(isfinite, g)
+    end
+    β = Xμ \ y
+    initial = log(std(y - Xμ * β) / sqrt(2) + eps())
+    # The shared optimizer applies boundary polishing to the final log SD.
+    θ0 = [β; initial; zeros(length(s)-1); 0.0; initial; log(0.3)]
+    θhat, minimum_nll, conv, vc, nll, grad! = _ordinary_laplace_optimize(
+        fg, θ0, n, 2G, g_tol; se=true, context="Gaussian relmat mean and scale")
+    # Distinct names keep the dual-valued Newton update local to laplace().
+    cold, mode, ok = fg(θhat, zeros(2G), false)
+    ok && abs(cold - minimum_nll) < 1e-6 || (conv = false)
+    ρhat = _GLSP_COR_CAP * tanh(θhat[end-2])
+    u = exp(θhat[end-1]) .* (L * mode[1:G])
+    b = exp(θhat[end]) .* (L * (ρhat .* mode[1:G] + sqrt(1 - ρhat^2) .* mode[G+1:end]))
+    q = length(θhat)
+    blocks = [:mu => 1:p, :sigma => s, :cor => (q-2):(q-2), :resd => (q-1):q]
+    names = [:mu => nmμ, :sigma => nmσ, :cor => ["cor(mu, sigma | $grp)"],
+             :resd => [String(grp), "$(grp)_logsigma"]]
+    means = Dict(:mu => Xμ * θhat[1:p])
+    eta = Xσ * θhat[s]
+    scales = Dict(:sigma => exp.(eta + b[index]), :sigma_fixed => exp.(eta),
+                  :sigma_random_effect => b, :sigma_group_index => Float64.(index))
+    _record_cond_fit!(scales, u[index])
+    fit = DrmFit(fam, blocks, names, θhat, vc, -minimum_nll, n, conv, means, Dict(:mu => y), scales)
+    effects = Dict(grp => u, Symbol(grp, "_logsigma") => b)
+    return _withranef(_withmarginal(_withnll(fit, nll, grad!), :Laplace), effects)
 end

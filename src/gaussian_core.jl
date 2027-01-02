@@ -1328,6 +1328,9 @@ Univariate Gaussian fits support fixed effects plus the structured-effect
 markers documented under [`phylo`](@ref), [`spatial`](@ref), [`animal`](@ref),
 [`relmat`](@ref), and [`meta_V`](@ref).
 
+For `relmat(1 | g)`, use `ids` to label the rows and columns of `K` or
+`Q`. A separate `V` supplies sampling covariances in observation order.
+
 `ids = …` labels the rows of the relatedness matrix `A` of an `animal(1 | g)`
 term, so `A` is matched to the data by label instead of by order of first
 appearance (see [`animal`](@ref)).
@@ -1453,13 +1456,11 @@ An `mi(x)` joint formula models its missing predictors rather than dropping
 them.
 """
 @drm_entry function drm(f::DrmFormula, fam::Gaussian; kwargs...)
-    # #974: a dense known sampling covariance is consumed by the BIVARIATE
-    # route only; on this route `V` used to end in a bare MethodError.
-    haskey(kwargs, :V) &&
-        throw(ArgumentError("drm: `V = …` (a dense known sampling covariance) is supported " *
-            "for the bivariate Gaussian route only, `bf(mu1 = …, mu2 = …, …)` with " *
-            "`meta_vcov_bivariate`. For a univariate model, known diagonal sampling variances " *
-            "go in the formula as `meta_V(v)`; a dense univariate `V` is not implemented yet."))
+    if haskey(kwargs, :V) && _marker_group(f, relmat) === nothing
+        throw(ArgumentError("drm: `V = …` requires a Gaussian relmat mean effect or the " *
+            "bivariate Gaussian route with `meta_vcov_bivariate`. For diagonal sampling " *
+            "variances use `meta_V(v)`."))
+    end
     if haskey(kwargs, :se)
         accepted = collect(Symbol, _accepted_kwargs(_drm_gaussian_fit, f, fam))
         for k in (:control, :weights)
@@ -1597,7 +1598,27 @@ function _gaussian_fit_on_engine(f, fam; kw...)
     return _with_reml_engine(() -> _drm_gaussian_fit(f, fam; kw...), _REMLEngine(:lbfgs))
 end
 
-function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = nothing, Ainv = nothing, tree = nothing, coords = nothing, g_tol::Real = 1e-8, algorithm::Symbol = :auto, method::Symbol = :ML, profile_ci::Bool = false, phylo_coupled::Bool = false, penalty = nothing, sparse = nothing, impute = nothing, missing = nothing, marginal::Symbol = :LA, ids = nothing, priors = nothing)
+function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, Q = nothing, V = nothing, A = nothing, Ainv = nothing, tree = nothing, coords = nothing, g_tol::Real = 1e-8, algorithm::Symbol = :auto, method::Symbol = :ML, profile_ci::Bool = false, phylo_coupled::Bool = false, penalty = nothing, sparse = nothing, impute = nothing, missing = nothing, marginal::Symbol = :LA, ids = nothing, priors = nothing)
+    # Match the full relatedness provider before any missing rows change group order.
+    paired_relmat = length(f.forms) == 2 &&
+        all(part -> _animal_group_term(last(part), relmat) !== nothing, f.forms)
+    if V !== nothing || paired_relmat || Q !== nothing ||
+       (ids !== nothing && K !== nothing && A === nothing && Ainv === nothing && coords === nothing)
+        grp = _marker_group(f, relmat)
+        grp === nothing && throw(ArgumentError("drm: a relatedness matrix requires a relmat term"))
+        rel_ids = A === nothing && Ainv === nothing && coords === nothing ? ids : nothing
+        C, labels = _relmat_provider(data, grp, K, Q, rel_ids)
+        if V !== nothing || paired_relmat
+            (all(isnothing, (A, Ainv, tree, coords, penalty, sparse, impute, missing, priors)) &&
+             !profile_ci && !phylo_coupled && marginal === :LA && !_has_joint_mi(f)) ||
+                throw(ArgumentError("drm: unsupported extra options for this Gaussian relmat model"))
+            return _fit_relmat_sampling(f, fam, data, grp, C, labels, V, method, algorithm, g_tol)
+        end
+        levels = unique(_group_key.(_table_column(data, grp)))
+        perm = _relmat_indices(labels, levels, grp)
+        K = C[perm, perm]
+        rel_ids === nothing || (ids = nothing)
+    end
     f = _default_structured_q2_sd(f, fam; method)   # bare structured (1 + x | g): default `sd(…, coef(·)) ~ 1` (ML; REML for Gaussian animal, relmat, spatial)
     Tables.istable(priors) && (priors = _table_priors_for_model(f, fam, data, priors))
     A, ids = _ainv_as_labelled_A(f, data, A, Ainv, ids)   # `Ainv` (precision) -> labelled covariance `A`
