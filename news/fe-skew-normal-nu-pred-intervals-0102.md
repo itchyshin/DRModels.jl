@@ -1,0 +1,1 @@
+- Added R-bridge Wald, profile, and parametric bootstrap interval parity receipts (`tools/parity_fe_skew_normal_nu_pred.R`, `docs/dev-log/evidence/parity-intervals.tsv`, `test/test_parity_fe_skew_normal_nu_pred.jl`) for `fe_skew_normal_nu_pred` (`bf(y ~ x, sigma ~ 1, nu ~ z), family = skew_normal()`, targeting `fixef:nu:z`) against installed `drmTMB 0.9.0` (Refs #563).
