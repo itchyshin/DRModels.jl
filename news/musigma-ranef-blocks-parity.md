@@ -1,0 +1,3 @@
+- Fixed `src/sigma_ranef_blocks_laplace.jl` (`_fit_sigma_blocks_laplace`) so:
+  - `control = DRMControl(se = false)` skips the finite-difference Hessian via `_ctl_se` (recording `control_info(fit).se === :skipped` and avoiding spurious singular-Hessian warnings on boundary fits) instead of computing and discarding it;
+  - `_finite_hessian_from_gradient` is called with `require_pd = false` and `context = what` is forwarded to `_vcov_from_hessian`, so tiny negative roundoff on a flat zero-SD boundary coordinate does not wipe out interior standard errors while `_vcov_from_hessian` still guards genuine saddles and drops flat coordinates;

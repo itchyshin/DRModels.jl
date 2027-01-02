@@ -219,8 +219,10 @@ function _fit_sigma_blocks_laplace(fam, y, Xμ, Xσ, blocks, nmμ, nmσ, g_tol, 
         end
     end
     if se
-        Hθ = _finite_hessian_from_gradient(grad!, θ̂; context = what)
-        V = all(isfinite, Hθ) ? Matrix(_vcov_from_hessian(Hθ)) : fill(NaN, ntheta, ntheta)
+        V = _ctl_se(θ̂) do
+            Hθ = _finite_hessian_from_gradient(grad!, θ̂; require_pd = false, context = what)
+            all(isfinite, Hθ) ? Matrix(_vcov_from_hessian(Hθ; context = what)) : fill(NaN, ntheta, ntheta)
+        end
     end
 
     # Conditional modes and fitted quantities at θ̂.
