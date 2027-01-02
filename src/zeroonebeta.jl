@@ -16,7 +16,8 @@ import Distributions
     ZeroOneBeta()
 
 Zero-one-inflated beta family for proportions on the closed interval `[0,1]`
-(values may be exactly 0 or 1). Parameters: `mu` (logit; beta mean on the
+with at least one observed value strictly between 0 and 1.
+Parameters: `mu` (logit; beta mean on the
 interior), `sigma` (log; precision `φ = 1/σ²`), `zoi` (logit; probability the
 value is a boundary 0/1), `coi` (logit; probability of 1 given a boundary).
 Mirrors `drmTMB`'s `zero_one_beta`. `fitted` returns the unconditional mean
@@ -47,6 +48,11 @@ fit_phy = drm(bf(@formula(y ~ x + phylo(1 | species)), @formula(sigma ~ 1),
 ```
 """
 struct ZeroOneBeta end
+
+function _zeroonebeta_require_interior(y)
+    any(yi -> 0 < yi < 1, y) || throw(ArgumentError(
+        "ZeroOneBeta() requires at least one interior response (0 < y < 1) to estimate mu and sigma."))
+end
 
 # `marginal` on `ZeroOneBeta`: `:LA` (the default, any case) keeps every route as it was; `:Laplace` is admitted
 # for exactly one ordinary random intercept `(1 | g)` on the mean (fixed-effect `sigma`, `zoi` and `coi` formulas
@@ -123,6 +129,7 @@ function _drm_zeroonebeta_fit(f::DrmFormula, fam::ZeroOneBeta; data, tree = noth
     _, Xc, nmc = _design(f.response, get(rhs, :coi, ConstantTerm(1)), data)
     all(yi -> 0 <= yi <= 1, y) ||
         error("ZeroOneBeta() requires responses in the closed interval [0, 1]")
+    _zeroonebeta_require_interior(y)
     if st !== nothing
         isempty(re) ||
             error("ZeroOneBeta() phylo structured effects cannot be combined with ordinary random effects yet")
@@ -210,6 +217,7 @@ function _drm_zeroonebeta_sd_regression(f::DrmFormula, fam::ZeroOneBeta;
     _, Xc, nmc = _design(f.response, get(rhs, :coi, ConstantTerm(1)), data)
     all(yi -> 0 <= yi <= 1, y) || throw(ArgumentError(
         "ZeroOneBeta() requires responses in the closed interval [0, 1]"))
+    _zeroonebeta_require_interior(y)
     gidx, G = _group_index(getproperty(data, grp))
     Zg, nmsd = _sd_group_design(f.response, target.rhs, data, gidx, G, grp;
         schema_cache = f.schema_cache, schema_key = target.key)
