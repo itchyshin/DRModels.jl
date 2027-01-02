@@ -44,19 +44,22 @@ using Test
     # End to end: fitted ησ past the family's ±4 bound, phylo log-SD interior.
     # The SE block must warn and fall back (never throw).
     #
-    # `y` is a frozen Julia 1.10.12 draw (MersenneTwister(1080); log σ = 2.6 x
-    # past ±4; NB2 size r = exp(-2 clamp(ησ, -4, 4)); phylo σ = 0.35).
-    # `Distributions.NegativeBinomial` RNG is not stable across 1.10 → 1.13;
-    # the 1.13 redraw collapsed phylo log-SD below `_SE_LOGSD_LO` and made
-    # this look like an SD-floor fallback instead of the ησ-clamp path.
+    # `y` is a frozen draw (StableRNG(1080); log μ = 0.6 + 0.3 x + u, u ~ N(0, 1.4² C);
+    # log σ = 2.6 x past ±4; NB2 size r = exp(-2 clamp(ησ, -4, 4))).
+    # Frozen because `Distributions.NegativeBinomial` RNG is not stable across
+    # Julia 1.10 → 1.13, and generated with phylo σ = 1.4 so the true MLE has an
+    # interior phylogenetic SD (`log σ_phylo ≈ +0.51`, well above `_SE_LOGSD_LO`)
+    # even after NB2 phylo polish (#2142); the earlier weak-signal draw (σ = 0.35)
+    # had its true MLE at the lower SD clamp and only stayed above `-7` before
+    # polishing stopped premature termination.
     p, m = 8, 6
     phy = random_balanced_tree(p; branch_length = 0.20)
     species = repeat(1:p, inner = m)
     n = length(species)
     x = collect(range(-1.7, 1.7; length = n))
-    y = [1.0, 2.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 4.0, 1.0,
-         2.0, 1.0, 2.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0,
-         6.0, 0.0, 1.0, 0.0, 0.0, 15.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    y = [5.0, 5.0, 3.0, 3.0, 2.0, 1.0, 3.0, 2.0, 6.0, 5.0, 5.0, 3.0,
+         5.0, 5.0, 12.0, 8.0, 10.0, 11.0, 1.0, 1.0, 3.0, 2.0, 3.0, 3.0,
+         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 16.0, 0.0, 2.0, 0.0,
          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     @test length(y) == n
     fit = @test_logs (:warn, r"falling back to the value-based finite-difference Hessian") match_mode = :any drm(

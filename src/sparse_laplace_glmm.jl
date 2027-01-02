@@ -945,6 +945,7 @@ end
 # when the finite-difference polish throws as well.
 function _poisson_laplace_polish(nll, grad!, res_fast, g_tol, polish_iterations)
     θp = Optim.minimizer(res_fast)
+    f_fast = Optim.minimum(res_fast)
     opts = Optim.Options(g_tol = g_tol, iterations = polish_iterations)
     rp = try
         Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θp), θp, Optim.LBFGS(), opts)
@@ -952,13 +953,36 @@ function _poisson_laplace_polish(nll, grad!, res_fast, g_tol, polish_iterations)
         err isa InterruptException && rethrow(err)
         nothing
     end
-    rp !== nothing && Optim.minimum(rp) <= Optim.minimum(res_fast) && return rp
-    return try
+    if rp !== nothing
+        f_rp = Optim.minimum(rp)
+        if isfinite(f_rp) && f_rp <= f_fast
+            return rp
+        end
+        # Near a flat interior optimum, warm-start inner-Newton jitter (~1e-10 in 0.5*logdet(H))
+        # can make f_rp read slightly above f_fast even when rp genuinely converged along the
+        # flat direction. Keep rp when it stays within that noise band AND strictly cuts the
+        # analytic gradient norm (on a clamped boundary step, f_rp rises by ~1e-3 and ‖g‖∞
+        # blows up, so it still falls through to the finite-difference fallback).
+        if isfinite(f_rp) && f_rp <= f_fast + 1e-9 * (1 + abs(f_fast))
+            improved_grad = try
+                gf = zeros(length(θp)); grad!(gf, θp)
+                gp = zeros(length(θp)); grad!(gp, Optim.minimizer(rp))
+                all(isfinite, gf) && all(isfinite, gp) && norm(gp, Inf) < 0.5 * norm(gf, Inf)
+            catch err
+                err isa InterruptException && rethrow(err)
+                false
+            end
+            improved_grad && return rp
+        end
+    end
+    rfd = try
         Optim.optimize(nll, θp, Optim.LBFGS(), opts)
     catch err
         err isa InterruptException && rethrow(err)
-        res_fast
+        nothing
     end
+    # Never accept a finite-difference fallback that walks uphill off res_fast on inner-mode noise.
+    return (rfd !== nothing && isfinite(Optim.minimum(rfd)) && Optim.minimum(rfd) <= f_fast) ? rfd : res_fast
 end
 
 # Shared body: Poisson sparse-Laplace fit for an arbitrary precision `Q` and
@@ -1324,19 +1348,8 @@ function _fit_general_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, Q,
         Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θs), θs, method,
                        Optim.Options(g_tol = g_tol, iterations = 250))
     end
-    res = if polish_iterations > 0
-        try
-            θp = Optim.minimizer(res_fast)
-            odp = Optim.OnceDifferentiable(nll, grad!, θp)
-            Optim.optimize(odp, θp, Optim.LBFGS(),
-                           Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch err
-            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
-            res_fast
-        end
-    else
-        res_fast
-    end
+    res = polish_iterations > 0 ?
+        _poisson_laplace_polish(nll, grad!, res_fast, g_tol, polish_iterations) : res_fast
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)
     θ̂, nllhat = _laplace_boundary_polish(nll, grad!, θ̂, nllhat)   # issue #422
@@ -1539,19 +1552,8 @@ function _fit_phylo_mean_laplace_hetero(fam, kind, aux_from, n::Int, Xμ, Xσ,
         Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θs), θs, method,
                        Optim.Options(g_tol = g_tol, iterations = 250))
     end
-    res = if polish_iterations > 0
-        try
-            θp = Optim.minimizer(res_fast)
-            odp = Optim.OnceDifferentiable(nll, grad!, θp)
-            Optim.optimize(odp, θp, Optim.LBFGS(),
-                           Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch err
-            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
-            res_fast
-        end
-    else
-        res_fast
-    end
+    res = polish_iterations > 0 ?
+        _poisson_laplace_polish(nll, grad!, res_fast, g_tol, polish_iterations) : res_fast
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)
     θ̂, nllhat = _laplace_boundary_polish(nll, grad!, θ̂, nllhat)   # issue #422
@@ -1712,19 +1714,8 @@ function _fit_phylo_mean_laplace(fam, kind, aux, n::Int, Xμ, labels, tree, nmμ
     od = Optim.OnceDifferentiable(nll, grad!, θ0)
     method = Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking())
     res_fast = Optim.optimize(od, θ0, method, Optim.Options(g_tol = g_tol, iterations = 250))
-    res = if polish_iterations > 0
-        try
-            θp = Optim.minimizer(res_fast)
-            odp = Optim.OnceDifferentiable(nll, grad!, θp)
-            Optim.optimize(odp, θp, Optim.LBFGS(),
-                           Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch err
-            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
-            res_fast
-        end
-    else
-        res_fast
-    end
+    res = polish_iterations > 0 ?
+        _poisson_laplace_polish(nll, grad!, res_fast, g_tol, polish_iterations) : res_fast
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)
     θ̂, nllhat = _laplace_boundary_polish(nll, grad!, θ̂, nllhat)   # issue #422
@@ -1778,7 +1769,7 @@ end
 
 function _fit_nb2_phylo_laplace(fam, y, Xμ, Xσ, labels, tree, nmμ, nmσ, grp,
                                 g_tol; se::Bool = true,
-                                polish_iterations::Int = 0)
+                                polish_iterations::Int = 15)
     if size(Xσ, 2) == 1 && all(x -> x == 1.0, @view Xσ[:, 1])
         # constant-σ (sigma ~ 1): shared setup with the relmat route (#271)
         aux_from, θβ0, θσ0 = _nb2_laplace_setup(y, Xμ)
@@ -1822,7 +1813,7 @@ O(p) gradient and Takahashi log-det derivatives carry over unchanged (#167).
 """
 function _fit_nb2_relmat_laplace(fam, y, Xμ, Xσ, C, labels, nmμ, nmσ, grp,
                                  g_tol; se::Bool = true,
-                                 polish_iterations::Int = 0,
+                                 polish_iterations::Int = 15,
                                  normalize::Bool = false)
     size(Xσ, 2) == 1 || error("drm(NegBinomial2()): a `relmat`/`animal`/`spatial` random effect requires `sigma ~ 1`; a covariate `sigma` formula is not implemented on this route. Refit with `sigma ~ 1` (#945).")
     all(x -> x == 1.0, @view Xσ[:, 1]) ||
@@ -2781,17 +2772,8 @@ function _fit_poisson_crossed_intercepts_laplace(fam::Poisson, y, Xμ, gidx, G, 
     od = Optim.OnceDifferentiable(nll, grad!, θ0)
     method = Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking())
     res_fast = Optim.optimize(od, θ0, method, Optim.Options(g_tol = g_tol, iterations = 250))
-    res = if polish_iterations > 0
-        try
-            Optim.optimize(nll, Optim.minimizer(res_fast), Optim.LBFGS(),
-                           Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch err
-            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
-            res_fast
-        end
-    else
-        res_fast
-    end
+    res = polish_iterations > 0 ?
+        _poisson_laplace_polish(nll, grad!, res_fast, g_tol, polish_iterations) : res_fast
     θ̂ = Optim.minimizer(res)
     gfinal = zeros(length(θ̂))
     grad!(gfinal, θ̂)
@@ -3948,17 +3930,8 @@ function _fit_crossed_mean_laplace(fam, kind, aux, n::Int, Xμ, gidx, G, hidx, H
     od = Optim.OnceDifferentiable(nll, grad!, θ0)
     method = Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking())
     res_fast = Optim.optimize(od, θ0, method, Optim.Options(g_tol = g_tol, iterations = 250))
-    res = if polish_iterations > 0
-        try
-            Optim.optimize(nll, Optim.minimizer(res_fast), Optim.LBFGS(),
-                           Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch err
-            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
-            res_fast
-        end
-    else
-        res_fast
-    end
+    res = polish_iterations > 0 ?
+        _poisson_laplace_polish(nll, grad!, res_fast, g_tol, polish_iterations) : res_fast
     θ̂ = Optim.minimizer(res)
     gfinal = zeros(length(θ̂))
     grad!(gfinal, θ̂)
@@ -4152,19 +4125,8 @@ function _fit_crossed_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, gi
         Optim.optimize(Optim.OnceDifferentiable(nll, grad!, θs), θs, method,
                        Optim.Options(g_tol = g_tol, iterations = 250))
     end
-    res = if polish_iterations > 0
-        try
-            θp = Optim.minimizer(res_fast)
-            odp = Optim.OnceDifferentiable(nll, grad!, θp)
-            Optim.optimize(odp, θp, Optim.LBFGS(),
-                           Optim.Options(g_tol = g_tol, iterations = polish_iterations))
-        catch err
-            err isa InterruptException && rethrow()   # a Ctrl-C must stop the fit (#1705)
-            res_fast
-        end
-    else
-        res_fast
-    end
+    res = polish_iterations > 0 ?
+        _poisson_laplace_polish(nll, grad!, res_fast, g_tol, polish_iterations) : res_fast
     θ̂ = Optim.minimizer(res)
     # #1088: a first pass that ran off past an upper clamp is re-fitted inside the clamp box;
     # the re-fit is adopted only if it strictly lowers the objective. Fits that stay inside
