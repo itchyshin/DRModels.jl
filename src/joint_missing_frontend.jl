@@ -19,7 +19,9 @@ mi(args...) = throw(ArgumentError("`mi()` is a formula marker; use it only insid
 struct JointMissingControl
     response::Symbol
     predictor::Symbol
+    rule::Symbol
 end
+JointMissingControl(response, predictor) = JointMissingControl(response, predictor, :native)
 
 function _joint_control_value(value, name::AbstractString, allowed::Tuple)
     value isa Symbol || value isa AbstractString ||
@@ -31,7 +33,7 @@ function _joint_control_value(value, name::AbstractString, allowed::Tuple)
 end
 
 """
-    miss_control(; response = "fail", predictor = "fail")
+    miss_control(; response = "fail", predictor = "fail", rule = :native)
 
 Declare missing-data handling. For the joint missing-predictor frontend, the
 currently verified admission requires `predictor = "model"` and, when responses
@@ -47,11 +49,18 @@ Without an `mi(x)` term, two kinds of fit take a response policy, as in drmTMB:
 - Bivariate: `response = "drop"` (the default when no `missing` is given) keeps complete
   cases, `response = "include"` keeps partly observed rows, and `response = "fail"`
   refuses data with a missing response.
+
+`rule = :drmtmb` is opt-in and changes one admission on a univariate Gaussian fit without
+`mi(x)`: as in drmTMB, `method = :REML` is refused when a column the formula uses has a
+missing or `NaN` value, unless the control is `response = "drop"` with
+`predictor = "fail"`. Everything else is handled as with the default `rule = :native`,
+including the bivariate and `mi(x)` routes, where `rule` has no effect.
 """
-function miss_control(; response = "fail", predictor = "fail")
+function miss_control(; response = "fail", predictor = "fail", rule = :native)
     return JointMissingControl(
         _joint_control_value(response, "response", (:fail, :drop, :include)),
         _joint_control_value(predictor, "predictor", (:fail, :model)),
+        _joint_control_value(rule, "rule", (:native, :drmtmb)),
     )
 end
 
