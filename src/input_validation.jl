@@ -733,12 +733,21 @@ function _ainv_as_labelled_A(f::DrmFormula, data, A, Ainv, ids)
     return Matrix(Symmetric(_sym_mid.(Acov, Acov'))), levels
 end
 
+# Format a non-missing finite pedigree label; integral floats (e.g. Float64 columns
+# holding NaN or 0.0 for unknown founders alongside integer IDs) match integer labels.
+function _pedigree_key_string(v)
+    if v isa AbstractFloat && isfinite(v) && isinteger(v) && abs(v) <= 9.007199254740992e15
+        return string(Int64(v))
+    end
+    return strip(string(_group_key(v)))
+end
+
 # Normalize a pedigree parent entry: `missing`, `nothing`, `NaN`, `""`, and `"0"`
 # represent an unknown founder parent (matching drmTMB's `animal(..., pedigree =)`).
 function _pedigree_parent_key(v)
     (v === nothing || ismissing(v)) && return nothing
     v isa AbstractFloat && isnan(v) && return nothing
-    s = strip(string(_group_key(v)))
+    s = _pedigree_key_string(v)
     (isempty(s) || s == "0") && return nothing
     return s
 end
@@ -748,7 +757,7 @@ function _pedigree_id_key(v)
         throw(ArgumentError("drm: animal pedigree `id` column must not contain missing values."))
     v isa AbstractFloat && !isfinite(v) &&
         throw(ArgumentError("drm: animal pedigree `id` column must not contain non-finite values."))
-    s = strip(string(_group_key(v)))
+    s = _pedigree_key_string(v)
     isempty(s) && throw(ArgumentError("drm: animal pedigree `id` column must not contain empty labels."))
     return s
 end

@@ -118,4 +118,33 @@ using Test
         @test occursin("animal", lowercase(err_msg(() -> drm(bf(@formula(y ~ x), @formula(sigma ~ 1)),
                                                              Gaussian(); data = dat, pedigree = ped))))
     end
+
+    @testset "Float64 parent columns with NaN or 0.0 unknown founders match Int ids" begin
+        ped_int = (id = [1, 2, 3, 4, 5, 6],
+                   dam = [0, 0, 1, 1, 3, 4],
+                   sire = [0, 0, 2, 2, 2, 3])
+        ped_flt_nan = (id = [1, 2, 3, 4, 5, 6],
+                       dam = [NaN, NaN, 1.0, 1.0, 3.0, 4.0],
+                       sire = [NaN, NaN, 2.0, 2.0, 2.0, 3.0])
+        ped_flt_zero = (id = [1, 2, 3, 4, 5, 6],
+                        dam = [0.0, 0.0, 1.0, 1.0, 3.0, 4.0],
+                        sire = [0.0, 0.0, 2.0, 2.0, 2.0, 3.0])
+        A_int, ids_int = DRModels._pedigree_to_relatedness(ped_int)
+        A_nan, ids_nan = DRModels._pedigree_to_relatedness(ped_flt_nan)
+        A_zero, ids_zero = DRModels._pedigree_to_relatedness(ped_flt_zero)
+        @test ids_nan == ids_int
+        @test ids_zero == ids_int
+        @test A_nan == A_int
+        @test A_zero == A_int
+
+        dat_int = (y = Float64.(1:24) .* 0.1 .+ sin.(1:24),
+                   x = cos.(1:24),
+                   id = repeat(1:6, inner = 4))
+        f_int = bf(@formula(y ~ x + animal(1 | id)), @formula(sigma ~ 1))
+        f_i = drm(f_int, Gaussian(); data = dat_int, pedigree = ped_int)
+        f_n = drm(f_int, Gaussian(); data = dat_int, pedigree = ped_flt_nan)
+        f_z = drm(f_int, Gaussian(); data = dat_int, pedigree = ped_flt_zero)
+        @test isapprox(loglik(f_n), loglik(f_i); atol = 1e-12)
+        @test isapprox(loglik(f_z), loglik(f_i); atol = 1e-12)
+    end
 end

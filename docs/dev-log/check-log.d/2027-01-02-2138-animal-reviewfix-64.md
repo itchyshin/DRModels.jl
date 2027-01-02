@@ -1,0 +1,1 @@
+| 2027-01-02 | **Review fix for `animal` pedigree `Float64` integral parent keys** (Refs #2138; review of `1e25aa59a`) | Totoro Julia 1.10.12 (`test_animal_pedigree_drmtmb.jl`, `test_animal_slope_routes.jl`) | PASS 108/0/0 (43 + 65); `Float64` `NaN` and `0.0` parent columns match `Int` IDs to 1e-12 | Antigravity |
