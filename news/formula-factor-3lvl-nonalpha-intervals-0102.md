@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `formula_factor_3lvl_nonalpha` (`bf(y ~ x + g, sigma ~ 1), family = gaussian()`), closing the interval evidence gap for a 3-level non-alphabetical factor predictor on `mu` (`low < mid < high`) (Refs #563, Refs #473).
