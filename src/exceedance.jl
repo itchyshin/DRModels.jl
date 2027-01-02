@@ -18,7 +18,8 @@ Base.size(v::ExceedanceVector) = size(v.values)
 Base.getindex(v::ExceedanceVector, i::Int) = v.values[i]
 
 """
-    exceedance(fit, threshold, newdata=nothing, lower_tail=false, response=nothing)
+    exceedance(fit, threshold; newdata=nothing, lower_tail=false, response=nothing, rule=:native)
+    exceedance(fit, threshold, newdata, lower_tail, response; rule=:native)
 
 `Pr(Y > threshold)` for each row of a univariate fit, the same call as
 drmTMB's `exceedance(object, threshold, newdata, lower.tail, response)`.
@@ -46,6 +47,11 @@ and `BetaBinomial()`. Other families, zero-inflated and hurdle fits,
 [`meta_V`](@ref) fits and bivariate fits throw an `ArgumentError`. `response`
 must be omitted on a univariate model.
 
+For a bivariate Gaussian marginal use `rule=:drmtmb` and `response=1` or
+`response=2`. The probabilities use the same sampling variance as
+[`fitted_distribution`](@ref). `rule=:drmtmb` covers fixed-effect fits only; the
+coverage above is that of the default `rule=:native`.
+
 # Example
 ```julia
 data = (; y = [0.2, 0.5, 1.1, 1.4], x = [-1.0, -0.5, 0.0, 0.5])
@@ -54,8 +60,32 @@ exceedance(fit, 1.0)
 exceedance(fit, 1.0, (x = [0.0, 1.0],))
 ```
 """
-function exceedance(fit::DrmFit, threshold::Union{Real,AbstractVector{<:Real}},
-                    newdata=nothing, lower_tail::Bool=false, response=nothing)
+exceedance(fit::DrmFit; threshold, kwargs...) = exceedance(fit, threshold; kwargs...)
+exceedance(fit::DrmFit, threshold; newdata=nothing, kwargs...) =
+    exceedance(fit, threshold, newdata; kwargs...)
+function exceedance(fit::DrmFit, threshold, newdata; lower_tail=nothing,
+                    var"lower.tail"=nothing, rule=:native, response=nothing)
+    if var"lower.tail" !== nothing
+        rule === :drmtmb && lower_tail === nothing || throw(ArgumentError(
+            "exceedance: use lower.tail only with rule=:drmtmb and omit lower_tail"))
+        lower_tail = var"lower.tail"
+    end
+    return exceedance(fit, threshold, newdata, something(lower_tail, false), response; rule)
+end
+exceedance(fit::DrmFit, threshold, newdata, lower_tail::Bool; response=nothing, rule=:native) =
+    exceedance(fit, threshold, newdata, lower_tail, response; rule)
+
+function exceedance(fit::DrmFit, threshold, newdata, lower_tail::Bool, response; rule=:native)
+    if rule === :drmtmb
+        fd = fitted_distribution(fit, newdata, response; rule)
+        return ExceedanceVector(fd.p(threshold; lower_tail), false)
+    end
+    rule === :native || throw(ArgumentError("exceedance: rule must be :native or :drmtmb"))
+    return _exceedance_native(fit, threshold, newdata, lower_tail, response)
+end
+
+function _exceedance_native(fit, threshold::Union{Real,AbstractVector{<:Real}},
+                            newdata, lower_tail, response)
     _check_exceedance_fit(fit, response)
     probability = _exceedance_rows(fit, newdata)
     n = length(probability.rows)
