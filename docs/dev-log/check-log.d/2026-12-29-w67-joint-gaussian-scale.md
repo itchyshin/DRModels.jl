@@ -1,0 +1,1 @@
+| 2026-12-29 | **Joint Gaussian residual scale** (#2094) | Pinned R replay and bounds-checked Julia assertions | 26 shared coordinates, maximum NLL gap 1.23e-10 at the R scale. Raw-scale substitution failed 18 checks. Runtime change awaits the two protected source files. | Codex |
