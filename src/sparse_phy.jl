@@ -548,14 +548,20 @@ end
 Build the dense (p × p) leaf covariance `Σ_phy = σ²_phy · (S Q_cond⁻¹ S')`
 where `Q_cond` is `phy.Q_topology` with the root row/col removed and `S`
 selects leaves. This is what the existing dense path expects; used by
-verification tests to compare sparse vs. dense.
+verification tests to compare sparse vs. dense. The variance must be finite,
+nonnegative and non-Boolean. A lone tip is the fixed root and has zero variance.
 
 This is **O(p³)** in storage and time — only intended for small trees in
 tests. Do NOT call it on the real workload; the entire point of
 `AugmentedPhy` is to avoid materialising Σ_phy.
 """
 function sigma_phy_dense(phy::AugmentedPhy; σ²_phy::Real = 1.0)
+    !(σ²_phy isa Bool) && isfinite(σ²_phy) && σ²_phy >= 0 ||
+        throw(ArgumentError("σ²_phy must be finite, nonnegative and non-Boolean (got $σ²_phy)"))
     p = phy.n_leaves
+    if iszero(σ²_phy) || phy.n_total == 1
+        return zeros(promote_type(typeof(σ²_phy), eltype(phy.Q_topology)), p, p)
+    end
     keep = setdiff(1:phy.n_total, [phy.root_index])
     Q_cond = Matrix(phy.Q_topology[keep, keep])
     Σ_full = inv(Symmetric(Q_cond))
@@ -563,11 +569,22 @@ function sigma_phy_dense(phy::AugmentedPhy; σ²_phy::Real = 1.0)
     return σ²_phy .* Σ_full[leaf_pos, leaf_pos]
 end
 
+function _phy_generator_length(p::Integer, branch_length::Real)
+    p isa Bool && throw(ArgumentError("p must be an integer, not Bool"))
+    p > 0 || throw(ArgumentError("p must be > 0 (got $p)"))
+    return _phy_branch_length(branch_length, "branch_length")
+end
+
+function _phy_single_leaf(b::Float64)
+    Q = sparse([1], [1], [1.0 / b], 1, 1)
+    return AugmentedPhy{Float64}(1, 1, Q, [1], ["L1"], [b], 1)
+end
+
 """
     random_balanced_tree(p::Integer; branch_length::Real = 0.1) :: AugmentedPhy
 
 Build a near-balanced binary tree with `p` leaves. All branch lengths
-equal `branch_length`. Used in benchmarks and scaling tests.
+equal `branch_length`. For `p == 1`, the lone leaf is its own root.
 
 When `p` is a power of 2 this is perfectly balanced. Otherwise the
 left-over leaf at each level is carried up one extra step (so the tree
@@ -576,7 +593,8 @@ uniform — the goal is a representative sparse-tree topology, not an
 ultrametric one.
 """
 function random_balanced_tree(p::Integer; branch_length::Real = 0.1)
-    p > 0 || error("p must be > 0; got $p")
+    b = _phy_generator_length(p, branch_length)
+    p == 1 && return _phy_single_leaf(b)
     edges = Tuple{Int,Int,Float64}[]
     current_level = collect(1:p)
     next_id = p + 1
@@ -585,8 +603,8 @@ function random_balanced_tree(p::Integer; branch_length::Real = 0.1)
         i = 1
         while i + 1 <= length(current_level)
             parent = next_id; next_id += 1
-            push!(edges, (parent, current_level[i],     Float64(branch_length)))
-            push!(edges, (parent, current_level[i + 1], Float64(branch_length)))
+            push!(edges, (parent, current_level[i],     b))
+            push!(edges, (parent, current_level[i + 1], b))
             push!(new_level, parent)
             i += 2
         end
@@ -610,19 +628,11 @@ internal node, and so on — a chain of `p-1` internal nodes of depth `p-1`.
 The shape is the worst case for sparse-Cholesky fill-in: O(p) on a *balanced*
 tree (log-depth) does not by itself prove O(p) on a deep caterpillar, so this
 generator is useful for testing scaling across tree shapes. All branch lengths equal
-`branch_length`.
+`branch_length`. For `p == 1`, the lone leaf is its own root.
 """
 function random_caterpillar_tree(p::Integer; branch_length::Real = 0.1)
-    p > 0 || error("p must be > 0; got $p")
-    b = Float64(branch_length)
-    if p == 1
-        # Degenerate: a single leaf is its own root (n_total = 1, no edges).
-        # make_phy is bypassed here, so check the branch length it would check.
-        isfinite(b) && b > 0 ||
-            throw(ArgumentError("branch_length must be finite and > 0 (got $b)"))
-        Q = sparse([1], [1], [1.0 / b], 1, 1)
-        return AugmentedPhy{Float64}(1, 1, Q, [1], ["L1"], [b], 1)
-    end
+    b = _phy_generator_length(p, branch_length)
+    p == 1 && return _phy_single_leaf(b)
     edges = Tuple{Int,Int,Float64}[]
     next_id = p + 1
     cur = next_id; next_id += 1            # first cherry over leaves 1 and 2
