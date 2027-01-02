@@ -128,14 +128,30 @@ function _twin_standard_errors(V::AbstractMatrix)
     return [isfinite(v) && v >= 0 ? sqrt(v) : NaN for v in diag(V)]
 end
 
-# drmTMB `drm_twin_vcov_positive_definite`: every entry finite and the smallest
-# eigenvalue of the symmetric matrix strictly positive. R's
-# `eigen(symmetric = TRUE)` reads the lower triangle, hence `:L`.
+# Relative eigenvalue floor on the unit-diagonal correlation form `D⁻¹ V D⁻¹`
+# for `_twin_vcov_positive_definite` (#2205): rejects rank-deficient
+# pseudo-inverse covariances whose smallest eigenvalue is positive only by
+# Float64 roundoff (~1e-16..1e-14), while remaining unit-free and orders of
+# magnitude below well-identified uncentred predictors (e.g. Dates.value ~1e-8).
+const _TWIN_VCOV_PD_RTOL = 1e-12
+
+# drmTMB `drm_twin_vcov_positive_definite`: every entry finite and the symmetric
+# matrix numerically positive definite. R's `eigen(symmetric = TRUE)` reads the
+# lower triangle, hence `:L`. Evaluating the eigenvalue floor on the unit-diagonal
+# correlation matrix makes the check independent of parameter units (#2205).
 function _twin_vcov_positive_definite(V::AbstractMatrix)
     (size(V, 1) == 0 || size(V, 1) != size(V, 2)) && return false
     all(isfinite, V) || return false
-    ev = eigvals(Symmetric(Matrix{Float64}(V), :L))
-    return all(isfinite, ev) && minimum(ev) > 0
+    Vm = Symmetric(Matrix{Float64}(V), :L)
+    d = diag(Vm)
+    all(x -> isfinite(x) && x > 0, d) || return false
+    s = 1 ./ sqrt.(d)
+    R = Symmetric(Matrix(Vm) .* (s * s'), :L)
+    all(isfinite, R) || return false
+    ev = eigvals(R)
+    return all(isfinite, ev) &&
+           minimum(ev) > _TWIN_VCOV_PD_RTOL * maximum(ev) &&
+           issuccess(cholesky(R; check = false))
 end
 
 # #1453, drmTMB `drm_re_sd_reference_scale`: the random-effect SD and inflated-SE rules

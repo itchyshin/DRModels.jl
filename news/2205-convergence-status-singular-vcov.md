@@ -1,0 +1,1 @@
+- `convergence_status()` and `is_converged()` now reject effectively singular pseudo-inverse covariances whose smallest correlation eigenvalue is positive only by floating-point roundoff, reporting `:degenerate` while remaining unit-free for rescaled and uncentred predictors (Refs #2205).
