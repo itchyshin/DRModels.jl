@@ -55,8 +55,9 @@ function _loc_tolerance(x, name)
     return value
 end
 
+# Whole numbers stored as floats (e.g. `maxiter=1e3`) are valid counts.
 function _loc_count(x, name; minimum=1)
-    x isa Integer && !(x isa Bool) && minimum <= x <= typemax(Int) ||
+    x isa Real && !(x isa Bool) && isinteger(x) && minimum <= x < typemax(Int) ||
         throw(ArgumentError("$name must be an integer ≥ $minimum in Int range"))
     return Int(x)
 end
@@ -179,6 +180,8 @@ end
 
 function marginal_loglik(prob::LocOnlyProblem, β, σ²_phy, σ²)
     β = _loc_coefficients(β, prob.k, "β")
+    # A non-positive variance is outside the model: the log-likelihood is -Inf there.
+    any(v -> v isa Real && !(v isa Bool) && v <= 0, (σ²_phy, σ²)) && return -Inf
     σ² = _loc_positive(σ², "σ²")
     _, _, chM, chP = build_M(prob, σ²_phy, σ²)
     e    = prob.y .- prob.X * β
