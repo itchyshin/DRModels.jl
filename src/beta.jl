@@ -57,6 +57,18 @@ Beta
 
 _logistic(η) = 1 / (1 + exp(-η))
 
+# drmTMB guards the mean before applying a separate floor to each shape.
+# The log-scale inverse logit keeps ForwardDiff finite even for very negative η.
+@inline _beta_guarded_mean(η) = 1e-12 + (1 - 2e-12) * exp(-_log1pexp(-η))
+
+@inline function _beta_row_logpdf(y, η, logσ)
+    μ = _beta_guarded_mean(η)
+    φ = exp(-2 * logσ)
+    a = max(μ * φ, 1e-8)
+    b = max((1 - μ) * φ, 1e-8)
+    return Distributions.logpdf(Distributions.Beta(a, b), y)
+end
+
 # FX3b: `se = false` is recorded on the fit (`DrmFit.uncertainty`), so
 # `convergence_status` does not read the skipped (NaN) covariance as a failure.
 @drm_entry function drm(f::DrmFormula, fam::Beta; se::Bool = true, kwargs...)
@@ -563,12 +575,7 @@ function _fit_beta_sd_regression(fam::Beta, y, Xmu, Xsigma, Zg, gidx, G,
         eta_mu = Xmu * beta_mu
         eta_sigma = clamp.(Xsigma * beta_sigma, -15.0, 15.0)
         sdgroup = exp.(Zg * alpha)
-        ll = (i, eta) -> begin
-            mu = _logistic(clamp(eta, -30.0, 30.0))
-            precision = exp(-2 * eta_sigma[i])
-            Distributions.logpdf(Distributions.Beta(mu * precision,
-                (1 - mu) * precision), y[i])
-        end
+        ll = (i, eta) -> _beta_row_logpdf(y[i], eta, eta_sigma[i])
         cache = bcache[Threads.threadid()]
         total = zero(eltype(theta))
         for gi in 1:G
@@ -601,7 +608,7 @@ function _fit_beta_sd_regression(fam::Beta, y, Xmu, Xsigma, Zg, gidx, G,
               :sd => (pmu+psigma+1):(pmu+psigma+psd)]
     names = [:mu => nmmu, :sigma => nmsigma, :sd => nmsd]
     sdgroup = exp.(Zg * theta_hat[(pmu+psigma+1):end])
-    means = Dict(:mu => _logistic.(Xmu * theta_hat[1:pmu]))
+    means = Dict(:mu => _beta_guarded_mean.(Xmu * theta_hat[1:pmu]))
     obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => exp.(Xsigma * theta_hat[(pmu+1):(pmu+psigma)]),
                   :sd_group => sdgroup, :sd => sdgroup[gidx],
@@ -625,8 +632,7 @@ function _fit_beta_ranef(fam::Beta, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; σb = exp(θ[pμ+pσ+1])
         η0 = Xμ * βμ; ησ = clamp.(Xσ * βσ, -15.0, 15.0)
-        ll = (i, η) -> (μ = _logistic(clamp(η, -30.0, 30.0)); φ = exp(-2 * ησ[i]);
-                        Distributions.logpdf(Distributions.Beta(μ * φ, (1 - μ) * φ), y[i]))
+        ll = (i, η) -> _beta_row_logpdf(y[i], η, ησ[i])
         L = reshape([σb], 1, 1)
         return -_aghq_marginal_loglik(ll, members, η0, Zre, L, rule, bcache)
     end
@@ -638,7 +644,7 @@ function _fit_beta_ranef(fam::Beta, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol
     θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
-    means = Dict(:mu => _logistic.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
+    means = Dict(:mu => _beta_guarded_mean.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0))
     _record_clamps!(scales; sigma = (-15.0, 15.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
@@ -665,8 +671,7 @@ function _fit_beta_corr_ranef(fam::Beta, y, Xμ, Xσ, xs, gidx, G, nmμ, nmσ, g
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
         L = _corr_ranef_L(θ[pμ+pσ+1], θ[pμ+pσ+2], θ[pμ+pσ+3])
         η0 = Xμ * βμ; ησ = clamp.(Xσ * βσ, -15.0, 15.0)
-        ll = (i, η) -> (μ = _logistic(clamp(η, -30.0, 30.0)); φ = exp(-2 * ησ[i]);
-                        Distributions.logpdf(Distributions.Beta(μ * φ, (1 - μ) * φ), y[i]))
+        ll = (i, η) -> _beta_row_logpdf(y[i], η, ησ[i])
         return -_aghq_marginal_loglik(ll, members, η0, Zre, L, rule, bcache)
     end
     ȳ = sum(y) / n; v = sum(abs2, y .- ȳ) / max(n - 1, 1)
@@ -678,7 +683,7 @@ function _fit_beta_corr_ranef(fam::Beta, y, Xμ, Xσ, xs, gidx, G, nmμ, nmσ, g
     θ̂ = Optim.minimizer(res); V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :recov => (pμ+pσ+1):(pμ+pσ+3)]
     names = [:mu => nmμ, :sigma => nmσ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
-    means = Dict(:mu => _logistic.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
+    means = Dict(:mu => _beta_guarded_mean.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0))
     _record_clamps!(scales; sigma = (-15.0, 15.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
@@ -721,15 +726,11 @@ function _fit_beta(fam::Beta, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset = nothing)
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
-        # Soft guards (see `_softclamp` in negbinomial.jl): identity across the
-        # original hard band so no legitimate fit is distorted, smooth beyond so
-        # the gradient stays live — restoring agreement with drmTMB's smooth guard.
-        ημ = _softclamp.(_eta_with_offset(Xμ, βμ, offset), -30.0, 30.0, 3.0)   # μ ∈ (0,1) strictly
+        ημ = _eta_with_offset(Xμ, βμ, offset)
         ησ = _softclamp.(Xσ * βσ, -15.0, 15.0, 3.0)   # φ = exp(-2ησ) finite & > 0
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            μ = _logistic(ημ[i]); φ = exp(-2 * ησ[i])
-            s -= w[i] * (Distributions.logpdf(Distributions.Beta(μ * φ, (1 - μ) * φ), y[i]))
+            s -= w[i] * _beta_row_logpdf(y[i], ημ[i], ησ[i])
         end
         return s
     end
@@ -751,7 +752,7 @@ function _fit_beta(fam::Beta, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset = nothing)
                 _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ)]
     names = [:mu => nmμ, :sigma => nmσ]
-    means = Dict(:mu => _logistic.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))  # response-scale μ̂
+    means = Dict(:mu => _beta_guarded_mean.(_eta_with_offset(Xμ, θ̂[1:pμ], offset))); obs = Dict(:mu => Vector{Float64}(y))  # response-scale μ̂
     scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0, 3.0))
     _record_clamps!(scales; sigma = (-15.0, 15.0, 3.0))
     # #1225: a level whose rows the mean fits exactly has no maximum in log σ; say so (#959).
