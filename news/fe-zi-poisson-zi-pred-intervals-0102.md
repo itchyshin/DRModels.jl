@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `fe_zi_poisson_zi_pred` (`bf(y ~ x, zi ~ z), family = poisson()`), closing interval evidence for a zero-inflation predictor target (`fixef:zi:z`) on zero-inflated Poisson (Refs #563, Refs #473).
