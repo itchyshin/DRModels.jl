@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `formula_factor_interaction` (`bf(y ~ x * g, sigma ~ 1), family = gaussian()`), closing the interval evidence gap for a continuous-by-factor interaction (`x * g`) on `mu` (Refs #563, Refs #473).
