@@ -686,6 +686,8 @@ function _drm_gaussian_structured_plus_ranef(fam::Gaussian, structured, re, meta
     else  # :relmat / :animal — K over the levels in first-seen order
         gidx, G = _group_index(getproperty(data, sgrp); col = sgrp)
         Kmat = _resolve_structured_matrix(kind, sgrp, G; K = K, A = A, tree = nothing, coords = nothing)
+        # Symmetric(V) reads only one triangle after expansion to observation order.
+        _checked_relmat_symmetric(Kmat, sgrp)
         push!(comps, (ones(n), gidx, G, Kmat, String(sgrp)))
     end
     return _fit_structured_ranef_gaussian(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; reml)
