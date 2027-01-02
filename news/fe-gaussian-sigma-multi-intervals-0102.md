@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `fe_gaussian_sigma_multi` (`bf(y ~ x + g, sigma ~ x + g), family = gaussian()`), closing interval evidence for joint continuous and factor predictors on both `mu` and `sigma` (`scorecard: fe_gaussian_sigma_multi`) (Refs #563, Refs #473).
