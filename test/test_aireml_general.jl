@@ -121,7 +121,9 @@ _gen_fit(e, f; kw...) = _GD._with_reml_engine(() -> drm(f, Gaussian(); method = 
         @test e1.theta == _gen_fit(_GD._REMLEngine(:lbfgs), f; data = d).theta
     end
     @testset "still refused: random effects on sigma" begin
-        @test_throws r"REML" drm(bf(@formula(yi ~ x), @formula(sigma ~ (1 | g))), Gaussian(); data = d, method = :REML)
+        # One sigma intercept with a fixed-effect mean is fitted since #2180
+        # (test_2180_reml_sigma_only.jl); a sigma slope is still refused.
+        @test_throws r"REML" drm(bf(@formula(yi ~ x), @formula(sigma ~ (0 + x | g))), Gaussian(); data = d, method = :REML)
     end
 end
 

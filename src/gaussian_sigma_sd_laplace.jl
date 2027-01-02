@@ -478,6 +478,22 @@ function _gsl_joint_reml(fam, y, Xμ, Xσ, gb, d, Pb, w, Gb::Int; deriv::Bool)
     return F, g, H
 end
 
+# The gradient of an integrated REML criterion for the convergence checks (#2166): `laplace`
+# differentiated in `θ[outer]` at the joint mode, zero in the coefficients that are integrated out
+# (held at their values in `θ̂`). `nothing` when there is no joint mode to differentiate at.
+function _integrated_reml_gradient(laplace, joint_at, wfit, w0, θ̂, outer)
+    return function (θ)
+        θ[1:(first(outer)-1)] == θ̂[1:(first(outer)-1)] || return nothing
+        α = Vector{Float64}(θ[outer])
+        w, ok = _gsl_mode(joint_at(α), wfit)
+        ok || ((w, ok) = _gsl_mode(joint_at(α), w0))
+        ok || return nothing
+        g = zeros(length(θ))
+        g[outer] = ForwardDiff.gradient(t -> laplace(t, w), α)
+        return g
+    end
+end
+
 function _fit_gaussian_sigma_sd_laplace_reml(fam::Gaussian, y, Xμ, Xσ, sigma_re, nmμ, nmσ, g_tol;
                                              se::Bool = true)
     n = length(y)
@@ -490,11 +506,17 @@ function _fit_gaussian_sigma_sd_laplace_reml(fam::Gaussian, y, Xμ, Xσ, sigma_r
     q <= _GSL_MAX_LATENT || throw(ArgumentError(
         "drm: Gaussian sigma random effect with an SD formula uses a dense Laplace " *
         "engine limited to $(_GSL_MAX_LATENT) latent coordinates (got $q under REML)."))
-    Kmat === nothing && throw(ArgumentError("drm: internal: structured sigma REML needs K."))
-    Ck = cholesky(Symmetric(Matrix{Float64}(Kmat)); check = false)
-    issuccess(Ck) || throw(ArgumentError("drm: the structured sigma matrix must be symmetric positive definite."))
-    Pb = Matrix(inv(Ck)); Pb = (Pb .+ Pb') ./ 2
-    logdetK = logdet(Ck)
+    # `Kmat === nothing`: ordinary iid sigma intercepts (#2180, `_fit_sigma_ranef_gaussian_reml`),
+    # K = I, so the prior precision is the identity (`Pb = nothing`) and log det K = 0.
+    if Kmat === nothing
+        Pb = nothing
+        logdetK = 0.0
+    else
+        Ck = cholesky(Symmetric(Matrix{Float64}(Kmat)); check = false)
+        issuccess(Ck) || throw(ArgumentError("drm: the structured sigma matrix must be symmetric positive definite."))
+        Pb = Matrix(inv(Ck)); Pb = (Pb .+ Pb') ./ 2
+        logdetK = logdet(Ck)
+    end
     rμ = (m+1):(m+pμ); rσ = (m+pμ+1):q
 
     joint_at(α) = begin
@@ -540,7 +562,8 @@ function _fit_gaussian_sigma_sd_laplace_reml(fam::Gaussian, y, Xμ, Xσ, sigma_r
     end
 
     α0 = Zb \ fill(log(0.3), Gb)
-    what = "Gaussian structured sigma random effect with an SD formula (REML)"
+    what = Kmat === nothing ? "Gaussian sigma random intercept (REML)" :
+        "Gaussian structured sigma random effect with an SD formula (REML)"
     α̂, nllhat, conv, _, nll, grad! = _ordinary_laplace_optimize(
         fg, α0, n, q, g_tol; se = false, context = what)
     joint̂ = joint_at(α̂)
@@ -614,7 +637,116 @@ function _fit_gaussian_sigma_sd_laplace_reml(fam::Gaussian, y, Xμ, Xσ, sigma_r
     ranef = Dict{Symbol,Any}(Symbol(grpb, "_logsigma") => bb)
     fit = DrmFit(fam, blocks, names, θ̂, V, -nllhat, n, conv, means, obs, scales)
     fit = _withmarginal(_withranef(fit, ranef), :Laplace)
+    outer = (p+1):ntheta
+    wfit = copy(ŵ)
+    restricted = function (θ)
+        θ[1:p] == θ̂[1:p] || throw(ArgumentError(
+            "objective_at: the coefficients in `at` are integrated out of the REML criterion of " *
+            "this fit, so it can not be evaluated at them. Refit with `method = :ML`."))
+        α = Vector{Float64}(θ[outer])
+        w, ok = _gsl_mode(joint_at(α), wfit)
+        ok || ((w, ok) = _gsl_mode(joint_at(α), w0))
+        return ok ? laplace(α, w) : Inf
+    end
+    fit = _withnll(fit, nothing, _IntegratedREMLObjective(restricted,
+        _integrated_reml_gradient(laplace, joint_at, wfit, w0, θ̂, outer), outer))
     return _withreml(fit, -nllhat, -ml_nll)
+end
+
+# ---------------------------------------------------------------------------------------------
+# REML for ONE ordinary random intercept on sigma with a fixed-effect mean (#2180):
+#   bf(y ~ x, sigma ~ 1 + (1 | g)),  method = :REML.
+# Native drmTMB (`REML = TRUE`) moves beta_mu and beta_sigma into TMB's random block, so its
+# restricted objective is the Laplace value of the engine above with K = I (iid sigma intercepts,
+# b = sd * v, v ~ N(0, 1)):
+#
+#   nll_R(log sd) = F(w^) + 1/2 log det H(w^) - (p/2) log 2pi,   w = (v, beta_mu, beta_sigma).
+#
+# The fit has the shape of the ML `marginal = :Laplace` fit of the same formula
+# (`_fit_sigma_ranef_gaussian`): blocks `mu`, `sigma`, `resd` (the log SD, named `<g>_logsigma`)
+# and the population sigma in `scales[:sigma]`. The stored objective follows the sigma-phylo REML
+# routes (`_glsp_attach_reml_diagnostics`): the restricted value and score in `theta`, with the
+# integrated coefficient slots inactive (score 0), and the ML Laplace marginal of the same model
+# as the profile objective. `convergence_status` / `convergence_info` therefore read the objective
+# that was optimised, and the covariance is the engine's sdreport form.
+# ---------------------------------------------------------------------------------------------
+function _fit_sigma_ranef_gaussian_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G::Int, nmμ, nmσ, grp, g_tol;
+                                        se::Bool = true)
+    n = length(y); pμ, pσ = size(Xμ, 2), size(Xσ, 2); p = pμ + pσ
+    # The restricted correction would change with prior weights too; refuse them by name (#931).
+    _ctl_weights(n; supported = false,
+                 route = "the Gaussian sigma random-intercept REML route (`method = :REML`)")
+    G + p <= _GSL_MAX_LATENT || throw(ArgumentError(
+        "drm: method = :REML with a random intercept on `sigma` uses a dense Laplace engine " *
+        "limited to $(_GSL_MAX_LATENT) latent coordinates (groups plus fixed effects; got " *
+        "$(G + p)). Use method = :ML for this model."))
+    name = "$(grp)_logsigma"
+    spec = (gidx, G, ones(G, 1), [name], grp, ones(n), nothing, :resd, :intercept)
+    core = _fit_gaussian_sigma_sd_laplace_reml(fam, y, Xμ, Xσ, spec, nmμ, nmσ, g_tol; se = se)
+    θ̂ = Vector{Float64}(core.theta)
+    βμ = θ̂[1:pμ]; βσ = θ̂[(pμ+1):p]
+
+    # The restricted objective in the public order of `theta`. Only the log SD is read: the
+    # coefficients are integrated out. The mode is solved in Float64; under dual numbers two Newton
+    # steps from it carry the exact first and second derivatives of the mode (one step makes the
+    # gradient exact, the second the Hessian, which `_twin_objective_curvature` may ask for).
+    joint_at(α) = (w, deriv) -> _gsl_joint_reml(fam, y, Xμ, Xσ, gidx, fill(exp(α[1]), n), nothing,
+                                                w, G; deriv = deriv)
+    wstart = vcat(zeros(G), βμ, βσ)
+    wcold = let β0 = Xμ \ y
+        w = zeros(G + p); w[(G+1):(G+pμ)] .= β0
+        w[G+pμ+1] = log(0.7 * (std(y - Xμ * β0) + eps()))
+        w
+    end
+    function restricted_alpha(α::AbstractVector{T}) where {T}
+        jp = joint_at(Float64[_sigre_primal(a) for a in α])
+        w, ok = _gsl_mode(jp, wstart)
+        ok || ((w, ok) = _gsl_mode(jp, wcold))
+        ok || return T(Inf)
+        joint = joint_at(α)
+        wT = convert(Vector{T}, w)
+        if T <: ForwardDiff.Dual
+            for _ in 1:2
+                _, g, H = joint(wT, true)
+                C = cholesky(Symmetric(H); check = false)
+                issuccess(C) || return T(Inf)
+                wT = wT .- (C \ g)
+            end
+        end
+        F, _, H = joint(wT, true)
+        C = cholesky(Symmetric(H); check = false)
+        issuccess(C) || return T(Inf)
+        return F + 0.5 * logdet(C) - 0.5 * p * log(2π)
+    end
+    restricted(θ) = restricted_alpha(θ[(p+1):(p+1)])
+    function gradient!(g, θ)
+        fill!(g, 0.0)                       # the integrated coefficient slots are inactive
+        α = Vector{Float64}(θ[(p+1):(p+1)])
+        if isfinite(restricted_alpha(α))
+            g[(p+1):(p+1)] .= ForwardDiff.gradient(restricted_alpha, α)
+        else
+            fill!(g, NaN)                   # no restricted value here, so no score either
+        end
+        return g
+    end
+    members = [Int[] for _ in 1:G]
+    for i in 1:n
+        push!(members[gidx[i]], i)
+    end
+    ml_obj = _sigre_laplace_nll(y, Xμ, Xσ, members, pμ, pσ)   # the ML `marginal = :Laplace` objective
+    objective = _nll_pinned(restricted, θ̂, -core.reml_loglik)
+    profile = _nll_pinned(ml_obj, θ̂, ml_obj(θ̂))
+
+    blocks = Pair{Symbol,UnitRange{Int}}[:mu => 1:pμ, :sigma => (pμ+1):p, :resd => (p+1):(p+1)]
+    names = Pair{Symbol,Vector{String}}[:mu => nmμ, :sigma => nmσ, :resd => [name]]
+    means = Dict(:mu => Xμ * βμ)
+    obs = Dict(:mu => Vector{Float64}(y))
+    scales = Dict(:sigma => exp.(Xσ * βσ))          # population (b = 0) sigma, as the ML route
+    fit = DrmFit(fam, blocks, names, θ̂, core.vcov, core.reml_loglik, n, core.converged,
+                 means, obs, scales)
+    fit = _withnll(_withmarginal(fit, :Laplace), _FitObjectiveGradient(objective, gradient!, profile),
+                   gradient!)
+    return _withreml(fit, core.reml_loglik, core.ml_loglik)
 end
 
 # Structured sigma-intercept spec shared by the Gaussian, NB2 and Gamma routers:
@@ -1296,7 +1428,8 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
         ok || ((w, ok) = _gsl_mode(joint_at(α), w0))
         return ok ? laplace(α, w) : Inf
     end
-    fit = _withnll(fit, nothing, _IntegratedREMLObjective(restricted))
+    fit = _withnll(fit, nothing, _IntegratedREMLObjective(restricted,
+        _integrated_reml_gradient(laplace, joint_at, wfit, w0, θ̂, (p+1):(p+3)), (p+1):(p+3)))
     return _withreml(fit, -nllhat, -ml_nll)
 end
 

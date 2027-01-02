@@ -77,9 +77,11 @@ using Test, Random, LinearAlgebra
 
         err = nothing
         try
-            # A random effect on sigma trips the generic gate (census row 3). The mean
-            # correlated slope (1 + x | g) is now supported (test_lme4_twins.jl).
-            drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1 + (1 | g))), Gaussian();
+            # A random SLOPE on sigma trips the generic gate (census row 3). The mean
+            # correlated slope (1 + x | g) is now supported (test_lme4_twins.jl), and so is
+            # one sigma random intercept with a fixed-effect mean (#2180,
+            # test_2180_reml_sigma_only.jl).
+            drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1 + (0 + x | g))), Gaussian();
                 data = data_ri, method = :REML)
         catch e
             err = e

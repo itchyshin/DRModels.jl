@@ -2652,6 +2652,7 @@ function _bootstrap_refit_kwargs(fit::DrmFit)
     end
     fit.marginal === :LA || push!(kw, :marginal => fit.marginal)
     weights(fit) === nothing || push!(kw, :weights => weights(fit))   # #931: same weighted likelihood
+    haskey(fit.scales, :rho12_guard) && push!(kw, :rho12_guard => _rho12_guard(fit))   # #2019
     return NamedTuple(kw)
 end
 
@@ -2699,6 +2700,7 @@ function _bootstrap_bivariate_refit_kwargs(refit_options)
     # Prior weights are part of the likelihood: every replicate refit uses them, as the
     # univariate path does (`_bootstrap_refit_kwargs`).
     haskey(refit_options, :weights) && push!(kw, :weights => refit_options.weights)
+    haskey(refit_options, :rho12_guard) && push!(kw, :rho12_guard => refit_options.rho12_guard)
     return NamedTuple(kw)
 end
 
@@ -4741,6 +4743,9 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
         Zg, _ = _sd_group_design(fit.formula.response, srhs, data, gidx, G, grp)
         exp.(Zg * coef(fit, isempty(lss_phy) ? :sd : :sd_phylo))
     else
+        # Gaussian phylo location-scale blocks: a draw of the mean field alone would leave out the
+        # `sigma` field, so there is no marginal simulator here.
+        any(p -> first(p) in (:resd_mu, :resd_sigma), fit.blocks) && return nothing
         sds = re_sd(fit)
         (sds isa AbstractDict && haskey(sds, grp)) || return nothing
         fill(Float64(sds[grp]), G)
@@ -5353,6 +5358,10 @@ end
 
 function _check_max_abs_grad(fit::DrmFit)
     nll = fit.nll
+    if nll === nothing && fit.nllgrad isa _IntegratedREMLObjective
+        score = _fit_objective_gradient(fit)
+        score === nothing || return (magnitude = maximum(abs, score), source = :objective)
+    end
     nll === nothing && return (magnitude = NaN, source = :none)
     if fit.estim_method === :MAP
         score = _map_objective_gradient(fit)

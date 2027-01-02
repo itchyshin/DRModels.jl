@@ -140,8 +140,10 @@ function rho12(fit::DrmFit; type::Symbol = :response)
     return _rho12_eta(fit)
 end
 
-# The guard in ρ12 = guard * tanh(η): RHO_GUARD, except under an LKJ prior on rho12.
+# The guard in ρ12 = guard * tanh(η): RHO_GUARD, except under an LKJ prior on rho12 or when
+# the fit was made with `rho12_guard` (#2019).
 function _rho12_guard(fit::DrmFit)
+    haskey(fit.scales, :rho12_guard) && return only(fit.scales[:rho12_guard])
     meta = fit.penalty
     meta isa NamedTuple && hasproperty(meta, :correlation_row) &&
         meta.correlation_row !== nothing || return RHO_GUARD
@@ -233,10 +235,10 @@ Deviance of the fitted model, `-2 · loglik(fit)` — drmTMB's `deviance()`.
 stays finite, with a warning, on a fit that did not converge or is degenerate.
 Extends `StatsAPI.deviance`.
 """
-function deviance(fit::DrmFit)
+function deviance(fit::DrmFit; rule::Symbol = :native)
     # A fit stranded on the failed-objective sentinel has no deviance (#1093).
     _sentinel_infocrit_nan(fit, "deviance") && return NaN
-    _unconverged_infocrit_warn(fit, "deviance")
+    _unconverged_infocrit_warn(fit, "deviance"; rule = rule)
     return -2 * fit.loglik
 end
 
@@ -471,7 +473,10 @@ function coeftable(fit::DrmFit; level::Real = 0.95)
             push!(rownms, string(p, ": ", nms[j]))
         end
     end
-    lvl = round(Int, 100 * level)
+    # Preserve fractional confidence levels without adding decimals to e.g. 95%.
+    pct = 100 * level
+    lvl = @sprintf("%.15g", pct)
+    lvl == "100" && (lvl = string(pct))  # avoid rounding a near-unit level up
     colnms = ["Estimate", "Std.Error", "z", "Pr(>|z|)", "Lower $lvl%", "Upper $lvl%"]
     mat = hcat(est, ses, zs, ps, lo, hi)
     return CoefTable(mat, colnms, rownms, 4, 3)   # pvalcol = 4, teststatcol = 3

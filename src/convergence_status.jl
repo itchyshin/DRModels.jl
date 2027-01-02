@@ -291,6 +291,11 @@ function _twin_small_re_sds(fit::DrmFit)
         err isa ArgumentError || rethrow()
         return small
     end
+    # `re_sd` also lists the SDs of the Gaussian phylo location-scale blocks (#2167). They are
+    # not part of this rule, so the status of those fits is what it was.
+    for (p, r) in fit.blocks
+        (p === :resd_mu || p === :resd_sigma) && delete!(d, first(_phylo_block_sd(fit, p, r)))
+    end
     direct_keys = Set{Symbol}()
     for (p, r) in fit.blocks
         p === :resd || continue
@@ -434,8 +439,13 @@ _diagnostic_objective(nll) = nll
 
 function _fit_objective_gradient(fit::DrmFit)
     nll = fit.nll
-    nll === nothing && return nothing
     θ = Vector{Float64}(fit.theta)
+    if nll === nothing
+        restricted = fit.nllgrad
+        restricted isa _IntegratedREMLObjective || return nothing
+        g = restricted.gradient(θ)
+        return g !== nothing && all(isfinite, g) ? g : nothing
+    end
 
     if nll isa _FitObjectiveGradient
         g = zeros(length(θ))
@@ -528,9 +538,11 @@ end
 
 # `NaN` when the fit stores no objective or it cannot be evaluated.
 function _fitting_objective_value(fit::DrmFit)
-    fit.nll === nothing && return NaN
+    restricted = fit.nllgrad
+    integrated = fit.nll === nothing && restricted isa _IntegratedREMLObjective
+    fit.nll === nothing && !integrated && return NaN
     return try
-        Float64(_fitting_objective(fit)(fit.theta))
+        Float64(integrated ? restricted.objective(fit.theta) : _fitting_objective(fit)(fit.theta))
     catch err
         err isa InterruptException && rethrow()   # a Ctrl-C must stop the call (#1705)
         NaN
@@ -608,11 +620,40 @@ function _objective_hessian(objective, score!, θ::Vector{Float64})
     return all(isfinite, H) ? Matrix{Float64}(H) : nothing
 end
 
+# The curvature of an integrated REML criterion, over the parameters it was minimised in. The
+# integrated-out coefficients have no variance here (NaN), so the Newton step leaves them unscored.
+function _integrated_reml_curvature(fit::DrmFit)
+    restricted = fit.nllgrad
+    restricted isa _IntegratedREMLObjective || return nothing
+    θ = Vector{Float64}(fit.theta)
+    outer = restricted.outer
+    function score!(g, α)
+        t = copy(θ); t[outer] = α
+        full = restricted.gradient(t)
+        g .= full === nothing ? NaN : full[outer]
+        return g
+    end
+    try
+        H = _finite_hessian_from_gradient(score!, θ[outer]; require_pd = false)
+        all(isfinite, H) || return nothing
+        F = cholesky(Symmetric(H); check = false)
+        isposdef(F) || return (positive_definite=false, finite_se=false, inflated_se=false)
+        V = fill(NaN, length(θ), length(θ))
+        V[outer, outer] = inv(F)
+        se = _twin_standard_errors(V[outer, outer])
+        return (positive_definite=true, finite_se=!isempty(se) && all(isfinite, se),
+                inflated_se=_twin_inflated_se(se), covariance=V)
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
+    end
+end
+
 # Check curvature only when requested for a fit that deliberately skipped SEs.
 # The covariance is temporary and is not attached to the returned fit.
 function _twin_objective_curvature(fit::DrmFit)
     nll = fit.nll
-    nll === nothing && return nothing
+    nll === nothing && return _integrated_reml_curvature(fit)
     reml = nll isa _FitObjectiveGradient && fit.estim_method !== :MAP
     score! = fit.estim_method === :MAP ? nothing : reml ? nll.gradient! :
         nll isa LocScaleObjective ? _ls_public_score(nll) : fit.nllgrad
@@ -640,11 +681,14 @@ function _twin_objective_curvature(fit::DrmFit)
 end
 
 """
-    convergence_status(fit::DrmFit) -> Symbol
+    convergence_status(fit::DrmFit; rule = :native) -> Symbol
 
 Classify a fitted model as `:converged`, `:not_converged`, `:boundary`, or
 `:degenerate` using optimizer completion, the Newton step in standard errors (at most
 `0.001`), parameter boundaries, fit geometry, and Hessian-based uncertainty checks.
+With `rule = :drmtmb`, q=4 structured bivariate ML fits use the engine diagnostic
+(the same rule as [`fit_q4_sparse_tmb`](@ref)'s `status` field), excluding
+pinned log-Cholesky coordinates; all other routes match the `:native` verdict.
 [`convergence_info`](@ref) returns the status with the values behind it. When a prior is
 active, the status checks the penalized fit objective. Use [`is_converged`](@ref)
 for the corresponding Boolean predicate. The raw optimizer flag is available
@@ -662,7 +706,31 @@ The low-level fitters `fit_coevolution`, `fit_coevolution_q2_residual`,
 `fit_q4_sparse_tmb` and `fit_q4_sparse_fisherz` return a `NamedTuple`,
 whose `status` field holds the result of the same rules.
 """
-convergence_status(fit::DrmFit) = _convergence_report(fit).status
+function convergence_status(fit::DrmFit; rule::Symbol = :native)
+    rule in (:native, :drmtmb) ||
+        throw(ArgumentError("convergence_status: `rule` must be :native or :drmtmb, got $(repr(rule))."))
+    rule === :native && return _convergence_report(fit).status
+    return _drmtmb_convergence_status(fit)
+end
+
+# drmTMB parity (#2040): q=4 structured bivariate fits use the engine diagnostic
+# (`_q4_fit_status`, pins excluded) rather than the twin Hessian on full `theta`.
+# The engine diagnostic differentiates the ML marginal likelihood, so it applies to ML fits
+# only; REML and penalized fits keep the native verdict.
+function _drmtmb_convergence_status(fit::DrmFit)
+    re = fit.ranef
+    if fit.estim_method === :ML && re isa NamedTuple && hasproperty(re, :prob) &&
+       re.prob !== nothing && hasproperty(re, :Q_cond)
+        lc_zero = hasproperty(re, :lc_zero) ? Vector{Int}(re.lc_zero) : Int[]
+        n_newton = hasproperty(re, :n_newton) ? Int(re.n_newton) : 40
+        k1, k2, ks1, ks2, kr = beta_widths(re.prob)
+        o6 = k1 + k2 + ks1 + ks2 + kr
+        θ_zero = o6 .+ lc_zero
+        return _q4_fit_status(re.prob, re.Q_cond, fit.theta, fit.loglik, fit.converged;
+                            pinned = θ_zero, n_newton = n_newton)
+    end
+    return _convergence_report(fit).status
+end
 
 # Every parameter at a boundary, as `(name, kind)`; the fit is at a boundary when there is one.
 # The kinds include drmTMB's dispersion boundaries and correlation limits, plus
