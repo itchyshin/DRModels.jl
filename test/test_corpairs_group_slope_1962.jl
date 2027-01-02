@@ -1,6 +1,6 @@
-# Refs #1962: corpairs() reports the group intercept-slope correlation of a Gaussian
-# `y ~ x + (1 + x | g)` fit, and `corpairs(fit; format = :table)` returns a column
-# table matching drmTMB's 22 columns, names, and order.
+# Refs #1962: `corpairs(fit; format = :table)` returns a column table matching drmTMB's 22
+# columns, names, and order, including the group intercept-slope correlation of a Gaussian
+# `y ~ x + (1 + x | g)` fit. The default return of `corpairs(fit)` is unchanged.
 # R reference values computed on Totoro with drmTMB 0.9.0 (main 58d51ecda9, R 4.6.1).
 using DRModels
 using Tables
@@ -32,15 +32,16 @@ const _R_CORPAIRS_COLS = (
     drmtmb_cor = 0.58623627774853393
     drmtmb_link = 0.6719130314778804
 
-    @testset "default return matches drmTMB and vc(fit)" begin
+    # The correlation is opt-in: the default return is unchanged (empty), the table carries it.
+    @testset "default stays empty; the table value agrees with vc(fit)" begin
         c = corpairs(fit)
         @test c isa Dict{Symbol,Vector{Float64}}
-        @test collect(keys(c)) == [:g]
-        @test length(c[:g]) == 1
-        @test isapprox(c[:g][1], drmtmb_cor; atol = 1e-8)
+        @test isempty(c)
+        @test isempty(corpairs(fit; format = :default))
 
         C = vc(fit)[:g]
-        @test isapprox(c[:g][1], C[1, 2] / sqrt(C[1, 1] * C[2, 2]); atol = 1e-12)
+        @test isapprox(only(corpairs(fit; format = :table).estimate),
+                       C[1, 2] / sqrt(C[1, 1] * C[2, 2]); atol = 1e-12)
     end
 
     @testset "format = :table matches drmTMB 0.9.0 (58d51ecda9) on Gaussian (1 + x | g)" begin

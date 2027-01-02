@@ -2958,11 +2958,7 @@ function _bridge_flatten(fit; family::AbstractString, newdata = nothing,
         "fitted" => _bridge_plain(fitted_vals),
         "residuals" => _bridge_plain(residual_vals),
         "sigma" => _bridge_plain(_sigma_all_rows(fit)),   # all input rows, as `fitted` above (`sigma(fit)` is used rows)
-        # Residual rho12 only: drmTMB reads a non-empty `corpairs` payload as the
-        # residual correlation, so the group intercept-slope correlation that
-        # `corpairs(fit)` reports for `(1 + x | g)` (#1962) is not sent.
-        "corpairs" => _bridge_plain(haskey(fit.scales, :rho12) ? corpairs(fit) :
-                                    Dict{Symbol,Vector{Float64}}()),
+        "corpairs" => _bridge_plain(corpairs(fit)),
         "dpars" => _bridge_dpars(fit),
     )
     if _is_fixed_prior_fit(fit) && fit.penalty.kind !== :correlation_priors &&

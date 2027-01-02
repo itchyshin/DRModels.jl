@@ -3871,12 +3871,7 @@ With the default `format = :default`:
 - For a bivariate co-scale model this returns the per-observation
   `ρ12 = RHO_GUARD * tanh(Xρ·β̂_ρ)` (`Vector{Float64}`, constant when `rho12 ~ 1`,
   varying when `rho12 ~ x`).
-- For a univariate Gaussian fit with a correlated group block, `y ~ x + (1 + x | g)`,
-  there is no residual correlation, so `corpairs` returns the fitted group
-  intercept-slope correlation as a `Dict{Symbol,Vector{Float64}}` keyed by the
-  grouping factor (the key `vc` uses), each holding one number,
-  `C[1,2] / sqrt(C[1,1] * C[2,2])` for the fitted group covariance `C = vc(fit)[:g]`.
-- Every other univariate fit returns an empty `Dict`.
+- Univariate models have no between-response correlation and return an empty `Dict`.
 
 With `format = :table`, returns a `Tables.jl`-compatible column table (`NamedTuple`
 of vectors) with the exact 22 columns, names, and order of drmTMB's `corpairs()`
@@ -3884,7 +3879,10 @@ output: `level`, `group`, `block`, `from_dpar`, `to_dpar`, `from_coef`, `to_coef
 `from_response`, `to_response`, `class`, `parameter`, `estimate`, `min`, `max`,
 `n_values`, `link_estimate`, `link_min`, `link_max`, `modelled`, `constant`,
 `Symbol("conf.status")`, and `interval_source`. Fits with no reported correlation
-return a zero-row table with those 22 columns. No profile interval is computed for
+return a zero-row table with those 22 columns. For a univariate Gaussian fit with a
+correlated group block, `y ~ x + (1 + x | g)`, the table has one `level = "group"` row per
+block with the fitted intercept-slope correlation,
+`C[1,2] / sqrt(C[1,1] * C[2,2])` for `C = vc(fit)[:g]`; only the table reports it. No profile interval is computed for
 these correlations yet (`conf.status = "not_requested"`,
 `interval_source = "not_available"`).
 
@@ -3895,7 +3893,7 @@ function corpairs(fit::DrmFit; format::Symbol = :default)
         "corpairs: `format` must be :default or :table; got $(repr(format))"))
     if format === :default
         haskey(fit.scales, :rho12) && return fit.scales[:rho12]
-        return _group_slope_correlations(fit)
+        return Dict{Symbol,Vector{Float64}}()
     end
     return _corpairs_table(fit)
 end
@@ -3994,6 +3992,11 @@ function _corpairs_random_class(from_dpar::AbstractString, from_coef, to_coef, t
 end
 
 # Ordered `(group, cor)` entries for the 2x2 correlated group blocks on univariate Gaussian fits.
+# It reads the same fitted group covariance as `vc` (so the two agree) and only for the 2x2
+# correlated blocks the Gaussian route stores: the `(1 + x | g)` log-Cholesky `:recov` triple, the
+# `sdtarget_*` + `:recov` layout of a block beside other random terms, and the SD /
+# partial-correlation `:recov` layout. Anything else (other families, bivariate fits, SD
+# regression, scalar or structured components, q > 2 blocks) is left out.
 function _group_slope_correlation_entries(fit::DrmFit)
     entries = NamedTuple{(:group, :cor),Tuple{String,Float64}}[]
     fit.family isa Gaussian || return entries
@@ -4024,20 +4027,6 @@ function _group_slope_correlation_entries(fit::DrmFit)
         end
     end
     return entries
-end
-
-# Fitted group intercept-slope correlation(s) of a univariate Gaussian fit, keyed by grouping
-# factor, one number per key. It reads the same fitted group covariance as `vc` (so the two agree)
-# and only for the 2x2 correlated blocks the Gaussian route stores: the `(1 + x | g)` log-Cholesky
-# `:recov` triple, the `sdtarget_*` + `:recov` layout of a block beside other random terms, and the
-# SD / partial-correlation `:recov` layout. Anything else (other families, bivariate fits, SD
-# regression, scalar or structured components, q > 2 blocks) is left empty, as before.
-function _group_slope_correlations(fit::DrmFit)
-    out = Dict{Symbol,Vector{Float64}}()
-    for e in _group_slope_correlation_entries(fit)
-        out[Symbol(e.group)] = [e.cor]
-    end
-    return out
 end
 
 function _corpairs_table(fit::DrmFit)
