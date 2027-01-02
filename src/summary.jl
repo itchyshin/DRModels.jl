@@ -471,7 +471,10 @@ function coeftable(fit::DrmFit; level::Real = 0.95)
             push!(rownms, string(p, ": ", nms[j]))
         end
     end
-    lvl = round(Int, 100 * level)
+    # Preserve fractional confidence levels without adding decimals to e.g. 95%.
+    pct = 100 * level
+    lvl = @sprintf("%.15g", pct)
+    lvl == "100" && (lvl = string(pct))  # avoid rounding a near-unit level up
     colnms = ["Estimate", "Std.Error", "z", "Pr(>|z|)", "Lower $lvl%", "Upper $lvl%"]
     mat = hcat(est, ses, zs, ps, lo, hi)
     return CoefTable(mat, colnms, rownms, 4, 3)   # pvalcol = 4, teststatcol = 3
