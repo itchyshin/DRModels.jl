@@ -265,3 +265,20 @@ end
     @test loglikelihood(cell) ≈ loglikelihood(ref) atol = 1e-6
     @test all(isfinite, cell.vcov)
 end
+
+# A zero-weight row is not in the likelihood, so it must not set the standardization units.
+@testset "bivariate Student: zero-weight rows do not set the response units" begin
+    rng = Xoshiro(21430)
+    n = 120
+    x = randn(rng, n)
+    u = [sqrt(8 / sum(abs2, randn(rng, 8))) for _ in 1:n]
+    z1 = randn(rng, n); z2 = 0.5 .* z1 .+ sqrt(0.75) .* randn(rng, n)
+    y1 = 2 .+ 0.5 .* x .+ z1 .* u; y2 = 1 .- 0.3 .* x .+ z2 .* u
+    w = ones(n); w[1:3] .= 0; y1[1:3] .= 1e30
+    form = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x), sigma1 = @formula(sigma1 ~ 1),
+        sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
+    kept = drm(form, Student(); data = (; y1 = y1[4:n], y2 = y2[4:n], x = x[4:n]))
+    weighted = drm(form, Student(); data = (; y1, y2, x), weights = w)
+    @test loglikelihood(weighted) ≈ loglikelihood(kept) atol = 1e-6
+    @test coef(weighted) ≈ coef(kept) atol = 1e-6
+end

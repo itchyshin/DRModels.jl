@@ -303,8 +303,11 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     # and Hessian conditioning. Only shift when the constant is in the column span of
     # the mean design, and only rescale when it is in that of the log-scale design
     # (an intercept or `0 + factor`), so the reparameterization is exact.
-    X1_obs = Matrix{Float64}(X1[obs1, :]); y1_obs = Vector{Float64}(y1[obs1])
-    X2_obs = Matrix{Float64}(X2[obs2, :]); y2_obs = Vector{Float64}(y2[obs2])
+    # Zero-weight rows are not in the likelihood, so they must not set the units either.
+    use1 = pw === nothing ? obs1 : obs1 .& (pw .> 0)
+    use2 = pw === nothing ? obs2 : obs2 .& (pw .> 0)
+    X1_obs = Matrix{Float64}(X1[use1, :]); y1_obs = Vector{Float64}(y1[use1])
+    X2_obs = Matrix{Float64}(X2[use2, :]); y2_obs = Vector{Float64}(y2[use2])
     β1_raw = X1_obs \ y1_obs
     β2_raw = X2_obs \ y2_obs
     a1 = _biv_const_coef(X1)
@@ -331,8 +334,8 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     nll_s = (c1 == 0.0 && c2 == 0.0 && s1 == 1.0 && s2 == 1.0) ? nll : _make_nll(y1_s, y2_s)
 
     θ0_s = zeros(offs[end])
-    y1_s_obs = Vector{Float64}(y1_s[obs1])
-    y2_s_obs = Vector{Float64}(y2_s[obs2])
+    y1_s_obs = Vector{Float64}(y1_s[use1])
+    y2_s_obs = Vector{Float64}(y2_s[use2])
     β1_s = X1_obs \ y1_s_obs
     β2_s = X2_obs \ y2_s_obs
     θ0_s[rng(1)] .= β1_s
