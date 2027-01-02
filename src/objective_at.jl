@@ -125,11 +125,15 @@ function _fixef_label_index(fit::DrmFit, label::AbstractString)
     return first(range) + i - 1
 end
 
-# A restricted objective that only `objective_at` may read. The fit keeps it in the `nllgrad`
-# slot with `nll === nothing`, so that profiles, derivatives and convergence checks, which would
-# be wrong in the integrated-out coefficients, still see a fit with no objective (#2008).
-struct _IntegratedREMLObjective{F}
+# A restricted objective that only `objective_at` and the convergence checks may read. The fit
+# keeps it in the `nllgrad` slot with `nll === nothing`, so that profiles and derivatives, which
+# would be wrong in the integrated-out coefficients, still see a fit with no objective (#2008).
+# `gradient(θ)` has the length of θ. It is zero in the integrated-out coefficients, which are not
+# optimised, and `nothing` when the joint mode cannot be found. `outer` indexes the others (#2166).
+struct _IntegratedREMLObjective{F,D}
     objective::F
+    gradient::D
+    outer::UnitRange{Int}
 end
 
 function _objective_at_nll(fit::DrmFit, θ::AbstractVector)
