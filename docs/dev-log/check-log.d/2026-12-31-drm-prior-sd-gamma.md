@@ -1,0 +1,1 @@
+| 2026-12-31 | **Gamma prior on a random-intercept SD** (Refs #2138) | Julia 1.13.5, one thread, three SD prior test files | 305 checks passed, including a Gaussian MAP comparison with drmTMB ef0331db2 | Codex |
