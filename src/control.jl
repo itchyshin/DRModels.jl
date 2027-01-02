@@ -237,9 +237,9 @@ struct DRMControlReport
     discarded_curvature::Union{Nothing,NamedTuple}
 end
 
-_ctl_control_snapshot(c::DRMControl) =
+_ctl_control_snapshot(c::DRMControl; se::Bool = c.se) =
     DRMControl(; maxit = c.maxit, start = c.start === nothing ? nothing : copy(c.start),
-               multi_start = c.multi_start, se = c.se, seed = c.seed,
+               multi_start = c.multi_start, se = se, seed = c.seed,
                jitter = c.jitter, optimizer = c.optimizer)
 
 _ctl_native_controls(c::DRMControl) =
@@ -504,7 +504,9 @@ function _ctl_preflight(scope::_ControlScope, f, fam)
         "(the rest of mixed-model support is #1219). This is " *
         kind * " ($(typeof(fam))), so the fit was refused before it started, not run " *
         "with the field ignored. drmTMB's `drm_control(multi_start =)` does accept these " *
-        "fields on mixed models. `control = DRMControl(se = false)` works on every route." * meta_mix))
+        "fields on mixed models. `control = DRMControl(se = false)` works on every route." *
+        (f isa BivariateDrmFormula && fam isa Gaussian ? " For an iteration cap on a residual-only " *
+         "bivariate Gaussian ML fit, use `drm(...; iterations = ...)`." : "") * meta_mix))
 end
 
 # ---------------------------------------------------------------------------
@@ -1054,7 +1056,14 @@ macro drm_entry(fdef)
         # `control = DRMControl(se = false)`: route it through the scope so the
         # fixed-effect fitters skip the Hessian too (#942).
         body = :(let se = _ctl_merge_se(se); $body; end)
-        pre = :(se || control !== nothing || _active_control_scope() !== nothing || (control = DRMControl(se = false)))
+        pre = quote
+            # Record the effective setting before the control scope is created.
+            if !se && control isa DRMControl && control.se
+                control = _ctl_control_snapshot(control; se = false)
+            elseif !se && control === nothing && _active_control_scope() === nothing
+                control = DRMControl(se = false)
+            end
+        end
     else
         pre = nothing
     end

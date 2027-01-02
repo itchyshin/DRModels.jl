@@ -1232,6 +1232,7 @@ function _record_factor_levels!(f, data)
     _record_poly_bases!(f, data)
     _record_predictor_digest!(f, data)   # #1562
     _record_group_levels!(f, data)       # #1564
+    _record_simulation_groups!(f, data)
     return nothing
 end
 
@@ -3501,12 +3502,24 @@ function _fitted_mean(fit::DrmFit, mu = fit.means[:mu]; sigma = nothing)
                                  get(sc, :zi, nothing), get(sc, :hu, nothing))
 end
 
+include("drmtmb_draws.jl")
+
 """
-    residuals(fit; type = :response, rng = Random.default_rng(), re = :conditional,
-              quantile_reference = :marginal, rule = :native)
+    residuals(fit; type = :response, rule = :native, rng = Random.default_rng(),
+              re = :conditional, quantile_reference = :marginal)
+    residuals(fit; rule = :drmtmb, type = :quantile, seed = nothing, nsim = 1)
     residuals(fit, :pearson; rule = :drmtmb)
 
-Model residuals. `type` selects the kind:
+Model residuals. With `rule = :drmtmb` on a univariate fit, quantile residuals
+condition on fitted group effects. For discrete outcomes,
+`residuals(fit; type=:quantile, rule=:drmtmb, seed=42, nsim=2)` uses R seeds 42
+and 43. One draw returns a vector and multiple draws return one column per draw.
+Continuous residuals repeat across columns. Pearson and quantile residuals mask
+zero-weight rows. See [`simulate`](@ref) for supported fits and the seed range.
+Use `rng` only with the native rule. For a bivariate Gaussian fit,
+`rule = :drmtmb` gives Pearson residuals only (below).
+
+With the default `rule = :native`, `type` selects the kind:
 
 - `:response` (default): raw response residuals, `y − fitted(fit; re)` on the used
   rows, so `residuals(fit)` has the length and the random-effect level of
@@ -3669,9 +3682,23 @@ the mean the two agree. `:plugin` throws where the modes are not kept per row (a
 does), for a random effect on `sigma`, and for `ZeroOneBeta` / `CumulativeLogit` with a random effect.
 AR1 / OU fits are already plug-in under both settings.
 """
-function residuals(fit::DrmFit; type = :response, rng = Random.default_rng(),
-                   re::Symbol = :conditional, quantile_reference::Symbol = :marginal,
-                   rule = :native)
+function residuals(fit::DrmFit; type = :response, rule = :native, seed = nothing,
+                   nsim = 1, kwargs...)
+    # Bivariate fits keep their own `rule = :drmtmb` route (paired Pearson residuals).
+    if rule === :drmtmb && !haskey(fit.means, :mu1)
+        isempty(kwargs) || throw(ArgumentError("drmTMB residuals take only `type`, `seed` and `nsim`"))
+        return _drmtmb_residuals(fit, type, seed, nsim)
+    end
+    rule === :native || rule === :drmtmb ||
+        throw(ArgumentError("residuals: rule must be :native or :drmtmb"))
+    seed === nothing && nsim === 1 || throw(ArgumentError(
+        "`seed` and `nsim` require `rule=:drmtmb` on a univariate fit. Use `rng` for native residuals."))
+    return _residuals_native(fit; type, rule, kwargs...)
+end
+
+function _residuals_native(fit::DrmFit; type = :response, rng = Random.default_rng(),
+                           re::Symbol = :conditional, quantile_reference::Symbol = :marginal,
+                           rule = :native)
     if rule === :drmtmb
         type in (:pearson, "pearson") || throw(ArgumentError(
             "residuals: the drmTMB rule supports bivariate Gaussian Pearson residuals"))
@@ -3679,7 +3706,6 @@ function residuals(fit::DrmFit; type = :response, rng = Random.default_rng(),
             "residuals: re and quantile_reference do not apply to Pearson residuals"))
         return _biv_pearson_residuals(fit)
     end
-    rule === :native || throw(ArgumentError("residuals: rule must be :native or :drmtmb"))
     if type === :response
         _check_fitted_re(re, :residuals)
         if haskey(fit.means, :mu)
@@ -3761,7 +3787,7 @@ function _scales_bookkeeping_key(k::Symbol)
           :sigma_fixed, :sigma_random_effect,
           :sigma_random_effect_slope, :sigma_group_index,
           :sigma_population, :mu_population,
-          :eta_rho12, :eta_nu, :response_included,
+          :eta_rho12, :rho12_guard, :eta_nu, :response_included,
           :reml_fd_zero_fill, :va_inner_ratio,
           :phylo_tree_height, :phylo_vcov_cor_fixed) && return true
     k in _COND_FIT_KEYS && return true
@@ -3864,18 +3890,282 @@ function _sigma_all_rows(fit::DrmFit)
 end
 
 """
-    corpairs(fit)
+    corpairs(fit; format = :default)
 
-Fitted between-response residual correlation(s) — drmTMB's `corpairs()`. For a
-bivariate co-scale model this is the per-observation `ρ12 = tanh(Xρ·β̂_ρ)`
-(constant when `rho12 ~ 1`, varying when `rho12 ~ x`). Univariate models have no
-between-response correlation and return an empty `Dict`.
+Fitted between-response residual correlation(s) — drmTMB's `corpairs()`.
 
-For random-effect (within-group) correlations, see [`vc`](@ref).
+With the default `format = :default`:
+- For a bivariate co-scale model this returns the per-observation
+  `ρ12 = RHO_GUARD * tanh(Xρ·β̂_ρ)` (`Vector{Float64}`, constant when `rho12 ~ 1`,
+  varying when `rho12 ~ x`).
+- Univariate models have no between-response correlation and return an empty `Dict`.
+
+With `format = :table`, returns a `Tables.jl`-compatible column table (`NamedTuple`
+of vectors) with the exact 22 columns, names, and order of drmTMB's `corpairs()`
+output: `level`, `group`, `block`, `from_dpar`, `to_dpar`, `from_coef`, `to_coef`,
+`from_response`, `to_response`, `class`, `parameter`, `estimate`, `min`, `max`,
+`n_values`, `link_estimate`, `link_min`, `link_max`, `modelled`, `constant`,
+`Symbol("conf.status")`, and `interval_source`. Fits with no reported correlation
+return a zero-row table with those 22 columns. For a univariate Gaussian fit with a
+correlated group block, `y ~ x + (1 + x | g)`, the table has one `level = "group"` row per
+block with the fitted intercept-slope correlation,
+`C[1,2] / sqrt(C[1,1] * C[2,2])` for `C = vc(fit)[:g]`; only the table reports it. No profile interval is computed for
+these correlations yet (`conf.status = "not_requested"`,
+`interval_source = "not_available"`).
+
+For the random-effect covariance itself, see [`vc`](@ref).
 """
-function corpairs(fit::DrmFit)
-    haskey(fit.scales, :rho12) && return fit.scales[:rho12]
-    return Dict{Symbol,Vector{Float64}}()
+function corpairs(fit::DrmFit; format::Symbol = :default)
+    format in (:default, :table) || throw(ArgumentError(
+        "corpairs: `format` must be :default or :table; got $(repr(format))"))
+    if format === :default
+        haskey(fit.scales, :rho12) && return fit.scales[:rho12]
+        return Dict{Symbol,Vector{Float64}}()
+    end
+    return _corpairs_table(fit)
+end
+
+const _CORPAIRS_TABLE_COLS = (
+    :level, :group, :block, :from_dpar, :to_dpar,
+    :from_coef, :to_coef, :from_response, :to_response,
+    :class, :parameter,
+    :estimate, :min, :max, :n_values,
+    :link_estimate, :link_min, :link_max,
+    :modelled, :constant,
+    Symbol("conf.status"), :interval_source,
+)
+
+# Guarded Fisher-z link matching drmTMB's `guarded_correlation_link(x, guard = 0.999999)`.
+const _CORPAIRS_LINK_GUARD = 0.999999
+_corpairs_guarded_link(x::Real) = atanh(clamp(Float64(x) / _CORPAIRS_LINK_GUARD, -1.0 + 1e-12, 1.0 - 1e-12))
+
+function _corpairs_flatten_plus(term)
+    if term isa Tuple
+        return reduce(vcat, (_corpairs_flatten_plus(t) for t in term); init = Any[])
+    elseif term isa FunctionTerm && term.f === (+)
+        return reduce(vcat, (_corpairs_flatten_plus(a) for a in term.args); init = Any[])
+    end
+    return Any[term]
+end
+
+function _corpairs_re_lhs_coefs(lhs_term)
+    parts = _corpairs_flatten_plus(lhs_term)
+    has_zero = any(t -> t isa ConstantTerm && t.n == 0, parts)
+    has_one = any(t -> t isa ConstantTerm && t.n == 1, parts)
+    coefs = String[]
+    if has_one || !has_zero
+        push!(coefs, "(Intercept)")
+    end
+    for t in parts
+        t isa ConstantTerm && continue
+        if t isa Term
+            push!(coefs, String(t.sym))
+        else
+            push!(coefs, string(t))
+        end
+    end
+    return coefs
+end
+
+# Extract `(block, from_coef, to_coef)` for a correlated group random-effect block on `:mu`
+# from `fit.formula`, matching drmTMB's `corpairs()` metadata.
+function _corpairs_mu_group_meta(fit::DrmFit, group::AbstractString)
+    f = fit.formula
+    if f isa DrmFormula
+        for (dpar, rhs) in f.forms
+            dpar === :mu || continue
+            terms = rhs isa Tuple ? collect(rhs) : Any[rhs]
+            for t in terms
+                t isa FunctionTerm && t.f === (|) && length(t.args) == 2 || continue
+                t.args[2] isa Term && String(t.args[2].sym) == group || continue
+                lhs_t = t.args[1]
+                blk::Union{Missing,String} = missing
+                if lhs_t isa FunctionTerm && lhs_t.f === (|) && length(lhs_t.args) == 2 &&
+                   lhs_t.args[2] isa Term
+                    blk = String(lhs_t.args[2].sym)
+                    lhs_t = lhs_t.args[1]
+                end
+                coefs = _corpairs_re_lhs_coefs(lhs_t)
+                if length(coefs) == 2
+                    return (block = blk, from_coef = coefs[1], to_coef = coefs[2])
+                end
+            end
+        end
+    end
+    return (block = missing, from_coef = missing, to_coef = missing)
+end
+
+function _corpairs_random_class(from_dpar::AbstractString, from_coef, to_coef, to_dpar::AbstractString)
+    from_fam = replace(from_dpar, r"[0-9]+$" => "")
+    to_fam = replace(to_dpar, r"[0-9]+$" => "")
+    from_int = !ismissing(from_coef) && from_coef == "(Intercept)"
+    to_int = !ismissing(to_coef) && to_coef == "(Intercept)"
+    if from_fam == "mu" && to_fam == "mu"
+        from_int && to_int && return "mean-mean"
+        !from_int && !to_int && return "slope-slope"
+        return "mean-slope"
+    elseif from_fam == "sigma" && to_fam == "sigma"
+        from_dpar != to_dpar && return "scale-scale"
+        from_int && to_int && return "scale-scale"
+        !from_int && !to_int && return "malleability"
+        return "scale-slope"
+    elseif (from_fam == "mu" && to_fam == "sigma") || (from_fam == "sigma" && to_fam == "mu")
+        from_int && to_int && return "mean-scale"
+        from_fam == "mu" && !from_int && to_int && return "slope-scale"
+        from_fam == "sigma" && from_int && !to_int && return "slope-scale"
+        return "mean-scale-slope"
+    end
+    return "$(from_dpar)-$(to_dpar)"
+end
+
+# Ordered `(group, cor)` entries for the 2x2 correlated group blocks on univariate Gaussian fits.
+# It reads the same fitted group covariance as `vc` (so the two agree) and only for the 2x2
+# correlated blocks the Gaussian route stores: the `(1 + x | g)` log-Cholesky `:recov` triple, the
+# `sdtarget_*` + `:recov` layout of a block beside other random terms, and the SD /
+# partial-correlation `:recov` layout. Anything else (other families, bivariate fits, SD
+# regression, scalar or structured components, q > 2 blocks) is left out.
+function _group_slope_correlation_entries(fit::DrmFit)
+    entries = NamedTuple{(:group, :cor),Tuple{String,Float64}}[]
+    fit.family isa Gaussian || return entries
+    (_is_biv_ordinary_re_fit(fit) || _is_biv_sigma_re_fit(fit)) && return entries
+    _split_logsd_decode(fit) === nothing || return entries
+    cov2cor(Σ) = Σ[1, 2] / sqrt(Σ[1, 1] * Σ[2, 2])
+    corr_theta = _corr_theta_decode(fit)
+    if corr_theta !== nothing
+        for b in corr_theta.blocks
+            size(b.covariance) == (2, 2) &&
+                push!(entries, (group = String(b.group), cor = cov2cor(b.covariance)))
+        end
+        return entries
+    end
+    _has_sd_regression_block(fit) && return entries
+    for (p, r) in fit.blocks
+        p === :recov || continue
+        _recov_scalar_logsd(fit, r) === nothing || continue
+        if _recov_is_sd_corr(fit)
+            grp, _, sds, Σ = _recov_sd_corr_decode(fit, r)
+            length(sds) == 2 && push!(entries, (group = String(grp), cor = cov2cor(Σ)))
+        elseif length(r) == 3
+            a, b, cc = fit.theta[r]               # log L11, log L22, L21 (as in `vc`)
+            l11 = exp(a); l22 = exp(b)
+            Σ = [l11^2 cc*l11; cc*l11 cc^2+l22^2]
+            nm = first(cn[2] for cn in fit.coefnames if cn[1] === :recov)[1]   # "g:L11"
+            push!(entries, (group = String(split(nm, ":")[1]), cor = cov2cor(Σ)))
+        end
+    end
+    return entries
+end
+
+function _corpairs_table(fit::DrmFit)
+    level = String[]
+    group = Union{Missing,String}[]
+    block = Union{Missing,String}[]
+    from_dpar = String[]
+    to_dpar = String[]
+    from_coef = Union{Missing,String}[]
+    to_coef = Union{Missing,String}[]
+    from_response = Union{Missing,String}[]
+    to_response = Union{Missing,String}[]
+    class = String[]
+    parameter = String[]
+    estimate = Float64[]
+    min_col = Float64[]
+    max_col = Float64[]
+    n_values = Int[]
+    link_estimate = Float64[]
+    link_min = Float64[]
+    link_max = Float64[]
+    modelled = Bool[]
+    constant = Bool[]
+    conf_status = String[]
+    interval_source = String[]
+
+    function push_row!(; lvl, grp, blk, fd, td, fc, tc, fr, tr, cls, parm,
+                         est, mn, mx, nv, lest, lmin, lmax, mod)
+        push!(level, lvl)
+        push!(group, grp)
+        push!(block, blk)
+        push!(from_dpar, fd)
+        push!(to_dpar, td)
+        push!(from_coef, fc)
+        push!(to_coef, tc)
+        push!(from_response, fr)
+        push!(to_response, tr)
+        push!(class, cls)
+        push!(parameter, parm)
+        push!(estimate, est)
+        push!(min_col, mn)
+        push!(max_col, mx)
+        push!(n_values, nv)
+        push!(link_estimate, lest)
+        push!(link_min, lmin)
+        push!(link_max, lmax)
+        push!(modelled, mod)
+        push!(constant, isfinite(mn) && isfinite(mx) && (mx - mn) <= CORPAIRS_CONSTANT_TOL)
+        push!(conf_status, "not_requested")
+        push!(interval_source, "not_available")
+    end
+
+    if haskey(fit.scales, :rho12) && !isempty(fit.scales[:rho12])
+        ρ = fit.scales[:rho12]
+        η = _rho12_eta(fit)
+        ncoef = 0
+        for (pp, r) in fit.blocks
+            pp === :rho12 && (ncoef = length(r))
+        end
+        fr, tr = if fit.formula isa BivariateDrmFormula
+            String(fit.formula.response1), String(fit.formula.response2)
+        else
+            "y1", "y2"
+        end
+        push_row!(
+            lvl = "residual", grp = missing, blk = missing,
+            fd = "residual", td = "residual",
+            fc = missing, tc = missing,
+            fr = fr, tr = tr,
+            cls = "residual", parm = "rho12",
+            est = mean(ρ), mn = minimum(ρ), mx = maximum(ρ), nv = length(ρ),
+            lest = mean(η), lmin = minimum(η), lmax = maximum(η),
+            mod = ncoef > 1,
+        )
+    else
+        resp = fit.formula isa DrmFormula ? String(fit.formula.response) : missing
+        for e in _group_slope_correlation_entries(fit)
+            meta = _corpairs_mu_group_meta(fit, e.group)
+            fc, tc, blk = meta.from_coef, meta.to_coef, meta.block
+            parm = if ismissing(fc) || ismissing(tc)
+                ismissing(blk) ? "cor((Intercept),slope | $(e.group))" :
+                    "cor((Intercept),slope | $(blk) | $(e.group))"
+            elseif ismissing(blk)
+                "cor($(fc),$(tc) | $(e.group))"
+            else
+                "cor($(fc),$(tc) | $(blk) | $(e.group))"
+            end
+            cls = ismissing(fc) || ismissing(tc) ? "mean-slope" :
+                _corpairs_random_class("mu", fc, tc, "mu")
+            lval = _corpairs_guarded_link(e.cor)
+            push_row!(
+                lvl = "group", grp = e.group, blk = blk,
+                fd = "mu", td = "mu",
+                fc = fc, tc = tc,
+                fr = resp, tr = resp,
+                cls = cls, parm = parm,
+                est = e.cor, mn = e.cor, mx = e.cor, nv = 1,
+                lest = lval, lmin = lval, lmax = lval,
+                mod = false,
+            )
+        end
+    end
+
+    return NamedTuple{_CORPAIRS_TABLE_COLS}((
+        level, group, block, from_dpar, to_dpar,
+        from_coef, to_coef, from_response, to_response,
+        class, parameter,
+        estimate, min_col, max_col, n_values,
+        link_estimate, link_min, link_max,
+        modelled, constant,
+        conf_status, interval_source,
+    ))
 end
 
 """
@@ -4564,7 +4854,7 @@ function _fitted_row_parameter_link(fit::DrmFit, p::Symbol, val::Vector{Float64}
     end
     logit(v) = log(v) - log1p(-v)
     link = is_sd || p in (:sigma, :sigma1, :sigma2) ? log :
-           p === :rho12 ? v -> atanh(v / RHO_GUARD) :
+           p === :rho12 ? v -> atanh(v / _rho12_guard(fit)) :
            p === :nu ? (fam isa Tweedie ? v -> logit(v - 1) : v -> log(v - 2)) : logit
     refuse() = throw(ArgumentError(
         "predict_parameters: the linear predictor of `$p` cannot be recovered from the kept values " *
@@ -4814,7 +5104,7 @@ function _predict_parameters_zero_re(fit::DrmFit, newdata; type::Symbol = :respo
                                  drop_intercept = fit.family isa CumulativeLogit && p === :mu)   # #1000
         val = type === :link ? ηp : p === :sigma ? _scored_sigma(fit, ηp) :
               _param_response(fit.family, p, ηp)
-        # A fit with an LKJ prior on rho12 has its own guard, not RHO_GUARD.
+        # A fit with an LKJ prior on rho12 or with `rho12_guard` has its own guard, not RHO_GUARD.
         gscale = p === :rho12 && type !== :link ? _rho12_guard(fit) / RHO_GUARD : 1.0
         gscale == 1.0 || (val = gscale .* val)
         if se
@@ -4963,11 +5253,25 @@ function marginal_parameters(fit::DrmFit)
 end
 
 """
-    simulate(fit; nsim = 1, rng = default_rng(), newdata = nothing,
+    simulate(fit; nsim = 1, rule = :native, rng = default_rng(), newdata = nothing,
              re = :marginal, data = nothing, K = nothing, A = nothing,
              tree = nothing, coords = nothing)
+    simulate(fit; rule = :drmtmb, seed = nothing, nsim = 1)
 
-Draw parametric replicate response(s) from the fitted model, the building
+`simulate(fit; rule=:drmtmb, seed=42, nsim=2)` returns a named tuple with
+columns `sim_1` and `sim_2`. Each replicate draws fresh group effects before
+responses on the fitted rows. Zero-weight rows consume a draw and return
+`missing`. All replicates share one local R-compatible random stream. Supply
+a finite numeric seed that truncates to an integer from -2147483647 to
+2147483647. Omitting it uses Julia's current random stream.
+
+The drmTMB rule covers ordinary univariate Gaussian, LogNormal, Poisson,
+Binomial, Gamma and negative binomial (NB2) ML fits with fixed effects or
+one mean random intercept. It excludes sampling covariance, mixtures,
+random scales and structured effects. Use the native rule for `rng`,
+`newdata` and other simulation controls.
+
+The default `rule = :native` draws parametric responses from the fitted model, the building
 block of a parametric bootstrap and posterior-predictive checks. Each draw uses
 the fitted fixed-effect mean and the fitted dispersion / scale parameters for
 the family.
@@ -5047,9 +5351,15 @@ accept `data`, `newdata`, or `nsim` as positional arguments; pass them by
 keyword so a random-effects fit cannot confuse marginal training-row draws
 (`data =`) with population-level draws (`newdata =`).
 """
-function simulate(fit::DrmFit; nsim::Integer = 1, rng = default_rng(), newdata = nothing,
-                  kwargs...)
-    out = _simulate_all_rows(fit; nsim, rng, newdata, kwargs...)
+function simulate(fit::DrmFit; nsim=1, newdata=nothing, rule=:native, seed=nothing, kwargs...)
+    if rule === :drmtmb
+        newdata === nothing && isempty(kwargs) || throw(ArgumentError(
+            "drmTMB simulation uses fitted rows and takes only `seed` and `nsim`"))
+        return _simulate_drmtmb(fit, nsim, seed)
+    end
+    rule === :native || throw(ArgumentError("`rule` must be :native or :drmtmb"))
+    seed === nothing || throw(ArgumentError("`seed` requires `rule=:drmtmb`. Use `rng` for native simulation."))
+    out = _simulate_all_rows(fit; nsim, newdata, kwargs...)
     newdata === nothing || return out
     return _simulate_on_used_rows(fit, out)
 end
@@ -5565,10 +5875,10 @@ finite stored value, and each call warns that the value is for inspection only. 
 [`deviance`](@ref) follow the same rule. For a fit made with `se = false` the check
 evaluates the Hessian on every call; read `fit.loglik` inside a loop.
 """
-function loglik(fit::DrmFit)
+function loglik(fit::DrmFit; rule::Symbol = :native)
     ll = fit.loglik
     if !fit.failed
-        _unconverged_infocrit_warn(fit, "loglik")
+        _unconverged_infocrit_warn(fit, "loglik"; rule = rule)
         return ll
     end
     get(task_local_storage(), :drm_quiet_boundary, false) === true && return NaN
@@ -5588,7 +5898,7 @@ dispatches on the generic `loglikelihood` (from the `StatsAPI.StatisticalModel`
 interface) can call it on a `DrmFit`. Returns exactly the same value as
 `loglik(fit)`, with the same REML caveat.
 """
-loglikelihood(fit::DrmFit) = loglik(fit)
+loglikelihood(fit::DrmFit; rule::Symbol = :native) = loglik(fit; rule = rule)
 
 """
     estimation_method(fit) -> Symbol
@@ -5695,9 +6005,9 @@ a one-time warning is emitted. Use ML for cross-mean-structure selection.
 `aic` is unavailable for penalized `:MAP` fits because `loglik` is the
 unpenalized data log-likelihood evaluated at a penalized estimate.
 """
-function aic(fit::DrmFit)
+function aic(fit::DrmFit; rule::Symbol = :native)
     value = _aic_value(fit)
-    _unconverged_infocrit_warn(fit, "aic")
+    _unconverged_infocrit_warn(fit, "aic"; rule = rule)
     return value
 end
 
@@ -5736,9 +6046,9 @@ On a **REML** fit this carries the same variance-only-comparison caveat as
 `bic` is unavailable for penalized `:MAP` fits because `loglik` is the
 unpenalized data log-likelihood evaluated at a penalized estimate.
 """
-function bic(fit::DrmFit)
+function bic(fit::DrmFit; rule::Symbol = :native)
     value = _bic_value(fit)
-    _unconverged_infocrit_warn(fit, "bic")
+    _unconverged_infocrit_warn(fit, "bic"; rule = rule)
     return value
 end
 

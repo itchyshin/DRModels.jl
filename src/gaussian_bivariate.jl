@@ -119,13 +119,29 @@ _q4_default_g_tol(method::Symbol) = method === :REML ? 1e-4 : 1e-5
     drm(formula::BivariateDrmFormula, Gaussian(); data, tree = nothing,
         K = nothing, A = nothing, coords = nothing, g_tol = 1e-8,
         q4_g_tol = nothing, q4_f_reltol = 1e-12, q4_iterations = 300,
-        q4_n_newton = 40, q4_vcov = true, method = :ML) -> DrmFit
+        q4_n_newton = 40, q4_vcov = true, method = :ML,
+        rho12_guard = nothing, iterations = nothing) -> DrmFit
 
 Fit a bivariate Gaussian distributional regression model.
 
 With no structured-effect marker, this is the residual-correlation model:
 `mu1`, `mu2`, `sigma1`, `sigma2`, and residual `rho12` each have their own fixed
 effect formula.
+
+Two keywords apply to this residual-correlation model with `method = :ML` only, and
+are refused by name on every other route:
+
+- `rho12_guard` is the largest `|rho12|` the fit can reach, as
+  `rho12 = rho12_guard * tanh(eta)`. The default is `0.99999999`. drmTMB uses
+  `0.999999`; pass that value to fit the same model as drmTMB when the two responses
+  are nearly collinear, where the log-likelihood depends on the limit. The fit is then
+  `:boundary` in [`convergence_status`](@ref) if it ends on the limit. The limit is kept
+  with the fit and repeated by `update` and `bootstrap_*`. An LKJ prior on `rho12`
+  sets its own limit (`0.999999`), so the two cannot be combined.
+- `iterations` is the largest number of optimiser iterations (a positive integer). A fit
+  that stops there is returned with `convergence_status(fit) == :not_converged`. The
+  optimiser is not drmTMB's, so the estimates after a given number of iterations differ
+  from those of drmTMB's `iter.max`.
 
 With an ordinary `(1 | p | g)` written in BOTH `mu1` and `mu2` (same label and
 group), this fits a 2x2 group-level covariance (two SDs and a group correlation),
@@ -255,7 +271,8 @@ fit = drm(
              q4_f_reltol::Real = _Q4_F_RELTOL, q4_iterations::Int = 300, q4_n_newton::Int = 40,
              q4_vcov::Bool = true, method::Symbol = :ML, V = nothing,
              marginal::Union{Nothing,Symbol} = nothing, missing = nothing, priors = nothing,
-             algorithm::Symbol = :auto)
+             algorithm::Symbol = :auto, rho12_guard::Union{Nothing,Real} = nothing,
+             iterations::Union{Nothing,Integer} = nothing)
     algorithm in (:auto, :lbfgs) || throw(ArgumentError(
         "drm: `algorithm` must be :auto (default) or :lbfgs for a bivariate Gaussian model (got :$algorithm)"))
     prior_table = priors !== nothing && Tables.istable(priors) ? priors : nothing
@@ -281,9 +298,17 @@ fit = drm(
         rho_prior = rho_prior_row === nothing ? nothing :
             only(filter(p -> p isa CorrelationLKJPrior, prior_specs))
     end
-    # Match drmTMB's rho12 support only when this explicit prior target is active.
-    # Default fits retain the established Julia RHO_GUARD exactly.
-    rho_guard = rho_prior_row === nothing ? RHO_GUARD : rho_prior_row.guard
+    rho12_guard === nothing || 0 < rho12_guard < 1 || throw(ArgumentError(
+        "drm: `rho12_guard` must be between 0 and 1 (got $rho12_guard); drmTMB's limit is 0.999999"))
+    rho12_guard === nothing || rho_prior_row === nothing || throw(ArgumentError(
+        "drm: `rho12_guard` cannot be combined with an LKJ prior on `rho12`, which sets its own limit " *
+        "($(rho_prior_row.guard))"))
+    iterations === nothing || iterations >= 1 || throw(ArgumentError(
+        "drm: `iterations` must be a positive integer or `nothing` (got $iterations)"))
+    # Match drmTMB's rho12 support only when this explicit prior target is active, or on request
+    # (`rho12_guard`, #2019). Default fits retain the established Julia RHO_GUARD exactly.
+    rho_guard = rho12_guard !== nothing ? Float64(rho12_guard) :
+        rho_prior_row === nothing ? RHO_GUARD : rho_prior_row.guard
     # #1094: this route has no `marginal` integrator choice. Refuse it by name
     # rather than with a bare MethodError; the default `:LA` is a no-op.
     (marginal === nothing || marginal === :LA) ||
@@ -303,6 +328,14 @@ fit = drm(
         "drm: a `(1 | p | g)` random effect on the means AND one on `sigma1`/`sigma2` in the same " *
         "bivariate model is not supported in DRModels.jl yet; use one of the two."))
     fixed, structured_marker = _bivariate_q4_marker(rhs)
+    if ordinary_re !== nothing || sigma_re !== nothing || structured_marker !== nothing || method === :REML
+        for (kw, val) in (:rho12_guard => rho12_guard, :iterations => iterations)
+            val === nothing || throw(ArgumentError(
+                "drm: `$kw` is supported only on the residual-correlation bivariate Gaussian model " *
+                "(no random or structured effects) with `method = :ML`; remove it " *
+                "(it would be silently ignored here)."))
+        end
+    end
     if ordinary_re !== nothing || sigma_re !== nothing
         structured_marker === nothing || throw(ArgumentError(
             "drm: an ordinary `(1 | p | g)` random effect cannot be combined with structured " *
@@ -399,7 +432,10 @@ fit = drm(
     # scope boundary.
     method === :REML && return _fit_bivariate_residual_reml(f, fam, data, rhs, g_tol)
     fit = _fit_bivariate_residual(f, fam, data, rhs, g_tol; V = V,
-        rho_prior=rho_prior, rho_guard=rho_guard, fixed_prior_rows=fixed_prior_rows)
+        rho_prior=rho_prior, rho_guard=rho_guard, fixed_prior_rows=fixed_prior_rows,
+        iterations=iterations)
+    # Kept with the fit: prediction and refits must use the same limit (`_rho12_guard`).
+    rho12_guard === nothing || (fit.scales[:rho12_guard] = [rho_guard])
     if priors !== nothing
         fit = _with_bivariate_prior_table(fit, prior_specs, fixed_prior_rows,
             rho_prior_row, prior_table)
@@ -544,7 +580,7 @@ end
 
 function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Gaussian, data, rhs, g_tol::Real;
                                  V = nothing, rho_prior=nothing, rho_guard=RHO_GUARD,
-                                 fixed_prior_rows=NamedTuple[])
+                                 fixed_prior_rows=NamedTuple[], iterations=nothing)
     d = _biv_residual_designs(f, rhs, data)
     y1, X1, nm1 = d.y1, d.X1, d.nm1
     y2, X2, nm2 = d.y2, d.X2, d.nm2
@@ -656,7 +692,9 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Gaussian, data, rh
     # rho12 block (rng(5)) intentionally left at 0 (atanh scale ⇒ ρ = 0).
     θ0[rng(5)] .= 0.0
 
-    res = Optim.optimize(objective, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    opts = iterations === nothing ? Optim.Options(g_tol = g_tol) :
+                                    Optim.Options(g_tol = g_tol, iterations = Int(iterations))
+    res = Optim.optimize(objective, θ0, Optim.LBFGS(), opts; autodiff = :forward)
     θ̂ = Optim.minimizer(res)
     V = _vcov_from_hessian(ForwardDiff.hessian(objective, θ̂); context = "bivariate Gaussian")
 
@@ -1553,6 +1591,7 @@ function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             nothing,
         prob = prob,
         n_newton = q4_n_newton,
+        lc_zero = lc_zero,
     )
     # #509: the optimiser reported success at a numerically singular Λ
     # (saturated fixture, cond(Λ) = 1.3e12). Gate the public flag on the same
@@ -1772,6 +1811,7 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
         species = species,
         prob = prob,                 # AugProblem — lets profile_sigma_a re-optimise the marginal
         n_newton = q4_n_newton,      # the inner-mode iteration count this fit used
+        lc_zero = lc_zero,
     )
     # #509: same Λ-admissibility gate as the structured constructor above.
     q4_converged = r.converged && _q2_lambda_admissible(Matrix{Float64}(r.Λ))
