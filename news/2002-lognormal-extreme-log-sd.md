@@ -1,0 +1,1 @@
+- **LogNormal fixed-effect likelihood no longer returns `NaN` at extreme log SDs (#2002).** Zero-weight rows are skipped, and each residual is divided by the SD before squaring. Ordinary fits are unchanged.
