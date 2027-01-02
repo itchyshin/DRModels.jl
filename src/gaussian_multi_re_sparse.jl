@@ -185,16 +185,10 @@ function _multi_re_factor(Z̃::SparseMatrixCSC{Float64,Int}, sdinv::AbstractVect
     return _MultiREFactor(sparse(transpose(F.R)), Vector{Int}(F.pcol), bhat, logdetM, :qr)
 end
 
-# Reuse the snapshot buffers across optimizer steps with the same dimensions.
-function _multi_re_snapshot(previous, x)
-    if previous isa Vector{eltype(x)} && length(previous) == length(x)
-        return copyto!(previous, x)
-    end
-    return collect(x)
-end
-
 # Last-factor cache: Optim evaluates `nll(θ)` and then `grad!(θ)` at the same
-# point, and the factorisation is the expensive part of both.
+# point, and the factorisation is the expensive part of both. A fitted model keeps
+# these closures, so threads may share one cache: a published entry is never
+# written again. Each miss copies into fresh arrays and swaps the whole entry.
 function _multi_re_cached_factor!(cache::Ref{Any}, θ::AbstractVector{Float64}, Z̃, sdinv, r)
     c = isassigned(cache) ? cache[] : nothing
     inputs = (θ, sdinv, r, Z̃.colptr, Z̃.rowval, Z̃.nzval)
@@ -204,8 +198,7 @@ function _multi_re_cached_factor!(cache::Ref{Any}, θ::AbstractVector{Float64}, 
         return c[2]::_MultiREFactor
     end
     fac = _multi_re_factor(Z̃, sdinv, r)
-    snapshot = c === nothing ? map(collect, inputs) : map(_multi_re_snapshot, c[1], inputs)
-    cache[] = (snapshot, fac, size(Z̃))
+    cache[] = (map(collect, inputs), fac, size(Z̃))
     return fac
 end
 

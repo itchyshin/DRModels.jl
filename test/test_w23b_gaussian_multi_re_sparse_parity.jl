@@ -78,6 +78,39 @@ import DRModels as D
         end
     end
 
+    # Threads share one cache through `fit.nll`. A reader holding the old entry
+    # must never see its key change under a miss for different inputs.
+    @testset "published cache entry is never overwritten" begin
+        cache = Ref{Any}(nothing)
+        D._multi_re_cached_factor!(cache, [0.], Z, d, r)
+        entry = cache[]
+        key = deepcopy(entry[1])
+        D._multi_re_cached_factor!(cache, [1.], 2 .* Z, 2 .* d, 2 .* r)
+        @test entry[1] == key
+    end
+
+    # The same through a fitted objective. Only a run with more than one thread
+    # can interleave; the testset above is the deterministic guard.
+    @testset "shared objective across threads" begin
+        n = 120
+        g = [mod1(i, 12) for i in 1:n]
+        h = [mod1(7i, 9) for i in 1:n]
+        x = sin.(1:n)
+        y = 0.3 .+ 0.5 .* x .+ sin.(3 .* g) .+ 0.5 .* cos.(2 .* h) .+ 0.6 .* cos.(17 .* (1:n))
+        comps = [(ones(n), g, 12, "g"), (ones(n), h, 9, "h")]
+        fit = D._fit_multi_ranef_gaussian(D.Gaussian(), y, hcat(ones(n), x), ones(n, 1), comps,
+                                          ["(Intercept)", "x"], ["(Intercept)"], 1e-8)
+        pts = [fit.theta, fit.theta .+ 0.05, fit.theta .- 0.05]
+        ref = [fit.nll(p) for p in pts]
+        tasks = map(1:4) do t
+            Threads.@spawn count(1:1500) do i
+                k = mod1(i + t, 3)
+                !isapprox(fit.nll(pts[k]), ref[k]; atol = 1e-8)
+            end
+        end
+        @test sum(fetch, tasks) == 0
+    end
+
     @testset "sparse prefix and dense tail" begin
         L = spdiagm(0 => [-2., 1., 4.])
         factor(p) = D._MultiREFactor(L, p, zeros(3), 0., :qr)
