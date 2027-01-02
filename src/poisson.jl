@@ -250,10 +250,12 @@ _refuse_offset_route(fam, route) = throw(ArgumentError(
     ". Fit without the offset, or add the term as an ordinary covariate if a free " *
     "slope is intended. See issue #938."))
 
-# #726: drmTMB has no hurdle Poisson; `hu` is refused with drmTMB's wording, before any fitting.
+# #726: `Poisson()` + `hu` is refused before any fitting, as in drmTMB; the hurdle
+# Poisson is spelled `TruncatedPoisson()` + `hu` (drmTMB#1267).
 function _refuse_poisson_hu(f::DrmFormula)
     any(p -> first(p) === :hu, f.forms) && throw(ArgumentError(
-        "Poisson models only support mu and optional zi. Unsupported parameter: \"hu\"."))
+        "Poisson models only support mu and optional zi. Unsupported parameter: \"hu\". " *
+        "For a hurdle Poisson use `TruncatedPoisson()` with a `hu ~ …` formula."))
     return nothing
 end
 
@@ -1541,7 +1543,7 @@ end
 # log-logistic helpers (stable): log π and log(1-π) for π = logistic(η).
 _log_logistic(η) = -log1p(exp(-η))
 _log1m_logistic(η) = -log1p(exp(η))
-# The same pair for a hurdle logit, which is scored unclipped, as drmTMB does (#1794). Below -30 the
+# The same pair for unclipped hurdle and ZIP logits. Below -30 the
 # form that cannot overflow is used; above it the value is bit for bit `_log_logistic`.
 _log_hurdle(η) = η < -30 ? η - log1p(exp(η)) : _log_logistic(η)
 _log1m_hurdle(η) = _log_hurdle(-η)
@@ -1559,10 +1561,11 @@ function _fit_poisson_zi(fam::Poisson, y, Xμ, Xzi, nmμ, nmzi, g_tol; offset = 
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
     function nll(θ)
         βμ = θ[1:pμ]; βz = θ[pμ+1:pμ+pz]
-        ημ = clamp.(_eta_with_offset(Xμ, βμ, offset), -30.0, 30.0); ηz = clamp.(Xzi * βz, -30.0, 30.0)
+        ημ = clamp.(_eta_with_offset(Xμ, βμ, offset), -30.0, 30.0)
+        ηz = Xzi * βz
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            λ = exp(ημ[i]); lπ = _log_logistic(ηz[i]); l1mπ = _log1m_logistic(ηz[i])
+            λ = exp(ημ[i]); lπ = _log_hurdle(ηz[i]); l1mπ = _log1m_hurdle(ηz[i])
             if iszero_y[i]
                 s -= w[i] * (_logaddexp(lπ, l1mπ - λ))              # log(π + (1-π)e^{-λ})
             else
