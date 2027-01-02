@@ -1,0 +1,1 @@
+- **Reserved covariance-block labels are refused in bivariate Gaussian random effects (#2014).** `(1 | rho12 | g)` and other labels naming a model parameter now raise an `ArgumentError`, as in drmTMB. Use a neutral label such as `p`.
