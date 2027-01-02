@@ -376,7 +376,7 @@ function _drm_student_fit(f::DrmFormula, fam::Student; data, g_tol::Real = 1e-8,
             gidx, G = _group_index(getproperty(data, r[2]); col = r[2])
             (gidx, G, String(r[2]))
         end
-        return _withformula(_fit_student_crossed_laplace(fam, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol), f)
+        return _withformula(_fit_student_crossed_laplace(fam, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol; se = se), f)
     end
     if !isempty(re)                                       # random effect on the mean → GHQ
         length(re) == 1 || error("Student() supports a single random-effect term on the mean")
@@ -404,7 +404,7 @@ end
 
 # Crossed intercepts `(1 | g) + (1 | h)` with one `sd(g) ~ …` and one `sd(h) ~ …` formula: the
 # sparse-Laplace crossed Student fit with a log-SD regression per factor.
-function _drm_student_crossed_sd_regression(f::DrmFormula, fam::Student, targets; data, g_tol)
+function _drm_student_crossed_sd_regression(f::DrmFormula, fam::Student, targets; data, g_tol, se::Bool = true)
     who = "Student crossed SD regression"
     all(t -> t.target.level === :iid && t.target.dpar === :mu && t.target.block === nothing &&
              t.target.member in (nothing, :intercept), targets) || throw(ArgumentError(
@@ -447,7 +447,7 @@ function _drm_student_crossed_sd_regression(f::DrmFormula, fam::Student, targets
     end
     blocks = [_sd_target_block(t.target; disambiguate = true) for t in ts]
     fit = _fit_student_crossed_laplace(fam, y, Xmu, Xsigma, Xnu, Tuple(comps), nmmu, nmsigma, nmnu, g_tol;
-        sd_designs = (designs[1][1], designs[2][1], [designs[1][2], designs[2][2]], blocks))
+        se = se, sd_designs = (designs[1][1], designs[2][1], [designs[1][2], designs[2][2]], blocks))
     return _withformula(fit, f)
 end
 
@@ -471,10 +471,10 @@ function _drm_student_sd_regression(f::DrmFormula, fam::Student; data,
     indep_shape = _indep_sd_shape(f)
     crossed_pair = indep_shape !== nothing && length(targets) == 2 &&
         length(indep_shape.re) == 2 && all(k -> k[1] === :intercept, indep_shape.kinds)
-    crossed_pair && return _drm_student_crossed_sd_regression(f, fam, targets; data, g_tol)
+    crossed_pair && return _drm_student_crossed_sd_regression(f, fam, targets; data, g_tol, se)
     indep_shape === nothing ||
         return _drm_indep_sd_laplace(f, fam, Val(:student), indep_shape; data, g_tol)
-    length(targets) == 2 && return _drm_student_crossed_sd_regression(f, fam, targets; data, g_tol)
+    length(targets) == 2 && return _drm_student_crossed_sd_regression(f, fam, targets; data, g_tol, se)
     length(targets) == 1 || throw(ArgumentError(
         "Student random-effect SD regression currently requires exactly one `sd(group) ~ …` formula, " *
         "or one per factor of crossed intercepts `(1 | g) + (1 | h)`."))
@@ -582,11 +582,38 @@ function _fit_student_sd_regression(fam::Student, y, Xmu, Xsigma, Xnu, Zre, Zg,
     beta_mu0 = Xmu \ Float64.(y)
     theta0 = zeros(pmu + psigma + pnu + psd)
     theta0[1:pmu] .= beta_mu0
-    theta0[pmu+1] = log(std(y - Xmu * beta_mu0) + eps())
+    logs0 = log(std(y - Xmu * beta_mu0) + eps())
+    theta0[pmu+1] = logs0
     theta0[pmu+psigma+1] = log(10.0)
     theta0[(pmu+psigma+pnu+1):end] .= Zg \ fill(log(0.5), G)
     res = Optim.optimize(nll, theta0, Optim.LBFGS(),
                          Optim.Options(g_tol = g_tol); autodiff = :forward)
+    # #937: as on `_fit_student_ranef` and `_fit_student_ordinary_laplace`, a fixed
+    # `sd = 0.5` first start on large-scale heavy-tailed data can slide onto the flat
+    # ν → ∞ Gaussian ridge. Retry once from ν = 4 and SD scaled to half the residual SD.
+    i_nu = (pmu+psigma+1):(pmu+psigma+pnu)
+    runoff = _student_nu_runoff(2 .+ exp.(Xnu * Optim.minimizer(res)[i_nu]))
+    if runoff || !(drm_optim_converged(res) || _ctl_start_converged(nll, res))
+        z_rms = max(sqrt(mean(abs2, Zre)), 1e-3)
+        theta1 = copy(theta0)
+        theta1[i_nu] .= _student_nu_second_start(Xnu)
+        theta1[(pmu+psigma+pnu+1):end] .= Zg \ fill(logs0 - log(2.0) - log(z_rms), G)
+        for c in bcache
+            fill!(c, 0.0)
+        end
+        res2 = try
+            Optim.optimize(nll, theta1, Optim.LBFGS(),
+                           Optim.Options(g_tol = g_tol); autodiff = :forward)
+        catch err
+            err isa Union{ErrorException,AssertionError} || rethrow()
+            nothing
+        end
+        cold_nll(theta) = (for c in bcache; fill!(c, 0.0); end; nll(theta))
+        res = res2 === nothing ? res : _better_restart(cold_nll, res, res2)
+        for c in bcache
+            fill!(c, 0.0)
+        end
+    end
     theta_hat = Optim.minimizer(res)
     H = ForwardDiff.hessian(nll, theta_hat)
     V, hess_finite = _vcov_from_hessian_checked(H,
@@ -817,7 +844,7 @@ _newton_decrement_floor(grad, step, J0, b) =
 # group-level design (`sd(g) ~ …`, `sd(h) ~ …`), so the prior precision and the log-determinant
 # term are per level; the constant route is the special case Zg = 1, Zh = 1.
 function _fit_student_crossed_laplace(fam::Student, y, Xμ, Xσ, Xν, comps, nmμ, nmσ, nmν, g_tol;
-                                      sd_designs = nothing)
+                                      se::Bool = true, sd_designs = nothing)
     n = length(y); pμ, pσ, pν = size(Xμ, 2), size(Xσ, 2), size(Xν, 2)
     (gidx, G, lg), (hidx, Hh, lh) = comps
     Zg = sd_designs === nothing ? ones(G, 1) : Matrix{Float64}(sd_designs[1])
@@ -937,8 +964,7 @@ function _fit_student_crossed_laplace(fam::Student, y, Xμ, Xσ, Xν, comps, nm�
     θ0[pμ+pσ+1] = log(10.0)                                  # ν init (mildly heavy-tailed)
     θ0[k+1:k+pg] .= Zg \ fill(θ0[pμ+1], G)                   # σ_g, σ_h init
     θ0[k+pg+1:k+pg+ph] .= Zh \ fill(θ0[pμ+1], Hh)
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol, iterations = 1000);
-                         autodiff = :forward)
+    opts = Optim.Options(g_tol = g_tol, iterations = 1000)
     # Repeated restart from θ̂ on non-convergence (#827 review; mirrors #837): a non-converged
     # LBFGS run can stop early after its line search crosses the fail-closed 1e18 region even
     # on ordinary, well-conditioned data (confirmed: restarting from θ̂ walks the reviewer's
@@ -949,21 +975,48 @@ function _fit_student_crossed_laplace(fam::Student, y, Xμ, Xσ, Xν, comps, nm�
     # the LAST (rejected) trial point, not of `Optim.minimizer` (confirmed: the restart's own
     # minimizer was a genuine improvement, nll 296.22 vs 296.37, while its reported `minimum`
     # read 1e18) -- so `nll` is re-evaluated at each minimizer directly instead.
-    for _ in 1:8
-        Optim.converged(res) && break
-        res2 = Optim.optimize(nll, Optim.minimizer(res), Optim.LBFGS(),
-                              Optim.Options(g_tol = g_tol, iterations = 1000); autodiff = :forward)
-        improved = nll(Optim.minimizer(res2)) < nll(Optim.minimizer(res))
-        improved || break
-        res = res2
+    function run_from(start)
+        r = Optim.optimize(nll, start, Optim.LBFGS(), opts; autodiff = :forward)
+        for _ in 1:8
+            Optim.converged(r) && break
+            r2 = try
+                Optim.optimize(nll, Optim.minimizer(r), Optim.LBFGS(), opts; autodiff = :forward)
+            catch err
+                err isa Union{ErrorException,AssertionError} || rethrow()
+                break
+            end
+            improved = nll(Optim.minimizer(r2)) < nll(Optim.minimizer(r))
+            improved || break
+            r = r2
+        end
+        return r
+    end
+    res = run_from(θ0)
+    # #937: one second start (ν = 4, cold mode cache) when ν ran off to the Gaussian limit
+    # or the first run did not converge; keep whichever minimiser has the lower cold nll.
+    iν = (pμ+pσ+1):k
+    if _student_nu_runoff(2 .+ exp.(Xν * Optim.minimizer(res)[iν])) || !Optim.converged(res)
+        θ1 = copy(θ0)
+        θ1[iν] .= _student_nu_second_start(Xν)
+        fill!(last_b, 0.0)
+        res2 = try
+            run_from(θ1)
+        catch err
+            err isa Union{ErrorException,AssertionError} || rethrow()
+            nothing
+        end
+        cold_nll(θ) = (fill!(last_b, 0.0); nll(θ))
+        res2 === nothing || (res = _better_restart(cold_nll, res, res2))
+        fill!(last_b, 0.0)
     end
     θ̂ = Optim.minimizer(res)
     nllhat = nll(θ̂)
     gfinal = ForwardDiff.gradient(nll, θ̂)
     converged = nllhat < 1e17 && all(isfinite, gfinal) &&
                 (Optim.converged(res) || _laplace_outer_converged(res, nllhat, gfinal, θ̂, n, g_tol))
-    V = _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂);
-                           context = "sparse-Laplace Student (crossed intercepts)")
+    V = se ? _vcov_from_hessian(ForwardDiff.hessian(nll, θ̂);
+                                context = "sparse-Laplace Student (crossed intercepts)") :
+             fill(NaN, length(θ̂), length(θ̂))
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :nu => (pμ+pσ+1):k, :resd => (k+1):(k+2)]
     names = [:mu => nmμ, :sigma => nmσ, :nu => nmν, :resd => [lg, lh]]
     if sd_designs !== nothing
