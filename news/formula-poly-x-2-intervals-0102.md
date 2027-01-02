@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `formula_poly_x_2` (`bf(y ~ poly(x, 2), sigma ~ 1), family = gaussian()`), closing the interval evidence gap for an orthogonal polynomial `poly(x, 2)` term on `mu` (Refs #563, Refs #473).
