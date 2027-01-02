@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `formula_factor_call` (`bf(y ~ x + factor(g_chr), sigma ~ 1), family = gaussian()`), closing the interval evidence gap for an inline `factor(g_chr)` call on `mu` (Refs #563, Refs #473).
