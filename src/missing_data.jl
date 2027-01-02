@@ -223,6 +223,7 @@ function _univariate_response_policy(f::DrmFormula, kwargs)
     mc = get(kwargs, :missing, nothing)
     (mc isa JointMissingControl && !_has_joint_mi(f) && get(kwargs, :impute, nothing) === nothing) ||
         return kwargs, false
+    _refuse_drmtmb_reml_missing(f, mc, kwargs)
     mc.predictor === :fail || throw(ArgumentError(
         "drm: `miss_control(predictor = \"model\")` needs an additive `mi(x)` joint-model formula."))
     # The all-default control (response and predictor both "fail") carries no policy for this
@@ -235,6 +236,23 @@ function _univariate_response_policy(f::DrmFormula, kwargs)
     include_response = mc.response === :include
     include_response && haskey(kwargs, :data) && _refuse_missing_predictor_rows(f, kwargs[:data])
     return rest, include_response
+end
+
+# `rule = :drmtmb` (#2069): drmTMB refuses REML with a non-default missing-data control when a
+# column the model uses is incomplete. Unused columns do not count.
+function _refuse_drmtmb_reml_missing(f::DrmFormula, mc, kwargs)
+    mc.rule === :drmtmb && get(kwargs, :method, :ML) === :REML || return nothing
+    (mc.response !== :drop || mc.predictor !== :fail) || return nothing
+    data = get(kwargs, :data, nothing)
+    Tables.istable(data) || return nothing
+    cols = Tables.columntable(data)
+    incomplete(v) = ismissing(v) || (v isa AbstractFloat && isnan(v))
+    bad = filter(c -> haskey(cols, c) && any(incomplete, cols[c]), _formula_column_symbols(f))
+    isempty(bad) && return nothing
+    throw(ArgumentError("drm: with `rule = :drmtmb`, REML is not implemented with explicit " *
+        "missing-data control when a model column has missing values ($(join(bad, ", "))). " *
+        "Use `miss_control(response = \"drop\")`, supply complete model columns, or fit with " *
+        "`method = :ML`."))
 end
 
 # drmTMB stops on a missing predictor under `miss_control(response = "include")`; the default and
