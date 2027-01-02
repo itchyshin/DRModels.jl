@@ -1,8 +1,24 @@
 # A random-effect term written twice on one grouping enters the same variance twice, so only the sum of
-# the two is determined. It is refused, as in drmTMB. StatsModels' `@formula` merges an EXACT repeat
-# before `drm()` sees it; a repeat that is spelled differently, labelled, or built by hand gets through.
+# the two is determined. Check the source for exact repeats and the parsed terms for equivalent ones.
 using DRModels, Test, Random
 import StatsModels
+
+@testset "prior previews check random terms before StatsModels merges them" begin
+    data = (y = 1:6, x = [0, 1, 0, 1, 0, 1], g = ["a", "a", "b", "b", "c", "c"])
+    priors = drm_priors(drm_prior_sd_gamma(group = "g", shape = 2.0, rate = 3.0))
+    preview(mu) = drm_resolve_priors(bf(mu, DRModels.@formula(sigma ~ 1)); data, priors)
+    single = preview(DRModels.@formula(y ~ x + (1 | g)))
+    @test preview(DRModels.@formula(y ~ x + x + (1 | g))) == single
+    @test_throws "repeated random-effect term" preview(DRModels.@formula(y ~ x + (1 | g) + (1 | g)))
+    @test_throws ArgumentError DRModels.@formula(sigma ~ (0 + x | g) + (x + (0 + x | g)) - 1)
+    @test_throws ArgumentError DRModels.@formula(y ~ (1 | p | g) + (1 | p | g))
+    @test_throws ArgumentError DRModels.@formula(y ~ phylo(1 | g) + phylo(1 | g))
+
+    # Check whole terms only, and preserve the caller's functions in the delegated formula.
+    transform_x = abs
+    mixed = DRModels.@formula(y ~ transform_x(x) + (1 | g) + phylo(1 | g))
+    @test Set(t.f for t in mixed.rhs) == Set((transform_x, |, phylo))
+end
 
 @testset "a repeated random-effect term is refused" begin
     rng = MersenneTwister(4); G = 12; m = 6; n = G * m
@@ -33,8 +49,8 @@ import StatsModels
               @formula(y ~ x + (0 + x | g) + (0 + w | g)), @formula(y ~ x + (0 + x | g) + (0 + x | h)))
         @test gauss(f) == "no error"
     end
-    # Known limit: with `@formula` the exact repeat is one term by the time `drm()` receives it.
-    @test length(@formula(y ~ x + (1 | g) + (1 | g)).rhs) == 2
+    # A formula built directly by StatsModels has already lost the duplicate.
+    @test length(StatsModels.@formula(y ~ x + (1 | g) + (1 | g)).rhs) == 2
 
     # The R bridge has the formula text, so it refuses the exact repeat as well.
     K = [0.4^abs(i - j) for i in 1:G, j in 1:G]

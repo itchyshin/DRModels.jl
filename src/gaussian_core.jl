@@ -7,12 +7,51 @@
 # brms / drmTMB. Each formula's left-hand side names its distributional
 # parameter — `y ~ …` sets the response + μ predictor, `sigma ~ …` sets log σ.
 
-using StatsModels: @formula, FormulaTerm, Term, ConstantTerm, FunctionTerm,
+using StatsModels: StatsModels, FormulaTerm, Term, ConstantTerm, FunctionTerm,
     schema, apply_schema, modelcols
 using Statistics: std, mean
 using Random: default_rng
 import StatsAPI: coef, coefnames, vcov, nobs, fitted, residuals, predict, aic, bic, dof, deviance, dof_residual, StatisticalModel, loglikelihood
 import Tables
+
+# StatsModels merges identical summands. Inspect whole random terms before that
+# happens, leaving fixed predictors and the inside of each marker alone.
+const _RANDOM_TERM_CALLS = (:|, :relmat, :animal, :phylo, :spatial, :temporal, :phylo_interaction)
+function _repeated_re_message(e, seen = Set{Expr}())
+    Meta.isexpr(e, :call) || return nothing
+    op = e.args[1]
+    if op === :+
+        for term in e.args[2:end]
+            msg = _repeated_re_message(term, seen)
+            isnothing(msg) || return msg
+        end
+    elseif op === :- && length(e.args) == 3
+        return _repeated_re_message(e.args[2], seen)  # `a - b` adds only `a`
+    elseif op in _RANDOM_TERM_CALLS
+        if e in seen
+            return "drm: repeated random-effect term `$e`: the same term appears twice, so its variance " *
+                   "would enter the model twice. Keep one of them."
+        end
+        push!(seen, e)
+    end
+    return nothing
+end
+
+"""
+    @formula(y ~ x + (1 | g))
+
+Build a StatsModels formula. DRModels rejects identical random terms in the
+same sum before StatsModels combines them. Repeated fixed predictors are
+allowed. Use `DRModels.@formula` if both packages are in scope.
+"""
+macro formula(ex)
+    if Meta.isexpr(ex, :call, 3) && ex.args[1] === :~
+        msg = _repeated_re_message(ex.args[3])
+        # Raise at formula construction so callers can catch the ArgumentError.
+        isnothing(msg) || return :(throw(ArgumentError($msg)))
+    end
+    return esc(:($StatsModels.@formula($ex)))
+end
 
 """
     Gaussian()
