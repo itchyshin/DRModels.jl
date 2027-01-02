@@ -6,7 +6,8 @@ import ForwardDiff
 @testset "#1961 fixed Gaussian REML curvature and likelihood profiles" begin
     # The API candidate adds REML=true and an explicit drmTMB rule. On main the
     # same 0.001 SE rule is part of the native convergence report.
-    explicit_rule = isdefined(DRModels, :R)
+    # `DRModels.R` also exists for other R-style names, so ask for the function.
+    explicit_rule = isdefined(DRModels, :R) && isdefined(DRModels.R, :_curvature)
     reml(form, data) = explicit_rule ? drm(form; data, REML=true) :
                                        drm(form, Gaussian(); data, method=:REML)
     report(fit) = explicit_rule ? convergence_info(fit; rule=:drmtmb) : convergence_info(fit)
