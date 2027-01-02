@@ -155,11 +155,8 @@ function modelcols(t::PolyTerm, d::NamedTuple)
         Z[:, i + 1] .= (x .- t.alphac[i]) .* Z[:, i] .- beta .* Z[:, i - 1]
     end
     out = Z[:, 2:end] ./ transpose(sqrt.(t.norm2[3:end]))
-    # A NaN or Inf input row stays non-finite in its own row only, so the other rows of a
-    # prediction remain usable. Finite input must give finite output.
-    all(isfinite, view(out, isfinite.(x), :)) || throw(ArgumentError(
-        "poly($sym, $degree): evaluating the stored basis produced non-finite values; " *
-        "check the scale of `$sym`."))
+    # A row that cannot be evaluated stays non-finite in its own row. It may be one that is
+    # dropped (missing response); the fit and predict routes refuse it on the rows they use.
     return out
 end
 

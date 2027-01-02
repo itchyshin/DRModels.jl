@@ -206,7 +206,7 @@ end
         # Small but representable norms must not be rejected by an arbitrary tolerance.
         small = D._poly_fit([-1e-100, 1e-100], :x, 1)
         @test vec(modelcols(small, (x = [-1e-100, 1e-100],))) ≈ [-1, 1] ./ sqrt(2)
-        @test_throws ArgumentError modelcols(small, (x = [1e300],)) # final normalization overflows
+        @test !all(isfinite, modelcols(small, (x = [1e300],))) # final normalization overflows
     end
 
     @testset "poly: stored-basis prediction and column guards" begin
@@ -227,7 +227,7 @@ end
         @test all(!isfinite, P[2:3, :])
         @test P[[1, 4], :] ≈ modelcols(t, (x = [0.0, 1.0],))
         @test modelcols(t, (x = Any[0, 1.0],)) ≈ modelcols(t, (x = [0.0, 1.0],))
-        @test_throws ArgumentError modelcols(t, (x = [1e200],))
+        @test !all(isfinite, modelcols(t, (x = [1e200],)))
         @test size(modelcols(t, (x = Float64[],))) == (0, 2)
         @test eltype(modelcols(t, (x = Int[],))) === Float64
         for x in ([-3, 0, 4], Union{Missing,Float64}[0.5, 2.5], Bool[false, true], [7.0], [2.0, 2.0])
