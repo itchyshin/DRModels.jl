@@ -541,6 +541,34 @@ function _fit_beta_animal_sd_regression(fam::Beta, y, Xmu, Xsigma, Wsd, gidx,
     return _withiterations(_withnll(fit, nll), Optim.iterations(result))
 end
 
+# Stirling's series Beta log-density when both shape parameters exceed
+# `_BETA_LARGE_SHAPE` (#2154). Mirrors `_indep_beta_large_terms` in
+# `src/indep_slopes_laplace.jl` so fixed-effect and AGHQ Beta routes avoid the
+# O(0.1) Float64 cancellation error of `loggamma(φ) - loggamma(a) - loggamma(b)`
+# at large precision (φ ~ 1e13). Below the threshold, delegates to
+# `Distributions.logpdf` bit-for-bit.
+const _BETA_LARGE_SHAPE = 1e6
+
+function _beta_log1p_excess(u)
+    abs(u) > 0.01 && return (1 + u) * log1p(u) - u
+    return u^2 * evalpoly(u, (1 / 2, -1 / 6, 1 / 12, -1 / 20, 1 / 30, -1 / 42, 1 / 56, -1 / 72))
+end
+
+function _beta_logpdf_stable(y, η, μ, φ)
+    ν = _logistic(-η)
+    a = μ * φ
+    b = ν * φ
+    if min(a, b) > _BETA_LARGE_SHAPE
+        u = (μ - y) / y
+        w = (ν - (1 - y)) / (1 - y)
+        return -(φ * (y * _beta_log1p_excess(u) + (1 - y) * _beta_log1p_excess(w)) -
+                 log(φ * μ * ν / (2π)) / 2 +
+                 log(y) + log1p(-y) -
+                 (1 / φ - 1 / a - 1 / b) / 12)
+    end
+    return Distributions.logpdf(Distributions.Beta(a, b), y)
+end
+
 function _fit_beta_sd_regression(fam::Beta, y, Xmu, Xsigma, Zg, gidx, G,
                                  nmmu, nmsigma, nmsd, grp, g_tol;
                                  K::Int = _SD_IID_AGHQ_K, se::Bool = true,
@@ -564,10 +592,10 @@ function _fit_beta_sd_regression(fam::Beta, y, Xmu, Xsigma, Zg, gidx, G,
         eta_sigma = clamp.(Xsigma * beta_sigma, -15.0, 15.0)
         sdgroup = exp.(Zg * alpha)
         ll = (i, eta) -> begin
-            mu = _logistic(clamp(eta, -30.0, 30.0))
+            etac = clamp(eta, -30.0, 30.0)
+            mu = _logistic(etac)
             precision = exp(-2 * eta_sigma[i])
-            Distributions.logpdf(Distributions.Beta(mu * precision,
-                (1 - mu) * precision), y[i])
+            _beta_logpdf_stable(y[i], etac, mu, precision)
         end
         cache = bcache[Threads.threadid()]
         total = zero(eltype(theta))
@@ -625,8 +653,8 @@ function _fit_beta_ranef(fam::Beta, y, Xμ, Xσ, gidx, G, nmμ, nmσ, grp, g_tol
     function nll(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; σb = exp(θ[pμ+pσ+1])
         η0 = Xμ * βμ; ησ = clamp.(Xσ * βσ, -15.0, 15.0)
-        ll = (i, η) -> (μ = _logistic(clamp(η, -30.0, 30.0)); φ = exp(-2 * ησ[i]);
-                        Distributions.logpdf(Distributions.Beta(μ * φ, (1 - μ) * φ), y[i]))
+        ll = (i, η) -> (ηc = clamp(η, -30.0, 30.0); μ = _logistic(ηc); φ = exp(-2 * ησ[i]);
+                        _beta_logpdf_stable(y[i], ηc, μ, φ))
         L = reshape([σb], 1, 1)
         return -_aghq_marginal_loglik(ll, members, η0, Zre, L, rule, bcache)
     end
@@ -665,8 +693,8 @@ function _fit_beta_corr_ranef(fam::Beta, y, Xμ, Xσ, xs, gidx, G, nmμ, nmσ, g
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]
         L = _corr_ranef_L(θ[pμ+pσ+1], θ[pμ+pσ+2], θ[pμ+pσ+3])
         η0 = Xμ * βμ; ησ = clamp.(Xσ * βσ, -15.0, 15.0)
-        ll = (i, η) -> (μ = _logistic(clamp(η, -30.0, 30.0)); φ = exp(-2 * ησ[i]);
-                        Distributions.logpdf(Distributions.Beta(μ * φ, (1 - μ) * φ), y[i]))
+        ll = (i, η) -> (ηc = clamp(η, -30.0, 30.0); μ = _logistic(ηc); φ = exp(-2 * ησ[i]);
+                        _beta_logpdf_stable(y[i], ηc, μ, φ))
         return -_aghq_marginal_loglik(ll, members, η0, Zre, L, rule, bcache)
     end
     ȳ = sum(y) / n; v = sum(abs2, y .- ȳ) / max(n - 1, 1)
@@ -728,8 +756,8 @@ function _fit_beta(fam::Beta, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset = nothing)
         ησ = _softclamp.(Xσ * βσ, -15.0, 15.0, 3.0)   # φ = exp(-2ησ) finite & > 0
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            μ = _logistic(ημ[i]); φ = exp(-2 * ησ[i])
-            s -= w[i] * (Distributions.logpdf(Distributions.Beta(μ * φ, (1 - μ) * φ), y[i]))
+            η = ημ[i]; μ = _logistic(η); φ = exp(-2 * ησ[i])
+            s -= w[i] * _beta_logpdf_stable(y[i], η, μ, φ)
         end
         return s
     end
