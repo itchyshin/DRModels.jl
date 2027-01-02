@@ -1,0 +1,1 @@
+- `takahashi_selinv` and `takahashi_diag` now throw an `ArgumentError` when a Cholesky factor marked successful has a diagonal entry that is missing, non-finite or not positive. Before, such a factor (for example from a matrix holding `NaN` or `Inf`) was used as it was and the result could hold `NaN`, or 0 for an infinite entry.
