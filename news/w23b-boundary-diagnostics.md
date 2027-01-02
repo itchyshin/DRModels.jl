@@ -1,0 +1,3 @@
+- **Variance-boundary ratios are safe against overflow and underflow.** The BLUP and residual-to-structured SD ratios are now computed with scaling, so very large or very small response units, or one dominant component, no longer lose the small terms.
+- **Clamp and boundary warnings say more.** A clamp warning names both bounds when the fitted values reach both. The structured-SD boundary warning now states the cut (1e-3) and that the SD is compared with the other components. A custom cut is reported as such, without claiming that the variance is estimated as zero.
+- **The internal diagnostics refuse bad settings.** A cut that is not finite and positive, or clamp bounds that are not finite and ordered, now raise an `ArgumentError`.
