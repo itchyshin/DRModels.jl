@@ -4061,9 +4061,12 @@ end
 # Profile the 2x2 intercept-slope correlation of a univariate Gaussian `(1 + x | g)` fit
 # directly against `fit.nll`, holding `rho = _CORPAIRS_LINK_GUARD * tanh(eta)` fixed while
 # optimizing all remaining parameters freely (including both random-effect log SDs).
+# Returns `(supported::Bool, ci)` where `supported = true` means a profileable group
+# correlation block was matched (so `ci === nothing` indicates a profile failure such as a
+# boundary fit rather than an unsupported derived target).
 function _corpairs_profile_group_cor(fit::DrmFit, grp::AbstractString, conf_level::Float64)
-    fit.nll === nothing && return nothing
-    (_is_fixed_prior_fit(fit) && fit.estim_method === :MAP) && return nothing
+    fit.nll === nothing && return (false, nothing)
+    (_is_fixed_prior_fit(fit) && fit.estim_method === :MAP) && return (false, nothing)
 
     # Case 1: direct correlation coordinate in `_corr_theta_decode` (e.g. (1 + x | g) + (1 | h))
     corr_theta = _corr_theta_decode(fit)
@@ -4077,16 +4080,16 @@ function _corpairs_profile_group_cor(fit::DrmFit, grp::AbstractString, conf_leve
             pr = try
                 profile_result(fit; level = conf_level, parm = p_blk)
             catch
-                return nothing
+                return (true, nothing)
             end
             if length(pr.ci) == 1 && isfinite(pr.ci[1].lower) && isfinite(pr.ci[1].upper)
                 lo = _q34_corr_chol([pr.ci[1].lower], 2)[2, 1]
                 hi = _q34_corr_chol([pr.ci[1].upper], 2)[2, 1]
-                return (low = min(lo, hi), high = max(lo, hi))
+                return (true, (low = min(lo, hi), high = max(lo, hi)))
             end
-            return nothing
+            return (true, nothing)
         end
-        return nothing
+        return (false, nothing)
     end
 
     # Case 2: 3-parameter `:recov` block (log-Cholesky triple or sd/corr)
@@ -4110,34 +4113,34 @@ function _corpairs_profile_group_cor(fit::DrmFit, grp::AbstractString, conf_leve
             end
         end
     end
-    r_recov === nothing && return nothing
+    r_recov === nothing && return (false, nothing)
 
     if is_sd_corr
         nms = first(cn[2] for cn in fit.coefnames if cn[1] === :recov)
         pr = try
             profile_result(fit; level = conf_level, parm = (:recov => nms[3]))
         catch
-            return nothing
+            return (true, nothing)
         end
         if length(pr.ci) == 1 && isfinite(pr.ci[1].lower) && isfinite(pr.ci[1].upper)
             lo = _binomial_partial_correlation_cholesky([pr.ci[1].lower], 2)[2, 1]
             hi = _binomial_partial_correlation_cholesky([pr.ci[1].upper], 2)[2, 1]
-            return (low = min(lo, hi), high = max(lo, hi))
+            return (true, (low = min(lo, hi), high = max(lo, hi)))
         end
-        return nothing
+        return (true, nothing)
     end
 
     θ̂ = Float64.(fit.theta)
     nθ = length(θ̂)
     nll_fn = fit.nll
     nll_hat = Float64(nll_fn(θ̂))
-    isfinite(nll_hat) || return nothing
+    isfinite(nll_hat) || return (true, nothing)
     half = Distributions.quantile(Distributions.Chisq(1), conf_level) / 2.0
 
     a0, b0, c0 = θ̂[r_recov[1]], θ̂[r_recov[2]], θ̂[r_recov[3]]
     sd1_0 = exp(a0)
     sd2_0 = sqrt(c0 * c0 + exp(2.0 * b0))
-    (isfinite(sd1_0) && isfinite(sd2_0) && sd1_0 > 0 && sd2_0 > 0) || return nothing
+    (isfinite(sd1_0) && isfinite(sd2_0) && sd1_0 > 0 && sd2_0 > 0) || return (true, nothing)
     rho_hat = clamp(c0 / sd2_0, -_CORPAIRS_LINK_GUARD + 1e-12, _CORPAIRS_LINK_GUARD - 1e-12)
     eta_hat = _corpairs_guarded_link(rho_hat)
 
@@ -4218,8 +4221,8 @@ function _corpairs_profile_group_cor(fit::DrmFit, grp::AbstractString, conf_leve
 
     lo_rho = solve_arm(-1.0)
     hi_rho = solve_arm(+1.0)
-    (isfinite(lo_rho) && isfinite(hi_rho) && lo_rho < hi_rho) || return nothing
-    return (low = lo_rho, high = hi_rho)
+    (isfinite(lo_rho) && isfinite(hi_rho) && lo_rho < hi_rho) || return (true, nothing)
+    return (true, (low = lo_rho, high = hi_rho))
 end
 
 function _corpairs_attach_profile_ci(fit::DrmFit, tbl, conf_level::Float64)
@@ -4274,7 +4277,7 @@ function _corpairs_attach_profile_ci(fit::DrmFit, tbl, conf_level::Float64)
                 end
             end
         elseif lvl == "group" && tbl.from_dpar[i] == "mu" && tbl.to_dpar[i] == "mu" && !ismissing(tbl.group[i])
-            res = _corpairs_profile_group_cor(fit, tbl.group[i], conf_level)
+            supported, res = _corpairs_profile_group_cor(fit, tbl.group[i], conf_level)
             tgt = "cor:mu:$(tbl.parameter[i])"
             if res !== nothing
                 conf_status[i] = "profile"
@@ -4283,6 +4286,13 @@ function _corpairs_attach_profile_ci(fit::DrmFit, tbl, conf_level::Float64)
                 conf_low[i] = res.low
                 conf_high[i] = res.high
                 conf_method[i] = "profile"
+            elseif supported
+                conf_status[i] = "profile_unavailable"
+                interval_source[i] = "not_available"
+                profile_target[i] = tgt
+                conf_low[i] = NaN
+                conf_high[i] = NaN
+                conf_method[i] = missing
             else
                 conf_status[i] = "derived_interval_unavailable"
                 interval_source[i] = "not_available"

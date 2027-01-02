@@ -3,6 +3,7 @@
 # (`conf_int = true`, `conf_level`, `method = :profile`) against drmTMB 0.9.0
 # (Totoro R 4.6.1, OPENBLAS_NUM_THREADS=1).
 using DRModels
+using StableRNGs
 using Tables
 using Test
 
@@ -122,6 +123,25 @@ const _CORPAIRS_27_COLS = (
         @test cblk.profile_target == ["cor:mu:cor((Intercept),x | blk | g)"]
         @test isapprox(only(cblk[Symbol("conf.low")]), 0.209133816427829; atol = 2e-4)
         @test isapprox(only(cblk[Symbol("conf.high")]), 0.813419488288831; atol = 2e-4)
+
+        # Near-boundary correlation on a supported (1 + x | g) target reports
+        # profile_unavailable (with profile_target preserved), not derived_interval_unavailable.
+        rng_bnd = StableRNG(202)
+        G_b = 15; m_b = 10; N_b = G_b * m_b
+        g_b = repeat(["g$i" for i in 1:G_b], inner = m_b)
+        x_b = randn(rng_bnd, N_b)
+        u1_b = randn(rng_bnd, G_b) .* 0.8
+        u2_b = 0.99 .* u1_b .+ sqrt(1 - 0.99^2) .* randn(rng_bnd, G_b) .* 0.8
+        y_b = [0.5 + 0.4 * x_b[i] + u1_b[div(i - 1, m_b) + 1] +
+               u2_b[div(i - 1, m_b) + 1] * x_b[i] + 0.5 * randn(rng_bnd) for i in 1:N_b]
+        fit_bnd = drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1)),
+                      Gaussian(); data = (; y = y_b, x = x_b, g = g_b))
+        cp_bnd = corpairs(fit_bnd; format = :table, conf_int = true)
+        @test cp_bnd[Symbol("conf.status")] == ["profile_unavailable"]
+        @test cp_bnd.profile_target == ["cor:mu:cor((Intercept),x | g)"]
+        @test cp_bnd.interval_source == ["not_available"]
+        @test isnan(only(cp_bnd[Symbol("conf.low")]))
+        @test isnan(only(cp_bnd[Symbol("conf.high")]))
     end
 
     @testset "Bivariate residual rho12 profile CI (constant vs varying)" begin

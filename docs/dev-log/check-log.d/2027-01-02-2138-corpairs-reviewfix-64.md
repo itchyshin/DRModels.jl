@@ -1,0 +1,1 @@
+| 2027-01-02 | **Review fix for `corpairs` boundary group `profile_unavailable` status** (Refs #2138, #1962; review of `9d8d7b2c8`) | Totoro Julia 1.10.12 (`test_corpairs_filters_profile_drmtmb.jl`, `test_corpairs_group_slope_1962.jl`, `test_corpairs.jl`) | PASS 166/0/0 (67 + 89 + 10); boundary `(1 + x \| g)` reports `profile_unavailable` with target | Antigravity |
