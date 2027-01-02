@@ -18,6 +18,7 @@ Base.size(v::ExceedanceVector) = size(v.values)
 Base.getindex(v::ExceedanceVector, i::Int) = v.values[i]
 
 """
+    exceedance(fit; threshold, newdata=nothing, lower_tail=false, response=nothing, rule=:native)
     exceedance(fit, threshold; newdata=nothing, lower_tail=false, response=nothing, rule=:native)
     exceedance(fit, threshold, newdata, lower_tail, response; rule=:native)
 
