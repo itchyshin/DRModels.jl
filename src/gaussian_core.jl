@@ -3805,7 +3805,8 @@ For the population-level scale *coefficients* (on the working/log scale) use
 `coef(fit, :sigma)` instead.
 
 `rule = :drmtmb` is available for one case: a bivariate Gaussian ML fit with
-`phylo(1 | group)` on all four location and scale predictors and no missing response.
+`phylo(...)` on all four location and scale predictors (with or without block tags) and no
+missing response.
 It returns `sigma1` and `sigma2` at the fitted species modes, as drmTMB's `sigma()` does,
 instead of the population scales. Any other fit is refused.
 """

@@ -13,10 +13,10 @@ using DRModels, Test
             height=[parse(Float64, row[3]) for row in rows],
             mass=[parse(Float64, row[4]) for row in rows])
     tree = read(joinpath(dir, "tree.nwk"), String)
-    formula = bf(mu1=@formula(height ~ x + phylo(1 | taxon)),
-                 mu2=@formula(mass ~ x + phylo(1 | taxon)),
-                 sigma1=@formula(sigma1 ~ 1 + phylo(1 | taxon)),
-                 sigma2=@formula(sigma2 ~ 1 + phylo(1 | taxon)))
+    formula = bf(mu1=@formula(height ~ x + phylo(1 | location | taxon)),
+                 mu2=@formula(mass ~ x + phylo(1 | location | taxon)),
+                 sigma1=@formula(sigma1 ~ 1 + phylo(1 | scale | taxon)),
+                 sigma2=@formula(sigma2 ~ 1 + phylo(1 | scale | taxon)))
     fit = drm(formula, Gaussian(); data, tree, q4_vcov=false, q4_f_reltol=1e-12,
               q4_g_tol=1e-7, q4_iterations=550)
 
