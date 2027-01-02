@@ -1,0 +1,1 @@
+- **`convergence_info(fit; optimizer = :native)` (refs #1977).** The new keyword reports the Optim.jl stopping code (`0` or `1`) of a fixed-effect `Binomial()` fit, with or without fixed-effect priors, and `optimizer_message = missing`. Fits that did not record a code give the default values. The default `convergence_info(fit)` and all estimates are unchanged.

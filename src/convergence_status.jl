@@ -817,7 +817,7 @@ function _convergence_report(fit::DrmFit)
 end
 
 """
-    convergence_info(fit::DrmFit) -> NamedTuple
+    convergence_info(fit::DrmFit; optimizer = :default) -> NamedTuple
 
 [`convergence_status`](@ref)`(fit)` with the values behind it, under drmTMB's names:
 
@@ -830,16 +830,34 @@ end
   `max_i |(H⁻¹ g)_i| / SE_i`. The status needs at most `0.001`. This is not the raw gradient. It is
   `NaN` when no parameter has a usable standard error, or when an active bound rules the step out,
   and `Inf` when the gradient could not be computed.
-- `optimizer_code`: `0` when the optimiser finished, `1` otherwise.
+- `optimizer_code`: `0` when the optimiser finished, `1` otherwise. With
+  `optimizer = :native`, the stored native code from the primary fixed-effect
+  optimiser is used when the fit recorded one.
 - `optimizer_message`: the same in words, with the number of iterations when it is stored.
+  With `optimizer = :native`, this field is `missing` when the solver supplies no message.
 """
-function convergence_info(fit::DrmFit)
+function _drm_native_optim_termination(fit::DrmFit)
+    f = fit.formula
+    f isa DrmFormula || return nothing
+    get(f.schema_cache[], _OPTIM_TERMINATION_KEY, nothing)
+end
+
+function convergence_info(fit::DrmFit; optimizer::Symbol = :default)
+    optimizer in (:default, :native) ||
+        throw(ArgumentError("convergence_info: `optimizer` must be :default or :native; got $(repr(optimizer))"))
     r = _convergence_report(fit)
-    message = fit.converged ? "the optimiser finished" : "the optimiser did not finish"
-    fit.iterations >= 0 && (message *= " (iterations: $(fit.iterations))")
+    native = optimizer === :native ? _drm_native_optim_termination(fit) : nothing
+    if native !== nothing
+        opt_code = native.code
+        message = missing
+    else
+        opt_code = fit.converged ? 0 : 1
+        message = fit.converged ? "the optimiser finished" : "the optimiser did not finish"
+        fit.iterations >= 0 && (message *= " (iterations: $(fit.iterations))")
+    end
     return (converged = r.status === :converged, convergence_status = r.status,
             boundary_params = r.boundary_params, pd_hessian = r.pd_hessian,
-            max_gradient = r.newton_step, optimizer_code = fit.converged ? 0 : 1,
+            max_gradient = r.newton_step, optimizer_code = opt_code,
             optimizer_message = message)
 end
 
