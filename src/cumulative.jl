@@ -364,8 +364,8 @@ function _drm_cumulative_fit(f::DrmFormula, fam::CumulativeLogit; data, tree = n
                     nmμ, nmsd, grp, g_tol; se = se), f)
             end
             laplace && return _withformula(_withmarginal(
-                _fit_cumulative_ranef(fam, yi, Xμ, K, gidx, G, nmμ, grp, g_tol; nq = 1), :Laplace), f)
-            return _withformula(_fit_cumulative_ranef(fam, yi, Xμ, K, gidx, G, nmμ, grp, g_tol), f)
+                _fit_cumulative_ranef(fam, yi, Xμ, K, gidx, G, nmμ, grp, g_tol; nq = 1, se = se), :Laplace), f)
+            return _withformula(_fit_cumulative_ranef(fam, yi, Xμ, K, gidx, G, nmμ, grp, g_tol; se = se), f)
         elseif rk === :slope
             _require_finite_data_column(data, var)
             raw_slope = getproperty(data, var)
@@ -384,7 +384,7 @@ function _drm_cumulative_fit(f::DrmFormula, fam::CumulativeLogit; data, tree = n
                     nmμ, nmsd, grp, g_tol; se = se), f)
             end
             return _withformula(
-                _fit_cumulative_slope_ranef(fam, yi, Xμ, K, xs, gidx, G, nmμ, grp, g_tol), f)
+                _fit_cumulative_slope_ranef(fam, yi, Xμ, K, xs, gidx, G, nmμ, grp, g_tol; se = se), f)
         else
             error("CumulativeLogit() supports only an ordinary `(1 | g)` random intercept " *
                   "or an independent `(0 + x | g)` random slope on `mu`; correlated random " *
@@ -456,7 +456,14 @@ end
 # and the total iteration count: both passes when the polish ran to its end, also when the polish
 # ended higher and the first result is the one kept.
 function _optimize_cumulative_re(nll, θ0, g_tol)
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    res = try
+        Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
+    catch e
+        e isa AssertionError || rethrow()
+        Optim.optimize(_safe_objective(nll), θ0,
+                       Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking()),
+                       Optim.Options(g_tol = g_tol); autodiff = :forward)
+    end
     drm_optim_converged(res) && return res, Optim.iterations(res)
     r2 = try
         Optim.optimize(nll, Optim.minimizer(res), Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
@@ -609,7 +616,7 @@ const _CUMLOGIT_AGHQ_K = 41
 # below the true marginal at its own optimum. Cutpoints stay ordinary fixed
 # effects (shared across groups). #563 S8.
 function _fit_cumulative_ranef(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, gidx, G, nmμ, grp, g_tol;
-                               nq::Int = _CUMLOGIT_AGHQ_K)
+                               nq::Int = _CUMLOGIT_AGHQ_K, se::Bool = true)
     n = length(y); pμ = size(Xμ, 2); nc = K - 1
     members = [Int[] for _ in 1:G]
     for i in 1:n
@@ -627,9 +634,14 @@ function _fit_cumulative_ranef(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, gid
     θ0[(pμ+1):(pμ+nc)] = _cumulative_cut_init(y, K, n)
     θ0[pμ+nc+1] = log(0.5)             # σ_b
     res, iters = _optimize_cumulative_re(nll, θ0, g_tol)
-    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    θ̂ = Optim.minimizer(res)
+    capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !se) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = se ? _vcov_from_hessian(H) :
+             fill(NaN, length(θ̂), length(θ̂))
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
-    opt_converged = !_optim_capped(res) &&
+    opt_converged = !capped &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :cutpoints => (pμ+1):(pμ+nc), :resd => (pμ+nc+1):(pμ+nc+1)]
     names = [:mu => nmμ, :cutpoints => ["theta$k" for k in 1:nc], :resd => [String(grp)]]
@@ -649,7 +661,7 @@ end
 # ADAPTIVE Gauss–Hermite quadrature (as `_fit_cumulative_ranef` above); the group
 # term enters as b_g·x_i rather than b_g (random-effect design column `xs`). #563 S8.
 function _fit_cumulative_slope_ranef(fam::CumulativeLogit, y::Vector{Int}, Xμ, K, xs, gidx, G, nmμ, grp, g_tol;
-                                     nq::Int = _CUMLOGIT_AGHQ_K)
+                                     nq::Int = _CUMLOGIT_AGHQ_K, se::Bool = true)
     n = length(y); pμ = size(Xμ, 2); nc = K - 1
     members = [Int[] for _ in 1:G]
     for i in 1:n
@@ -667,9 +679,14 @@ function _fit_cumulative_slope_ranef(fam::CumulativeLogit, y::Vector{Int}, Xμ, 
     θ0[(pμ+1):(pμ+nc)] = _cumulative_cut_init(y, K, n)
     θ0[pμ+nc+1] = log(0.5)             # σ_b
     res, iters = _optimize_cumulative_re(nll, θ0, g_tol)
-    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_from_hessian(H)
+    θ̂ = Optim.minimizer(res)
+    capped = _optim_capped(res)
+    # The Hessian feeds the covariance and the converged flag: skip it when the fit is capped and SEs are off.
+    H = (capped && !se) ? nothing : ForwardDiff.hessian(nll, θ̂)
+    V = se ? _vcov_from_hessian(H) :
+             fill(NaN, length(θ̂), length(θ̂))
     # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
-    opt_converged = !_optim_capped(res) &&
+    opt_converged = !capped &&
         _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :cutpoints => (pμ+1):(pμ+nc), :resd => (pμ+nc+1):(pμ+nc+1)]
     names = [:mu => nmμ, :cutpoints => ["theta$k" for k in 1:nc], :resd => [String(grp)]]
@@ -1108,7 +1125,11 @@ function _fit_cumulative_crossed_laplace(fam::CumulativeLogit, y::Vector{Int}, X
     starts = Vector{Vector{Float64}}([_cumulative_cut_init(y, K, n)])
     for c in comps
         try
-            f1 = _fit_cumulative_ranef(fam, y, Xμ, K, c[2], c[3], nmμ, c[4], g_tol)
+            f1 = _starting_fit() do
+                _without_boundary_warnings() do
+                    _fit_cumulative_ranef(fam, y, Xμ, K, c[2], c[3], nmμ, c[4], g_tol; se = false)
+                end
+            end
             push!(starts, f1.theta[(pμ+1):(pμ+nc)])
             βwarm[] = copy(f1.theta[1:pμ])
         catch err
