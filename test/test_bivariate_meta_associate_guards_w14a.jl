@@ -266,11 +266,22 @@ const D = DRModels
             @test_throws ArgumentError D._check_bivariate_student_design(y1, [bad, 0.0, 1.0], designs)
         end
         for name in keys(designs)
-            for invalid in (ones(2, 1), ones(3), fill(NaN, 3, 1), fill(Inf, 3, 1), fill(missing, 3, 1))
+            for invalid in (ones(2, 1), ones(3))
                 changed = merge(designs, NamedTuple{(name,)}((invalid,)))
                 @test_throws ArgumentError D._check_bivariate_student_design(y1, y2, changed)
             end
         end
+        # A predictor on a row with both responses missing is never used.
+        rng = Random.Xoshiro(20270101)
+        x = randn(rng, 40); a = 1 .+ 0.5 .* x .+ randn(rng, 40); b = randn(rng, 40)
+        a1 = Vector{Union{Missing,Float64}}(a); b1 = Vector{Union{Missing,Float64}}(b)
+        a1[1] = missing; b1[1] = missing
+        f = D.bf(mu1 = D.@formula(a ~ x), mu2 = D.@formula(b ~ x))
+        include_missing = D.miss_control(response = "include")
+        xn = copy(x); xn[1] = NaN
+        fit = D.drm(f, D.Student(); data = (a = a1, b = b1, x = xn), missing = include_missing)
+        @test isfinite(D.loglik(fit))
+        @test_throws ArgumentError D.drm(f, D.Student(); data = (; a, b, x = xn))
         for name in (:sigma1, :sigma2, :nu)
             changed = merge(designs, NamedTuple{(name,)}((zeros(3, 0),)))
             @test_throws ArgumentError D._check_bivariate_student_design(y1, y2, changed)

@@ -175,12 +175,12 @@ function _check_bivariate_student_design(y1, y2, designs::NamedTuple; w = nothin
         X isa AbstractMatrix && axes(X, 1) == Base.OneTo(n) &&
             axes(X, 2) == Base.OneTo(size(X, 2)) ||
             throw(ArgumentError("drm: Student-t `$name` design must be a matrix with one row per response."))
+        # Values are not checked here: a row with both responses missing never enters the
+        # likelihood, and non-finite predictors on used rows are refused by `drm`.
         if name in (:sigma1, :sigma2, :nu)
             size(X, 2) > 0 ||
                 throw(ArgumentError("drm: Student-t `$name` design requires at least one column for initialization."))
         end
-        all(v -> v isa Real && isfinite(v), X) ||
-            throw(ArgumentError("drm: Student-t `$name` design contains non-finite values."))
     end
     return nothing
 end
