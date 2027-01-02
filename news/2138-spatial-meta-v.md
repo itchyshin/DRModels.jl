@@ -1,0 +1,1 @@
+- **Spatial intercepts alongside `meta_V` and second structured components (Refs #2138).** Gaussian `spatial(1 | site)` now fits alongside known sampling variances `meta_V(v)` (ML, REML, varying `sigma`, ordinary `(1 | study)` intercepts, and observed-rows missing responses) and as one of two structured components, using drmTMB's fixed median-distance exponential kernel.
