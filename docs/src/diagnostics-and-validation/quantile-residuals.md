@@ -74,7 +74,7 @@ On the measured Gaussian `(1 | g)` fixture, `:plugin` matches drmTMB to about
 - **`temporal()` homogeneous Toeplitz:** `type = :quantile` is already whitened, so compare it with drmTMB's `type = "pearson"`. DRModels.jl refuses `type = :pearson` for temporal fits.
 - **Random effect on `sigma`:** marginal integration on log-σ for Gaussian; drmTMB conditions on log-σ modes.
 
-Families: every response family except Tweedie and SkewNormal. Zero-inflated and hurdle counts use the **whole mixture** CDF in the PIT.
+Families: every response family except Tweedie. SkewNormal fits with `sd(g) ~ …` are refused. Zero-inflated and hurdle counts use the **whole mixture** CDF in the PIT.
 
 ## Accuracy limits
 
