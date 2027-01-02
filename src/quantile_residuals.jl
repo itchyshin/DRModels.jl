@@ -775,7 +775,9 @@ end
 function _pearson_residual(::CumulativeLogit, fit::DrmFit, i, y, _)
     cuts = fit.scales[:ordinal_cuts]
     # P(Y > k) summed over k gives E[Y] - 1; (2k + 1) P(Y > k) summed gives E[Y^2] - 1.
-    above = [_logistic(fit.scales[:ordinal_eta][i] - c) for c in cuts]
+    disc = get(fit.scales, :disc, nothing)      # `disc ~ z` (#2089): logit = disc·(θ_k − η)
+    a = disc === nothing ? 1.0 : disc[i]
+    above = [_logistic(a * (fit.scales[:ordinal_eta][i] - c)) for c in cuts]
     ey = 1 + sum(above)
     ey2 = 1 + sum((2k + 1) * above[k] for k in eachindex(above))
     return (y - ey) / sqrt(max(ey2 - ey^2, eps()))

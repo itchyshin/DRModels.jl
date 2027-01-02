@@ -88,6 +88,9 @@ end
         r = residuals(fit; type = :quantile, rng = Xoshiro(1))
         Φ(q) = DRModels.Distributions.cdf(DRModels.Distributions.Normal(), q)
         @test all(C[i, d.y[i]] - 1e-9 <= Φ(r[i]) <= C[i, d.y[i] + 1] + 1e-9 for i in 1:240)
+        # Pearson residuals: category score minus its mean, over its SD, both under `disc`
+        μ = P * (1:4); v = P * ((1:4) .^ 2) .- μ .^ 2
+        @test residuals(fit; type = :pearson) ≈ (d.y .- μ) ./ sqrt.(v) atol = 1e-10
         @test occursin("Discrimination (log disc)", sprint(show, MIME"text/plain"(), fit))
     end
 
