@@ -24,7 +24,10 @@ function _joint_uncertainty_covariance(covariance, p)
     return all(isfinite,V) ? V : nothing
 end
 
-function _joint_imputation_uncertainty(model::PreparedJointModel, theta, covariance;
+# `model` is a `PreparedJointModel` or a `PreparedJointBetaBinomialModel` (the
+# latter is defined later, in joint_missing_betabinomial.jl); both expose `y`,
+# `observed_x`, `predictor` and a `prepared_joint_conditional_moments` method.
+function _joint_imputation_uncertainty(model, theta, covariance;
                                       se::Bool = true,
                                       covariance_status::Symbol = :observed_information_inverse)
     moments = prepared_joint_conditional_moments(model, theta)
