@@ -3,9 +3,10 @@
 using DRModels, LinearAlgebra, Random, Statistics
 
 function measure_fit(f, algorithm)
-    state = DRModels._REMLEngine(:fast)
+    # Routes fitted without an `algorithm` keyword also take the fast engine by default, so ask here.
+    state = DRModels._REMLEngine(algorithm === :lbfgs ? :lbfgs : :fast)
     total = @elapsed fit = DRModels._with_reml_engine(f, state)
-    # An explicit L-BFGS call bypasses the fast engine entirely.
+    # A call with its own `algorithm = :lbfgs` leaves `state` untouched.
     engine = state.finished === :none && algorithm === :lbfgs ? :lbfgs : state.finished
     return (; total, fit, engine)
 end

@@ -64,8 +64,8 @@ const GIT_SHA = get(ENV, "GIT_SHA") do
     try readchomp(`git -C $(@__DIR__) rev-parse --short HEAD`) catch; "NA" end
 end
 const ALGORITHM = Symbol(SOLVER)
-# These two univariate routes have no fast REML alternative. In particular,
-# the sparse phylo L-BFGS fitter is selected by the default keyword only.
+# These two univariate routes pass no keyword for L-BFGS; `measure_fit` asks for that engine.
+# The sparse phylo fitter is selected by the default keyword only.
 default_route_kw() = ALGORITHM === :lbfgs ? NamedTuple() : (algorithm = ALGORITHM,)
 
 timed(f) = (GC.gc(); t = time_ns(); v = f(); ((time_ns() - t) / 1e9, v))
