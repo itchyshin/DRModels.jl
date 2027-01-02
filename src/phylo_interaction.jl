@@ -239,9 +239,9 @@ end
 # The relmat count fit keeps population means only. Recover the conditional
 # modes at the final parameters with the same sparse inner solves. Invert the
 # correlation of the observed pairs, never a submatrix of the full precision.
-function _pair_count_modes!(fit, design, X)
+function _pair_count_modes!(fit, design, X, off = nothing)
     y = fit.obs[:mu]
-    eta = X * coef(fit, :mu)
+    eta = _eta_with_offset(X, coef(fit, :mu), off)
     Q = sparse(inv(cholesky(Symmetric(design.K))))
     logsd = only(coef(fit, :resd))
     b, _, _, ok = if fit.family isa Poisson
@@ -272,8 +272,9 @@ slope each row multiplies that effect by its own numeric loading.
 Use `bf(@formula(y ~ x + phylo_interaction(1 | host:partner)))` with
 `Gaussian()`, `Poisson()` or `NegBinomial2()`. Gaussian fits also allow
 `@formula(sigma ~ z)` and `phylo_interaction(0 + x | host:partner)`.
-Supply the trees in partner order. `fitted(fit)` includes the pair effects,
-while `predict(fit, newdata)` sets them to zero.
+`offset(...)` on the mean formula is supported for Gaussian, Poisson, and
+NegBinomial2 fits. Supply the trees in partner order. `fitted(fit)` includes
+the pair effects, while `predict(fit, newdata)` sets them to zero.
 """
 function drm(f::_PhyloInteractionFormula, family; data, tree1=nothing, tree2=nothing,
              g_tol::Real=1e-8, method=:ML, REML=false, se::Bool=true, kwargs...)
@@ -300,9 +301,10 @@ function drm(f::_PhyloInteractionFormula, family; data, tree1=nothing, tree2=not
         _, re, meta, st = _split_ranef(term)
         isempty(re) && meta === nothing && st === nothing ||
             throw(ArgumentError("use a single phylo_interaction and fixed predictors"))
-        last(_extract_offset(term)) === nothing ||
-            throw(ArgumentError("phylo_interaction does not support offsets"))
     end
+    last(_extract_offset(sigma)) === nothing ||
+        throw(ArgumentError("phylo_interaction does not support offsets on `sigma`"))
+    fixed_no_off, offset_term = _extract_offset(parts.fixed_rhs)
 
     # Do all row selection before finding pair levels. A dropped row must
     # contribute neither a level nor a row to the fitted design.
@@ -319,26 +321,63 @@ function drm(f::_PhyloInteractionFormula, family; data, tree1=nothing, tree2=not
     design = _pair_design(parts, cols, tree1, tree2)
     (; group, index, K, loading) = design
     haskey(cols, group) && throw(ArgumentError("rename the input column '$group' used by phylo_interaction"))
+    n_obs = length(cols[f.response])
+    off = offset_term === nothing ? nothing : _offset_for_fit(family, offset_term, cols, n_obs)
     lowered = _pair_formula(f, parts, group, mu, sigma)
     fit = if loading === nothing
         pair_data = merge(cols, NamedTuple{(group,)}((index,)))
         if family isa Gaussian
-            drm(lowered, family; data=pair_data, K, g_tol)
+            if off === nothing
+                drm(lowered, family; data=pair_data, K, g_tol)
+            else
+                parts_no_off = merge(parts, (; fixed_rhs = fixed_no_off))
+                lowered_no_off = _pair_formula(f, parts_no_off, group, mu, sigma)
+                lowered_no_off = DrmFormula(lowered_no_off.response, lowered_no_off.forms,
+                                            lowered_no_off.response2, lowered.schema_cache)
+                y_raw = Float64.(cols[f.response])
+                shifted_data = _replace_table_column(pair_data, f.response, y_raw .- off)
+                res = drm(lowered_no_off, family; data=shifted_data, K, g_tol)
+                res.means[:mu] = res.means[:mu] .+ off
+                res.obs[:mu] = res.obs[:mu] .+ off
+                _withformula(res, lowered)
+            end
         else
-            result = drm(lowered, family; data=pair_data, K, g_tol, se)
-            _, X, _ = _design(f.response, parts.fixed_rhs, cols)
-            _pair_count_modes!(result, design, X)
+            if off === nothing
+                result = drm(lowered, family; data=pair_data, K, g_tol, se)
+                _, X, _ = _design(f.response, fixed_no_off, cols)
+                _pair_count_modes!(result, design, X)
+            else
+                cache = lowered.schema_cache
+                y, X, nm = _design(f.response, fixed_no_off, cols; schema_cache=cache, schema_key=:mu, store_schema=true)
+                all(yi -> yi >= 0 && isinteger(yi), y) ||
+                    throw(ArgumentError("$(nameof(typeof(family)))() requires non-negative integer counts as the response"))
+                result = if family isa Poisson
+                    _fit_poisson_relmat_laplace(family, y, X, K, index, nm, group, g_tol;
+                                                se=se, normalize=false, offset=off)
+                else
+                    _, S, ns = _design(f.response, sigma, cols; schema_cache=cache, schema_key=:sigma, store_schema=true)
+                    _fit_nb2_relmat_laplace(family, y, X, S, K, index, nm, ns, group, g_tol;
+                                            se=se, normalize=false, offset=off)
+                end
+                result = _withformula(result, lowered)
+                _pair_count_modes!(result, design, X, off)
+            end
         end
     else
         cache = lowered.schema_cache
-        y, X, nm = _design(f.response, parts.fixed_rhs, cols; schema_cache=cache, schema_key=:mu, store_schema=true)
+        y, X, nm = _design(f.response, fixed_no_off, cols; schema_cache=cache, schema_key=:mu, store_schema=true)
         _, S, ns = _design(f.response, sigma, cols; schema_cache=cache, schema_key=:sigma, store_schema=true)
         _require_finite_inputs(; response=(y, "y"), response_allow_missing=false, context="phylo_interaction")
         _require_finite_array(X, "mu"; context="phylo_interaction")
         _require_finite_array(S, "sigma"; context="phylo_interaction")
+        y_fit = off === nothing ? y : Float64.(y) .- off
         G = size(K, 1)
-        result = _fit_structured_gaussian_lss(family, y, X, S, ones(G, 1), index, G, K,
+        result = _fit_structured_gaussian_lss(family, y_fit, X, S, ones(G, 1), index, G, K,
             nm, ns, [string(group)], group, g_tol; block=:resd, loading)
+        if off !== nothing
+            result.means[:mu] = result.means[:mu] .+ off
+            result.obs[:mu] = result.obs[:mu] .+ off
+        end
         _withformula(result, lowered)
     end
     fit.formula.schema_cache[][:phylo_interaction] = design

@@ -926,11 +926,12 @@ function _fit_poisson_relmat_laplace(fam::Poisson, y, Xμ, C, labels, nmμ, grp,
                                      g_tol; se::Bool = true,
                                      normalize::Bool = false,
                                      polish_iterations::Int = 15,
-                                     reml::Bool = false)
+                                     reml::Bool = false,
+                                     offset = nothing)
     Q, leaf_node = _general_cov_setup(C, labels; normalize)
     return _fit_poisson_general_laplace(fam, y, Xμ, Q, leaf_node, nmμ, grp, g_tol;
                                         se = se, polish_iterations = polish_iterations,
-                                        reml = reml)
+                                        reml = reml, offset = offset)
 end
 
 # Second L-BFGS pass of the structured Poisson sparse-Laplace fit, from the first stop `res_fast`.
@@ -969,7 +970,8 @@ function _fit_poisson_general_laplace(fam::Poisson, y, Xμ, Q, leaf_node, nmμ, 
                                       g_tol; se::Bool = true,
                                       polish_iterations::Int = 15,
                                       reml::Bool = false,
-                                      record_modes::Bool = false)
+                                      record_modes::Bool = false,
+                                      offset = nothing)
     n = length(y)
     pμ = size(Xμ, 2)
     q = size(Q, 1)
@@ -982,11 +984,11 @@ function _fit_poisson_general_laplace(fam::Poisson, y, Xμ, Q, leaf_node, nmμ, 
     function eval_laplace(θ; grad::Bool = false)
         if grad
             val, g, b, ok = _poisson_phylo_laplace_fg(
-                y, Xμ, leaf_node, Q, logdetQ, lf, θ; grad = true, b0 = last_b
+                y, Xμ, leaf_node, Q, logdetQ, lf, θ; grad = true, b0 = last_b, offset = offset
             )
             if !ok
                 val, g, b, ok = _poisson_phylo_laplace_fg(
-                    y, Xμ, leaf_node, Q, logdetQ, lf, θ; grad = true, b0 = zeros(q)
+                    y, Xμ, leaf_node, Q, logdetQ, lf, θ; grad = true, b0 = zeros(q), offset = offset
                 )
             end
             ok || return 1e18, fill(NaN, length(θ))
@@ -994,11 +996,11 @@ function _fit_poisson_general_laplace(fam::Poisson, y, Xμ, Q, leaf_node, nmμ, 
             return val, g
         else
             val, b, ok = _poisson_phylo_laplace_fg(
-                y, Xμ, leaf_node, Q, logdetQ, lf, θ; grad = false, b0 = last_b
+                y, Xμ, leaf_node, Q, logdetQ, lf, θ; grad = false, b0 = last_b, offset = offset
             )
             if !ok
                 val, b, ok = _poisson_phylo_laplace_fg(
-                    y, Xμ, leaf_node, Q, logdetQ, lf, θ; grad = false, b0 = zeros(q)
+                    y, Xμ, leaf_node, Q, logdetQ, lf, θ; grad = false, b0 = zeros(q), offset = offset
                 )
             end
             ok || return 1e18
@@ -1036,7 +1038,7 @@ function _fit_poisson_general_laplace(fam::Poisson, y, Xμ, Q, leaf_node, nmμ, 
             _finite_hessian_from_gradient(
                 _se_grad((θ, tol) -> _poisson_phylo_laplace_fg(
                     y, Xμ, leaf_node, Q, logdetQ, lf, θ; grad = true, b0 = zeros(q),
-                    newton_tol = tol, newton_maxiter = _SE_MODE_MAXITER)),
+                    newton_tol = tol, newton_maxiter = _SE_MODE_MAXITER, offset = offset)),
                 θ̂; context = "sparse-Laplace Poisson (general covariance)")
         end
         _vcov_from_fd_hessian(Hθ; context = "sparse-Laplace Poisson (general covariance)")
@@ -1045,10 +1047,10 @@ function _fit_poisson_general_laplace(fam::Poisson, y, Xμ, Q, leaf_node, nmμ, 
     end
     blocks = [:mu => 1:pμ, :resd => (pμ+1):(pμ+1)]
     names = [:mu => nmμ, :resd => [String(grp)]]
-    means = Dict(:mu => exp.(Xμ * θ̂[1:pμ]))
+    means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset)))
     obs = Dict(:mu => Vector{Float64}(y))
     scales = Dict{Symbol,Vector{Float64}}()
-    mode_at = (θ, b0) -> _poisson_phylo_laplace_fg(y, Xμ, leaf_node, Q, logdetQ, lf, θ; grad = false, b0 = b0)
+    mode_at = (θ, b0) -> _poisson_phylo_laplace_fg(y, Xμ, leaf_node, Q, logdetQ, lf, θ; grad = false, b0 = b0, offset = offset)
     record_modes && _record_laplace_modes!(scales, mode_at, θ̂, last_b, leaf_node)   # for `fitted(fit)`
     fit = DrmFit(fam, blocks, names, θ̂, Matrix(V), -nllhat, n, converged, means, obs, scales)
     _warn_laplace_clamp(fit)   # #959: say when a clamp is active
@@ -1061,7 +1063,7 @@ function _fit_poisson_general_laplace(fam::Poisson, y, Xμ, Q, leaf_node, nmμ, 
         _glsp_reml_refit_clean(nll, grad_fn, θ̂, pμ; ml_converged = converged)
     reml_obj, reml_grad! = _glsp_reml_objective_and_gradient(nll, grad_fn, pμ)
     V = _glsp_reml_vcov(grad_fn, θ̂, pμ)
-    means = Dict(:mu => exp.(Xμ * θ̂[1:pμ]))
+    means = Dict(:mu => exp.(_eta_with_offset(Xμ, θ̂[1:pμ], offset)))
     record_modes && _record_laplace_modes!(scales, mode_at, θ̂, last_b, leaf_node)   # at the REML θ̂
     fit = DrmFit(fam, blocks, names, θ̂, Matrix(V), -ml_nll, n, conv, means, obs, scales)
     return _withreml(_withnll(fit, reml_obj, reml_grad!), -reml_nll, -ml_nll)
@@ -1266,7 +1268,8 @@ function _fit_general_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, Q,
                                             polish_iterations::Int = 0,
                                             extra_scales = Dict{Symbol,Vector{Float64}}(),
                                             prec_error::AbstractString = "structured(1 | $grp) precision is not positive definite",
-                                            record_modes::Bool = false)
+                                            record_modes::Bool = false,
+                                            offset = nothing)
     q = size(Q, 1)
     pμ = size(Xμ, 2)
     qchol = cholesky(Symmetric(Q); check = false)
@@ -1277,12 +1280,12 @@ function _fit_general_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, Q,
     function eval_laplace(θ; grad::Bool = false)
         if grad
             val, g, b, ok = _phylo_mean_laplace_nuisance_fg(
-                kind, aux_from, n, Xμ, leaf_node, Q, logdetQ, θ; grad = true, b0 = last_b
+                kind, aux_from, n, Xμ, leaf_node, Q, logdetQ, θ; grad = true, b0 = last_b, offset = offset
             )
             if !ok
                 val, g, b, ok = _phylo_mean_laplace_nuisance_fg(
                     kind, aux_from, n, Xμ, leaf_node, Q, logdetQ, θ;
-                    grad = true, b0 = zeros(q)
+                    grad = true, b0 = zeros(q), offset = offset
                 )
             end
             ok || return 1e18, fill(NaN, length(θ))
@@ -1290,12 +1293,12 @@ function _fit_general_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, Q,
             return val, g
         else
             val, b, ok = _phylo_mean_laplace_nuisance_fg(
-                kind, aux_from, n, Xμ, leaf_node, Q, logdetQ, θ; grad = false, b0 = last_b
+                kind, aux_from, n, Xμ, leaf_node, Q, logdetQ, θ; grad = false, b0 = last_b, offset = offset
             )
             if !ok
                 val, b, ok = _phylo_mean_laplace_nuisance_fg(
                     kind, aux_from, n, Xμ, leaf_node, Q, logdetQ, θ;
-                    grad = false, b0 = zeros(q)
+                    grad = false, b0 = zeros(q), offset = offset
                 )
             end
             ok || return 1e18
@@ -1353,7 +1356,7 @@ function _fit_general_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, Q,
             _finite_hessian_from_gradient(
                 _se_grad((θ, tol) -> _phylo_mean_laplace_nuisance_fg(
                     kind, aux_from, n, Xμ, leaf_node, Q, logdetQ, θ; grad = true, b0 = zeros(q),
-                    newton_tol = tol, newton_maxiter = _SE_MODE_MAXITER)),
+                    newton_tol = tol, newton_maxiter = _SE_MODE_MAXITER, offset = offset)),
                 θ̂; context = "sparse-Laplace GLMM (general-mean nuisance)")
         end
         _vcov_from_fd_hessian(Hθ; context = "sparse-Laplace GLMM (general-mean nuisance)")
@@ -1363,12 +1366,13 @@ function _fit_general_mean_laplace_nuisance(fam, kind, aux_from, n::Int, Xμ, Q,
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+1), :resd => (pμ+2):(pμ+2)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     auxhat = aux_from(clamp(θ̂[pμ+1], -8.0, 8.0))
-    means = Dict(:mu => [_laplace_mean(kind, dot(@view(Xμ[i, :]), θ̂[1:pμ])) for i in 1:n])
+    η_hat = _eta_with_offset(Xμ, θ̂[1:pμ], offset)
+    means = Dict(:mu => [_laplace_mean(kind, η_hat[i]) for i in 1:n])
     obs = Dict(:mu => [_laplace_obs(kind, auxhat, i) for i in 1:n])
     scales = merge(Dict(:sigma => fill(sigma_scale(θ̂[pμ+1]), n)), extra_scales)
     _record_clamps!(scales; sigma = _kind_sigma_clamp(kind))
     record_modes && _record_laplace_modes!(scales, (θ, b0) -> _phylo_mean_laplace_nuisance_fg(
-        kind, aux_from, n, Xμ, leaf_node, Q, logdetQ, θ; grad = false, b0 = b0), θ̂, last_b, leaf_node)   # for `fitted(fit)`
+        kind, aux_from, n, Xμ, leaf_node, Q, logdetQ, θ; grad = false, b0 = b0, offset = offset), θ̂, last_b, leaf_node)   # for `fitted(fit)`
     fit = DrmFit(fam, blocks, names, θ̂, Matrix(V), -nllhat, n, converged, means, obs, scales)
     _warn_laplace_clamp(fit; logsigma = θ̂[pμ+1:pμ+1])   # #959: say when a clamp is active
     return _withnll(fit, nll, grad!)
@@ -1823,7 +1827,8 @@ O(p) gradient and Takahashi log-det derivatives carry over unchanged (#167).
 function _fit_nb2_relmat_laplace(fam, y, Xμ, Xσ, C, labels, nmμ, nmσ, grp,
                                  g_tol; se::Bool = true,
                                  polish_iterations::Int = 0,
-                                 normalize::Bool = false)
+                                 normalize::Bool = false,
+                                 offset = nothing)
     size(Xσ, 2) == 1 || error("drm(NegBinomial2()): a `relmat`/`animal`/`spatial` random effect requires `sigma ~ 1`; a covariate `sigma` formula is not implemented on this route. Refit with `sigma ~ 1` (#945).")
     all(x -> x == 1.0, @view Xσ[:, 1]) ||
         error("drm(NegBinomial2()): a `relmat`/`animal`/`spatial` random effect requires `sigma ~ 1`; a covariate `sigma` formula is not implemented on this route. Refit with `sigma ~ 1` (#945).")
@@ -1832,7 +1837,8 @@ function _fit_nb2_relmat_laplace(fam, y, Xμ, Xσ, C, labels, nmμ, nmσ, grp,
     return _fit_general_mean_laplace_nuisance(
         fam, Val(:nb2_fixed), aux_from, length(y), Xμ, Q, leaf_node, nmμ, nmσ,
         grp, g_tol; θβ0 = θβ0, θσ0 = θσ0,
-        sigma_scale = _sparse_scored_sigma, se = se, polish_iterations = polish_iterations
+        sigma_scale = _sparse_scored_sigma, se = se, polish_iterations = polish_iterations,
+        offset = offset
     )
 end
 
