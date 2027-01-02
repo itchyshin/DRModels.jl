@@ -157,6 +157,87 @@ weighted_fit = drm(f, Student(); data = dat, weights = dat.w)  # dat.w holds pri
     return _warn_student_nu_boundary(_fit_bivariate_residual(f, fam, data, rhs, g_tol))
 end
 
+# Coefficients `a` with `X * a == 1`, or `nothing` when the constant is not in the column
+# span of `X`. This is `[1, 0, ...]` with an intercept and all ones for `0 + factor`.
+function _biv_const_coef(X)
+    n, p = size(X)
+    p >= 1 || return nothing
+    if all(isone, @view X[:, 1])
+        a = zeros(p)
+        a[1] = 1.0
+        return a
+    end
+    a = X \ ones(n)
+    return all(v -> abs(v - 1) < 1e-8, X * a) ? a : nothing
+end
+
+_biv_student_kernel_plain(d2, ην) = (ν = 2 + exp(ην); ((ν + 2) / 2) * log1p(d2 / ν))
+
+# ((ν + 2) / 2) * log1p(d2 / ν) with ν = 2 + exp(ην), overflow-free for all ην.
+# For ην > 709.78, `exp(ην)` overflows to `Inf` and naive `((Inf + 2) / 2) * 0`
+# returns `NaN`. Mirroring `_student_logpdf_std` in `student.jl`, write
+# r = 1/ν = exp(-ην) / (1 + 2*exp(-ην)) and u = d2 * r for ην > 7 so the kernel
+# ((1 + 2r) / 2) * d2 * (log1p(u) / u) smoothly approaches the exact bivariate
+# Gaussian kernel `d2 / 2` as ην → ∞ with finite ForwardDiff derivatives.
+function _biv_student_kernel(d2, ην)
+    if ην <= 7
+        ν = 2 + exp(ην)
+        return ((ν + 2) / 2) * log1p(d2 / ν)
+    end
+    e = exp(-ην)
+    r = e / (1 + 2e)
+    u = d2 * r
+    L = u < 1e-4 ? 1 - u / 2 + u^2 / 3 - u^3 / 4 : log1p(u) / u
+    return ((1 + 2r) / 2) * d2 * L
+end
+
+function _biv_student_lbfgs(nll, θ0, g_tol)
+    opts = Optim.Options(g_tol = g_tol)
+    bt = Optim.LBFGS(linesearch = Optim.LineSearches.BackTracking())
+    res = try
+        Optim.optimize(nll, θ0, Optim.LBFGS(), opts; autodiff = :forward)
+    catch err
+        err isa Union{ErrorException,AssertionError} || rethrow()
+        Optim.optimize(nll, θ0, bt, opts; autodiff = :forward)
+    end
+    if !drm_optim_converged(res) && !_optim_capped(res)
+        θ1 = Optim.minimizer(res)
+        if all(isfinite, θ1)
+            res2 = try
+                Optim.optimize(nll, θ1, bt, opts; autodiff = :forward)
+            catch err
+                err isa Union{ErrorException,AssertionError} || rethrow()
+                nothing
+            end
+            res2 === nothing || (res = _better_restart(nll, res, res2))
+        end
+    end
+    return res
+end
+
+# One solution of the bivariate Student-t fit. `obj` is the objective that was minimised
+# (in units where the original parameters are `d` times its own), `nll` the raw one.
+function _biv_student_candidate(obj, nll, θ, d, res)
+    z = Optim.minimizer(res)
+    H = ForwardDiff.hessian(obj, z)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(obj, z))
+    return (; θ, d, res, H, converged, loglik = -nll(θ))
+end
+
+# Whether the standardized solution is better than the raw-scale one: never with a lower
+# log-likelihood or a worse status (`rank`). At the same log-likelihood it needs a better
+# status or more finite standard errors; a small gain does not justify losing some.
+function _biv_student_better(std, raw)
+    isfinite(std.loglik) || return false
+    isfinite(raw.loglik) || return true
+    std.rank >= raw.rank || return false
+    gain = std.loglik - raw.loglik
+    gain > (std.nbad > raw.nbad ? 1e-2 : 1e-6) && return true
+    return gain >= -1e-6 && std.nbad <= raw.nbad &&
+           (std.rank > raw.rank || std.nbad < raw.nbad)
+end
+
 function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs,
                                  g_tol::Real)
     y1, X1, nm1 = _biv_design(f, f.response1, rhs[:mu1], data, :mu1)
@@ -191,93 +272,217 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
     offs = cumsum([0, ps...])
     rng(k) = (offs[k]+1):offs[k+1]
 
-    function nll(θ)
-        b1 = θ[rng(1)]; b2 = θ[rng(2)]; bs1 = θ[rng(3)]
-        bs2 = θ[rng(4)]; bν = θ[rng(5)]; br = θ[rng(6)]
-        η1 = X1 * b1; η2 = X2 * b2
-        ls1 = Xs1 * bs1; ls2 = Xs2 * bs2
-        ην = Xν * bν; ηr = Xr * br
-        s = zero(eltype(θ))
-        @inbounds for i in 1:n
-            if obs1[i] && obs2[i]
-                ν = 2 + exp(ην[i])             # logm2 link ⇒ ν > 2, finite variance
-                ρ = RHO_GUARD * tanh(ηr[i])
-                om = 1 - ρ * ρ
-                z1 = (y1[i] - η1[i]) * exp(-ls1[i])
-                z2 = (y2[i] - η2[i]) * exp(-ls2[i])
-                d2 = (z1 * z1 - 2ρ * z1 * z2 + z2 * z2) / om   # Mahalanobis on the scatter
-                # −log f₂(y) for the bivariate (p = 2) Student-t. The normalising
-                # constant loggamma((ν+2)/2) − loggamma(ν/2) is Γ(ν/2+1)/Γ(ν/2) in
-                # log space, an EXACT Gamma recursion identity (Γ(x+1) = xΓ(x)) for
-                # every ν > 0 — not an asymptotic approximation — so it collapses to
-                # log(ν/2) with no cancellation. Substituting that identity here
-                # (−log(ν/2) + log ν + log π = log(2π)) removes the catastrophic
-                # cancellation `loggamma((ν+2)/2) - loggamma(ν/2)` suffered for large
-                # ν (two ~ν·log ν-sized terms subtracted to leave an O(log ν) result,
-                # same failure mode as #721/#820): at ν = 1e16 the naive difference
-                # was off by ~36 nats, so the bivariate loglik silently diverged from
-                # the correct bivariate-Normal limit. Reproduced and fixed on branch
-                # claude/twin-gap-bivstudent (test/test_bivariate_student_large_nu.jl).
-                c = log(2π) + ls1[i] + ls2[i] + 0.5 * log(om) +
-                    ((ν + 2) / 2) * log1p(d2 / ν)
-                s += pw === nothing ? c : pw[i] * c
-            elseif obs1[i]
-                # A margin of a bivariate-t is a univariate t with the SAME ν. This
-                # loggamma((ν+1)/2) − loggamma(ν/2) is NOT an exact-recursion case
-                # (arguments differ by 1/2, not 1) — it is exactly the univariate
-                # Student cancellation from #721/#820, so reuse the stable large-ν
-                # evaluator `_student_logpdf_std` from student.jl instead of
-                # re-deriving it by hand.
-                z1 = (y1[i] - η1[i]) * exp(-ls1[i])
-                c = -_student_logpdf_std(z1, ην[i]) + ls1[i]
-                s += pw === nothing ? c : pw[i] * c
-            elseif obs2[i]
-                z2 = (y2[i] - η2[i]) * exp(-ls2[i])
-                c = -_student_logpdf_std(z2, ην[i]) + ls2[i]
-                s += pw === nothing ? c : pw[i] * c
+    function _make_nll(y1_vec, y2_vec, kernel = _biv_student_kernel)
+        return function (θ)
+            b1 = θ[rng(1)]; b2 = θ[rng(2)]; bs1 = θ[rng(3)]
+            bs2 = θ[rng(4)]; bν = θ[rng(5)]; br = θ[rng(6)]
+            η1 = X1 * b1; η2 = X2 * b2
+            ls1 = Xs1 * bs1; ls2 = Xs2 * bs2
+            ην = Xν * bν; ηr = Xr * br
+            s = zero(eltype(θ))
+            @inbounds for i in 1:n
+                if obs1[i] && obs2[i]
+                    ρ = RHO_GUARD * tanh(ηr[i])
+                    om = 1 - ρ * ρ
+                    z1 = (y1_vec[i] - η1[i]) * exp(-ls1[i])
+                    z2 = (y2_vec[i] - η2[i]) * exp(-ls2[i])
+                    d2 = (z1 * z1 - 2ρ * z1 * z2 + z2 * z2) / om   # Mahalanobis on the scatter
+                    # −log f₂(y) for the bivariate (p = 2) Student-t. The normalising
+                    # constant loggamma((ν+2)/2) − loggamma(ν/2) is Γ(ν/2+1)/Γ(ν/2) in
+                    # log space, an EXACT Gamma recursion identity (Γ(x+1) = xΓ(x)) for
+                    # every ν > 0 — not an asymptotic approximation — so it collapses to
+                    # log(ν/2) with no cancellation. Substituting that identity here
+                    # (−log(ν/2) + log ν + log π = log(2π)) removes the catastrophic
+                    # cancellation `loggamma((ν+2)/2) - loggamma(ν/2)` suffered for large
+                    # ν (two ~ν·log ν-sized terms subtracted to leave an O(log ν) result,
+                    # same failure mode as #721/#820): at ν = 1e16 the naive difference
+                    # was off by ~36 nats, so the bivariate loglik silently diverged from
+                    # the correct bivariate-Normal limit. Reproduced and fixed on branch
+                    # claude/twin-gap-bivstudent (test/test_bivariate_student_large_nu.jl).
+                    c = log(2π) + ls1[i] + ls2[i] + 0.5 * log(om) +
+                        kernel(d2, ην[i])
+                    s += pw === nothing ? c : pw[i] * c
+                elseif obs1[i]
+                    # A margin of a bivariate-t is a univariate t with the SAME ν. This
+                    # loggamma((ν+1)/2) − loggamma(ν/2) is NOT an exact-recursion case
+                    # (arguments differ by 1/2, not 1) — it is exactly the univariate
+                    # Student cancellation from #721/#820, so reuse the stable large-ν
+                    # evaluator `_student_logpdf_std` from student.jl instead of
+                    # re-deriving it by hand.
+                    z1 = (y1_vec[i] - η1[i]) * exp(-ls1[i])
+                    c = -_student_logpdf_std(z1, ην[i]) + ls1[i]
+                    s += pw === nothing ? c : pw[i] * c
+                elseif obs2[i]
+                    z2 = (y2_vec[i] - η2[i]) * exp(-ls2[i])
+                    c = -_student_logpdf_std(z2, ην[i]) + ls2[i]
+                    s += pw === nothing ? c : pw[i] * c
+                end
             end
+            return s
         end
-        return s
     end
 
-    θ0 = zeros(offs[end])
-    X1_obs = Matrix{Float64}(X1[obs1, :]); y1_obs = Vector{Float64}(y1[obs1])
-    X2_obs = Matrix{Float64}(X2[obs2, :]); y2_obs = Vector{Float64}(y2[obs2])
-    β1 = X1_obs \ y1_obs
-    β2 = X2_obs \ y2_obs
-    θ0[rng(1)] .= β1
-    θ0[rng(2)] .= β2
-    θ0[rng(3)][1] = _seed_ls(y1_obs - X1_obs * β1, y1_obs)
-    θ0[rng(4)][1] = _seed_ls(y2_obs - X2_obs * β2, y2_obs)
-    θ0[rng(5)][1] = log(6.0)     # ν ≈ 8: heavy-tailed but comfortably finite-variance
+    nll = _make_nll(y1, y2)
+
+    # Internal affine response standardization for scale-invariant optimization
+    # and Hessian conditioning. Only shift when the constant is in the column span of
+    # the mean design, and only rescale when it is in that of the log-scale design
+    # (an intercept or `0 + factor`), so the reparameterization is exact.
+    # Zero-weight rows are not in the likelihood, so they must not set the units either.
+    use1 = pw === nothing ? obs1 : obs1 .& (pw .> 0)
+    use2 = pw === nothing ? obs2 : obs2 .& (pw .> 0)
+    X1_obs = Matrix{Float64}(X1[use1, :]); y1_obs = Vector{Float64}(y1[use1])
+    X2_obs = Matrix{Float64}(X2[use2, :]); y2_obs = Vector{Float64}(y2[use2])
+    β1_raw = X1_obs \ y1_obs
+    β2_raw = X2_obs \ y2_obs
+    a1 = _biv_const_coef(X1)
+    a2 = _biv_const_coef(X2)
+    as1 = _biv_const_coef(Xs1)
+    as2 = _biv_const_coef(Xs2)
+    has_int_nu = size(Xν, 2) >= 1 && all(isone, @view Xν[:, 1])
+
+    c1 = a1 === nothing ? 0.0 : mean(y1_obs)
+    c2 = a2 === nothing ? 0.0 : mean(y2_obs)
+    r1_rms = sqrt(mean(abs2, y1_obs - X1_obs * β1_raw))
+    r2_rms = sqrt(mean(abs2, y2_obs - X2_obs * β2_raw))
+    s1_fallback = std(y1_obs)
+    s2_fallback = std(y2_obs)
+    s1_est = (isfinite(r1_rms) && r1_rms > 0) ? r1_rms :
+             ((isfinite(s1_fallback) && s1_fallback > 0) ? s1_fallback : 1.0)
+    s2_est = (isfinite(r2_rms) && r2_rms > 0) ? r2_rms :
+             ((isfinite(s2_fallback) && s2_fallback > 0) ? s2_fallback : 1.0)
+    s1 = as1 === nothing ? 1.0 : s1_est
+    s2 = as2 === nothing ? 1.0 : s2_est
+
+    y1_s = [obs1[i] ? (y1[i] - c1) / s1 : y1[i] for i in 1:n]
+    y2_s = [obs2[i] ? (y2[i] - c2) / s2 : y2[i] for i in 1:n]
+    nll_s = (c1 == 0.0 && c2 == 0.0 && s1 == 1.0 && s2 == 1.0) ? nll : _make_nll(y1_s, y2_s)
+
+    θ0_s = zeros(offs[end])
+    y1_s_obs = Vector{Float64}(y1_s[use1])
+    y2_s_obs = Vector{Float64}(y2_s[use2])
+    β1_s = X1_obs \ y1_s_obs
+    β2_s = X2_obs \ y2_s_obs
+    θ0_s[rng(1)] .= β1_s
+    θ0_s[rng(2)] .= β2_s
+    as1 === nothing || (θ0_s[rng(3)] .= _seed_ls(y1_s_obs - X1_obs * β1_s, y1_s_obs) .* as1)
+    as2 === nothing || (θ0_s[rng(4)] .= _seed_ls(y2_s_obs - X2_obs * β2_s, y2_s_obs) .* as2)
+    if has_int_nu
+        θ0_s[rng(5)][1] = log(6.0)     # ν ≈ 8: heavy-tailed but comfortably finite-variance
+    else
+        θ0_s[rng(5)] .= _student_nu_second_start(Xν)
+    end
     # rho12 block stays at 0 ⇒ ρ = 0.
 
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol);
-                         autodiff = :forward)
-    θ̂ = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll, θ̂)
-    V = _vcov_from_hessian(H; context = "bivariate Student-t")
-    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
-    opt_converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    res = _biv_student_lbfgs(nll_s, θ0_s, g_tol)
+    θ̂_s = Optim.minimizer(res)
+    # If the first start drifted onto the Gaussian-limit ν ridge, try a heavy-tailed
+    # second start (ν = 4) and keep the strictly better objective (#937). On truly
+    # Gaussian data both starts end at the Gaussian limit and stay flagged :boundary.
+    if _student_nu_runoff(2 .+ exp.(Xν * θ̂_s[rng(5)]))
+        θ1_s = copy(θ0_s)
+        θ1_s[rng(5)] .= _student_nu_second_start(Xν)
+        res2 = try
+            _biv_student_lbfgs(nll_s, θ1_s, g_tol)
+        catch err
+            err isa Union{ErrorException,AssertionError} || rethrow()
+            nothing
+        end
+        if res2 !== nothing
+            res = _better_restart(nll_s, res, res2)
+            θ̂_s = Optim.minimizer(res)
+        end
+    end
+
+    # Map scaled parameters back to original response units exactly.
+    θ̂_std = copy(θ̂_s)
+    θ̂_std[rng(1)] .= s1 .* θ̂_s[rng(1)]
+    a1 === nothing || (θ̂_std[rng(1)] .+= c1 .* a1)
+    θ̂_std[rng(2)] .= s2 .* θ̂_s[rng(2)]
+    a2 === nothing || (θ̂_std[rng(2)] .+= c2 .* a2)
+    as1 === nothing || (θ̂_std[rng(3)] .+= log(s1) .* as1)
+    as2 === nothing || (θ̂_std[rng(4)] .+= log(s2) .* as2)
+
+    d_scale = ones(offs[end])
+    d_scale[rng(1)] .= s1
+    d_scale[rng(2)] .= s2
+    std_fit = _biv_student_candidate(nll_s, nll, θ̂_std, d_scale, res)
+
+    # Standardizing changes the optimiser's path, which can end on a lower mode. So the
+    # model is also fitted on the raw response scale and the better solution is kept.
+    raw_fit = try
+        θ0 = zeros(offs[end])
+        X1r = Matrix{Float64}(X1[obs1, :]); y1r = Vector{Float64}(y1[obs1])
+        X2r = Matrix{Float64}(X2[obs2, :]); y2r = Vector{Float64}(y2[obs2])
+        β1 = X1r \ y1r
+        β2 = X2r \ y2r
+        θ0[rng(1)] .= β1
+        θ0[rng(2)] .= β2
+        θ0[rng(3)][1] = _seed_ls(y1r - X1r * β1, y1r)
+        θ0[rng(4)][1] = _seed_ls(y2r - X2r * β2, y2r)
+        θ0[rng(5)][1] = log(6.0)
+        # The unguarded kernel of earlier releases, so that this is their solution.
+        plain = _make_nll(y1, y2, _biv_student_kernel_plain)
+        raw = Optim.optimize(plain, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol);
+                             autodiff = :forward)
+        _biv_student_candidate(plain, nll, Optim.minimizer(raw), ones(offs[end]), raw)
+    catch err
+        err isa InterruptException && rethrow()
+        nothing
+    end
 
     blocks = [:mu1 => rng(1), :mu2 => rng(2), :sigma1 => rng(3), :sigma2 => rng(4),
               :nu => rng(5), :rho12 => rng(6)]
     names = [:mu1 => nm1, :mu2 => nm2, :sigma1 => nms1, :sigma2 => nms2,
              :nu => nmν, :rho12 => nmr]
-    means = Dict(:mu1 => X1 * θ̂[rng(1)], :mu2 => X2 * θ̂[rng(2)])
-    obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
-    ην_hat = Float64.(Xν * θ̂[rng(5)])
-    scales = Dict(:sigma1 => exp.(Xs1 * θ̂[rng(3)]),
-                  :sigma2 => exp.(Xs2 * θ̂[rng(4)]),
-                  :nu => _student_nu_response.(ην_hat),
-                  :eta_nu => ην_hat,
-                  :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(6)]),
-                  :eta_rho12 => Xr * θ̂[rng(6)])
-    return _withiterations(
-        _withformula(
-            _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n_like,
-                            opt_converged, means, obs, scales), nll), f),
-        Optim.iterations(res))
+    function assemble(c, V)
+        θ̂ = c.θ
+        means = Dict(:mu1 => X1 * θ̂[rng(1)], :mu2 => X2 * θ̂[rng(2)])
+        obs = Dict(:mu1 => Vector{Float64}(y1), :mu2 => Vector{Float64}(y2))
+        ην_hat = Float64.(Xν * θ̂[rng(5)])
+        scales = Dict(:sigma1 => exp.(Xs1 * θ̂[rng(3)]),
+                      :sigma2 => exp.(Xs2 * θ̂[rng(4)]),
+                      :nu => _student_nu_response.(ην_hat),
+                      :eta_nu => ην_hat,
+                      :rho12 => RHO_GUARD .* tanh.(Xr * θ̂[rng(6)]),
+                      :eta_rho12 => Xr * θ̂[rng(6)])
+        return _withiterations(
+            _withformula(
+                _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n_like,
+                                c.converged, means, obs, scales), nll), f),
+            Optim.iterations(c.res))
+    end
+    function vcov_of(c)
+        V = _vcov_from_hessian(c.H; context = "bivariate Student-t")
+        all(isone, c.d) && return V
+        # Rescaled through `_derived_vcov`, so that what the guard flagged stays flagged.
+        return _derived_vcov(W -> (c.d .* W) .* c.d', V, eachindex(c.d))
+    end
+
+    # The standardized solution replaces the raw-scale one only when it is better.
+    best = raw_fit === nothing ? std_fit : raw_fit
+    if raw_fit !== nothing && all(isfinite, std_fit.H)
+        # Judged as `drm` will report it, silently and with a guard record of its own.
+        judge(c) = Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+            recs = _GuardRecords()
+            fit = task_local_storage(_GUARD_RECORDS_KEY, recs) do
+                assemble(c, vcov_of(c))
+            end
+            fit = _note_status_centring(_reconcile_guard_flags(fit, recs), recs, fit.vcov)
+            status = convergence_status(fit)
+            rank = status === :converged ? 2 : status === :boundary ? 1 : 0
+            (; loglik = c.loglik, rank, nbad = count(!isfinite, diag(fit.vcov)))
+        end
+        if !all(isfinite, raw_fit.H)
+            best = std_fit      # no covariance can be computed from the raw solution
+        elseif _biv_student_better(judge(std_fit), judge(raw_fit))
+            best = std_fit
+        end
+    end
+    isfinite(-nll(best.θ)) || throw(ArgumentError(
+        "bivariate Student-t: the log-likelihood is not finite at the fitted point; " *
+        "check the data for extreme values and rescale the responses."))
+    return assemble(best, vcov_of(best))
 end
 
 # --- Parametric-bootstrap replicate draw (#766) ------------------------------
@@ -315,7 +520,8 @@ function _simulate_once(fit::DrmFit{Student}, rng; mu = nothing, sigma = nothing
         n = length(μ1)
         z1 = randn(rng, n)
         z2 = randn(rng, n)
-        sh = [sqrt(ν[i] / rand(rng, Distributions.Chisq(ν[i]))) for i in 1:n]
+        sh = [(!isfinite(ν[i]) || ν[i] > 1e12) ? 1.0 :
+              sqrt(ν[i] / rand(rng, Distributions.Chisq(ν[i]))) for i in 1:n]
         return Dict(:mu1 => μ1 .+ σ1 .* z1 .* sh,
                     :mu2 => μ2 .+ σ2 .* (ρ .* z1 .+ sqrt.(1 .- ρ .^ 2) .* z2) .* sh)
     end
