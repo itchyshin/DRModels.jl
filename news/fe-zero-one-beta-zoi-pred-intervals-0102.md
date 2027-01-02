@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `fe_zero_one_beta_zoi_pred` (`bf(y ~ x, sigma ~ 1, zoi ~ w, coi ~ 1), family = zero_one_beta()`), closing interval evidence for a zero-or-one inflation predictor target (`fixef:zoi:w`) on zero-one-inflated beta (Refs #563, Refs #473).
