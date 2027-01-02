@@ -5633,6 +5633,27 @@ function _legacy_phylo_prior_rows(fit::DrmFit)
     return rows
 end
 
+# The correlations that `vc` does not report (it returns only variances on the `:cor` routes, and
+# refuses `sd()` regression fits), read from where each route keeps them:
+#   * a `:cor` block (a labelled mean and scale pair, or a correlated intercept and slope on
+#     `sigma`): each coefficient is `eta`, with `rho = tanh(eta)`;
+#   * `scales[:corpars]` (non-Gaussian `sd()` regression on a correlated block): the pairwise
+#     correlations themselves;
+#   * `theta(...)` coefficients in `:recov` or `:recov_<group>` (Gaussian correlated blocks),
+#     one pair per block coefficient pair.
+function _stored_re_correlations(fit)
+    out = Float64[tanh(fit.theta[i]) for (p, r) in fit.blocks if p === :cor for i in r]
+    append!(out, get(fit.scales, :corpars, Float64[]))
+    for (p, r) in fit.blocks
+        (p === :recov || startswith(String(p), "recov_")) || continue
+        nms = fit.coefnames[findfirst(cn -> first(cn) === p, fit.coefnames)][2]
+        all(startswith("theta("), nms) || continue
+        R = _q34_corr_from_theta(fit.theta[r])
+        append!(out, R[i, j] for i in axes(R, 1) for j in 1:(i - 1))
+    end
+    return out
+end
+
 """
     check_drm(fit) -> NamedTuple
 
@@ -5726,8 +5747,27 @@ Returns a `NamedTuple` and logs a short report:
 A non-`ok` result is informative, not an error: a model sitting on a variance
 boundary (Watanabe-singular) can be the data's MLE, with valid Wald SEs on the
 remaining directions — see [`confint`](@ref).
+
+Pass `rho_boundary` (strictly between 0 and 1) or `sd_boundary` (strictly
+positive) to append a report-only check for correlations or random-effect
+standard deviations, respectively. These checks do not change convergence
+classification, `ok`, or warnings. Both thresholds must be finite.
+
+`sd_boundary_check` divides each standard deviation by its own reference before
+comparing it with the threshold, and returns these as `reference_scales`: the
+standard deviation of the term's own response for `mu` terms of `Gaussian`,
+`Student` and `SkewNormal` fits, and 1 for terms on a link scale.
 """
-function check_drm(fit::DrmFit; grad_tol::Real=1e-3)
+function check_drm(fit::DrmFit; grad_tol::Real=1e-3,
+                   rho_boundary::Union{Nothing,Real}=nothing,
+                   sd_boundary::Union{Nothing,Real}=nothing)
+    if rho_boundary !== nothing && !(isfinite(rho_boundary) && 0 < rho_boundary < 1)
+        throw(ArgumentError("rho_boundary must be finite and strictly between 0 and 1"))
+    end
+    if sd_boundary !== nothing && !(isfinite(sd_boundary) && sd_boundary > 0)
+        throw(ArgumentError("sd_boundary must be finite and strictly positive"))
+    end
+
     grad = _check_max_abs_grad(fit)
     mag = grad.magnitude
     V = fit.vcov
@@ -5816,5 +5856,40 @@ function check_drm(fit::DrmFit; grad_tol::Real=1e-3)
         "data log-likelihood; the penalty is `fit.phylo_penalty`. `lrtest`/`anova` across " *
         "penalized fits are refused; AIC/BIC and likelihood-ratio comparisons require " *
         "unpenalized refits."
+    if rho_boundary !== nothing
+        vals = vcat(_twin_rho12_values(fit), _twin_re_correlation_values(fit),
+                    Float64[last(pair) for pair in _twin_recov_correlations(fit)],
+                    _stored_re_correlations(fit))
+        checked = !isempty(vals)
+        finite = all(isfinite, vals)
+        max_abs_rho = checked && finite ? maximum(abs, vals) : NaN
+        at_boundary = checked && (!finite || max_abs_rho > rho_boundary)
+        rho_check = (; threshold = Float64(rho_boundary), checked, max_abs_rho, at_boundary)
+        report = merge(report, (; rho_boundary_check = rho_check))
+    end
+    if sd_boundary !== nothing
+        sds = try
+            re_sd(fit)
+        catch err
+            err isa ArgumentError || rethrow()
+            nothing
+        end
+        checked = sds !== nothing && !isempty(sds)
+        # One reference per term: sd(y) of its own response for identity-link location
+        # terms, 1 for terms already on a link scale (the rule `convergence_status` uses).
+        ref_scales = Dict{Symbol,Float64}()
+        if checked
+            for name in keys(sds)
+                ref_scales[name] = _twin_re_sd_scale(fit, String(name))
+            end
+        end
+        scaled = checked ? [sd / ref_scales[name] for (name, sd) in pairs(sds)] : Float64[]
+        finite = all(isfinite, scaled)
+        min_scaled_sd = checked && finite ? minimum(scaled) : NaN
+        at_boundary = checked && (!finite || any(<=(0.0), scaled) || min_scaled_sd < sd_boundary)
+        sd_check = (; threshold = Float64(sd_boundary), checked, min_scaled_sd,
+                    reference_scales = ref_scales, at_boundary)
+        report = merge(report, (; sd_boundary_check = sd_check))
+    end
     return report
 end
