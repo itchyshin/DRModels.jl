@@ -1,0 +1,1 @@
+- **`plot_corpairs` keeps its x-axis readable with long labels (Refs #2036).** It also accepts tables of correlation-pair estimates, including estimates without intervals.

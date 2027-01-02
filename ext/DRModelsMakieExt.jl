@@ -29,12 +29,13 @@ function drm_figure(data::NamedTuple; kind::Symbol=_infer_kind(data), kwargs...)
     kind === :profile && return _profile(data; kwargs...)
     kind === :parameter_surface && return _parameter_surface(data; kwargs...)
     kind === :corpairs && return _corpairs(data; kwargs...)
+    kind === :r_corpairs && return _r_corpairs(data)
     kind === :worm && return _qq_like(data, :worm; kwargs...)
     kind === :qq && return _qq_like(data, :qq; kwargs...)
     kind === :centile && return _centile(data; kwargs...)
     throw(ArgumentError(
         "drm_figure: unknown kind :$kind (supported: :profile, :parameter_surface, " *
-        ":corpairs, :worm, :qq, :centile)",
+        ":corpairs, :r_corpairs, :worm, :qq, :centile)",
     ))
 end
 
@@ -168,6 +169,99 @@ function _parameter_surface(
         strokewidth=1.6,
         markersize=11,
     )
+    return fig
+end
+
+# ── :r_corpairs — correlation-pair table renderer ───────────────────────────────
+const _CORPAIRS_MIN_AXIS_WIDTH = 360
+const _CORPAIRS_MIN_AXIS_HEIGHT = 220
+const _CORPAIRS_ROW_HEIGHT = 24
+
+function _r_panels(facets)
+    panel_names = sort!(unique(facets))
+    isempty(panel_names) && return [""]
+    return panel_names
+end
+
+function _r_plot_colours(d)
+    if d.numeric_colour !== nothing
+        colour_band = Makie.to_colormap(:viridis)
+        lo, hi = extrema(filter(isfinite, d.numeric_colour))
+        lo == hi && ((lo, hi) = (lo - 0.5, hi + 0.5))
+        colours = map(d.numeric_colour) do value
+            isfinite(value) || return RGBAf(0.6, 0.6, 0.6, 1)
+            idx = clamp(1 + round(Int, (length(colour_band) - 1) * (value - lo) / (hi - lo)),
+                        1, length(colour_band))
+            return colour_band[idx]
+        end
+        return colours, (; limits=(lo, hi))
+    end
+    levels = sort!(unique(d.colours))
+    band = Makie.wong_colors()
+    palette = Dict(level => band[mod1(i, length(band))] for (i, level) in enumerate(levels))
+    return [palette[level] for level in d.colours], (; palette)
+end
+
+function _r_plot_legend(fig, d, key, columns)
+    d.colour === nothing && return nothing
+    if haskey(key, :limits)
+        Colorbar(fig[1, columns + 1]; colormap=:viridis, limits=key.limits, label=d.colour)
+        return nothing
+    end
+    isempty(key.palette) && return nothing
+    labels = sort!(collect(keys(key.palette)))
+    elements = [MarkerElement(; color=key.palette[label], marker=:circle, markersize=10) for label in labels]
+    Legend(fig[1, columns + 1], elements, labels, d.colour)
+    return nothing
+end
+
+function _r_corpairs(d::NamedTuple)
+    panels = _r_panels(d.facets)
+    columns = min(2, length(panels))
+    fig = Figure()
+    colours, key = _r_plot_colours(d)
+    for (panel, name) in enumerate(panels)
+        rows = findall(isequal(name), d.facets)
+        y = reverse(collect(eachindex(rows)))
+        panel_title = ismissing(name) ? "NA" : string(name)
+        ax = Axis(
+            fig[cld(panel, columns), mod1(panel, columns)];
+            title=panel_title,
+            xlabel="Correlation estimate",
+            yticks=(y, d.labels[rows]),
+            ygridvisible=false,
+            yminorgridvisible=false,
+            width=_CORPAIRS_MIN_AXIS_WIDTH,
+            height=max(_CORPAIRS_MIN_AXIS_HEIGHT, _CORPAIRS_ROW_HEIGHT * length(rows)),
+        )
+        xlims!(ax, -1, 1)
+        ylims!(ax, 0.5, max(1, length(y)) + 0.5)
+        vlines!(ax, [0.0]; color=RGBf(0.7, 0.7, 0.7), linestyle=:dot)
+        for (j, row) in enumerate(rows)
+            estimate = d.estimate[row]
+            colour = colours[row]
+            if d.available[row]
+                lo, hi = d.low[row], d.high[row]
+                if d.interval_style == "line"
+                    lines!(ax, [lo, hi], [y[j], y[j]]; color=RGBf(0.35, 0.35, 0.35))
+                elseif isfinite(estimate)
+                    guarded(v) = atanh(clamp(v, -0.999999, 0.999999))
+                    half_width = max((guarded(hi) - guarded(lo)) / 2, eps(Float64))
+                    t = range(-1, 1; length=160)
+                    curve = tanh.(guarded(estimate) .+ half_width .* t)
+                    height = 0.17 .* (1 .- t .^ 2)
+                    fill = d.colour === nothing ? (RGBf(0.75, 0.75, 0.75), 0.35) : (colour, 0.24)
+                    band!(ax, curve, y[j] .- height, y[j] .+ height; color=fill)
+                end
+            end
+            if isfinite(estimate)
+                scatter!(ax, [estimate], [y[j]]; color=:white, strokecolor=colour,
+                         strokewidth=1.4, markersize=11)
+            end
+        end
+    end
+    _r_plot_legend(fig, d, key, columns)
+    resize_to_layout!(fig)
     return fig
 end
 
