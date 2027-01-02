@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `formula_sigma_factor` (`bf(y ~ x, sigma ~ g), family = gaussian()`), closing the interval evidence gap for a 3-level factor predictor on `sigma` (`sigma ~ g`) (Refs #563, Refs #473).
