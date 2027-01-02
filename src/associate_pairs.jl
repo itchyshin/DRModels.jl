@@ -125,12 +125,14 @@ function _assoc_check_interval(lo, hi)
 end
 
 """
+    associate_pairs(fit_1, fit_2, kernel, association = nothing; marginal = :LA)
     associate_pairs(fit_1, fit_2; kernel, association = nothing, marginal = :LA)
 
 Estimate a staged latent-normal association between two **already-fitted**
 univariate models — drmTMB's `associate_pairs()`.
 
-`kernel` must be given explicitly as [`latent_normal()`](@ref). `association`
+`kernel` must be given explicitly as [`latent_normal()`](@ref) (either
+positionally as in `drmTMB` or via `kernel =`). `association`
 defaults to an intercept (`~ 1`); only the intercept-only form is implemented in
 this slice, matching drmTMB's boundary for every pair class except its one
 Bernoulli × NB2 exception. A formula that removes the intercept (`~ 0`,
@@ -159,10 +161,16 @@ calibration, and the margins remain frozen as described above.
 ```julia
 fg = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian(); data = d)
 fb = drm(bf(@formula(z ~ x)), Binomial(); data = d)
-a  = associate_pairs(fg, fb; kernel = latent_normal())
+a  = associate_pairs(fg, fb, latent_normal())
 a.eta
 ```
 """
+function associate_pairs(fit_1::DrmFit, fit_2::DrmFit, kernel, association = nothing;
+                         marginal::Symbol = :LA)
+    return associate_pairs(fit_1, fit_2; kernel = kernel,
+                           association = association, marginal = marginal)
+end
+
 function associate_pairs(fit_1::DrmFit, fit_2::DrmFit; kernel = nothing,
                          association = nothing, marginal::Symbol = :LA)
     # QuadGK rectangle integration (when used) is not Liu–Pierce AGHQ. Reject
@@ -448,9 +456,12 @@ function _assoc_components(fit_1::DrmFit, fit_2::DrmFit)
         gy, gmu, gsd = _assoc_gaussian_parts(gfit)
         ny, nmu, nsig = _assoc_nb2_parts(nfit)
         _assoc_same_rows(length(gy), length(ny))
+        f1 = g_idx == 1 ? gmu : nmu
+        f2 = g_idx == 1 ? nmu : gmu
         return :gaussian_nbinom2,
                (gaussian_y = gy, gaussian_mu = gmu, gaussian_sigma = gsd,
-                nb_endpoints = _assoc_nb2_endpoints(ny, nmu, nsig))
+                nb_endpoints = _assoc_nb2_endpoints(ny, nmu, nsig),
+                fitted_1 = f1, fitted_2 = f2)
     end
 
     # bernoulli × nbinom2 — BOTH censored ⇒ rectangle.
@@ -460,9 +471,12 @@ function _assoc_components(fit_1::DrmFit, fit_2::DrmFit)
         by, bp = _assoc_bernoulli_parts(bfit)
         ny, nmu, nsig = _assoc_nb2_parts(nfit)
         _assoc_same_rows(length(by), length(ny))
+        f1 = b_idx == 1 ? bp : nmu
+        f2 = b_idx == 1 ? nmu : bp
         return :bernoulli_nbinom2,
                (e1 = _assoc_bernoulli_endpoints(by, bp),
-                e2 = _assoc_nb2_endpoints(ny, nmu, nsig))
+                e2 = _assoc_nb2_endpoints(ny, nmu, nsig),
+                fitted_1 = f1, fitted_2 = f2)
     end
 
     # nbinom2 × nbinom2 — BOTH censored ⇒ rectangle.
@@ -472,7 +486,8 @@ function _assoc_components(fit_1::DrmFit, fit_2::DrmFit)
         _assoc_same_rows(length(y1), length(y2))
         return :nbinom2_nbinom2,
                (e1 = _assoc_nb2_endpoints(y1, mu1, s1),
-                e2 = _assoc_nb2_endpoints(y2, mu2, s2))
+                e2 = _assoc_nb2_endpoints(y2, mu2, s2),
+                fitted_1 = mu1, fitted_2 = mu2)
     end
 
     # bernoulli × bernoulli — BOTH censored ⇒ rectangle.
@@ -482,7 +497,8 @@ function _assoc_components(fit_1::DrmFit, fit_2::DrmFit)
         _assoc_same_rows(length(by1), length(by2))
         return :bernoulli_bernoulli,
                (e1 = _assoc_bernoulli_endpoints(by1, bp1),
-                e2 = _assoc_bernoulli_endpoints(by2, bp2))
+                e2 = _assoc_bernoulli_endpoints(by2, bp2),
+                fitted_1 = bp1, fitted_2 = bp2)
     end
 
     (g_idx != 0 && b_idx != 0 && g_idx != b_idx) ||
@@ -508,10 +524,13 @@ function _assoc_components(fit_1::DrmFit, fit_2::DrmFit)
             "`gaussian_bernoulli` class."))
 
     _assoc_check_bernoulli(by, bp)
+    bp_vec = Vector{Float64}(bp)
+    f1 = g_idx == 1 ? Vector{Float64}(gmu) : bp_vec
+    f2 = g_idx == 1 ? bp_vec : Vector{Float64}(gmu)
     return :gaussian_bernoulli,
            (gaussian_y = Vector{Float64}(gy), gaussian_mu = Vector{Float64}(gmu),
             gaussian_sigma = Vector{Float64}(gsd), binary_y = Vector{Float64}(by),
-            binary_p = Vector{Float64}(bp))
+            binary_p = bp_vec, fitted_1 = f1, fitted_2 = f2)
 end
 
 # A staged estimator FREEZES its margins, so a margin that did not converge is
@@ -763,6 +782,50 @@ function association(a::PairAssociation)
             multistart_disagreement = a.multistart_disagreement,
             nobs = a.nobs, loglik = a.loglik,
             uncertainty = "conditional on frozen margins; experimental")
+end
+
+# Standard StatsAPI / drmTMB post-fit accessors and explicit refusals on PairAssociation.
+nobs(a::PairAssociation) = a.nobs
+loglik(a::PairAssociation) = a.loglik
+loglikelihood(a::PairAssociation) = a.loglik
+coef(a::PairAssociation) = copy(a.coefficients)
+coefnames(a::PairAssociation) = copy(a.coefnames)
+
+function fitted(a::PairAssociation)
+    c = a.components
+    if c isa NamedTuple && haskey(c, :fitted_1) && haskey(c, :fitted_2)
+        return hcat(Vector{Float64}(c.fitted_1), Vector{Float64}(c.fitted_2))
+    end
+    throw(ArgumentError("fitted: this PairAssociation does not carry stored marginal fitted values."))
+end
+
+function update(a::PairAssociation, args...; kwargs...)
+    throw(ArgumentError(
+        "update: frozen-margin PairAssociation objects cannot be updated; " *
+        "refit the margins separately and construct a new `associate_pairs` object."))
+end
+
+function rho12(a::PairAssociation, args...; kwargs...)
+    throw(ArgumentError(
+        "rho12: defined for bivariate Gaussian/LogNormal/Student fits, not frozen-margin " *
+        "PairAssociation objects; use `association()` for the latent-normal estimand."))
+end
+
+function corpairs(a::PairAssociation; kwargs...)
+    throw(ArgumentError(
+        "corpairs: not available for frozen-margin PairAssociation objects; " *
+        "use `association()` for the latent-normal estimand."))
+end
+
+function residuals(a::PairAssociation; kwargs...)
+    throw(ArgumentError(
+        "residuals: residual diagnostics are not implemented for frozen-margin " *
+        "PairAssociation objects."))
+end
+
+function sigma(a::PairAssociation; kwargs...)
+    throw(ArgumentError(
+        "sigma: has no single meaning for a mixed frozen-margin PairAssociation object."))
 end
 
 
