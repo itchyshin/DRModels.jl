@@ -68,6 +68,26 @@ end
     @test exp.(coef(fit, :sd)) ≈ c.indep.sd atol = 5e-6
 end
 
+@testset "#2102 Gaussian: uncorrelated pair, constant sd() formulas" begin
+    rng = StableRNG(2107)
+    G, m = 60, 12; n = G * m
+    g = repeat(1:G, inner = m); x = randn(rng, n)
+    b0, b1 = 0.7 .* randn(rng, G), 0.5 .* randn(rng, G)
+    y = 0.3 .+ 0.4 .* x .+ b0[g] .+ b1[g] .* x .+ 0.8 .* randn(rng, n)
+    data = (; y, x, g)
+    fit = drm(bf(@formula(y ~ x + (1 | g) + (0 + x | g)), @formula(sd(g, coef(intercept)) ~ 1),
+                 @formula(sd(g, coef(x)) ~ 1)), Gaussian(); data)
+    plain = drm(bf(@formula(y ~ x + (1 | g) + (0 + x | g))), Gaussian(); data)
+    @test loglik(fit) ≈ loglik(plain) atol = 1e-6
+    sds, V = re_sd(fit), vc(fit)
+    @test keys(sds) == keys(re_sd(plain)) == Set([:g, Symbol("g:x")])
+    @test keys(V) == keys(vc(plain))
+    for k in keys(sds)
+        @test sds[k] ≈ re_sd(plain)[k] atol = 1e-4
+        @test V[k] ≈ fill(sds[k]^2, 1, 1)
+    end
+end
+
 @testset "#2102: a covariate in one sd() formula keeps the refusal" begin
     data = merge(_vc2102_data(:y_poisson), (; z = Float64.(iseven.(_VC2102.g))))
     fit = drm(bf(@formula(y ~ x + (1 | g) + (0 + x | g)), @formula(sd(g, coef(intercept)) ~ z),
@@ -87,6 +107,8 @@ end
     one = ["(Intercept)"]
     @test first.(decode(blk(:mu => one, a => one, b => one))) == [:g, Symbol("g:x")]
     @test first.(decode(blk(:mu => one, :sd => ["g: (Intercept)", "h: (Intercept)"]))) == [:g, :h]
+    @test first.(decode(blk(:mu => one, :sd => ["g: (Intercept)", "g x: (Intercept)"]))) ==
+          [:g, Symbol("g:x")]
     @test decode(blk(:mu => one, a => ["(Intercept)", "z"], b => one)) === nothing
     @test decode(blk(:mu => one, :sd => ["g: (Intercept)", "g: z", "g:x: (Intercept)"])) === nothing
     @test decode(blk(:mu => one, a => one, b => one, :recov => ["g:atanh_rho"])) === nothing

@@ -10,7 +10,7 @@
   `ArgumentError`.
 - **`vc()` and `re_sd()` report constant SDs of independent terms (refs #2102).** For
   `(1 | g) + (0 + x | g)` with intercept-only `sd()` formulas they refused with "models the
-  random-effect SD with covariates". They now return the same names and values as the model
-  without the formulas, and `coef(fit, :sd)` returns the log SDs for NegBinomial2 too. Because the
+  random-effect SD with covariates". They now return the same names (`:g` and `Symbol("g:x")`,
+  Gaussian fits included) and values as the model without the formulas, and `coef(fit, :sd)` returns the log SDs for NegBinomial2 too. Because the
   SDs are now readable, `convergence_status` checks them against its small-SD boundary, as it does
   for the model without the formulas. An `sd()` formula with a covariate is still refused.

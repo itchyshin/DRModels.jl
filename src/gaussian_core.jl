@@ -5910,7 +5910,9 @@ function _indep_constant_sd_decode(fit)
         if p === :sd
             nms = last(fit.coefnames[findfirst(cn -> cn[1] === p, fit.coefnames)])
             all(endswith(": (Intercept)"), nms) || return nothing
-            append!(out, Symbol.(chopsuffix.(nms, ": (Intercept)")) .=> r)
+            # the Gaussian route labels a slope term "g x"; vc() and re_sd() name it "g:x"
+            labels = replace.(chopsuffix.(nms, ": (Intercept)"), " " => ":")
+            append!(out, Symbol.(labels) .=> r)
         elseif startswith(s, "sdtarget_")
             nms = last(fit.coefnames[findfirst(cn -> cn[1] === p, fit.coefnames)])
             nms == ["(Intercept)"] || return nothing
