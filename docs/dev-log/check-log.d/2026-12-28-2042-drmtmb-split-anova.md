@@ -1,0 +1,1 @@
+| 2026-12-28 | **drmTMB-rule split ANOVA uses free q=4 counts** (refs #2042) | `OPENBLAS_NUM_THREADS=1`; `test/test_issue_2042_drmtmb_split_anova.jl` plus targeted anova/lrtest files | ✅ 2042 regression 48/48. Neighboring comparison/lrtest files 239/239. Native comparison kept on storage-width `dof`. Full `Pkg.test()` was not run. | Shannon |
