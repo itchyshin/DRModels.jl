@@ -1352,12 +1352,52 @@ function _glsp_optimise(obj, grad!, θ0; g_tol = 1e-6, iterations = 1000)
             nm()
         end
     end
+    # Evaluate the actual minimizer, including after the Nelder-Mead fallback.
+    # A flat failure sentinel can have both zero gradient and zero curvature.
+    function valid_point(θ)
+        all(isfinite, θ) || return false
+        f = obj(θ)
+        return isfinite(f) && f < 1e17
+    end
     θ̂ = Optim.minimizer(res)
-    if any(!isfinite, θ̂) || !(obj(θ̂) < 1e17)
+    if !valid_point(θ̂)
         res = nm()
         θ̂ = Optim.minimizer(res)
+        valid_point(θ̂) || return θ̂, false
     end
-    return θ̂, drm_optim_converged(res)
+    _optim_capped(res) && return θ̂, false
+
+    # Judge stationarity in SE units, not by Optim's absolute gradient tolerance.
+    # Differentiate the analytic score without perturbing the returned minimizer.
+    converged = try
+        g = similar(θ̂)
+        grad!(g, θ̂)
+        all(isfinite, g) || return θ̂, false
+        n = length(θ̂)
+        H = Matrix{Float64}(undef, n, n)
+        x = copy(θ̂)
+        gp = similar(g)
+        gm = similar(g)
+        step = cbrt(eps(Float64))
+        for j in eachindex(θ̂)
+            h = step * max(1.0, abs(θ̂[j]))
+            x[j] = θ̂[j] + h
+            valid_point(x) || return θ̂, false
+            grad!(gp, x)
+            all(isfinite, gp) || return θ̂, false
+            x[j] = θ̂[j] - h
+            valid_point(x) || return θ̂, false
+            grad!(gm, x)
+            all(isfinite, gm) || return θ̂, false
+            x[j] = θ̂[j]
+            @views H[:, j] .= (gp .- gm) ./ (2h)
+        end
+        all(isfinite, H) && _unitfree_converged(H, g)
+    catch err
+        err isa InterruptException && rethrow(err)
+        false
+    end
+    return θ̂, converged
 end
 
 # ---------------------------------------------------------------------------
