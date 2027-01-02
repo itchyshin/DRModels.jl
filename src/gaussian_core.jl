@@ -2114,6 +2114,14 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
     reml_musigma_corr = method === :REML && length(re) == 1 && length(sigma_re) == 1 &&
         structured === nothing && metav === nothing && isempty(_collect_structured(rhs[:mu])) &&
         _gsl_re_label(re[1][1]) !== nothing && _gsl_re_label(sigma_re[1][1]) !== nothing
+    # #2046: one phylo / relmat / animal marker beside ordinary mean intercepts with
+    # missing responses is fitted on its observed rows (`has_missing_response` block
+    # below). `response = "include"` stays refused: this route returns observed rows only.
+    mixed_rows_cell = has_missing_response && structured !== nothing &&
+        structured[1] in (:phylo, :relmat, :animal) && length(all_structured) == 1 &&
+        structured_slope === nothing && isempty(sigma_re) && metav === nothing && !isempty(re) &&
+        all(t -> _re_kind(t[1])[1] === :intercept, re) && algorithm in (:auto, :gls, :lbfgs) &&
+        get(task_local_storage(), _INCLUDE_RESPONSE_KEY, false) !== true
     if method === :REML && !reml_musigma_corr
         # REML (opt-in) is implemented for (a) the fixed-effect univariate
         # Gaussian location–scale cell and (b) a single mean random intercept
@@ -2195,7 +2203,7 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
             structured_slope === nothing && all(k -> k === :intercept, re_kinds_reml)
         # (h) one structured intercept with ordinary scalar terms, and two structured intercepts with
         # `sigma ~ 1` (that fitter has one residual SD).
-        reml_structured_plus = reml_gauss_ok && structured !== nothing && structured_slope === nothing &&
+        reml_structured_plus = (reml_gauss_ok || mixed_rows_cell) && structured !== nothing && structured_slope === nothing &&
             length(all_structured) == 1 && !isempty(re) && all(k -> k in (:intercept, :slope), re_kinds_reml)
         reml_two_structured = reml_gauss_ok && length(all_structured) == 2 && isempty(re) &&
             structured_slope === nothing && _is_intercept_design(Xσ) && algorithm in (:auto, :gls, :lbfgs)
@@ -2288,15 +2296,6 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         obs_rows_cell = !phylo_mean_cell && structured !== nothing &&
             length(all_structured) == 1 && isempty(re) && isempty(sigma_re) &&
             metav === nothing && algorithm in (:auto, :gls, :lbfgs)
-        # #2046: one phylo / relmat / animal marker beside ordinary mean intercepts
-        # (`_drm_gaussian_structured_plus_ranef`), same drop rule. The ordinary bars
-        # need their columns, so every column is subset, not only the marker's.
-        # `response = "include"` stays refused: this route returns observed rows only.
-        mixed_rows_cell = structured !== nothing && structured[1] in (:phylo, :relmat, :animal) &&
-            length(all_structured) == 1 && structured_slope === nothing && isempty(sigma_re) &&
-            metav === nothing && !isempty(re) && all(t -> _re_kind(t[1])[1] === :intercept, re) &&
-            algorithm in (:auto, :gls, :lbfgs) &&
-            get(task_local_storage(), _INCLUDE_RESPONSE_KEY, false) !== true
         if phylo_mean_cell || obs_rows_cell || mixed_rows_cell
             keep = collect(response_observed)
             n_obs = count(keep)
