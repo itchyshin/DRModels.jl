@@ -60,10 +60,17 @@ fit_lap = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), Gamma();
               data = dat, marginal = :Laplace)
 
 # Independent random intercept and slope on one factor, `(1 | g) + (0 + x | g)` (#960,
-# what drmTMB fits; Laplace). A correlated `(1 + x | g)` is DRModels.jl's own GHQ route
-# (drmTMB refuses it for Gamma). `sigma` may carry covariates here.
+# what drmTMB fits; Laplace). `sigma` may carry covariates here.
 fit_ind = drm(bf(@formula(y ~ x + (1 | g) + (0 + x | g)), @formula(sigma ~ 1)), Gamma(); data = dat)
 exp.(coef(fit_ind, :resd))         # SDs of the intercept and slope effects
+
+# Correlated intercept and slope. The default is adaptive quadrature; `marginal = :Laplace` gives
+# drmTMB's log-likelihood. SD formulas, one per coefficient, always use the Laplace approximation.
+fit_cor = drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1)), Gamma();
+              data = dat, marginal = :Laplace)
+fit_sd = drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1),
+                @formula(sd(g, coef(intercept)) ~ 1), @formula(sd(g, coef(x)) ~ 1)), Gamma(); data = dat)
+only(fit_sd.scales[:rho_mu_re])    # correlation of the intercept and slope effects
 ```
 """
 Gamma
@@ -84,6 +91,8 @@ function _drm_gamma_fit(f::DrmFormula, fam::Gamma; data, tree = nothing, K = not
     # #1219: `maxit` / `start` / `multi_start` with a random intercept are honoured by the default
     # `(1 | g)` fitter only.
     _ctl_require_default_route(fam, marginal === :LA, "`marginal`")
+    _correlated_slope_route(f, fam, marginal) &&     # (1 + x | g) with SD formulas, or on `:Laplace`
+        return _drm_correlated_slope(f, fam; data, tree, K, A, coords, g_tol, se, marginal)
     if !isempty(_sd_parts(f)) || !isempty(_sdphylo_parts(f))
         A = _resolve_relatedness_labels(f, data, A, ids; coords = coords)   # #957: match `A` by label (SD routes too)
         coords = _resolve_coords_labels(f, data, coords, ids)   # #957

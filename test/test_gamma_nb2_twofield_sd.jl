@@ -308,10 +308,11 @@ end
     # a coefficient that is not in the pair stays refused
     @test_throws ArgumentError drm(bf(@formula(y ~ x + (1 | g) + (0 + x | g)), @formula(sigma ~ 1),
         @formula(sd(g, coef(w1)) ~ w2)), DRModels.Gamma(); data = d)
-    # Gamma ordinary correlated (1 + x | g) with SDs (native drmTMB refuses it too)
-    @test_throws ArgumentError drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1),
+    # Gamma ordinary correlated (1 + x | g) with SDs was refused here until drmTMB#2230 admitted it;
+    # agreement with R: test_drm2230_gamma_correlated_slope_sd.jl.
+    @test drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1),
         @formula(sd(g, coef(intercept)) ~ w1), @formula(sd(g, coef(x)) ~ w2)),
-        DRModels.Gamma(); data = d)
+        DRModels.Gamma(); data = d).converged === true
     # non-constant sigma
     @test_throws ArgumentError drm(bf(@formula(y ~ x + (1 | g) + (0 + x | g)), @formula(sigma ~ 1 + x),
         @formula(sd(g, coef(intercept)) ~ w1), @formula(sd(g, coef(x)) ~ w2)),

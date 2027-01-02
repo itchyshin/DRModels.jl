@@ -510,7 +510,10 @@ const _OL_FAMS = (:poisson, :nb2, :binomial, :gamma, :beta)
         # family is still refused, echoing the term as the user wrote it.
         @test drm(bf(@formula(y ~ x + (0 + x | g))), Poisson(); data = dp, marginal = :Laplace).marginal === :Laplace
         @test drm(bf(@formula(y ~ x + (1 + x | g))), Poisson(); data = dp, marginal = :Laplace).marginal === :Laplace
-        refuse(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1)), OL.Gamma(), _ol_sim(:gamma; seed = 9),
+        # Gamma takes the block since drmTMB#2230 (test_drm2230_gamma_correlated_slope_sd.jl); Beta does not.
+        @test drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1)), OL.Gamma(); data = _ol_sim(:gamma; seed = 9),
+                  marginal = :Laplace).marginal === :Laplace
+        refuse(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1)), OL.Beta(), _ol_sim(:beta; seed = 9),
                r"with `\(1 \+ x \| g\)` \(only")
         refuse(bf(@formula(y ~ x + (1 | g) + (1 | h))), Poisson(), dp, r"crossed/multiple random effects")
         refuse(bf(@formula(y ~ x)), Poisson(), dp, r"no random effect")
