@@ -3508,13 +3508,16 @@ include("drmtmb_draws.jl")
     residuals(fit; type = :response, rule = :native, rng = Random.default_rng(),
               re = :conditional, quantile_reference = :marginal)
     residuals(fit; rule = :drmtmb, type = :quantile, seed = nothing, nsim = 1)
+    residuals(fit, :pearson; rule = :drmtmb)
 
-With `rule = :drmtmb`, quantile residuals condition on fitted group effects.
-For discrete outcomes, `residuals(fit; type=:quantile, rule=:drmtmb, seed=42, nsim=2)`
-uses R seeds 42 and 43. One draw returns a vector and multiple draws return
-one column per draw. Continuous residuals repeat across columns. Pearson and
-quantile residuals mask zero-weight rows. See [`simulate`](@ref) for supported
-fits and the seed range. Use `rng` only with the native rule.
+Model residuals. With `rule = :drmtmb` on a univariate fit, quantile residuals
+condition on fitted group effects. For discrete outcomes,
+`residuals(fit; type=:quantile, rule=:drmtmb, seed=42, nsim=2)` uses R seeds 42
+and 43. One draw returns a vector and multiple draws return one column per draw.
+Continuous residuals repeat across columns. Pearson and quantile residuals mask
+zero-weight rows. See [`simulate`](@ref) for supported fits and the seed range.
+Use `rng` only with the native rule. For a bivariate Gaussian fit,
+`rule = :drmtmb` gives Pearson residuals only (below).
 
 With the default `rule = :native`, `type` selects the kind:
 
@@ -3620,7 +3623,7 @@ The per-family parameter → distribution map lives in `_conditional_dist`
 (reused by future `simulate`/PIT checks). Tweedie and SkewNormal throw an
 `ArgumentError`.
 
-`type = :pearson` returns `(y − E[Y]) / √Var[Y]` with the mean and variance of the fitted
+By default, `type = :pearson` returns `(y − E[Y]) / √Var[Y]` with the mean and variance of the fitted
 distribution of each observation, as drmTMB's `residuals(fit, type = "pearson")`. It is
 implemented for fixed-effect fits of the families for which drmTMB defines it: Gaussian,
 Student, SkewNormal, LogNormal, Gamma, Tweedie, Beta, ZeroOneBeta, Binomial, BetaBinomial,
@@ -3640,6 +3643,12 @@ structured or temporal terms throw an `ArgumentError` that names the family. A d
 `meta_V(v)` without a random effect is a fixed-effect fit and is supported. The result has
 one entry per kept row, as for `:response` and `:quantile` and as in drmTMB: rows dropped for
 a missing response are not returned.
+
+For fixed-effect bivariate Gaussian ML fits, use
+`residuals(fit; type=:pearson, rule=:drmtmb)` to whiten each pair in response
+order. The two columns use the Cholesky factor of the total covariance,
+including any known sampling covariance. Zero-weight rows return two
+`missing` values. The native Pearson rule still requires a univariate fit.
 
 `temporal()` fits (as drmTMB's Pearson residuals; for AR1 and OU, drmTMB's
 quantile residuals are the same numbers):
@@ -3673,19 +3682,29 @@ the mean the two agree. `:plugin` throws where the modes are not kept per row (a
 does), for a random effect on `sigma`, and for `ZeroOneBeta` / `CumulativeLogit` with a random effect.
 AR1 / OU fits are already plug-in under both settings.
 """
-function residuals(fit::DrmFit; type::Symbol = :response, rule=:native, seed=nothing, nsim=1, kwargs...)
-    if rule === :drmtmb
+function residuals(fit::DrmFit; type = :response, rule = :native, seed = nothing,
+                   nsim = 1, kwargs...)
+    # Bivariate fits keep their own `rule = :drmtmb` route (paired Pearson residuals).
+    if rule === :drmtmb && !haskey(fit.means, :mu1)
         isempty(kwargs) || throw(ArgumentError("drmTMB residuals take only `type`, `seed` and `nsim`"))
         return _drmtmb_residuals(fit, type, seed, nsim)
     end
-    rule === :native || throw(ArgumentError("`rule` must be :native or :drmtmb"))
+    rule in (:native, :drmtmb) || throw(ArgumentError("residuals: rule must be :native or :drmtmb"))
     seed === nothing && nsim === 1 || throw(ArgumentError(
-        "`seed` and `nsim` require `rule=:drmtmb`. Use `rng` for native residuals."))
-    return _residuals_native(fit; type, kwargs...)
+        "`seed` and `nsim` require `rule=:drmtmb` on a univariate fit. Use `rng` for native residuals."))
+    return _residuals_native(fit; type, rule, kwargs...)
 end
 
-function _residuals_native(fit::DrmFit; type::Symbol = :response, rng = Random.default_rng(),
-                   re::Symbol = :conditional, quantile_reference::Symbol = :marginal)
+function _residuals_native(fit::DrmFit; type = :response, rng = Random.default_rng(),
+                           re::Symbol = :conditional, quantile_reference::Symbol = :marginal,
+                           rule = :native)
+    if rule === :drmtmb
+        type in (:pearson, "pearson") || throw(ArgumentError(
+            "residuals: the drmTMB rule supports bivariate Gaussian Pearson residuals"))
+        re === :conditional && quantile_reference === :marginal || throw(ArgumentError(
+            "residuals: re and quantile_reference do not apply to Pearson residuals"))
+        return _biv_pearson_residuals(fit)
+    end
     if type === :response
         _check_fitted_re(re, :residuals)
         if haskey(fit.means, :mu)
@@ -3721,6 +3740,35 @@ function _residuals_native(fit::DrmFit; type::Symbol = :response, rng = Random.d
     else
         throw(ArgumentError("residuals: `type` must be :response, :quantile or :pearson (got :$type)"))
     end
+end
+
+residuals(fit::DrmFit, type; kwargs...) = residuals(fit; type, kwargs...)
+
+function _biv_pearson_residuals(fit)
+    V = _biv_sampling_covariance(fit)
+    e = residuals(fit)
+    s1, s2, rho = (fit.scales[k] for k in (:sigma1, :sigma2, :rho12))
+    if V !== nothing
+        all(isfinite, e[:mu1]) && all(isfinite, e[:mu2]) || throw(ArgumentError(
+            "Pearson residuals with sampling covariance require both responses on every row"))
+        cov12 = V.cov12 .+ rho .* s1 .* s2
+        s1 = hypot.(s1, sqrt.(V.v1))
+        s2 = hypot.(s2, sqrt.(V.v2))
+        rho = cov12 ./ (s1 .* s2)
+    end
+    # Forward substitution for each 2 x 2 block. With only response 2
+    # observed its marginal standardisation is already the whole solve.
+    z = hcat(e[:mu1] ./ s1, e[:mu2] ./ s2)
+    w = weights(fit)
+    for i in eachindex(rho)
+        if w !== nothing && iszero(w[i])
+            z[i, :] .= NaN
+        elseif !isnan(z[i, 1])
+            r = rho[i]
+            z[i, 2] = (z[i, 2] - r * z[i, 1]) / sqrt((1 - r) * (1 + r))
+        end
+    end
+    return any(isnan, z) ? map(x -> isnan(x) ? missing : x, z) : z
 end
 
 # Shared predicate: `fit.scales` keys that are fit context or bookkeeping, not
@@ -5998,6 +6046,9 @@ function re_sd(fit::DrmFit; scale::Symbol = :native, tree = nothing)
             for (j, nm) in enumerate(nms)
                 d[Symbol(nm)] = exp(fit.theta[r[j]])
             end
+        elseif p === :resd_mu || p === :resd_sigma
+            name, sd = _phylo_block_sd(fit, p, r)
+            d[name] = sd
         elseif p === :recov && (scalar = _recov_scalar_logsd(fit, r)) !== nothing
             d[Symbol(scalar.group)] = scalar.sd
         elseif p === :recov && _recov_is_sd_corr(fit)
@@ -6026,6 +6077,14 @@ function re_sd(fit::DrmFit; scale::Symbol = :native, tree = nothing)
     phy = tree isa AugmentedPhy ? tree : augmented_phy(tree)
     factor = sqrt(phylo_tree_height(phy))
     return Dict(k => v * factor for (k, v) in d)
+end
+
+# The one log-SD of a Gaussian phylo location-scale block, keyed as the `:resd` routes key it:
+# the grouping factor for the field on `mu`, `<group>_logsigma` for the field on `sigma` (#2167).
+function _phylo_block_sd(fit::DrmFit, p::Symbol, r)
+    nm = first(cn[2] for cn in fit.coefnames if cn[1] === p)[1]   # "g:sd_mu" / "g:sd_sigma"
+    grp = first(rsplit(nm, ":"; limit = 2))
+    return Symbol(grp, p === :resd_sigma ? "_logsigma" : ""), exp(fit.theta[first(r)])
 end
 
 """
