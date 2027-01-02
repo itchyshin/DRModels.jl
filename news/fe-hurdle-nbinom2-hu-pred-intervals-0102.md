@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `fe_hurdle_nbinom2_hu_pred` (`bf(y ~ x, sigma ~ 1, hu ~ w), family = truncated_nbinom2()`), closing interval evidence for a hurdle predictor target (`fixef:hu:w`) on hurdle NegBinomial2 (Refs #563, Refs #473).
