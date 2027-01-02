@@ -25,66 +25,37 @@ import Distributions
     bin = drm(bf(@formula(ybin ~ x)), Binomial(); data = data)
     mixed = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), Gaussian(); data = data)
 
-    function target_name(t)
-        t isa Union{AbstractString, Symbol} && return t
-        for key in (:target, :name, :parm, :label)
-            hasproperty(t, key) && return getproperty(t, key)
-        end
-        error("Missing profile target identifier: $(propertynames(t))")
-    end
+    target_name(t) = t.parm
+    target_block(t) = t.param
+    target_key(t) = (param = target_block(t), parm = target_name(t))
 
-    tokens(t) = split(lowercase(string(target_name(t))), r"[^a-z0-9]+"; keepempty = false)
-
-    function target_block(t)
-        for key in (:param, :block)
-            hasproperty(t, key) && return Symbol(getproperty(t, key))
-        end
-        parts = tokens(t)
-        "mu" in parts && return :mu
-        "sigma" in parts && return :sigma
-        any(s -> s in ("resd", "sd", "logsd"), parts) && return :resd
-        return nothing
-    end
-
-    # Coefficient names such as (Intercept) can occur in multiple blocks.
-    # Preserve the block and any separate target, name and coefficient fields.
-    function target_key(t)
-        return (
-            block = target_block(t),
-            target = target_name(t),
-            name = hasproperty(t, :name) ? t.name : nothing,
-            coef = hasproperty(t, :coef) ? t.coef : nothing,
-        )
-    end
-
-    has_term(t, term) = hasproperty(t, :coef) ? string(t.coef) == term : term in tokens(t)
-
-    targets = DRModels.profile_targets(gauss)
+    targets = profile_targets(gauss)
     @testset "ft_profile_targets: fixed effects, scale and random SD" begin
         for (fit, rows, nmu, nsigma, nresd) in (
             (gauss, targets, 4, 2, 0),
-            (pois, DRModels.profile_targets(pois), 4, 0, 0),
-            (bin, DRModels.profile_targets(bin), 2, 0, 0),
-            (mixed, DRModels.profile_targets(mixed), 2, 1, 1),
+            (pois, profile_targets(pois), 4, 0, 0),
+            (bin, profile_targets(bin), 2, 0, 0),
+            (mixed, profile_targets(mixed), 2, 1, 1),
         )
             @test !isempty(rows)
             @test allunique(target_key.(rows))
-            @test all(t -> !isempty(strip(string(target_name(t)))), rows)
+            @test [t.index for t in rows] == collect(1:length(rows))
+            @test all(t -> t.profile_ready, rows)
+            @test all(t -> !isempty(strip(target_name(t))), rows)
             mu = filter(t -> target_block(t) === :mu, rows)
             sigma = filter(t -> target_block(t) === :sigma, rows)
             resd = filter(t -> target_block(t) === :resd, rows)
             @test length(mu) == nmu
             @test length(sigma) == nsigma
             @test length(resd) == nresd
-            @test count(t -> has_term(t, "x"), mu) == 1
+            @test count(t -> target_name(t) == "x", mu) == 1
             if fit === gauss || fit === pois
-                @test count(t -> hasproperty(t, :coef) ? startswith(string(t.coef), "f") :
-                                 "f" in tokens(t), mu) == 2
+                @test count(t -> startswith(target_name(t), "f:"), mu) == 2
             end
             if fit === gauss
-                @test count(t -> has_term(t, "z"), sigma) == 1
+                @test count(t -> target_name(t) == "z", sigma) == 1
             elseif fit === mixed
-                @test any(t -> has_term(t, "g"), resd)
+                @test count(t -> target_name(t) == "g", resd) == 1
             end
         end
     end
@@ -140,7 +111,7 @@ import Distributions
             (:mu, "x", mu_deviance),
             (:sigma, "z", sigma_deviance),
         )
-            target = only(filter(t -> target_block(t) === block && has_term(t, term), targets))
+            target = only(filter(t -> target_block(t) === block && target_name(t) == term, targets))
             matches = r -> r.param === target_block(target) && r.coef == term
             inner = only(filter(matches, inner_rows))
             outer = only(filter(matches, outer_rows))
@@ -165,6 +136,33 @@ import Distributions
             for i in (1, 5)
                 @test dev[i] ≈ outer_cutoff atol = 0.05
             end
+
+            # Direct profile_curve(gauss, k) parity against the independent
+            # likelihood-ratio deviance and exact chi-square(1) cutoff.
+            curve = profile_curve(gauss, target.index)
+            @test curve.k == target.index
+            @test curve.param === block
+            @test curve.coef == term
+            @test curve.estimate == target.estimate
+            @test curve.estimate ≈ inner.estimate atol = 1e-8
+            @test curve.level == 0.95
+            @test curve.cutoff == Distributions.quantile(chisq, curve.level)
+            @test length(curve.x) == length(curve.deviance)
+            @test !isempty(curve.x)
+            @test all(isfinite, curve.x)
+            @test all(diff(curve.x) .> 0)
+            @test all(isfinite, curve.deviance)
+            @test all(d -> d >= 0.0, curve.deviance)
+            mid = only(findall(==(curve.estimate), curve.x))
+            @test curve.deviance[mid] == 0.0
+            curve_dev = deviance_at.(curve.x) .- optimum
+            @test all(isfinite, curve_dev)
+            @test maximum(abs.(curve.deviance .- curve_dev)) <= 1e-5
+
+            curve_outer = profile_curve(gauss, target.index; npoints = 9, level = outer_level)
+            @test curve_outer.level == outer_level
+            @test curve_outer.cutoff == outer_cutoff
+            @test maximum(abs.(curve_outer.deviance .- (deviance_at.(curve_outer.x) .- optimum))) <= 1e-5
         end
     end
 end
