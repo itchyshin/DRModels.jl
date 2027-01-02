@@ -754,7 +754,7 @@ end
 _identity_location_family(fam) = fam isa Gaussian || fam isa Student || fam isa SkewNormal
 
 # Blocks whose non-intercept columns are design columns of a covariate.
-const _COEF_BLOCKS = (:mu, :mu1, :mu2, :sigma, :sigma1, :sigma2, :nu, :zi, :hu, :zoi, :coi, :rho12)
+const _COEF_BLOCKS = (:mu, :mu1, :mu2, :sigma, :sigma1, :sigma2, :nu, :zi, :hu, :zoi, :coi, :disc, :rho12)
 
 # Blocks of `sd(g) ~ x`: coefficients of a linear predictor for a log SD.
 _is_sd_regression_block(p::Symbol) =

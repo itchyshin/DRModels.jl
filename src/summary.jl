@@ -57,6 +57,7 @@ function _block_title(p::Symbol)
     p === :zoi     && return "Zero-or-one inflation (logit)"
     p === :coi     && return "Conditional-one inflation (logit)"
     p === :cutpoints && return "Cutpoints"
+    p === :disc    && return "Discrimination (log disc)"
     p === :range   && return "Spatial range (log)"
     p === :temporal_phi   && return "Temporal AR1 persistence (atanh φ)"
     p === :temporal_decay && return "Temporal OU decay (log λ)"
@@ -85,6 +86,7 @@ function _block_null_note(p::Symbol)
     p === :rho12                    && return ("H0: rho12 = 0 (atanh scale)",)
     p in (:sigma, :sigma1, :sigma2) && return ("H0: coefficient = 0 on log σ",
                                                 "intercept ⇔ σ = 1 (unit-dependent); slope ⇔ equal dispersion")
+    p === :disc                     && return ("H0: coefficient = 0 on log disc (equal discrimination)",)
     p in (:resd, :resid)            && return ("H0: coefficient = 0 on log σ_b",
                                                 "NOT the σ_b = 0 boundary")
     p in (:recov, :phylocov, _BIV_RE_GROUP_BLOCK) && return ("H0: Cholesky entry = 0 (no single interpretable null)",)

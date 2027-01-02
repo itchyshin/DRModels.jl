@@ -56,7 +56,7 @@ distributional parameter (`sigma` defaults to `~ 1`).
 | `lognormal()` | `LogNormal()` | `sigma` |
 | `zero_one_beta()` | `ZeroOneBeta()` | `sigma`, `zoi`, `coi` |
 | `tweedie()` | `Tweedie()` | `sigma` (`φ`), `nu` (power `p`) |
-| `cumulative_logit()` | `CumulativeLogit()` | — (ordered cutpoints) |
+| `cumulative_logit()` | `CumulativeLogit()` | — (ordered cutpoints); `disc` (discrimination, fixed-effect fits with K ≥ 3) |
 | `biv_gaussian()` | `Gaussian()` + `bf(mu1=…, mu2=…, rho12=…)` | `sigma1`, `sigma2`, `rho12` |
 
 ## Formula grammar

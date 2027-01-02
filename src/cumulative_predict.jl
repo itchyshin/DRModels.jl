@@ -15,7 +15,7 @@ function _predict_design(fit::DrmFit{<:CumulativeLogit}, resp::Symbol, rhs, ndr,
     _, X, nms = _design(resp, rhs, ndr; schema_cache = cache, schema_key = p,
                         store_schema = false)
     ic = findfirst(==("(Intercept)"), nms)
-    if p === :mu && ic !== nothing
+    if p in (:mu, :disc) && ic !== nothing   # `disc`: intercept fixed at log(disc) = 0 (#2089)
         keep = setdiff(1:length(nms), ic)
         X = X[:, keep]; nms = nms[keep]
     end
