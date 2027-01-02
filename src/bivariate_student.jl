@@ -213,6 +213,33 @@ function _biv_student_lbfgs(nll, θ0, g_tol)
     return res
 end
 
+# One solution of the bivariate Student-t fit. `obj` is the objective that was minimised
+# (in units where the original parameters are `d` times its own), `nll` the raw one.
+function _biv_student_candidate(obj, nll, θ, d, res)
+    z = Optim.minimizer(res)
+    H = ForwardDiff.hessian(obj, z)
+    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
+    converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(obj, z))
+    V = all(isfinite, H) ?
+        Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+            _vcov_from_hessian(H)
+        end : nothing
+    se_ok = V !== nothing && all(v -> isfinite(v) && v >= 0, diag(V) .* d .^ 2)
+    return (; θ, d, res, H, converged, se_ok, loglik = -nll(θ))
+end
+
+# Keep the raw-scale solution unless the standardized one is higher, or is at the same
+# log-likelihood and is the only one of the two that converged or has standard errors.
+function _biv_student_raw_better(raw, std; tol = 1e-6)
+    isfinite(raw.loglik) || return false
+    isfinite(std.loglik) || return true
+    all(isfinite, raw.H) || return false      # no covariance can be computed from it
+    all(isfinite, std.H) || return true
+    std.loglik > raw.loglik + tol && return false
+    raw.loglik > std.loglik + tol && return true
+    return !((std.converged && !raw.converged) || (std.se_ok && !raw.se_ok))
+end
+
 function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs,
                                  g_tol::Real)
     y1, X1, nm1 = _biv_design(f, f.response1, rhs[:mu1], data, :mu1)
@@ -369,24 +396,50 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
         end
     end
 
-    H_s = ForwardDiff.hessian(nll_s, θ̂_s)
-    V_s = _vcov_from_hessian(H_s; context = "bivariate Student-t")
-    # #1050: not the iteration cap, and the Newton step in SE units; not `Optim.g_converged` (absolute 1e-8).
-    opt_converged = !_optim_capped(res) && _unitfree_converged(H_s, ForwardDiff.gradient(nll_s, θ̂_s))
-
-    # Map scaled parameters and covariance back to original response units exactly.
-    θ̂ = copy(θ̂_s)
-    θ̂[rng(1)] .= s1 .* θ̂_s[rng(1)]
-    a1 === nothing || (θ̂[rng(1)] .+= c1 .* a1)
-    θ̂[rng(2)] .= s2 .* θ̂_s[rng(2)]
-    a2 === nothing || (θ̂[rng(2)] .+= c2 .* a2)
-    as1 === nothing || (θ̂[rng(3)] .+= log(s1) .* as1)
-    as2 === nothing || (θ̂[rng(4)] .+= log(s2) .* as2)
+    # Map scaled parameters back to original response units exactly.
+    θ̂_std = copy(θ̂_s)
+    θ̂_std[rng(1)] .= s1 .* θ̂_s[rng(1)]
+    a1 === nothing || (θ̂_std[rng(1)] .+= c1 .* a1)
+    θ̂_std[rng(2)] .= s2 .* θ̂_s[rng(2)]
+    a2 === nothing || (θ̂_std[rng(2)] .+= c2 .* a2)
+    as1 === nothing || (θ̂_std[rng(3)] .+= log(s1) .* as1)
+    as2 === nothing || (θ̂_std[rng(4)] .+= log(s2) .* as2)
 
     d_scale = ones(offs[end])
     d_scale[rng(1)] .= s1
     d_scale[rng(2)] .= s2
-    V = (d_scale .* V_s) .* d_scale'
+    std_fit = _biv_student_candidate(nll_s, nll, θ̂_std, d_scale, res)
+
+    # Standardizing changes the optimiser's path, which can end on a lower mode. So the
+    # model is also fitted on the raw response scale and the better solution is kept.
+    raw_fit = try
+        θ0 = zeros(offs[end])
+        X1r = Matrix{Float64}(X1[obs1, :]); y1r = Vector{Float64}(y1[obs1])
+        X2r = Matrix{Float64}(X2[obs2, :]); y2r = Vector{Float64}(y2[obs2])
+        β1 = X1r \ y1r
+        β2 = X2r \ y2r
+        θ0[rng(1)] .= β1
+        θ0[rng(2)] .= β2
+        θ0[rng(3)][1] = _seed_ls(y1r - X1r * β1, y1r)
+        θ0[rng(4)][1] = _seed_ls(y2r - X2r * β2, y2r)
+        θ0[rng(5)][1] = log(6.0)
+        raw = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol);
+                             autodiff = :forward)
+        _biv_student_candidate(nll, nll, Optim.minimizer(raw), ones(offs[end]), raw)
+    catch err
+        err isa InterruptException && rethrow()
+        nothing
+    end
+
+    best = raw_fit === nothing || !_biv_student_raw_better(raw_fit, std_fit) ?
+        std_fit : raw_fit
+    isfinite(best.loglik) || throw(ArgumentError(
+        "bivariate Student-t: the log-likelihood is not finite at the fitted point; " *
+        "check the data for extreme values and rescale the responses."))
+    θ̂ = best.θ
+    V = (best.d .* _vcov_from_hessian(best.H; context = "bivariate Student-t")) .* best.d'
+    opt_converged = best.converged
+    res = best.res
 
     blocks = [:mu1 => rng(1), :mu2 => rng(2), :sigma1 => rng(3), :sigma2 => rng(4),
               :nu => rng(5), :rho12 => rng(6)]
