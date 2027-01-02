@@ -174,11 +174,15 @@ function _fit_sigma_axis_re(fam, kind, y, Xμ, Xψ, gidx, G, nmμ, nmσ, grp::St
     end
     nll_val = obj(θ̂)
 
-    # Wald covariance: observed information via finite-difference Hessian of obj.
-    V = if se
+    np = length(θ̂)
+    check_stationarity = !_optim_capped(res) && all(isfinite, θ̂) &&
+                         isfinite(nll_val) && nll_val < 1e17
+
+    # Share the observed information between unit-free stationarity and Wald
+    # covariance. Capped or infeasible fits need no derivatives when se=false.
+    Hs = if se || check_stationarity
         try
             h = 1e-4
-            np = length(θ̂)
             H = zeros(np, np)
             for j in 1:np
                 tp = copy(θ̂); tp[j] += h
@@ -190,9 +194,32 @@ function _fit_sigma_axis_re(fam, kind, y, Xμ, Xψ, gidx, G, nmμ, nmσ, grp::St
             # Symmetrize the one-sided-column FD Hessian by AVERAGING the two
             # triangles ((H+H')/2), matching `_ls_obs_information`. Near a variance
             # boundary the raw H is asymmetric/indefinite; `Symmetric(H)` alone
-            # would silently discard the lower triangle. Guard PD: any non-positive
-            # diagonal in the resulting covariance becomes NaN (not a fabricated SE).
-            Hs = Symmetric(_sym_mid.(H, H'))
+            # would silently discard the lower triangle.
+            Symmetric(_sym_mid.(H, H'))
+        catch err
+            err isa InterruptException && rethrow()
+            nothing
+        end
+    else
+        nothing
+    end
+
+    converged = false
+    if check_stationarity && Hs !== nothing
+        try
+            g = grad!(similar(θ̂), θ̂)
+            converged = _unitfree_converged(Hs, g)
+        catch err
+            err isa InterruptException && rethrow()
+            # An unavailable gradient or stationarity test cannot certify a fit.
+            converged = false
+        end
+    end
+
+    # Covariance inversion is independent of the singular-Hessian stationarity
+    # fallback. Non-positive diagonal entries become NaN, not fabricated SEs.
+    V = if se && Hs !== nothing
+        try
             V = inv(Hs)
             @inbounds for i in 1:np
                 V[i, i] > 0 || (V[i, i] = NaN)
@@ -206,7 +233,7 @@ function _fit_sigma_axis_re(fam, kind, y, Xμ, Xψ, gidx, G, nmμ, nmσ, grp::St
         fill(NaN, length(θ̂), length(θ̂))
     end
 
-    fit = _sigma_re_build_drmfit(kind, fam, θ̂, V, nll_val, n, drm_optim_converged(res),
+    fit = _sigma_re_build_drmfit(kind, fam, θ̂, V, nll_val, n, converged,
                                  y, Xμ, Xψ, nmμ, nmσ, grp;
                                  obs_prop = obs_prop, trials = trials)
     return _withnll(fit, obj, grad!)
