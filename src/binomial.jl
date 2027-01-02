@@ -78,12 +78,12 @@ end
 # the AD Hessian can be non-finite, and `_vcov_from_hessian` (deliberately) throws on
 # that. Report the repo's NaN-covariance convention (standard errors Inf) with a
 # warning so the fit itself is not lost.
-function _vcov_or_nan(H::AbstractMatrix)
+function _vcov_or_nan(H::AbstractMatrix; context::AbstractString = "")
     if !all(isfinite, H)
         @warn "Hessian at the optimum is not finite (runaway or separated fit): covariance is NaN, standard errors Inf."
         return fill(NaN, size(H))
     end
-    return _vcov_from_hessian(H)
+    return _vcov_from_hessian(H; context = context)
 end
 
 """
@@ -584,7 +584,8 @@ function _fit_binomial_ranef(fam::Binomial, s, ntr, Xμ, gidx, G, nmμ, grp, g_t
     res = _ctl_optimize_nll(nll, θ0; g_tol = g_tol, cache = bcache, finish = finish,
         run = (x0, opts, method) -> _optimize_with_fallback(nll, x0, g_tol; opts = opts))
     θ̂ = finish(res)
-    H = ForwardDiff.hessian(nll, θ̂); V = _vcov_or_nan(H)
+    H = ForwardDiff.hessian(nll, θ̂)
+    V = _vcov_or_nan(H; context = "Binomial (1 | $grp) AGHQ")   # #2157: never an empty warning context
     converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :resd => (pμ+1):(pμ+1)]
     names = [:mu => nmμ, :resd => [String(grp)]]
@@ -648,7 +649,8 @@ function _fit_binomial_corr_ranef(fam::Binomial, s, ntr, Xμ, xs, gidx, G, nmμ,
     θ0[1] = _binomial_start(fam, p̄)
     θ0[pμ+1] = log(0.4); θ0[pμ+2] = log(0.4); θ0[pμ+3] = 0.0
     res = _optimize_with_fallback(nll, θ0, g_tol)
-    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂); V = _vcov_or_nan(H)
+    θ̂ = Optim.minimizer(res); H = ForwardDiff.hessian(nll, θ̂)
+    V = _vcov_or_nan(H; context = "Binomial (1 + x | $grp) AGHQ")   # #2157
     converged = !_optim_capped(res) && _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
     blocks = [:mu => 1:pμ, :recov => (pμ+1):(pμ+3)]
     names = [:mu => nmμ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
