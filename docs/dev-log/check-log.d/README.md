@@ -21,6 +21,9 @@ Create a file named `YYYY-MM-DD-<slug>.md` containing **one Markdown table row**
 
 - One row per file. Pick a unique `<slug>` (the slice name) so filenames don't clash.
 - No table header in the file — just the row(s). The header lives in the renderer.
+- If a slice needs a multi-line prose check-log report, place the detailed narrative in
+  [`../check-log/`](../check-log/) (e.g. `../check-log/YYYY-MM-DD-<slug>.md`) and link
+  to it from the five-column row here.
 - This satisfies Definition-of-Done item 5 (the check-log entry).
 
 ## Viewing the combined log
@@ -29,7 +32,8 @@ Create a file named `YYYY-MM-DD-<slug>.md` containing **one Markdown table row**
 log — frozen history plus every entry in this directory, in date order — run:
 
 ```
-julia tools/build_check_log.jl          # prints the combined table to stdout
+julia --startup-file=no tools/build_check_log.jl          # prints the combined table to stdout
+julia --startup-file=no tools/build_check_log.jl --check  # exit 1 if any entry is malformed
 ```
 
 The renderer never rewrites `check-log.md`, so it introduces no new committed

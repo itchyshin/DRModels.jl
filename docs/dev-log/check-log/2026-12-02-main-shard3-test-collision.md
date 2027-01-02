@@ -1,0 +1,7 @@
+# Avoid duplicate test constants in the Julia 1.10 shard
+
+The current-main Julia 1.10 shard 3 log fails while including `test/test_cox_reid_poisson_phylo.jl`: both that file and the earlier `test/test_cox_reid_poisson_ranef.jl` declare `const D = DRModels` in `Main`. Julia 1.10 errors on the second declaration. Each test now declares the alias only when it is not already defined in the including module. All occurrences still refer to `DRModels`.
+
+The exact pair was run sequentially on Totoro with Julia 1.10.13 and one Julia/BLAS thread against source code from main `592e45cea11efbc40550f541c0d1088df321b957`. The test patch SHA-256 is `ca189de40cb5168a1f9a100566d0365eced07e10d729302d85d78a1449b71e8a`; source archive SHA-256 is `7ff4a8c8171b9583d31788f0d72fb1e186083a959533cecb7de0035758a3efb9`. The archived source has the same production `src/` as main; its unrelated parser-test file is not part of this run. Assignment files: `test_cox_reid_poisson_ranef.jl` SHA-256 `52f8454204909597a427615c7a7931be72656674c61af46b014f931bccc2b28e`; `test_cox_reid_poisson_phylo.jl` SHA-256 `12f452701e4eb9de2b4557d37bd93cd25a463782362e12ceef10929b653498a0`.
+
+Both testsets passed: Cox–Reid Poisson `(1|g)` 38/38, 39.3 s; Poisson phylo/relmat Laplace 36/36, 14.5 s. Log: `/home/snakagaw/hsq_work/drmodels-main-shard3-collision-20261202/attempt-01/logs/test.log`, SHA-256 `2fe477960457d80c4ca87fcd678d257e895fd9c2d27cb2add1cf09bf0c613c99`. This targeted replay does not replace the full Julia 1.10 shard or current-head CI.
