@@ -241,6 +241,13 @@ function _drm_gaussian_lss(f::DrmFormula, fam::Gaussian, sdp, re, re_kinds, stru
         gidx = gidx[observed]
         loading = loading[observed]
     end
+    # Groups with no observed responses contribute no information about the SD regression.
+    Zobs = has_missing_response ? Zg[unique(gidx), :] : Zg
+    ngroups, ncols = size(Zobs)
+    ncols <= ngroups || throw(ArgumentError(
+        "drm: sd($grp) has more columns than groups ($ncols columns, $ngroups observed groups)."))
+    rank(Zobs) == ncols || throw(ArgumentError(
+        "drm: sd($grp) group-level design is rank deficient. Remove redundant SD predictors."))
     return _fit_ranef_gaussian_lss(fam, y, Xμ, Xσ, Zg, gidx, G, nmμ, nmσ, nmsd, grp, g_tol;
                                    reml = method === :REML, w = loading)
 end
