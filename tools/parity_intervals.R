@@ -268,6 +268,33 @@ list(
     },
     formula = function() bf(y ~ x, sigma ~ 1, zoi ~ 1, coi ~ 1),
     family  = function() zero_one_beta()
+  ),
+  # fe_cumulative_logit. Cumulative logit (3 ordered categories, mu ~ x, cutpoints
+  # as a separate block), fixed effects. The draw is the committed Workflow G
+  # fixture (drmTMB tests/testthat/test-julia-family-cumulative_logit.R,
+  # n = 900, seed 20260509, cutpoints -0.90 and 0.75, slope 0.85), so this cell
+  # sits on the same fit as the fixed-effect parity receipts. There is no sigma
+  # formula: the family is dispersionless on both engines.
+  list(
+    id    = "fe_cumulative_logit",
+    label = "Cumulative logit (mu ~ x, 3 ordered categories), fixed effects",
+    build = function() {
+      n <- 900L
+      set.seed(20260509)
+      dat <- data.frame(x = rnorm(n))
+      eta <- 0.85 * dat$x
+      cp <- c(-0.90, 0.75)
+      p_low <- plogis(cp[[1L]] - eta)
+      p_medium <- plogis(cp[[2L]] - eta) - p_low
+      prob <- cbind(p_low, p_medium, 1 - plogis(cp[[2L]] - eta))
+      draw <- vapply(seq_len(n), function(i) sample.int(3L, size = 1L, prob = prob[i, ]),
+                     integer(1))
+      dat$score <- ordered(c("low", "medium", "high")[draw],
+                           levels = c("low", "medium", "high"))
+      dat
+    },
+    formula = function() bf(score ~ x),
+    family  = function() cumulative_logit()
   )
 )
 
