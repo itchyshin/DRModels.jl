@@ -51,7 +51,12 @@ function _residual_sd_gamma_prior(mean, shape)
     ResidualSDGammaPrior(μ, a, rate)
 end
 
-""""`drm_prior_residual_sd_gamma(; dpar=:sigma, coef="(Intercept)", shape, rate)` specifies a Gamma density on the natural residual SD."""
+"""
+    drm_prior_residual_sd_gamma(; dpar=:sigma, coef="(Intercept)", shape, rate)
+    drm_prior_residual_sd_gamma(shape::Real, rate::Real)
+
+Specify a Gamma density on the natural residual SD (`shape > 1`, `rate > 0`).
+"""
 function drm_prior_residual_sd_gamma(; dpar=:sigma, coef="(Intercept)", shape, rate)
     Symbol(dpar) === :sigma || throw(ArgumentError("residual SD Gamma prior requires dpar=sigma"))
     String(coef) == "(Intercept)" || throw(ArgumentError("residual SD Gamma prior supports only coef=(Intercept)"))
@@ -64,7 +69,17 @@ function drm_prior_residual_sd_gamma(; dpar=:sigma, coef="(Intercept)", shape, r
     return ResidualSDGammaPrior(mean, a, b)
 end
 
-"""`drm_prior_sd_gamma(; dpar=:mu, group, coef="(Intercept)", shape, rate)` specifies a Gamma density on the natural random-intercept SD (shape > 1, rate > 0)."""
+drm_prior_residual_sd_gamma(shape::Real, rate::Real) =
+    drm_prior_residual_sd_gamma(; shape, rate)
+
+"""
+    drm_prior_sd_gamma(; dpar=:mu, group, coef="(Intercept)", shape, rate)
+    drm_prior_sd_gamma(dpar, group, coef, shape::Real, rate::Real)
+    drm_prior_sd_gamma(group, shape::Real, rate::Real)
+
+Specify a Gamma density on the natural random-intercept SD (`shape > 1`, `rate > 0`).
+The three-argument form uses `dpar=:mu` and `coef="(Intercept)"`.
+"""
 function drm_prior_sd_gamma(; dpar=:mu, group, coef="(Intercept)", shape, rate)
     d = Symbol(dpar); g = String(group); c = String(coef)
     d === :mu || throw(ArgumentError("SD Gamma prior requires dpar=mu"))
@@ -76,6 +91,12 @@ function drm_prior_sd_gamma(; dpar=:mu, group, coef="(Intercept)", shape, rate)
     isfinite(a) && isfinite(b) && a > 1 && b > 0 || throw(ArgumentError("SD Gamma prior parameters are outside the representable range"))
     return SDGammaPrior(d, g, c, a, b)
 end
+
+drm_prior_sd_gamma(dpar, group, coef, shape::Real, rate::Real) =
+    drm_prior_sd_gamma(; dpar, group, coef, shape, rate)
+
+drm_prior_sd_gamma(group, shape::Real, rate::Real) =
+    drm_prior_sd_gamma(; group, shape, rate)
 
 function _resolve_sd_prior(priors, grp, index)
     sds = filter(p -> p isa SDGammaPrior, priors)
@@ -154,7 +175,12 @@ function _fixed_prior(kind, dpar, coef, intercept, mean, precision, constant; df
                       df === nothing ? nothing : Float64(df))
 end
 
-"""`drm_prior_normal(; dpar, coef, mean=0, sd, intercept=nothing)` specifies a normal coefficient density."""
+"""
+    drm_prior_normal(; dpar, coef, mean=0, sd, intercept=nothing)
+    drm_prior_normal(dpar, coef, mean::Real, sd::Real, intercept=nothing)
+
+Specify a normal coefficient density with positive standard deviation `sd`.
+"""
 function drm_prior_normal(; dpar, coef, mean=0, sd, intercept=nothing)
     sd isa Real && isfinite(sd) && sd > 0 || throw(ArgumentError("normal prior sd must be finite and positive"))
     precision = inv(Float64(sd)^2)
@@ -162,13 +188,40 @@ function drm_prior_normal(; dpar, coef, mean=0, sd, intercept=nothing)
     _fixed_prior(:normal, dpar, coef, intercept, mean, precision, log(sd) + 0.5log(2π))
 end
 
-"""`drm_prior_ridge(; dpar, coef, lambda, intercept=nothing)` specifies `lambda * beta^2 / 2`."""
+drm_prior_normal(dpar, coef, mean::Real, sd::Real, intercept=nothing) =
+    drm_prior_normal(; dpar, coef, mean, sd, intercept)
+
+"""
+    drm_prior_ridge(; dpar, coef, lambda, intercept=nothing)
+    drm_prior_ridge(dpar, coef, lambda::Real, intercept=nothing)
+
+Apply the penalty `lambda * beta^2 / 2`. A zero `lambda` leaves the coefficient unpenalized.
+"""
 function drm_prior_ridge(; dpar, coef, lambda, intercept=nothing)
     _fixed_prior(:ridge, dpar, coef, intercept, 0, lambda, 0)
 end
 
-"""`drm_prior_student_t(; dpar, coef, location=0, scale, df, intercept=nothing)` specifies a normalized Student-t coefficient density."""
-function drm_prior_student_t(; dpar, coef, location=0, scale, df, intercept=nothing)
+drm_prior_ridge(dpar, coef, lambda::Real, intercept=nothing) =
+    drm_prior_ridge(; dpar, coef, lambda, intercept)
+
+struct _UnsetPriorCenter end
+
+"""
+    drm_prior_student_t(; dpar, coef, mean=0, scale, df, intercept=nothing)
+    drm_prior_student_t(dpar, coef, mean::Real, scale::Real, df::Real, intercept=nothing)
+
+Specify a normalized Student-t coefficient density. Use either `mean` or
+`location` for the centre (default zero). Passing both raises an `ArgumentError`.
+For example, `drm_prior_student_t(:mu, "x", 0, 2, 5)` is equivalent to
+`drm_prior_student_t(dpar=:mu, coef="x", location=0, scale=2, df=5)`.
+"""
+function drm_prior_student_t(; dpar, coef, mean=_UnsetPriorCenter(), location=_UnsetPriorCenter(),
+                             scale, df, intercept=nothing)
+    if location isa _UnsetPriorCenter
+        location = mean isa _UnsetPriorCenter ? 0 : mean
+    elseif !(mean isa _UnsetPriorCenter)
+        throw(ArgumentError("specify only one of mean and location for a Student-t prior"))
+    end
     scale isa Real && isfinite(scale) && scale > 0 ||
         throw(ArgumentError("Student-t prior scale must be finite and positive"))
     df isa Real && isfinite(df) && df > 0 ||
@@ -182,6 +235,9 @@ function drm_prior_student_t(; dpar, coef, location=0, scale, df, intercept=noth
     isfinite(normalizer) || throw(ArgumentError("Student-t prior normalizer is not finite"))
     _fixed_prior(:student_t, dpar, coef, intercept, location, precision, normalizer; df=ν)
 end
+
+drm_prior_student_t(dpar, coef, mean::Real, scale::Real, df::Real, intercept=nothing) =
+    drm_prior_student_t(; dpar, coef, mean, scale, df, intercept)
 
 """`drm_priors(p...)` collects fixed-effect and supported random-effect SD priors for `drm(...; priors=...)`."""
 drm_priors(p::AbstractDrmPrior...) = collect(p)
