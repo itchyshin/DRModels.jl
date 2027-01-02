@@ -146,6 +146,38 @@ predict_parameters(fit, grid)[:sigma]   # σ̂ rising across the x sweep
 Leave grouping columns out of the reference table. A numeric group id would be held at its
 mean, which is not a fitted group, so the prediction stops.
 
+### Dates and times
+
+A Julia `DateTime` has no time zone, and `prediction_grid` adds none. Record all
+times in UTC, both in the data and in the grid. drmTMB instead keeps the time
+zone of a `POSIXct` predictor in its grid.
+
+Fit a time predictor as a number, such as hours since a fixed start. A
+`DateTime` column used directly in a formula is coded as a factor, with one
+level for each distinct time. A `DateTime` column that the grid holds fixed
+takes its first value, whereas a numeric column takes its mean.
+
+Convert a local time to UTC yourself before building the grid. In New York on
+2 November 2025, 01:30 occurs twice: it is 05:30 UTC before the clocks go back
+(UTC-4) and 06:30 UTC after (UTC-5).
+
+```@example time_grid
+using DRModels, Dates
+start = DateTime(2025, 11, 2, 4, 30)                  # UTC
+time = start .+ Hour.(0:4)
+hours = [Dates.value(t - start) / 3_600_000 for t in time]
+dat = (y = [1.0, 2.2, 2.9, 4.1, 4.8], hours = hours)
+fit = drm(bf(@formula(y ~ hours)), Gaussian(); data = dat)
+
+new_utc = [DateTime(2025, 11, 2, 5, 30), DateTime(2025, 11, 2, 6, 30)]
+new_hours = [Dates.value(t - start) / 3_600_000 for t in new_utc]
+grid = prediction_grid((; hours = dat.hours); hours = new_hours)
+(utc = new_utc, mu = predict(fit, grid))
+```
+
+The grid holds the numbers you gave it. Keep the UTC times beside it, as above,
+to label the predictions.
+
 ## In-sample fitted parameters
 
 For the per-observation fitted parameters at the **training** data there is a
