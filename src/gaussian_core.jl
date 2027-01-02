@@ -3493,6 +3493,34 @@ end
 # (`exp(η)` for LogNormal, the count mean for count families); `sigma`, `zi` and
 # `hu` are per-row vectors or `nothing`. Mirrors drmTMB `drm_fitted_response()` /
 # `predict(type = "mean")`. Families whose mean is `μ` return `mu` unchanged.
+# Zero-truncated count mean E[Y | Y > 0] = mu / (1 - P(0)) without cancellation
+# or eps() cutoff as mu -> 0+ (#2222). Uses -expm1(-x) and the exact Taylor
+# series for log1p(u)/u and -expm1(-x)/x near 0 so the analytic limit is 1.
+function _truncated_count_mean_scalar(fam, mu, sigma)
+    m = float(mu)
+    isnan(m) && return m
+    iszero(m) && return one(m)
+    if fam isa Union{Poisson,TruncatedPoisson}
+        m > 40.0 && return m
+        if abs(m) <= 1e-5
+            return one(m) / evalpoly(m, (1.0, -1 / 2, 1 / 6, -1 / 24, 1 / 120))
+        end
+        return m / (-expm1(-m))
+    else
+        s2 = float(sigma)^2
+        isnan(s2) && return s2
+        u = m * s2
+        if isinf(m)
+            return m
+        end
+        q = abs(u) <= 1e-5 ? evalpoly(u, (1.0, -1 / 2, 1 / 3, -1 / 4, 1 / 5)) : log1p(u) / u
+        x = m * q
+        x > 40.0 && return m
+        ex = abs(x) <= 1e-5 ? evalpoly(x, (1.0, -1 / 2, 1 / 6, -1 / 24, 1 / 120)) : -expm1(-x) / x
+        return one(m) / (q * ex)
+    end
+end
+
 function _mean_from_parameters(fam, mu, sigma, zi, hu)
     if fam isa LogNormal
         return sigma === nothing ? mu : mu .* exp.(sigma .^ 2 ./ 2)
@@ -3500,13 +3528,11 @@ function _mean_from_parameters(fam, mu, sigma, zi, hu)
         zi === nothing || return (1 .- zi) .* mu
         truncated = hu !== nothing || fam isa Union{TruncatedPoisson,TruncatedNegBinomial2}
         truncated || return mu
-        p0 = if fam isa Union{Poisson,TruncatedPoisson}
-            exp.(-mu)
+        m = if fam isa Union{Poisson,TruncatedPoisson}
+            _truncated_count_mean_scalar.(Ref(fam), mu, 0.0)
         else
-            s2 = sigma .^ 2
-            exp.(-log1p.(mu .* s2) ./ s2)             # NB2 P(0) = (1 + σ²μ)^(-1/σ²)
+            _truncated_count_mean_scalar.(Ref(fam), mu, sigma)
         end
-        m = mu ./ max.(1 .- p0, eps())
         return hu === nothing ? m : (1 .- hu) .* m
     end
     return mu
