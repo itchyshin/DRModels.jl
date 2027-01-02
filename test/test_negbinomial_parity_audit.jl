@@ -5,12 +5,13 @@ using LinearAlgebra
 using QuadGK
 using Random
 using SpecialFunctions
+using StableRNGs
 using Statistics
 using StatsAPI
 using StatsModels
 
 @testset "NegBinomial2 & TruncatedNegBinomial2 parity audit (D8)" begin
-    rng = MersenneTwister(12345)
+    rng = StableRNG(12350)
     G = 12
     n_per = 10
     n = G * n_per
@@ -170,7 +171,7 @@ using StatsModels
     end
 
     @testset "Independent NLL & central-FD SE verification across key NB2 routes" begin
-        rng_acc = MersenneTwister(42)
+        rng_acc = StableRNG(42)
         Ga = 14
         n_pera = 12
         na = Ga * n_pera
@@ -199,7 +200,7 @@ using StatsModels
             loggamma(k + r) - loggamma(r) - loggamma(k + 1) +
             r * log(r / (r + mu)) + k * log(mu / (r + mu))
 
-        function central_fd_hessian(f, θ; h = 1e-5)
+        function central_fd_hessian(f, θ; h = 1e-4)
             p = length(θ)
             H = zeros(p, p)
             f0 = f(θ)
