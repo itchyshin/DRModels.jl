@@ -162,14 +162,14 @@ function _i_collect(t::FunctionTerm, d::NamedTuple)
         throw(ArgumentError("I(...): `$(t.exorig)` is outside the real arithmetic domain."))
     end
     # Subexpressions are not checked: an infinite intermediate can still give the right
-    # finite value, e.g. `1 / (1 + 2 / x)` at x = 0. `modelcols` checks the final column.
+    # finite value, e.g. `1 / (1 + 2 / x)` at x = 0.
     return result
 end
 
 function modelcols(t::ITerm, d::NamedTuple)
+    # Non-finite rows are left in place: a row that is dropped (missing response) may hold
+    # one, and the fit and predict routes refuse it on the rows they use.
     v = _i_collect(t.inner, d)
-    all(isfinite, v) || throw(ArgumentError(
-        "$(t.label) produced a non-finite value; check for division by zero or overflow."))
     if v isa Real
         # A literal-only expression has no column from which to infer its length.
         isempty(d) && return fill(Float64(v), 0, 1)

@@ -115,13 +115,18 @@ end
         for v in (Inf, -Inf, NaN)
             @test_throws ArgumentError modelcols(asis(lit(v)), d)
         end
-        @test_throws ArgumentError modelcols(asis(arithmetic(/, lit(1), X)), (x = [1.0, 0.0],))
-        @test_throws ArgumentError modelcols(asis(arithmetic(/, X, X)), (x = [0.0],))
+        # A non-finite row stays in its row; the fit and predict routes refuse it if used.
+        @test vec(modelcols(asis(arithmetic(/, lit(1), X)), (x = [1.0, 0.0],))) == [1.0, Inf]
+        @test all(isnan, modelcols(asis(arithmetic(/, X, X)), (x = [0.0],)))
         @test_throws ArgumentError modelcols(asis(arithmetic(^, X, lit(0.5))), (x = [-1.0],))
         @test_throws ArgumentError modelcols(asis(arithmetic(^, lit(-1), lit(0.5))), d)
-        @test_throws ArgumentError modelcols(asis(arithmetic(*, lit(1e200), X)), (x = [1e200],))
-        @test_throws ArgumentError modelcols(asis(arithmetic(/, lit(1), lit(0))), d)
-        @test_throws ArgumentError modelcols(asis(arithmetic(*, lit(1e200), lit(1e200))), d)
+        @test all(isinf, modelcols(asis(arithmetic(*, lit(1e200), X)), (x = [1e200],)))
+        @test all(isinf, modelcols(asis(arithmetic(/, lit(1), lit(0))), d))
+        x0 = [0.0; 1:9]
+        y = Union{Missing,Float64}[missing; 1.0 ./ (1:9) .+ 0.1 .* (-1) .^ (1:9)]
+        f = D.bf(D.@formula(y ~ I(1 / x)), D.@formula(sigma ~ 1))
+        @test D.drm(f, D.Gaussian(); data = (y = y, x = x0)).converged
+        @test_throws ArgumentError D.drm(f, D.Gaussian(); data = (y = [0.0; y[2:end]], x = x0))
         # An infinite intermediate that gives the right finite value is accepted.
         reciprocal = arithmetic(/, lit(1), arithmetic(/, lit(1), X))
         @test vec(modelcols(asis(reciprocal), (x = [0.0, 2.0],))) == [0.0, 2.0]
