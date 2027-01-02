@@ -46,14 +46,21 @@ function _profile(
     hue=:steelblue,
     kwargs...,
 )
+    _check_drawing_options(:profile, kwargs, :title, :hue)
+    !isempty(d.x) && length(d.x) == length(d.deviance) || throw(ArgumentError(
+        "drm_figure(kind = :profile): x and deviance must be non-empty and of equal length"))
+    level = get(d, :level, 0.95)
+    level isa Real && isfinite(level) && 0 < level < 1 || throw(ArgumentError(
+        "drm_figure(kind = :profile): level must be finite and strictly between 0 and 1"))
     x = Float64.(d.x)
     dev = Float64.(d.deviance)
+    all(_finite_float, (d.estimate, d.cutoff)) || throw(ArgumentError(
+        "drm_figure(kind = :profile): estimate and cutoff must be finite"))
     est = Float64(d.estimate)
     cutoff = Float64(d.cutoff)
     lo, hi, lo_found, hi_found = _profile_interval(x, dev, cutoff, est)
     param = hasproperty(d, :param) ? string(d.param) : "θ"
     coef = hasproperty(d, :coef) ? string(d.coef) : ""
-    level = hasproperty(d, :level) ? d.level : 0.95
     xlab = isempty(coef) ? param : "$param · $coef"
     # An endpoint is named only where the sampled deviance crosses the cutoff (#1990).
     ends = join((lo_found ? @sprintf("%.3g", lo) : "not reached",
@@ -143,6 +150,11 @@ function _parameter_surface(
     title="Profile deviance surface",
     kwargs...,
 )
+    _check_drawing_options(:parameter_surface, kwargs, :title)
+    !isempty(d.x) && !isempty(d.y) || throw(ArgumentError(
+        "drm_figure(kind = :parameter_surface): x and y must be non-empty"))
+    size(d.z) == (length(d.x), length(d.y)) || throw(ArgumentError(
+        "drm_figure(kind = :parameter_surface): size(z) must equal (length(x), length(y))"))
     x = Float64.(d.x)
     y = Float64.(d.y)
     z = Matrix{Float64}(d.z)
@@ -177,6 +189,9 @@ function _corpairs(
     title="Residual correlation ρ12",
     kwargs...,
 )
+    _check_drawing_options(:corpairs, kwargs, :title)
+    all(_finite_float, d.rho) || throw(ArgumentError(
+        "drm_figure(kind = :corpairs): rho values must be finite"))
     ρ = Float64.(d.rho)
     fig = Figure(; size=(640, 360))
     if isempty(ρ)
@@ -223,21 +238,23 @@ function _corpairs(
     return fig
 end
 
-# The worm / QQ / centile figures take no drawing options. drmTMB's worm_plot(), qq_plot() and
-# centile_chart() abort on any `...` ("reserved for future options"); say so here as well
-# rather than dropping a keyword without a word.
-function _no_drawing_options(kind::Symbol, kwargs)
-    isempty(kwargs) || throw(ArgumentError(
+_finite_float(v) = v isa Real && isfinite(Float64(v))
+
+# Explicit drawing keywords have already been consumed by the caller.
+function _check_drawing_options(kind::Symbol, kwargs, allowed...)
+    isempty(kwargs) && return nothing
+    hint = isempty(allowed) ? "this figure takes no drawing options" :
+           "allowed keyword(s): " * join(allowed, ", ")
+    throw(ArgumentError(
         "drm_figure(kind = :$kind): unsupported keyword(s) " * join(keys(kwargs), ", ") *
-        "; this figure takes no drawing options"))
-    return nothing
+        "; " * hint))
 end
 
 # ── :worm / :qq — randomized quantile residuals (drmTMB worm_plot / qq_plot) ────
 # Confidence-Eye envelope styling: pale ribbon + darker outline across the nsim
 # realizations; hollow points for realization 1; dotted reference line.
 function _qq_like(d::NamedTuple, kind::Symbol; kwargs...)
-    _no_drawing_options(kind, kwargs)
+    _check_drawing_options(kind, kwargs)
     worm = kind === :worm
     yall = Float64.(worm ? d.deviation : d.sample)
     primary = d.sim .== 1
@@ -286,7 +303,7 @@ end
 
 # ── :centile — model-conditional centile curves (drmTMB centile_chart) ──────────
 function _centile(d::NamedTuple; kwargs...)
-    _no_drawing_options(:centile, kwargs)
+    _check_drawing_options(:centile, kwargs)
     isempty(d.prob) && throw(ArgumentError(
         "drm_figure(kind = :centile): no centiles to draw (`prob` is empty)"))
     caption = DRModels._centile_caption(d.reference)
