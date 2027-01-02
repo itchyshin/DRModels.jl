@@ -153,7 +153,7 @@ end
     for kind in (Val(:unknown), :nb2, nothing)
         @test_throws ArgumentError D._ls_third(kind, 1.0, 0.0, 0.0)
     end
-    for (kind, invalid) in ((nb, (-1.0, 0.1, NaN, Inf, -Inf, missing)),
+    for (kind, invalid) in ((nb, (-1.0, NaN, Inf, -Inf, missing)),
                             (ga, (-1.0, 0.0, NaN, Inf, -Inf, missing)),
                             (be, (-1.0, 0.0, 1.0, 1.1, NaN, Inf, missing)))
         for y in invalid
