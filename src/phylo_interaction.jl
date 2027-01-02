@@ -1,16 +1,16 @@
-# phylo_interaction.jl — bipartite two-tree interaction random effect on the
-# Gaussian mean. An interaction effect between two phylogenies (e.g. host ×
+# Dense full-grid Gaussian kernel and observed-pair formula fits.
+# An interaction effect between two phylogenies (e.g. host ×
 # parasite) has covariance σ²·(C_A ⊗ C_B), the Kronecker product of the two
 # trees' phylo correlations. With one observation per (host, parasite) cell the
 # marginal stays exactly Gaussian:
 #     y ~ N(Xβ, V),   V = σ²·(C_A ⊗ C_B) + σ_e²·I,
 # fit by ML over θ = [βμ; log σ_e; log σ] (Cholesky of V each evaluation).
 #
-# FIRST SLICE: DENSE assembly + factorisation of the n×n V (n = n_A·n_B),
+# The low-level Gaussian routine factors the dense n×n V (n = n_A·n_B),
 # correctness first, intended for modest n (n_A·n_B ≲ 100). The single
 # interaction SD σ is reported as a named variance component via `re_sd`.
 #
-# Observation order is the standard Kronecker order: cell (a, b) → row
+# Only that full-grid routine requires standard Kronecker order: cell (a, b) → row
 # (a−1)·n_B + b, so the residual-effect covariance is exactly kron(C_A, C_B).
 # C_A (n_A×n_A) and C_B (n_B×n_B) are correlation matrices (unit diagonal); they
 # come from a tree via `phylo_correlation` (reusing `sigma_phy_dense`) or are
@@ -18,6 +18,7 @@
 
 using LinearAlgebra: cholesky, Symmetric, dot, logdet, kron, I, issuccess, diag
 using Statistics: std
+import StatsModels
 
 """
     phylo_correlation(tree) -> Matrix
@@ -138,3 +139,210 @@ function fit_phylo_interaction(y::AbstractVector, X::AbstractMatrix,
     return _withnll(DrmFit(Gaussian(), blocks, names, θ̂, V, -nll(θ̂), n,
                            opt_converged, means, obs, scales), nll)
 end
+
+# Two-tree formulas need two providers. Dispatch on the marker at formula
+# construction, before the ordinary single-tree fitters validate keywords.
+# A grouped Binomial has a cbind response and keeps its own SD-regression path.
+struct _PhyloInteractionFormula
+    response::Symbol
+    forms::Vector{Pair{Symbol,Any}}
+end
+
+_is_pair_marker(t) = t isa FunctionTerm && t.f === phylo_interaction
+
+function bf(mu::FormulaTerm{Term,<:Union{Tuple,FunctionTerm}}, dpars::FormulaTerm...)
+    f = invoke(bf, Tuple{FormulaTerm,Vararg{FormulaTerm}}, mu, dpars...)
+    terms = mu.rhs isa Tuple ? mu.rhs : (mu.rhs,)
+    any(_is_pair_marker, terms) && isempty(f.sd_targets) || return f
+    return _PhyloInteractionFormula(f.response, f.forms)
+end
+
+# Julia parses 1 | a:b as (1 | a):b. Normalize it to 1 | (a & b)
+# so that the existing two-partner grammar checks both spellings.
+function _pair_term(t)
+    _is_pair_marker(t) && length(t.args) == 1 || return t
+    ab = only(t.args)
+    ab isa FunctionTerm && ab.f isa Colon && length(ab.args) == 2 || return t
+    bar, b = ab.args
+    bar isa FunctionTerm && bar.f === (|) && length(bar.args) == 2 || return t
+    lhs, a = bar.args
+    partners = FunctionTerm(&, [a, b], ab.exorig)
+    return FunctionTerm(phylo_interaction, [FunctionTerm(|, [lhs, partners], bar.exorig)], t.exorig)
+end
+
+function _pair_tree(tree, labels, group)
+    phy = tree isa AbstractString ? augmented_phy(tree) : tree
+    phy isa AugmentedPhy || throw(ArgumentError("supply a Newick tree or AugmentedPhy for $group"))
+    _phylo_tree_is_ultrametric(phy) ||
+        throw(ArgumentError("phylo_interaction needs an ultrametric tree for $group"))
+    tips = Dict(s => i for (i, s) in enumerate(phy.leaf_names))
+    length(tips) == length(phy.leaf_names) ||
+        throw(ArgumentError("phylo_interaction needs unique tip labels for $group"))
+    index = map(labels) do label
+        get(tips, string(label)) do
+            throw(ArgumentError("phylo_interaction: $group level '$label' is absent from its tree"))
+        end
+    end
+    length(unique(index)) >= 2 || throw(ArgumentError(
+        "phylo_interaction needs at least two observed levels in each partner clade ($group)"))
+    return phylo_correlation(phy)[index, index]
+end
+
+# Index only the observed pairs, in first-observation order. Using tuples
+# keeps labels containing delimiters distinct. No full Kronecker grid is needed.
+function _pair_design(parts, data, tree1, tree2)
+    a, b = parts.group1, parts.group2
+    pairs = collect(zip(data[a], data[b]))
+    levels = unique(pairs)
+    index, _ = _group_index(pairs)
+    K = _pair_tree(tree1, first.(levels), a) .* _pair_tree(tree2, last.(levels), b)
+    loading = if parts.slope !== nothing
+        x = data[parts.slope]
+        all(v -> v isa Real && isfinite(v), x) ||
+            throw(ArgumentError("phylo_interaction needs a finite numeric slope $(parts.slope)"))
+        any(!iszero, x) || throw(ArgumentError("phylo_interaction slope is zero on all measured rows"))
+        Float64.(x)
+    else
+        nothing
+    end
+    return (; group=Symbol(a, ":", b), levels, index, K, loading, slope=parts.slope)
+end
+
+# The Gaussian slope solver accepts a row loading, whereas the ordinary
+# relmat parser only admits an intercept. Keep the fitted slope explicit
+# and expose its fixed part to the usual population prediction machinery.
+struct _PairSlope{R,F} <: StatsModels.AbstractTerm
+    original::R
+    fixed::F
+    group::Symbol
+    slope::Symbol
+end
+Base.show(io::IO, term::_PairSlope) = show(io, term.original)
+StatsModels.termvars(term::_PairSlope) = StatsModels.termvars(term.original)
+function _split_ranef(term::_PairSlope; kwargs...)
+    return (term.fixed, Tuple{Any,Symbol}[], nothing, (:relmat, term.group),
+            nothing, nothing, term.slope)
+end
+
+function _pair_formula(f, parts, group, mu, sigma)
+    if parts.slope !== nothing
+        slope = _PairSlope(mu, parts.fixed_rhs, group, parts.slope)
+        return DrmFormula(f.response, Pair{Symbol,Any}[:mu => slope, :sigma => sigma])
+    end
+    pipe = FunctionTerm(|, [ConstantTerm(1), Term(group)], :(1 | $group))
+    marker = FunctionTerm(relmat, [pipe], :(relmat($(pipe.exorig))))
+    fixed = parts.fixed_rhs
+    terms = fixed isa Tuple ? (fixed..., marker) : (fixed, marker)
+    return DrmFormula(f.response, Pair{Symbol,Any}[:mu => terms, :sigma => sigma])
+end
+
+# The relmat count fit keeps population means only. Recover the conditional
+# modes at the final parameters with the same sparse inner solves. Invert the
+# correlation of the observed pairs, never a submatrix of the full precision.
+function _pair_count_modes!(fit, design, X)
+    y = fit.obs[:mu]
+    eta = X * coef(fit, :mu)
+    Q = sparse(inv(cholesky(Symmetric(design.K))))
+    logsd = only(coef(fit, :resd))
+    b, _, _, ok = if fit.family isa Poisson
+        _poisson_phylo_mode(y, eta, design.index, Q, logsd; tol=1e-11)
+    else
+        aux_from, _, _ = _nb2_laplace_setup(y, X)
+        aux = aux_from(only(coef(fit, :sigma)))
+        _phylo_mean_mode(Val(:nb2_fixed), aux, eta, design.index, Q, logsd; tol=1e-11)
+    end
+    if !ok || !all(isfinite, b)
+        _mark_cond_failed!(fit.scales)
+        return fit
+    end
+    shift = b[design.index]
+    _record_cond_fit!(fit.scales, shift)
+    _attach_conditional_structured!(fit.scales, shift, b)
+    return _withranef(fit, Dict(design.group => b))
+end
+
+"""
+    drm(form, family; data, tree1, tree2, g_tol=1e-8)
+
+Fit a two-tree mean effect by maximum likelihood. The covariance between
+pairs is the product of the two tip correlations times the interaction
+variance. Repeated observations share the same pair effect. For a Gaussian
+slope each row multiplies that effect by its own numeric loading.
+
+Use `bf(@formula(y ~ x + phylo_interaction(1 | host:partner)))` with
+`Gaussian()`, `Poisson()` or `NegBinomial2()`. Gaussian fits also allow
+`@formula(sigma ~ z)` and `phylo_interaction(0 + x | host:partner)`.
+Supply the trees in partner order. `fitted(fit)` includes the pair effects,
+while `predict(fit, newdata)` sets them to zero.
+"""
+function drm(f::_PhyloInteractionFormula, family; data, tree1=nothing, tree2=nothing,
+             g_tol::Real=1e-8, method=:ML, REML=false, se::Bool=true, kwargs...)
+    family isa Union{Gaussian,Poisson,NegBinomial2} ||
+        throw(ArgumentError("phylo_interaction requires Gaussian, Poisson or NegBinomial2"))
+    tree1 !== nothing && tree2 !== nothing ||
+        throw(ArgumentError("supply tree1 and tree2 in phylo_interaction partner order"))
+    method === :ML && REML === false ||
+        throw(ArgumentError("phylo_interaction supports ML only"))
+    !se && family isa Gaussian && throw(ArgumentError("se=false is available for count interactions only"))
+    isfinite(g_tol) && g_tol > 0 || throw(ArgumentError("g_tol must be finite and positive"))
+    isempty(kwargs) || throw(ArgumentError("unsupported phylo_interaction options: $(keys(kwargs))"))
+    rhs = Dict(f.forms)
+    all(k -> k in (:mu, :sigma), keys(rhs)) ||
+        throw(ArgumentError("phylo_interaction supports mu and sigma formulas only"))
+    mu = rhs[:mu]
+    parts = _binomial_phylo_interaction_parts(mu isa Tuple ? map(_pair_term, mu) : _pair_term(mu))
+    family isa Gaussian || parts.slope === nothing ||
+        throw(ArgumentError("count phylo_interaction supports only an intercept"))
+    sigma = rhs[:sigma]
+    family isa Gaussian || sigma == ConstantTerm(1) ||
+        throw(ArgumentError("count phylo_interaction requires a constant scale"))
+    for term in (parts.fixed_rhs, sigma)
+        _, re, meta, st = _split_ranef(term)
+        isempty(re) && meta === nothing && st === nothing ||
+            throw(ArgumentError("use a single phylo_interaction and fixed predictors"))
+        last(_extract_offset(term)) === nothing ||
+            throw(ArgumentError("phylo_interaction does not support offsets"))
+    end
+
+    # Do all row selection before finding pair levels. A dropped row must
+    # contribute neither a level nor a row to the fitted design.
+    cols = Tables.columntable(data)
+    groups = (Term(parts.group1), Term(parts.group2))
+    extra = parts.slope === nothing ? groups : (groups..., Term(parts.slope))
+    fixed = parts.fixed_rhs isa Tuple ? parts.fixed_rhs : (parts.fixed_rhs,)
+    mask = DrmFormula(f.response, Pair{Symbol,Any}[:mu => (fixed..., extra...), :sigma => sigma])
+    for name in _formula_column_symbols(mask)
+        haskey(cols, name) || throw(ArgumentError("phylo_interaction needs column '$name' in data"))
+    end
+    _require_formula_column_lengths(mask, cols; context="phylo_interaction")
+    cols = _drop_missing_response_rows(mask, _drop_missing_predictor_rows(mask, cols))
+    design = _pair_design(parts, cols, tree1, tree2)
+    (; group, index, K, loading) = design
+    haskey(cols, group) && throw(ArgumentError("rename the input column '$group' used by phylo_interaction"))
+    lowered = _pair_formula(f, parts, group, mu, sigma)
+    fit = if loading === nothing
+        pair_data = merge(cols, NamedTuple{(group,)}((index,)))
+        if family isa Gaussian
+            drm(lowered, family; data=pair_data, K, g_tol)
+        else
+            result = drm(lowered, family; data=pair_data, K, g_tol, se)
+            _, X, _ = _design(f.response, parts.fixed_rhs, cols)
+            _pair_count_modes!(result, design, X)
+        end
+    else
+        cache = lowered.schema_cache
+        y, X, nm = _design(f.response, parts.fixed_rhs, cols; schema_cache=cache, schema_key=:mu, store_schema=true)
+        _, S, ns = _design(f.response, sigma, cols; schema_cache=cache, schema_key=:sigma, store_schema=true)
+        _require_finite_inputs(; response=(y, "y"), response_allow_missing=false, context="phylo_interaction")
+        _require_finite_array(X, "mu"; context="phylo_interaction")
+        _require_finite_array(S, "sigma"; context="phylo_interaction")
+        G = size(K, 1)
+        result = _fit_structured_gaussian_lss(family, y, X, S, ones(G, 1), index, G, K,
+            nm, ns, [string(group)], group, g_tol; block=:resd, loading)
+        _withformula(result, lowered)
+    end
+    fit.formula.schema_cache[][:phylo_interaction] = design
+    return fit
+end
+
+drm(f::_PhyloInteractionFormula; family=Gaussian(), kwargs...) = drm(f, family; kwargs...)
