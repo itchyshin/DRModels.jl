@@ -1486,9 +1486,14 @@ delta-method standard errors. Without `K`, only the SD multiplier is returned.
 """
 function predict_parameters(fit::DrmFit{Tweedie}, newdata;
                             type::Symbol = :response, se::Bool = false,
-                            K = nothing)
+                            K = nothing, format::Symbol = :dict,
+                            dpar = nothing, include_newdata::Bool = true)
+    use_table = _predict_parameters_use_table(format, se, dpar)
     _check_newdata_groups(fit, newdata; context = "predict_parameters")
-    return _predict_parameters_zero_re(fit, newdata; type, se, K)
+    predictions = _predict_parameters_zero_re(fit, newdata; type, se, K)
+    use_table || return predictions
+    return _predict_parameters_table(fit, newdata, predictions, type, dpar,
+                                     include_newdata)
 end
 
 function _predict_parameters_zero_re(fit::DrmFit{Tweedie}, newdata;
