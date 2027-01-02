@@ -2004,6 +2004,12 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 algorithm = algorithm, sparse = sparse), f)
         end
     end
+    # REML with an ordinary mean intercept and crossed / phylogenetic log-sigma intercepts (#2054). Before the
+    # σ-phylo route and the generic REML gate, which refuse these shapes; ML still reaches them (#2051).
+    if method === :REML && _reml_mean_sigma_blocks_shape(f)
+        return _drm_gaussian_mean_sigma_blocks_reml(f, fam, y, Xμ, Xσ, re, sigma_re, structured_sigma,
+            nmμ, nmσ, data, tree, g_tol; algorithm, sparse, profile_ci, phylo_coupled, has_missing_response)
+    end
     # σ-phylo location-scale (B0–B2): a structured phylo marker on `sigma` routes to
     # the Gaussian location-scale Laplace engine (separate / coupled / asymmetric
     # blocks + boundary-aware profile CIs). The 4th `_split_ranef` value used to be
@@ -2210,8 +2216,9 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 "terms, phylo / relmat / animal / spatial terms alone, the first three beside ordinary ones, two structured " *
                 "intercepts with `sigma ~ 1`, and `meta_V(v)` with random intercepts; for every sd() LSS route; and for " *
                 "the bivariate structured routes (q=2 and q=4). Not available: a random " *
-                "effect on `sigma` (except the labelled pair `(1 | p | g)` in both mu and sigma, and `phylo` " *
-                "on `sigma`) and most models with missing responses. Use method = :ML (the default) for this " *
+                "effect on `sigma` (except the labelled pair `(1 | p | g)` in both mu and sigma, `phylo` " *
+                "on `sigma`, and a mean `(1 | h)` with sigma `(1 | g) + (1 | j)`, `phylo(1 | g)` or " *
+                "`(1 | j) + phylo(1 | g)` on other groupings) and most models with missing responses. Use method = :ML (the default) for this " *
                 "model."))
     end
     # Gaussian two-SD phylogenetic random intercept + slope (#620): drmTMB's

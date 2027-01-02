@@ -4377,7 +4377,7 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     _is_biv_ordinary_re_fit(fit) && return _biv_ordinary_re_simulator(fit, data)
     _is_biv_sigma_re_fit(fit) && return _biv_sigma_re_simulator(fit, data)
     # sigma random effects with constant SDs (src/sigma_ranef_blocks_laplace.jl)
-    let sim = _sigma_blocks_marginal_simulator(fit, data)
+    let sim = _sigma_blocks_marginal_simulator(fit, data; tree)
         sim === nothing || return sim
     end
     fit.nll isa LocScaleObjective &&
