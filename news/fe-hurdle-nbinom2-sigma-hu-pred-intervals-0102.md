@@ -1,0 +1,1 @@
+- Added R-bridge Wald, profile, and parametric bootstrap interval parity receipts (`tools/parity_fe_hurdle_nbinom2_sigma_hu_pred.R`, `docs/dev-log/evidence/parity-intervals.tsv`, `test/test_parity_fe_hurdle_nbinom2_sigma_hu_pred.jl`) for `fe_hurdle_nbinom2_sigma_hu_pred` (`bf(y ~ x, sigma ~ z, hu ~ w), family = truncated_nbinom2()`) against installed `drmTMB 0.9.0` (Refs #563).
