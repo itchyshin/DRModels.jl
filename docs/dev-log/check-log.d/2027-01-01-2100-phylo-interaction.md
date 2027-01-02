@@ -1,0 +1,1 @@
+| 2027-01-01 | Missing host–partner pair (Refs #2080) | Julia 1.13.5 on one thread, `test_w64_phylo_interaction.jl`, `test_phylo_interaction.jl`, `test_w30_phylo_interaction_parity.jl` | 255/255 passed. Gaussian log likelihood and pair SD matched drmTMB 58d51ecda within 1e-6. The original comparison tests still warn about degenerate fits. CI was cancelled. | Codex |

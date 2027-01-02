@@ -17,7 +17,9 @@ Base.size(v::ExceedanceVector) = size(v.values)
 Base.getindex(v::ExceedanceVector, i::Int) = v.values[i]
 
 """
-    exceedance(fit, threshold, newdata=nothing, lower_tail=false, response=nothing)
+    exceedance(fit; threshold, newdata=nothing, lower_tail=false, response=nothing, rule=:native)
+    exceedance(fit, threshold; newdata=nothing, lower_tail=false, response=nothing, rule=:native)
+    exceedance(fit, threshold, newdata, lower_tail, response; rule=:native)
 
 `Pr(Y > threshold)` for a univariate `Gaussian()` fit, the same call as
 drmTMB's `exceedance(object, threshold, newdata, lower.tail, response)`.
@@ -27,7 +29,11 @@ drmTMB's `exceedance(object, threshold, newdata, lower.tail, response)`.
 `newdata` follows [`predict_parameters`](@ref) at `type=:response`. Omit it
 to use the fitted rows. `response` must be omitted on a univariate model.
 
-Only fixed-effect fits are covered, as in [`fitted_distribution`](@ref): a fit
+For a bivariate Gaussian marginal use `rule=:drmtmb` and `response=1` or
+`response=2`. The probabilities use the same sampling variance as
+[`fitted_distribution`](@ref).
+
+Only fixed-effect fits are covered, as in [`fitted_distribution`](@ref): a univariate fit
 with a random or structured term on `mu` or `sigma`, or with [`meta_V`](@ref),
 is refused with an `ArgumentError`.
 
@@ -38,8 +44,31 @@ fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1)), Gaussian(); data)
 exceedance(fit, 1.0)
 ```
 """
-function exceedance(fit::DrmFit, threshold::Real, newdata=nothing,
-                    lower_tail::Bool=false, response=nothing)
+exceedance(fit::DrmFit; threshold, kwargs...) = exceedance(fit, threshold; kwargs...)
+exceedance(fit::DrmFit, threshold; newdata=nothing, kwargs...) =
+    exceedance(fit, threshold, newdata; kwargs...)
+function exceedance(fit::DrmFit, threshold, newdata; lower_tail=nothing,
+                    var"lower.tail"=nothing, rule=:native, response=nothing)
+    if var"lower.tail" !== nothing
+        rule === :drmtmb && lower_tail === nothing || throw(ArgumentError(
+            "exceedance: use lower.tail only with rule=:drmtmb and omit lower_tail"))
+        lower_tail = var"lower.tail"
+    end
+    return exceedance(fit, threshold, newdata, something(lower_tail, false), response; rule)
+end
+exceedance(fit::DrmFit, threshold, newdata, lower_tail::Bool; response=nothing, rule=:native) =
+    exceedance(fit, threshold, newdata, lower_tail, response; rule)
+
+function exceedance(fit::DrmFit, threshold, newdata, lower_tail::Bool, response; rule=:native)
+    if rule === :drmtmb
+        fd = fitted_distribution(fit, newdata, response; rule)
+        return ExceedanceVector(fd.p(threshold; lower_tail), false)
+    end
+    rule === :native || throw(ArgumentError("exceedance: rule must be :native or :drmtmb"))
+    return _exceedance_native(fit, threshold, newdata, lower_tail, response)
+end
+
+function _exceedance_native(fit, threshold::Real, newdata, lower_tail, response)
     mu, sigma = _exceedance_gaussian_parameters(fit, newdata, response)
     values = Vector{Float64}(undef, length(mu))
     for i in eachindex(mu)
