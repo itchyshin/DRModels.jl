@@ -1466,7 +1466,7 @@ them.
             "go in the formula as `meta_V(v)`; a dense univariate `V` is not implemented yet."))
     if haskey(kwargs, :se)
         accepted = collect(Symbol, _accepted_kwargs(_drm_gaussian_fit, f, fam))
-        for k in (:control, :weights)
+        for k in (:control, :weights, :pedigree)
             k in accepted || push!(accepted, k)
         end
         mu_rhs = nothing
@@ -1477,6 +1477,18 @@ them.
         # On `offset(...)` fits, `se` is stripped below and applied via `_withuncertainty` (#1337).
         on_offset_path = mu_rhs !== nothing && _has_offset_term(mu_rhs)
         !on_offset_path && _refuse_unsupported_kwargs((:se,), f, fam, accepted)
+    end
+    if haskey(kwargs, :pedigree)
+        ped = kwargs[:pedigree]
+        kw_no_ped = (; (p for p in pairs(kwargs) if p.first !== :pedigree)...)
+        if ped !== nothing
+            A_ped, ids_ped = _pedigree_as_labelled_A(
+                f, ped, get(kwargs, :A, nothing), get(kwargs, :Ainv, nothing), get(kwargs, :ids, nothing)
+            )
+            kwargs = merge(kw_no_ped, (; A = A_ped, ids = ids_ped))
+        else
+            kwargs = kw_no_ped
+        end
     end
     # #938: `offset(z)` on the identity-link mean is a known additive constant, so
     # the fit of `y ~ x + offset(z)` is exactly the fit of `y - z ~ x` (the same

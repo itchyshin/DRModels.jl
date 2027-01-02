@@ -733,6 +733,142 @@ function _ainv_as_labelled_A(f::DrmFormula, data, A, Ainv, ids)
     return Matrix(Symmetric(_sym_mid.(Acov, Acov'))), levels
 end
 
+# Normalize a pedigree parent entry: `missing`, `nothing`, `NaN`, `""`, and `"0"`
+# represent an unknown founder parent (matching drmTMB's `animal(..., pedigree =)`).
+function _pedigree_parent_key(v)
+    (v === nothing || ismissing(v)) && return nothing
+    v isa AbstractFloat && isnan(v) && return nothing
+    s = strip(string(_group_key(v)))
+    (isempty(s) || s == "0") && return nothing
+    return s
+end
+
+function _pedigree_id_key(v)
+    (v === nothing || ismissing(v)) &&
+        throw(ArgumentError("drm: animal pedigree `id` column must not contain missing values."))
+    v isa AbstractFloat && !isfinite(v) &&
+        throw(ArgumentError("drm: animal pedigree `id` column must not contain non-finite values."))
+    s = strip(string(_group_key(v)))
+    isempty(s) && throw(ArgumentError("drm: animal pedigree `id` column must not contain empty labels."))
+    return s
+end
+
+"""
+    _pedigree_to_relatedness(pedigree) -> (A::Matrix{Float64}, ids::Vector{String})
+
+Build the dense additive genetic relationship matrix `A` from a pedigree table
+with columns `id`, `dam`, and `sire` (drmTMB's `animal(..., pedigree = pedigree)`).
+Unknown parents may be `missing`, `nothing`, `""`, or `"0"`. Individuals may
+appear in any row order; parents are topologically sorted before computing `A`
+via the tabular method (capturing inbreeding `A[i, i] = 1 + 0.5 * A[d, s]`).
+"""
+function _pedigree_to_relatedness(pedigree)
+    Tables.istable(pedigree) || throw(ArgumentError(
+        "drm: animal `pedigree` must be a Tables.jl-compatible table with columns `id`, `dam`, and `sire`."))
+    cols = Tables.columntable(pedigree)
+    for req in (:id, :dam, :sire)
+        haskey(cols, req) || throw(ArgumentError(
+            "drm: animal `pedigree` must contain columns `id`, `dam`, and `sire` (missing `$req`)."))
+    end
+    id_col, dam_col, sire_col = cols.id, cols.dam, cols.sire
+    n = length(id_col)
+    n > 0 || throw(ArgumentError("drm: animal `pedigree` must contain at least one row."))
+    length(dam_col) == n && length(sire_col) == n || throw(ArgumentError(
+        "drm: animal `pedigree` columns `id`, `dam`, and `sire` must have equal length."))
+
+    raw_ids = Vector{String}(undef, n)
+    id_to_raw = Dict{String,Int}()
+    for i in 1:n
+        k = _pedigree_id_key(id_col[i])
+        haskey(id_to_raw, k) && throw(ArgumentError(
+            "drm: animal pedigree `id` values must be unique (duplicated id: \"$k\")."))
+        raw_ids[i] = k
+        id_to_raw[k] = i
+    end
+
+    raw_dam = zeros(Int, n)
+    raw_sire = zeros(Int, n)
+    children = [Int[] for _ in 1:n]
+    indeg = zeros(Int, n)
+    for i in 1:n
+        dk = _pedigree_parent_key(dam_col[i])
+        if dk !== nothing
+            haskey(id_to_raw, dk) || throw(ArgumentError(
+                "drm: animal pedigree parents must appear in the `id` column (missing parent id: \"$dk\")."))
+            d = id_to_raw[dk]
+            raw_dam[i] = d
+            push!(children[d], i)
+            indeg[i] += 1
+        end
+        sk = _pedigree_parent_key(sire_col[i])
+        if sk !== nothing
+            haskey(id_to_raw, sk) || throw(ArgumentError(
+                "drm: animal pedigree parents must appear in the `id` column (missing parent id: \"$sk\")."))
+            s = id_to_raw[sk]
+            raw_sire[i] = s
+            if s != raw_dam[i]
+                push!(children[s], i)
+                indeg[i] += 1
+            end
+        end
+    end
+
+    # Kahn topological sort so parents always precede offspring regardless of input row order.
+    queue = Int[i for i in 1:n if indeg[i] == 0]
+    order = Int[]
+    sizehint!(order, n)
+    head = 1
+    while head <= length(queue)
+        u = queue[head]
+        head += 1
+        push!(order, u)
+        for v in children[u]
+            indeg[v] -= 1
+            indeg[v] == 0 && push!(queue, v)
+        end
+    end
+    if length(order) != n
+        unresolved = [raw_ids[i] for i in 1:n if indeg[i] > 0]
+        throw(ArgumentError(
+            "drm: animal pedigree must not contain parent-offspring cycles " *
+            "(could not resolve: $(join(repr.(unresolved), ", ")))."))
+    end
+
+    topo_pos = zeros(Int, n)
+    for (tp, raw_i) in enumerate(order)
+        topo_pos[raw_i] = tp
+    end
+
+    # Exact tabular additive genetic relationship matrix A.
+    A = zeros(Float64, n, n)
+    @inbounds for i in 1:n
+        ri = order[i]
+        d = raw_dam[ri] == 0 ? 0 : topo_pos[raw_dam[ri]]
+        s = raw_sire[ri] == 0 ? 0 : topo_pos[raw_sire[ri]]
+        for j in 1:(i - 1)
+            val = 0.0
+            d > 0 && (val += 0.5 * A[j, d])
+            s > 0 && (val += 0.5 * A[j, s])
+            A[i, j] = val
+            A[j, i] = val
+        end
+        A[i, i] = (d > 0 && s > 0) ? (1.0 + 0.5 * A[d, s]) : 1.0
+    end
+    ids_topo = String[raw_ids[ri] for ri in order]
+    return A, ids_topo
+end
+
+function _pedigree_as_labelled_A(f::DrmFormula, pedigree, A, Ainv, ids)
+    pedigree === nothing && return A, ids
+    A === nothing && Ainv === nothing || throw(ArgumentError(
+        "drm: supply animal relatedness via `A`, `Ainv`, or `pedigree`, not more than one."))
+    ids === nothing || throw(ArgumentError(
+        "drm: do not pass `ids` together with `pedigree`; the pedigree table supplies its own `id` labels."))
+    _animal_group(f) === nothing && throw(ArgumentError(
+        "drm: `pedigree = ...` was supplied but the formula has no `animal(...)` term."))
+    return _pedigree_to_relatedness(pedigree)
+end
+
 """
     _resolve_relatedness_labels(f, data, A, ids) -> A′
 

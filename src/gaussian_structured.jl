@@ -30,17 +30,22 @@ relmat(x) = x   # marker; intercepted during formula parsing
 """
     animal(1 | id)
 
-Animal-model structured random intercept. Supply the additive-relatedness matrix
-over the levels of `id` via `drm(...; A = A)`. Reuses the closed-form
-structured-Gaussian engine (same as [`relmat`](@ref)).
+Animal-model structured random intercept. Supply the additive relatedness over
+the levels of `id` via `drm(...; A = A)`, `drm(...; Ainv = Ainv)`, or (for
+univariate `Gaussian` fits) a pedigree table via `drm(...; pedigree = ped)`
+with columns `id`, `dam`, and `sire` (unknown parents `missing`, `nothing`,
+`""`, or `"0"`). Reuses the closed-form structured-Gaussian engine (same as
+[`relmat`](@ref)).
 
 `A` is matched to the data **by label**, so its rows may be in any order:
 pass it as a table whose column names are the animal labels, or as a plain
-matrix together with `ids = [label of each row]`. Rows of `A` for labels that
-are not in the data are dropped; a level of `id` with no row in `A` is an
-`ArgumentError`. A plain matrix without `ids` is taken to be in order of first
-appearance of `id` in the data, and warns on every call. `ids` is accepted by
-the Gaussian, Poisson, NegBinomial2, Gamma, Beta and ZeroOneBeta `drm` methods.
+matrix together with `ids = [label of each row]`. Rows of `A` (or pedigree
+individuals) for labels that are not in the data are dropped while retaining
+relatedness and inbreeding through unmeasured ancestors; a level of `id` with
+no entry is an `ArgumentError`. A plain matrix without `ids` is taken to be in
+order of first appearance of `id` in the data, and warns on every call. `ids`
+is accepted by the Gaussian, Poisson, NegBinomial2, Gamma, Beta and ZeroOneBeta
+`drm` methods.
 """
 animal(x) = x
 

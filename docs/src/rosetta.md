@@ -94,7 +94,7 @@ fit = drm(
 | Intent | drmTMB (R) | DRModels.jl (Julia) |
 |---|---|---|
 | Relatedness matrix | `y ~ x + relmat(1 \| id)`, `K = K` | `@formula(y ~ x + relmat(1 \| id))`, `K = K` |
-| Animal model | `y ~ x + animal(1 \| id)`, `A = A` | `@formula(y ~ x + animal(1 \| id))`, `A = A` |
+| Animal model | `y ~ x + animal(1 \| id)`, `A = A` / `Ainv = Ainv` / `pedigree = ped` | `@formula(y ~ x + animal(1 \| id))`, `A = A` / `Ainv = Ainv` / `pedigree = ped` |
 | Phylogenetic | `y ~ x + phylo(1 \| species)`, `tree = tree` | `@formula(y ~ x + phylo(1 \| species))`, `tree = tree` |
 | Spatial | `y ~ x + spatial(1 \| site)`, `coords = xy` (range fixed at the median pairwise distance) | `@formula(y ~ x + spatial(1 \| site))`, `coords = xy` (range fixed at the median pairwise distance, as drmTMB, on every route) |
 | Meta-analysis (univariate) | `gaussian()` + `meta_V(v)` | `Gaussian()` + `meta_V(v)` |
