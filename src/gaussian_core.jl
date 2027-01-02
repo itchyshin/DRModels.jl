@@ -3183,6 +3183,12 @@ function coef(fit::DrmFit, param::Symbol)
     for (p, r) in fit.blocks
         p === param && return fit.theta[r]
     end
+    # Independent random effects with constant SDs, stored one block per `sd(...) ~ 1` formula
+    # (NegBinomial2): their log SDs together, as the routes with a single `:sd` block return them.
+    if param === :sd
+        const_sd = _indep_constant_sd_decode(fit)
+        const_sd === nothing || return fit.theta[last.(const_sd)]
+    end
     # A spatial fit with the range fixed at the median distance stores that value outside
     # `theta`: it is returned here (distance scale), but it is not a parameter, so it is not in
     # `coef(fit)`, `vcov`, `stderror`, `dof` or `aic`.
@@ -5840,7 +5846,9 @@ end
 # block per independent intercept. This is not an SD regression. Returns `(; blocks, extras)` with
 # `blocks` a vector of `(group, labels, sds, covariance)` and `extras` a vector of `(group, sd)`, or
 # `nothing` for any other layout. An `sd(...) ~ covariate` formula makes its block longer than the
-# intercept, so it returns `nothing` and keeps the refusal.
+# intercept, so it returns `nothing` and keeps the refusal. The Poisson, NegBinomial2 and Binomial
+# correlated blocks with constant `sd(g, coef(...)) ~ 1` formulas share the SD blocks but not the
+# correlation scale, so `_corr_block_factor` reads that from the coefficient names (#2102).
 function _corr_theta_decode(fit)
     blocks = NamedTuple[]; extras = NamedTuple[]; pending = NamedTuple[]
     for (p, r) in fit.blocks
@@ -5854,11 +5862,13 @@ function _corr_theta_decode(fit)
             push!(pending, (; group = String(parts[1]), member = String(parts[4]),
                               sd = exp(fit.theta[first(r)])))
         elseif p === :recov || startswith(s, "recov_")
-            q = Int((1 + sqrt(1 + 8 * length(r))) / 2)
+            q = (1 + isqrt(1 + 8 * length(r))) ÷ 2
             (q * (q - 1) ÷ 2 == length(r) && length(pending) >= q) || return nothing
             blk = splice!(pending, (length(pending) - q + 1):length(pending))
             (all(b -> b.group == blk[1].group, blk) && blk[1].member == "intercept") || return nothing
-            Lc = _q34_corr_chol(fit.theta[r], q)
+            Lc = _corr_block_factor(last(fit.coefnames[findfirst(cn -> cn[1] === p, fit.coefnames)]),
+                                    fit.theta[r], q)
+            Lc === nothing && return nothing
             sds = [b.sd for b in blk]
             Σ = Diagonal(sds) * (Lc * transpose(Lc)) * Diagonal(sds)
             push!(blocks, (; group = blk[1].group,
@@ -5871,6 +5881,51 @@ function _corr_theta_decode(fit)
     isempty(blocks) && return nothing
     all(b -> b.member == "none", pending) || return nothing
     return (; blocks, extras = [(; group = b.group, sd = b.sd) for b in pending])
+end
+
+# Lower-triangular factor of the q x q correlation matrix held by a `:recov` block of correlation
+# parameters only, or `nothing` for names it does not know. Three scales are in use: Cholesky
+# parameters `theta(...)` (Gaussian), one `g:atanh_rho` with the bound of `_split_logsd_decode`,
+# and Binomial `g:atanh_partial_rho_*` (q >= 3).
+function _corr_block_factor(nms, θ, q::Int)
+    all(startswith("theta("), nms) && return _q34_corr_chol(θ, q)
+    if q == 2 && endswith(only(nms), ":atanh_rho")
+        rho = _Q2_RHO_BOUND * tanh(only(θ))
+        return [1.0 0.0; rho sqrt(1 - rho^2)]
+    end
+    all(contains(":atanh_partial_rho_"), nms) && return _binomial_partial_correlation_cholesky(θ, q)
+    return nothing
+end
+
+# Independent mean random effects whose `sd(...)` formulas are all intercept-only, e.g.
+# `(1 | g) + (0 + x | g)` with `sd(g, coef(intercept)) ~ 1` and `sd(g, coef(x)) ~ 1` (#2102): the SDs
+# are constant, as in the model without the formulas. Two layouts: one `:sd` block named
+# `<label>: (Intercept)` per term, or one one-coefficient `sdtarget_<hex>` block per term. Returns
+# `label => index of its log SD in theta` pairs, labelled as the plain fit labels them (`g`, `g:x`),
+# or `nothing` for any other layout (a covariate, a correlation, a structured or sigma-axis term).
+function _indep_constant_sd_decode(fit)
+    out = Pair{Symbol,Int}[]
+    for (p, r) in fit.blocks
+        s = String(p)
+        if p === :sd
+            nms = last(fit.coefnames[findfirst(cn -> cn[1] === p, fit.coefnames)])
+            all(endswith(": (Intercept)"), nms) || return nothing
+            # the Gaussian route labels a slope term "g x"; vc() and re_sd() name it "g:x"
+            labels = replace.(chopsuffix.(nms, ": (Intercept)"), " " => ":")
+            append!(out, Symbol.(labels) .=> r)
+        elseif startswith(s, "sdtarget_")
+            nms = last(fit.coefnames[findfirst(cn -> cn[1] === p, fit.coefnames)])
+            nms == ["(Intercept)"] || return nothing
+            parts = split(String(hex2bytes(chopprefix(s, "sdtarget_"))), "|")
+            (length(parts) == 5 && parts[2] == "iid" && parts[3] == "mu" && parts[5] == "none") ||
+                return nothing
+            label = parts[4] in ("intercept", "none") ? parts[1] : string(parts[1], ":", parts[4])
+            push!(out, Symbol(label) => only(r))
+        elseif p in (:resd, :recov, :groupcov) || startswith(s, "sd_") || startswith(s, "recov_")
+            return nothing
+        end
+    end
+    return isempty(out) || !allunique(first.(out)) ? nothing : out
 end
 
 # Independent slope `(0 + x | g)` on the location–scale core. The solver pads a
@@ -5956,7 +6011,9 @@ function re_sd(fit::DrmFit; scale::Symbol = :native, tree = nothing)
     # single per-grouping SD is ill-defined — refuse rather than misreport.
     split_logsd = _split_logsd_decode(fit)
     corr_theta = _corr_theta_decode(fit)
-    split_logsd === nothing && corr_theta === nothing && _has_sd_regression_block(fit) &&
+    const_sd = _indep_constant_sd_decode(fit)
+    split_logsd === nothing && corr_theta === nothing && const_sd === nothing &&
+        _has_sd_regression_block(fit) &&
         throw(ArgumentError("re_sd: this fit models the random-effect SD with covariates " *
             "(`sd(group) ~ …`), so a single SD per grouping is not defined. Use " *
             "`coef(fit, :sd)` for the log-SD coefficients."))
@@ -5980,6 +6037,11 @@ function re_sd(fit::DrmFit; scale::Symbol = :native, tree = nothing)
     end
     isd = _intercept_only_sd(fit)
     isd === nothing || (d[isd.group] = isd.sd)
+    if const_sd !== nothing
+        for (lab, j) in const_sd
+            d[lab] = exp(fit.theta[j])
+        end
+    end
     if split_logsd !== nothing
         grp, labels, sds, _ = split_logsd
         for (lab, sd) in zip(labels, sds)
