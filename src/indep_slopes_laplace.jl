@@ -161,6 +161,18 @@ _indep_clamps(::Val{:beta}) = (; sigma = (-15.0, 15.0, 3.0))
 _indep_clamps(::Val{:tweedie}) = (; sigma = (-15.0, 15.0))
 _indep_clamps(::Union{Val{:zinb},Val{:tnb},Val{:hnb}}) = (; mu = (-20.0, 20.0), sigma = (-20.0, 20.0))
 _indep_obsval(::Val, yv) = yv
+# #2049: the units of y for a kind whose mean has an IDENTITY link, so the random-effect SD start and
+# the optimiser coordinates of the mean block follow the response units. `nothing` (the default)
+# keeps the unit-free start and plain coordinates of the log-link / logit-link kinds. SkewNormal:
+# the residual SD of the least-squares mean fit. Without it a `(1 | g)` fit of y * 1e-4 started its
+# log SD 3000 sigma too high, took a first BFGS step of ~1e8 y-units in the mean coordinates
+# (curvature n / sigma^2), and ended on the lower search wall.
+_indep_y_scale(::Val, yv, Xμ, offset) = nothing
+function _indep_y_scale(::Val{:skew}, yv, Xμ, offset)
+    yo = offset === nothing ? yv : yv .- offset
+    s = std(yo .- Xμ * (Xμ \ yo))
+    return (isfinite(s) && s > 0) ? Float64(s) : nothing
+end
 _indep_nu_block(::Val) = :nu
 _indep_sigma_block(::Val) = :sigma
 # Per-observation auxiliary linear predictors (ησ, ην) from θ. The default is the plain
@@ -398,7 +410,8 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         θ0[1:k0] .= _starting_fit(() -> _indep_fixed_start(kind, fam, yv, Xμ, Xσ, Xν, nmμ, nmσ, nmν, g_tol))[1:k0]
     end
     offset === nothing || (θ0[1:pμ] .= _offset_start(θ0[1:pμ], Xμ, offset))   # #938
-    base = kind isa Val{:student} ? θ0[pμ+1] : log(0.3)
+    ysc = _indep_y_scale(kind, yv, Xμ, offset)         # #2049: units of y, or nothing
+    base = kind isa Val{:student} ? θ0[pμ+1] : ysc === nothing ? log(0.3) : log(0.3) + log(ysc)
     for k in 1:K
         sw = all(==(1.0), W[k]) ? 1.0 : max(std(W[k]), 1e-8)
         θ0[sdoffs[k]+1] = base - log(sw)
@@ -409,19 +422,25 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     end
     # BFGS first: on the near-flat slope-variance ridge L-BFGS stalled at a 1e18 line-search
     # probe (simulated growth data) while BFGS reaches drmTMB's optimum in 5–25 iterations.
+    # #2049: the optimiser runs in coordinates φ with θ = D .* φ, D = the units of y on the mean block
+    # and 1 elsewhere (all 1 for the other kinds, so their path is unchanged). The mean coefficients
+    # then have curvature of order n, like the log-scale coordinates, whatever the units of y; the
+    # absolute `g_tol` and the BFGS metric no longer depend on them.
+    D = ones(length(θ0)); ysc === nothing || (D[1:pμ] .= ysc)
+    nllD(φ) = nll(D .* φ)
     opts = Optim.Options(g_tol = g_tol, iterations = 1000, f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
-    function search(θs)
-        local r = Optim.optimize(nll, θs, Optim.BFGS(), opts; autodiff = :forward)
+    function search(φs)
+        local r = Optim.optimize(nllD, φs, Optim.BFGS(), opts; autodiff = :forward)
         for k in 1:8                                   # bounded restarts (see student.jl #827)
-            (Optim.converged(r) && nll(Optim.minimizer(r)) < 1e17) && break
-            local r2 = Optim.optimize(nll, Optim.minimizer(r), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
+            (Optim.converged(r) && nllD(Optim.minimizer(r)) < 1e17) && break
+            local r2 = Optim.optimize(nllD, Optim.minimizer(r), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
                                       opts; autodiff = :forward)
-            nll(Optim.minimizer(r2)) < nll(Optim.minimizer(r)) || break
+            nllD(Optim.minimizer(r2)) < nllD(Optim.minimizer(r)) || break
             r = r2
         end
         return r
     end
-    res = search(θ0)
+    res = search(θ0 ./ D)
     if kind isa Val{:beta} && start === nothing        # never below the fixed-effect model it contains (#2154)
         θnest = copy(θ0)
         θnest[sdoffs[1:K].+1] .= _INDEP_NESTED_LOGSD
@@ -483,9 +502,9 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
             last_b .= bkeep
         end
     end
-    θ̂ = Optim.minimizer(res)
+    θ̂ = D .* Optim.minimizer(res)
     nllhat = nll(θ̂)
-    gfinal = ForwardDiff.gradient(nll, θ̂)
+    gfinal = D .* ForwardDiff.gradient(nll, θ̂)         # gradient in the φ coordinates (chain rule)
     Hfinal = ForwardDiff.hessian(nll, θ̂)
     # Beta (#2154): `Optim.converged` also accepts a line search that could not move, so ask for a
     # stationary point; at a tiny sigma only the unit-free test can be met (the mean's curvature is ~ 1/σ²).
