@@ -1060,15 +1060,17 @@ anova(reduced, full) == lrtest(reduced, full)   # true
 anova(reduced::DrmFit, full::DrmFit) = lrtest(reduced, full)
 
 """
-    aicc(fit::DrmFit) -> Float64
+    aicc(fit::DrmFit; rule = :native) -> Float64
 
 Corrected Akaike information criterion (AICc) — the small-sample, second-order
 correction to [`aic`](@ref):
 
     AICc = AIC + 2k(k + 1) / (n − k − 1)
 
-with `k = dof(fit)` estimated parameters and `n = nobs(fit)` observations. The
-correction is always positive, so `aicc(fit) ≥ aic(fit)`, and it converges to
+with `k = dof(fit)` estimated parameters and `n = nobs(fit)` observations.
+`rule = :drmtmb` uses the free drmTMB count for both `k` and AIC. The default
+native rule is unchanged. The correction is always positive, so
+`aicc(fit) ≥ aic(fit)`, and it converges to
 `aic(fit)` as `n → ∞`. Prefer AICc over AIC when `n / k` is small (a common rule
 of thumb is `n / k < 40`). Like AIC, AICc compares models fit by **ML** on the
 same data; lower is better.
@@ -1084,13 +1086,14 @@ aicc(fit) > aic(fit)        # the correction is strictly positive
 isfinite(aicc(fit))         # finite whenever n - k - 1 > 0
 ```
 """
-function aicc(fit::DrmFit)
+function aicc(fit::DrmFit; rule::Symbol = :native)
+    _infocrit_rule(rule, "aicc")
     _va_infocrit_guard(fit, "aicc")
     _sentinel_infocrit_nan(fit, "aicc") && return NaN
-    k = dof(fit)
+    k = dof(fit; rule = rule)
     n = nobs(fit)
     n - k - 1 > 0 || return Inf
-    return aic(fit) + 2 * k * (k + 1) / (n - k - 1)
+    return aic(fit; rule = rule) + 2 * k * (k + 1) / (n - k - 1)
 end
 
 """

@@ -241,12 +241,19 @@ function deviance(fit::DrmFit)
 end
 
 """
-    dof_residual(fit::DrmFit) -> Int
+    dof_residual(fit::DrmFit; rule = :native) -> Int
 
 Residual degrees of freedom, `nobs(fit) - dof(fit)` (R's `df.residual`).
 Extends `StatsAPI.dof_residual`.
+
+`rule = :drmtmb` subtracts the free drmTMB count from [`dof`](@ref), so a split
+q=4 fit uses 13 rather than the 17 stored working coordinates. The default
+native rule is unchanged.
 """
-dof_residual(fit::DrmFit) = nobs(fit) - dof(fit)
+function dof_residual(fit::DrmFit; rule::Symbol = :native)
+    _infocrit_rule(rule, "dof_residual")
+    return nobs(fit) - dof(fit; rule = rule)
+end
 
 # #1071: name the integrator behind the printed logLik. `:LA` (the default) and
 # `:Laplace` give different logLik values for the same random-effect model: the
