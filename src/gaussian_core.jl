@@ -2097,6 +2097,30 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         # Asymmetric path: σ-phylo only, mean is fixed-effects.
         phylo_coupled &&
             error("drm (Gaussian): phylo_coupled=true requires matching phylo(1 | g) terms on mu and sigma")
+        # Refs #2000: ONE ordinary mean random intercept `(1 | h)` beside the σ-phylo intercept, ML. The
+        # plain asymmetric engine below has no latent field for `h`, so this shape goes to the dense joint
+        # Laplace engine (`_fit_gaussian_mean_ri_sigma_phylo`), the same objective drmTMB optimises: a
+        # constant-SD mean intercept and a constant-SD phylogenetic sigma intercept, no mean-sigma
+        # correlation. REML (`reml`) is NOT taken here: it falls through to the refusal below, unchanged.
+        if !reml && length(re) == 1 && isempty(sigma_re) && metav === nothing &&
+           re[1][1] isa ConstantTerm && re[1][1].n == 1       # a plain `(1 | h)`; every other form keeps the refusal below
+            what_ri = "Gaussian mean `(1 | $(re[1][2]))` with `phylo(1 | $(sigma_grp))` on sigma"
+            penalty === nothing || throw(ArgumentError(
+                "drm: `penalty` is not available for $what_ri (the penalized MAP fit needs the plain σ-phylo route)."))
+            profile_ci && throw(ArgumentError(
+                "drm: `profile_ci = true` is not available for $what_ri; profile the fit afterwards (`confint`)."))
+            (algorithm === :auto && sparse === nothing) || throw(ArgumentError(
+                "drm: `algorithm` and `sparse` are not implemented for $what_ri (dense Laplace engine)."))
+            has_missing_response && throw(ArgumentError(
+                "drm: $what_ri requires observed responses; remove incomplete rows first (`drm_listwise`)."))
+            mgrp = re[1][2]
+            ga_ri, Ga_ri = _group_index(getproperty(data, mgrp); col = mgrp)
+            gtip = _phylo_mean_leaf_index(phy, labels_sigma)       # rows -> tree tips, by name / tip index
+            Ctip = Matrix(Symmetric(sigma_phy_dense(phy)))         # raw tip covariance of the tree
+            fit = _fit_gaussian_mean_ri_sigma_phylo(fam, y, Xμ, Xσ, ga_ri, Ga_ri, mgrp, gtip,
+                                                    phy.n_leaves, Ctip, sigma_grp, nmμ, nmσ, g_tol)
+            return _withformula(fit, f)
+        end
         (isempty(re) && isempty(sigma_re) && metav === nothing) ||
             error("drm (Gaussian): the asymmetric σ-phylo route requires no additional " *
                   "random effects on the mean axis")

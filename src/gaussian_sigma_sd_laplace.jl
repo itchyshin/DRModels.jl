@@ -223,7 +223,8 @@ end
 # `mean_re` is `nothing` or (gidx, G, Zg, nmsd, grp, block); `sigma_re` is
 # (gidx, G, Zg, nmsd, grp, loading, Kmat-or-nothing, block, kind).
 function _fit_gaussian_sigma_sd_laplace(fam::Union{Gaussian,NegBinomial2,Gamma}, y, Xμ, Xσ, mean_re, sigma_re,
-                                        nmμ, nmσ, g_tol; se::Bool = true, corr::Bool = false, sdreg::Bool = false)
+                                        nmμ, nmσ, g_tol; se::Bool = true, corr::Bool = false, sdreg::Bool = false,
+                                        sd_start_b::Real = log(0.3))
     n = length(y)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     has_a = mean_re !== nothing
@@ -318,7 +319,9 @@ function _fit_gaussian_sigma_sd_laplace(fam::Union{Gaussian,NegBinomial2,Gamma},
         θ0[pμ+1] = log(0.5)
         has_a && (θ0[ia] .= Za \ fill(log(0.5), Ga))
     end
-    θ0[ib] .= Zb \ fill(log(0.3), Gb)
+    # `sd_start_b` is the start for the sigma-side log SD (default log 0.3, unchanged). A caller whose
+    # structured matrix is not on the unit-height scale shifts it (see `_fit_gaussian_mean_ri_sigma_phylo`).
+    θ0[ib] .= Zb \ fill(Float64(sd_start_b), Gb)
 
     what = "$(nameof(typeof(fam))) sigma random effect with an SD formula"
     θ̂, nllhat, conv, V, nll, grad! = _ordinary_laplace_optimize(
@@ -1401,4 +1404,40 @@ function _drm_gaussian_mean_sd_sigma_re(f::DrmFormula, fam::Gaussian, sdp, sdpp,
                                     block = nothing); disambiguate = true), :intercept)
     return _fit_gaussian_sigma_sd_laplace(fam, y, Xμ, Xσ, mean_spec, sigma_spec, nmμ, nmσ, g_tol;
                                           corr = corr, sdreg = true)
+end
+
+# ---------------------------------------------------------------------------------------------
+# Ordinary mean random intercept + phylogenetic sigma intercept, constant SDs (Refs #2000).
+#
+#   bf(y ~ x + (1 | h), sigma ~ 1 + phylo(1 | g)), Gaussian(); tree = tree
+#
+# drmTMB fits this with one joint Laplace approximation over the mean effects `u_h ~ N(0, sd_h² I)` and
+# the sigma effects `b_g ~ N(0, sd_g² C)`, with `C` the tip covariance of the tree and no mean-sigma
+# correlation. That is the model of the dense engine above (`_fit_gaussian_sigma_sd_laplace`): a mean
+# intercept with a constant SD, and a structured sigma intercept whose matrix `Kmat` is `C`. The `sd()`
+# formulas of that route are intercept-only here, so the SD design columns are single ones.
+#
+# Scale. The SD reported for the sigma effect is on the RAW branch-length scale of the tree, exactly as
+# the plain σ-phylo route (`_glsp_fit`, `phylo(1 | g)` with a fixed-effect mean) reports it, so adding a
+# mean `(1 | h)` does not change what `sd_sigma` means. `C` is therefore the raw tip covariance
+# `sigma_phy_dense(phy)`. The engine's SD start (log 0.3) is an absolute constant, which is a large SD on
+# a tree of height `c` (the failure behind #952); starting at `log 0.3 - ½ log c` is the unit-height start,
+# and because the optimiser is translation invariant in that one log-SD coordinate (the prior is
+# `C sd² = (C / c)(c sd²)`), it follows the unit-height path. No estimate is rescaled afterwards.
+#
+# Blocks: `:mu`, `:sigma`, `:resd_mu` (log SD of the mean intercept, named after its grouping factor),
+# `:resd_sigma` (log SD of the phylogenetic sigma intercept, `"g:sd_sigma"`, the name the plain σ-phylo
+# route uses). ML only.
+function _fit_gaussian_mean_ri_sigma_phylo(fam::Gaussian, y, Xμ, Xσ, ga::AbstractVector{<:Integer}, Ga::Int,
+                                           grpa, gb::AbstractVector{<:Integer}, Gb::Int, Cmat::AbstractMatrix,
+                                           grpb, nmμ, nmσ, g_tol)
+    n = length(y)
+    c = maximum(diag(Cmat))
+    unit_height = !(isfinite(c) && c > 0) || isapprox(c, 1.0; rtol = 1e-6)
+    shift = unit_height ? 0.0 : 0.5 * log(c)
+    mean_spec = (ga, Ga, ones(Ga, 1), [String(grpa)], grpa, :resd_mu)
+    sigma_spec = (gb, Gb, ones(Gb, 1), ["$(grpb):sd_sigma"], grpb, ones(n), Matrix{Float64}(Cmat),
+                  :resd_sigma, :structured)
+    return _fit_gaussian_sigma_sd_laplace(fam, y, Xμ, Xσ, mean_spec, sigma_spec, nmμ, nmσ, g_tol;
+                                          sd_start_b = log(0.3) - shift)
 end
