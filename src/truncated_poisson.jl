@@ -46,6 +46,17 @@ fit = drm(bf(@formula(y ~ x), @formula(hu ~ w)), TruncatedPoisson(); data = dat)
 """
 struct TruncatedPoisson end
 
+@inline function _truncated_poisson_logmass(y, eta, lf)
+    λ = exp(eta)
+    if λ < 0.001
+        # Factor λ out of expm1(λ) before taking logs. Expand
+        # log(expm1(λ)/λ) through λ^4 to preserve the score at y = 1.
+        correction = λ/2 + λ^2 * (1/24 - λ^2/2880)
+        return (y - 1) * eta - lf - correction
+    end
+    return y * eta - λ - lf - _log1mexp(-λ)
+end
+
 @drm_entry function drm(f::DrmFormula, fam::TruncatedPoisson; data, g_tol::Real = 1e-8,
              se::Bool = true, nAGQ::Union{Nothing,Int} = nothing)
     _drm_entry_guard(f, fam, data)   # #1027 #1022
@@ -235,11 +246,11 @@ function _fit_truncated_poisson(fam::TruncatedPoisson, y, Xμ, nmμ, g_tol;
     lf = [_logfactorial(round(Int, yi)) for yi in y]
     w = _ctl_weights(n)                  # prior weights: row log-lik multipliers (#931)
     function nll(θ)
-        ημ = clamp.(_eta_with_offset(Xμ, θ, offset), -30.0, 30.0)
+        ημ = _eta_with_offset(Xμ, θ, offset)
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            λ = exp(ημ[i])
-            s -= w[i] * ((y[i] * ημ[i] - λ - lf[i]) - _log1mexp(-λ))   # divide out P(0): zero-truncated
+            iszero(w[i]) && continue  # avoid 0 * Inf when exp(η) overflows
+            s -= w[i] * _truncated_poisson_logmass(y[i], ημ[i], lf[i])
         end
         return s
     end
