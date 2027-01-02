@@ -33,13 +33,18 @@ using Test, LinearAlgebra
     # damped Newton from the fitted effects
     w = vcat(fit.ranef[:g], fit.ranef[:g_logsigma], coef(fit, :mu), coef(fit, :sigma))
     for _ in 1:200
+        g = DRModels.ForwardDiff.gradient(F, w)
+        maximum(abs, g) < 1e-10 && break
         H = Symmetric(DRModels.ForwardDiff.hessian(F, w))
-        δ = (H + (isposdef(H) ? 0.0 : 1 - minimum(eigvals(H))) * I) \
-            DRModels.ForwardDiff.gradient(F, w)
+        δ = (H + (isposdef(H) ? 0.0 : 1 - minimum(eigvals(H))) * I) \ g
+        # Near the mode, the drop can be smaller than Float64 summation error.
+        # Compare the objective at the two Float64 points in higher precision.
+        current = F(BigFloat.(w))
         t = 1.0
-        while !(F(w .- t .* δ) <= F(w)) && t > 1e-8
+        while t > 1e-8 && !(F(BigFloat.(w .- t .* δ)) <= current)
             t /= 2
         end
+        t <= 1e-8 && break
         w .-= t .* δ
     end
     @test maximum(abs, DRModels.ForwardDiff.gradient(F, w)) < 1e-8

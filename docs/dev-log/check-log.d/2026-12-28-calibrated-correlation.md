@@ -1,0 +1,1 @@
+| 2026-12-28 | Experimental Gaussian structured correlation | Focused dense REML, constrained endpoints and installed draws | Verified the two-response REML kernel with exact -1 and +1 where defined. The fit with zero structured variance reports an undefined correlation. The new standalone option leaves existing inference routes in place. | Codex |

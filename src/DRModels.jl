@@ -153,6 +153,9 @@ include("locscale_sigma.jl")     # cluster ②: standalone sigma ~ 1+(1|g) RE on
 include("gaussian_locscale_phylo.jl")  # B1: Gaussian sigma~phylo(1|g) univariate route — separate/coupled/asymmetric + boundary CIs (Ayumi #2)
 include("phylo_penalty.jl")      # A4c: penalized-MAP phylo variance components — drmTMB's drm_phylo_penalty()
 include("inference.jl")
+include("calibrated_confset.jl")
+include("calibrated_correlation.jl")
+export calibrated_confset, calibrated_correlation_set
 include("bias_correct.jl")       # TMB-style epsilon-method bias correction (#227 B11)
 include("boundary_diagnostics.jl") # #724/#697: residual / structured variance-at-boundary advisory
 include("heritability.jl")       # comparative-biology derived ratios (h²/ICC) + CIs
