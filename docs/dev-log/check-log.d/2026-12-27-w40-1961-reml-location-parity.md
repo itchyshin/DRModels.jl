@@ -1,0 +1,2 @@
+| 2026-12-27 | Fixed Gaussian REML curvature (#1961) | Julia 1.13.5 on Studio and drmTMB 0.9.0 | Wave 40 passed 87 new and 433 existing checks. The isolated repair for `3d8d607f` and the later API commit `e9d9f3c7` each passed 99/99. Wave 40 lacks the explicit R interface. | Codex |
+| 2026-12-31 | #1961 profile comparisons after `95f4baa67` | Julia 1.13.5 | Original tests failed 21 of 87 checks on `5c09e96f7`. Separate ML and REML profiles passed 95 of 95. | Codex |
