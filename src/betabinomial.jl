@@ -358,12 +358,12 @@ function _fit_betabinomial_sigma_sd_regression(fam::BetaBinomial, successes, tri
               :sd => (pmu+psigma+1):(pmu+psigma+psd)]
     names = [:mu => nmmu, :sigma => nmsigma, :sd => nmsd]
     eta_mu = Xmu * theta_hat[1:pmu]
-    eta_sigma_fixed = Xsigma * theta_hat[(pmu+1):(pmu+psigma)]
+    eta_sigma_fixed = clamp.(Xsigma * theta_hat[(pmu+1):(pmu+psigma)], -15.0, 15.0)
     eta_sigma = eta_sigma_fixed .+ Zre[:, 1] .* mode_group[gidx]
     sd_group = exp.(Wsd * theta_hat[(pmu+psigma+1):end])
     means = Dict(:mu => _logistic.(eta_mu))
     observed = Dict(:mu => successes ./ trials)
-    scales = Dict(:sigma => exp.(eta_sigma),
+    scales = Dict(:sigma => _reported_sigma(eta_sigma, -15.0, 15.0),
                   :sigma_fixed => exp.(eta_sigma_fixed),
                   :sigma_random_effect => mode_group,
                   :sigma_group_index => Float64.(gidx), :sd_group => sd_group,
@@ -510,7 +510,7 @@ function _fit_betabinomial_sd_regression(fam::BetaBinomial, successes, trials,
     sd_group = exp.(Wsd * theta_hat[(pmu+psigma+1):end])
     means = Dict(:mu => _logistic.(Xmu * theta_hat[1:pmu]))
     observed = Dict(:mu => successes ./ trials)
-    scales = Dict(:sigma => exp.(Xsigma * theta_hat[(pmu+1):(pmu+psigma)]),
+    scales = Dict(:sigma => _reported_sigma(Xsigma * theta_hat[(pmu+1):(pmu+psigma)], -15.0, 15.0),
                   :sd_group => sd_group, :sd => sd_group[gidx],
                   :sd_group_index => Float64.(gidx), :trials => Float64.(nint),
                   :aghq_nodes => [Float64(nAGQ)])
@@ -550,7 +550,7 @@ function _fit_betabinomial_ranef(fam::BetaBinomial, s, ntr, Xμ, Xσ, gidx, G, n
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :resd => (pμ+pσ+1):(pμ+pσ+1)]
     names = [:mu => nmμ, :sigma => nmσ, :resd => [String(grp)]]
     means = Dict(:mu => _logistic.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => s ./ ntr)   # population μ (b=0)
-    scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]), :trials => Float64.(nint))
+    scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0), :trials => Float64.(nint))
     _record_clamps!(scales; sigma = (-15.0, 15.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
@@ -591,7 +591,7 @@ function _fit_betabinomial_corr_ranef(fam::BetaBinomial, s, ntr, Xμ, Xσ, xs, g
     blocks = [:mu => 1:pμ, :sigma => (pμ+1):(pμ+pσ), :recov => (pμ+pσ+1):(pμ+pσ+3)]
     names = [:mu => nmμ, :sigma => nmσ, :recov => ["$(grp):L11", "$(grp):L22", "$(grp):L21"]]
     means = Dict(:mu => _logistic.(Xμ * θ̂[1:pμ])); obs = Dict(:mu => s ./ ntr)
-    scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]), :trials => Float64.(nint))
+    scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0), :trials => Float64.(nint))
     _record_clamps!(scales; sigma = (-15.0, 15.0))
     _record_cond_fit_aghq!(scales, nll, θ̂, bcache, gidx, Zre)   # fitted-row modes for `fitted(fit)`
     return _withiterations(
@@ -645,7 +645,7 @@ function _fit_betabinomial(fam::BetaBinomial, s, ntr, Xμ, Xσ, nmμ, nmσ, g_to
     names = [:mu => nmμ, :sigma => nmσ]
     means = Dict(:mu => _logistic.(_eta_with_offset(Xμ, θ̂[1:pμ], offset)))           # fitted mean success probability
     obs = Dict(:mu => s ./ ntr)                             # observed proportion (for residuals)
-    scales = Dict(:sigma => exp.(Xσ * θ̂[(pμ+1):(pμ+pσ)]), :trials => Float64.(nint))
+    scales = Dict(:sigma => _reported_sigma(Xσ * θ̂[(pμ+1):(pμ+pσ)], -15.0, 15.0), :trials => Float64.(nint))
     _record_clamps!(scales; sigma = (-15.0, 15.0))
     fit = _withiterations(
         _withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n, converged, means, obs, scales), nll),

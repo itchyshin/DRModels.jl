@@ -1,0 +1,1 @@
+- **BetaBinomial fits store the dispersion scale used by the likelihood (Refs #2071).** When the guard on the log dispersion scale is active, the stored scale is now the guarded value.
