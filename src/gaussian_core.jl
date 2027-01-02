@@ -2303,7 +2303,8 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
         # name against the full tree, so it needs no re-indexing.
         obs_rows_cell = !phylo_mean_cell && structured !== nothing &&
             length(all_structured) == 1 && isempty(re) && isempty(sigma_re) &&
-            metav === nothing && algorithm in (:auto, :gls, :lbfgs)
+            (metav === nothing || structured[1] === :spatial) &&
+            algorithm in (:auto, :gls, :lbfgs)
         if phylo_mean_cell || obs_rows_cell
             keep = collect(response_observed)
             n_obs = count(keep)
@@ -2341,7 +2342,8 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 end
             end
             y = Float64.(y[keep]); Xμ = Xμ[keep, :]; Xσ = Xσ[keep, :]
-            data = NamedTuple{(grp_ms,)}((labels_kept,))
+            data = metav === nothing ? NamedTuple{(grp_ms,)}((labels_kept,)) :
+                NamedTuple{(grp_ms, metav)}((labels_kept, getproperty(data, metav)[keep]))
             response_observed = trues(n_obs)
             has_missing_response = false
         elseif !(isempty(re) && isempty(sigma_re) && structured === nothing &&
@@ -2466,12 +2468,12 @@ function _drm_gaussian_fit(f::DrmFormula, fam::Gaussian; data, K = nothing, A = 
                 # height × the tip correlation, so the model and logLik are
                 # drmTMB's exactly; only the SD's unit differs.
                 Cmat = sigma_phy_dense(phy; σ²_phy = 1.0)
-            elseif kind === :relmat || kind === :animal
+            elseif kind === :relmat || kind === :animal || kind === :spatial
                 gidx, G = _group_index(getproperty(data, grp); col = grp)
                 Cmat = _resolve_structured_matrix(kind, grp, G; K = K, A = A, tree = tree, coords = coords)
             else
                 throw(ArgumentError("drm: `$(kind)(1 | $grp)` is not implemented alongside " *
-                    "`meta_V(...)`; phylo, relmat and animal are."))
+                    "`meta_V(...)`; phylo, relmat, animal and spatial are."))
             end
             push!(comps, (gidx, G, Matrix(_pd_chol_or_throw(Cmat, "the `$(kind)(1 | $grp)` covariance alongside `meta_V(...)`").L), String(grp)))
         end

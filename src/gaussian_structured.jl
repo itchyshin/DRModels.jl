@@ -283,9 +283,8 @@ function _structured_group_index(kind::Symbol, grp::Symbol, labels, tree)
 end
 
 # Resolve one structured marker to its fixed G×G correlation/relatedness matrix
-# from the keyword args. Used by the two-component path (relmat/animal/phylo;
-# spatial (fixed median-distance range) is not yet supported alongside a second
-# component — tracked as a follow-up).
+# from the keyword args. Used by the `meta_V(...)` structured path and the
+# two-component path (relmat/animal/phylo/spatial).
 function _resolve_structured_matrix(kind::Symbol, grp::Symbol, G::Int; K, A, tree, coords)
     Cmat = if kind === :relmat
         K === nothing && error("relmat(1 | $grp) needs `K = …`")
@@ -297,8 +296,10 @@ function _resolve_structured_matrix(kind::Symbol, grp::Symbol, G::Int; K, A, tre
         tree === nothing && error("phylo(1 | $grp) needs `tree = …`")
         _phylo_correlation(tree)
     else  # :spatial
-        error("spatial(1 | $grp) is not yet supported as one of two structured components " *
-              "(not yet wired for the fixed median-distance kernel); use it as the only structured marker")
+        coords === nothing && error("spatial(1 | $grp) needs `coords = …`")
+        _require_finite_inputs(; coords=coords)
+        G >= 2 || error("spatial(1 | $(grp)) needs at least 2 distinct sites; got G=$(G).")
+        _gaussian_spatial_sd_kernel(coords, G, grp)
     end
     size(Cmat) == (G, G) ||
         error("structured matrix for `$grp` must be $(G)×$(G) (the number of `$grp` levels)")
