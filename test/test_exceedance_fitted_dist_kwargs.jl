@@ -1,6 +1,7 @@
 using Test
 using DRModels
 using Random
+using Distributions: Normal, cdf, ccdf
 
 @testset "exceedance and fitted_distribution keyword forwarding" begin
     rng = Random.Xoshiro(1378)
@@ -112,13 +113,20 @@ using Random
         @test_throws ArgumentError fitted_distribution(biv_fit, nd; response=1)
     end
 
-    @testset "random-effect fit refusals" begin
+    @testset "random-effect fits: exceedance values, fitted_distribution refusals" begin
         re_fit = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)),
                      Gaussian(); data)
-        @test_throws ArgumentError exceedance(re_fit, 1.0)
-        @test_throws ArgumentError exceedance(re_fit; threshold=1.0)
-        @test_throws ArgumentError exceedance(re_fit, 1.0, nd; lower_tail=true)
-        @test_throws ArgumentError exceedance(re_fit, 1.0; newdata=nd, lower_tail=true)
+        beta = coef(re_fit, :mu)
+        sigma = exp(only(coef(re_fit, :sigma)))
+        # Fitted rows are conditional on the modes; `newdata` is population level.
+        conditional = fitted(re_fit)
+        @test !(conditional ≈ beta[1] .+ beta[2] .* data.x)
+        on_rows = ccdf.(Normal.(conditional, sigma), 1.0)
+        on_new = cdf.(Normal.(beta[1] .+ beta[2] .* nd.x, sigma), 1.0)
+        @test exceedance(re_fit, 1.0) ≈ on_rows
+        @test exceedance(re_fit; threshold=1.0) ≈ on_rows
+        @test exceedance(re_fit, 1.0, nd; lower_tail=true) ≈ on_new
+        @test exceedance(re_fit, 1.0; newdata=nd, lower_tail=true) ≈ on_new
         @test_throws ArgumentError fitted_distribution(re_fit)
         @test_throws ArgumentError fitted_distribution(re_fit, nd)
         @test_throws ArgumentError fitted_distribution(re_fit, nd; response=nothing)
