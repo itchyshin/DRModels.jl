@@ -54,7 +54,13 @@ function _extract_ordinary_biv_re(rhs, axes::Tuple{Symbol,Symbol} = (:mu1, :mu2)
             if !haskey(spec, p) && inner isa FunctionTerm && inner.f === (|) &&
                inner.args[1] isa ConstantTerm && inner.args[1].n == 1 &&
                inner.args[2] isa Term && t.args[2] isa Term
-                spec[p] = (inner.args[2].sym, t.args[2].sym)
+                label = inner.args[2].sym
+                # Match drmTMB's validate_random_mu_covariance_label for both mean and scale pairs.
+                label in (:mu, :mu1, :mu2, :sigma, :sigma1, :sigma2, :rho, :rho12, :nu,
+                          :skew, :kurtosis, :shape, :zi, :hu, :zoi, :coi, :phi) && throw(ArgumentError(
+                    "drm: covariance-block label `$label` is reserved for a model parameter. " *
+                    "Use a neutral label such as `p` or `q`."))
+                spec[p] = (label, t.args[2].sym)
             else
                 push!(keep, t)
             end
