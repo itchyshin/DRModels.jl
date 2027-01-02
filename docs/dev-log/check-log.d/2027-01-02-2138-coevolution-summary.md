@@ -1,0 +1,1 @@
+| 2027-01-02 | **coevolution_summary drmTMB parity** (Refs #2138, #2039) | Totoro Julia 1.10.12 (`test_coevolution_summary_drmtmb.jl`, `test_coevo_accessors.jl`, `test_associate_corpairs_coevolution_parity.jl`) | PASS 685/0/0 (412 + 51 + 222) in 82.3s; `rule = :drmtmb` matches drmTMB 0.9.0 unit-height report | Antigravity |
