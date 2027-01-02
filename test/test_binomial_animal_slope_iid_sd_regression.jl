@@ -40,7 +40,14 @@ function dense_binomial_animal_slope_iid_laplace(y, X, animal_index, iid_index,
             end
             rate *= 0.5
         end
-        rate > 1e-8 || error("independent animal-slope-plus-IID Laplace mode did not converge")
+        # No descent step: a rounding stall at the optimum (seen on arm64
+        # Julia 1.13.5 where dot(grad, step) ~ 6.8e-16 << eps(J), #2135) is
+        # accepted only when the Newton decrement, which bounds the remaining
+        # objective gap, is negligible.
+        if rate <= 1e-8
+            dot(grad, step) < 1e-9 && break
+            error("independent animal-slope-plus-IID Laplace mode did not converge")
+        end
     end
     eta = eta_fixed + M * u
     p = 1.0 ./ (1.0 .+ exp.(-eta))
