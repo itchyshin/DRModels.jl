@@ -1,0 +1,1 @@
+- Added R-bridge Wald, profile, and parametric bootstrap interval parity receipts (`tools/parity_reml_location_scale.R`, `docs/dev-log/evidence/parity-intervals.tsv`, `test/test_parity_reml_location_scale.jl`) for `gaussian_reml_location_scale` (`bf(y ~ x, sigma ~ z), REML = TRUE`) against installed `drmTMB 0.9.0` (Refs #563).
