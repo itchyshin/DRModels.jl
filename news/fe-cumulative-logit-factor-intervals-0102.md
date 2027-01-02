@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `fe_cumulative_logit_factor` (`bf(score ~ x + g), family = cumulative_logit()`), closing interval evidence for an ordered-response factor predictor (`score ~ x + g`) under `cumulative_logit()` (Refs #563, Refs #473).
