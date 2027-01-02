@@ -1,0 +1,1 @@
+- Added R-bridge Wald, profile, and parametric bootstrap interval parity receipts (`tools/parity_fe_zero_one_beta_zoi_coi_pred.R`, `docs/dev-log/evidence/parity-intervals.tsv`, `test/test_parity_fe_zero_one_beta_zoi_coi_pred.jl`) for `fe_zero_one_beta_zoi_coi_pred` (`bf(y ~ x, sigma ~ z, zoi ~ w, coi ~ v), family = zero_one_beta()`) against installed `drmTMB 0.9.0` (Refs #563).
