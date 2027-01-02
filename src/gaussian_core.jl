@@ -3863,18 +3863,282 @@ function _sigma_all_rows(fit::DrmFit)
 end
 
 """
-    corpairs(fit)
+    corpairs(fit; format = :default)
 
-Fitted between-response residual correlation(s) — drmTMB's `corpairs()`. For a
-bivariate co-scale model this is the per-observation `ρ12 = tanh(Xρ·β̂_ρ)`
-(constant when `rho12 ~ 1`, varying when `rho12 ~ x`). Univariate models have no
-between-response correlation and return an empty `Dict`.
+Fitted between-response residual correlation(s) — drmTMB's `corpairs()`.
 
-For random-effect (within-group) correlations, see [`vc`](@ref).
+With the default `format = :default`:
+- For a bivariate co-scale model this returns the per-observation
+  `ρ12 = RHO_GUARD * tanh(Xρ·β̂_ρ)` (`Vector{Float64}`, constant when `rho12 ~ 1`,
+  varying when `rho12 ~ x`).
+- Univariate models have no between-response correlation and return an empty `Dict`.
+
+With `format = :table`, returns a `Tables.jl`-compatible column table (`NamedTuple`
+of vectors) with the exact 22 columns, names, and order of drmTMB's `corpairs()`
+output: `level`, `group`, `block`, `from_dpar`, `to_dpar`, `from_coef`, `to_coef`,
+`from_response`, `to_response`, `class`, `parameter`, `estimate`, `min`, `max`,
+`n_values`, `link_estimate`, `link_min`, `link_max`, `modelled`, `constant`,
+`Symbol("conf.status")`, and `interval_source`. Fits with no reported correlation
+return a zero-row table with those 22 columns. For a univariate Gaussian fit with a
+correlated group block, `y ~ x + (1 + x | g)`, the table has one `level = "group"` row per
+block with the fitted intercept-slope correlation,
+`C[1,2] / sqrt(C[1,1] * C[2,2])` for `C = vc(fit)[:g]`; only the table reports it. No profile interval is computed for
+these correlations yet (`conf.status = "not_requested"`,
+`interval_source = "not_available"`).
+
+For the random-effect covariance itself, see [`vc`](@ref).
 """
-function corpairs(fit::DrmFit)
-    haskey(fit.scales, :rho12) && return fit.scales[:rho12]
-    return Dict{Symbol,Vector{Float64}}()
+function corpairs(fit::DrmFit; format::Symbol = :default)
+    format in (:default, :table) || throw(ArgumentError(
+        "corpairs: `format` must be :default or :table; got $(repr(format))"))
+    if format === :default
+        haskey(fit.scales, :rho12) && return fit.scales[:rho12]
+        return Dict{Symbol,Vector{Float64}}()
+    end
+    return _corpairs_table(fit)
+end
+
+const _CORPAIRS_TABLE_COLS = (
+    :level, :group, :block, :from_dpar, :to_dpar,
+    :from_coef, :to_coef, :from_response, :to_response,
+    :class, :parameter,
+    :estimate, :min, :max, :n_values,
+    :link_estimate, :link_min, :link_max,
+    :modelled, :constant,
+    Symbol("conf.status"), :interval_source,
+)
+
+# Guarded Fisher-z link matching drmTMB's `guarded_correlation_link(x, guard = 0.999999)`.
+const _CORPAIRS_LINK_GUARD = 0.999999
+_corpairs_guarded_link(x::Real) = atanh(clamp(Float64(x) / _CORPAIRS_LINK_GUARD, -1.0 + 1e-12, 1.0 - 1e-12))
+
+function _corpairs_flatten_plus(term)
+    if term isa Tuple
+        return reduce(vcat, (_corpairs_flatten_plus(t) for t in term); init = Any[])
+    elseif term isa FunctionTerm && term.f === (+)
+        return reduce(vcat, (_corpairs_flatten_plus(a) for a in term.args); init = Any[])
+    end
+    return Any[term]
+end
+
+function _corpairs_re_lhs_coefs(lhs_term)
+    parts = _corpairs_flatten_plus(lhs_term)
+    has_zero = any(t -> t isa ConstantTerm && t.n == 0, parts)
+    has_one = any(t -> t isa ConstantTerm && t.n == 1, parts)
+    coefs = String[]
+    if has_one || !has_zero
+        push!(coefs, "(Intercept)")
+    end
+    for t in parts
+        t isa ConstantTerm && continue
+        if t isa Term
+            push!(coefs, String(t.sym))
+        else
+            push!(coefs, string(t))
+        end
+    end
+    return coefs
+end
+
+# Extract `(block, from_coef, to_coef)` for a correlated group random-effect block on `:mu`
+# from `fit.formula`, matching drmTMB's `corpairs()` metadata.
+function _corpairs_mu_group_meta(fit::DrmFit, group::AbstractString)
+    f = fit.formula
+    if f isa DrmFormula
+        for (dpar, rhs) in f.forms
+            dpar === :mu || continue
+            terms = rhs isa Tuple ? collect(rhs) : Any[rhs]
+            for t in terms
+                t isa FunctionTerm && t.f === (|) && length(t.args) == 2 || continue
+                t.args[2] isa Term && String(t.args[2].sym) == group || continue
+                lhs_t = t.args[1]
+                blk::Union{Missing,String} = missing
+                if lhs_t isa FunctionTerm && lhs_t.f === (|) && length(lhs_t.args) == 2 &&
+                   lhs_t.args[2] isa Term
+                    blk = String(lhs_t.args[2].sym)
+                    lhs_t = lhs_t.args[1]
+                end
+                coefs = _corpairs_re_lhs_coefs(lhs_t)
+                if length(coefs) == 2
+                    return (block = blk, from_coef = coefs[1], to_coef = coefs[2])
+                end
+            end
+        end
+    end
+    return (block = missing, from_coef = missing, to_coef = missing)
+end
+
+function _corpairs_random_class(from_dpar::AbstractString, from_coef, to_coef, to_dpar::AbstractString)
+    from_fam = replace(from_dpar, r"[0-9]+$" => "")
+    to_fam = replace(to_dpar, r"[0-9]+$" => "")
+    from_int = !ismissing(from_coef) && from_coef == "(Intercept)"
+    to_int = !ismissing(to_coef) && to_coef == "(Intercept)"
+    if from_fam == "mu" && to_fam == "mu"
+        from_int && to_int && return "mean-mean"
+        !from_int && !to_int && return "slope-slope"
+        return "mean-slope"
+    elseif from_fam == "sigma" && to_fam == "sigma"
+        from_dpar != to_dpar && return "scale-scale"
+        from_int && to_int && return "scale-scale"
+        !from_int && !to_int && return "malleability"
+        return "scale-slope"
+    elseif (from_fam == "mu" && to_fam == "sigma") || (from_fam == "sigma" && to_fam == "mu")
+        from_int && to_int && return "mean-scale"
+        from_fam == "mu" && !from_int && to_int && return "slope-scale"
+        from_fam == "sigma" && from_int && !to_int && return "slope-scale"
+        return "mean-scale-slope"
+    end
+    return "$(from_dpar)-$(to_dpar)"
+end
+
+# Ordered `(group, cor)` entries for the 2x2 correlated group blocks on univariate Gaussian fits.
+# It reads the same fitted group covariance as `vc` (so the two agree) and only for the 2x2
+# correlated blocks the Gaussian route stores: the `(1 + x | g)` log-Cholesky `:recov` triple, the
+# `sdtarget_*` + `:recov` layout of a block beside other random terms, and the SD /
+# partial-correlation `:recov` layout. Anything else (other families, bivariate fits, SD
+# regression, scalar or structured components, q > 2 blocks) is left out.
+function _group_slope_correlation_entries(fit::DrmFit)
+    entries = NamedTuple{(:group, :cor),Tuple{String,Float64}}[]
+    fit.family isa Gaussian || return entries
+    (_is_biv_ordinary_re_fit(fit) || _is_biv_sigma_re_fit(fit)) && return entries
+    _split_logsd_decode(fit) === nothing || return entries
+    cov2cor(Σ) = Σ[1, 2] / sqrt(Σ[1, 1] * Σ[2, 2])
+    corr_theta = _corr_theta_decode(fit)
+    if corr_theta !== nothing
+        for b in corr_theta.blocks
+            size(b.covariance) == (2, 2) &&
+                push!(entries, (group = String(b.group), cor = cov2cor(b.covariance)))
+        end
+        return entries
+    end
+    _has_sd_regression_block(fit) && return entries
+    for (p, r) in fit.blocks
+        p === :recov || continue
+        _recov_scalar_logsd(fit, r) === nothing || continue
+        if _recov_is_sd_corr(fit)
+            grp, _, sds, Σ = _recov_sd_corr_decode(fit, r)
+            length(sds) == 2 && push!(entries, (group = String(grp), cor = cov2cor(Σ)))
+        elseif length(r) == 3
+            a, b, cc = fit.theta[r]               # log L11, log L22, L21 (as in `vc`)
+            l11 = exp(a); l22 = exp(b)
+            Σ = [l11^2 cc*l11; cc*l11 cc^2+l22^2]
+            nm = first(cn[2] for cn in fit.coefnames if cn[1] === :recov)[1]   # "g:L11"
+            push!(entries, (group = String(split(nm, ":")[1]), cor = cov2cor(Σ)))
+        end
+    end
+    return entries
+end
+
+function _corpairs_table(fit::DrmFit)
+    level = String[]
+    group = Union{Missing,String}[]
+    block = Union{Missing,String}[]
+    from_dpar = String[]
+    to_dpar = String[]
+    from_coef = Union{Missing,String}[]
+    to_coef = Union{Missing,String}[]
+    from_response = Union{Missing,String}[]
+    to_response = Union{Missing,String}[]
+    class = String[]
+    parameter = String[]
+    estimate = Float64[]
+    min_col = Float64[]
+    max_col = Float64[]
+    n_values = Int[]
+    link_estimate = Float64[]
+    link_min = Float64[]
+    link_max = Float64[]
+    modelled = Bool[]
+    constant = Bool[]
+    conf_status = String[]
+    interval_source = String[]
+
+    function push_row!(; lvl, grp, blk, fd, td, fc, tc, fr, tr, cls, parm,
+                         est, mn, mx, nv, lest, lmin, lmax, mod)
+        push!(level, lvl)
+        push!(group, grp)
+        push!(block, blk)
+        push!(from_dpar, fd)
+        push!(to_dpar, td)
+        push!(from_coef, fc)
+        push!(to_coef, tc)
+        push!(from_response, fr)
+        push!(to_response, tr)
+        push!(class, cls)
+        push!(parameter, parm)
+        push!(estimate, est)
+        push!(min_col, mn)
+        push!(max_col, mx)
+        push!(n_values, nv)
+        push!(link_estimate, lest)
+        push!(link_min, lmin)
+        push!(link_max, lmax)
+        push!(modelled, mod)
+        push!(constant, isfinite(mn) && isfinite(mx) && (mx - mn) <= CORPAIRS_CONSTANT_TOL)
+        push!(conf_status, "not_requested")
+        push!(interval_source, "not_available")
+    end
+
+    if haskey(fit.scales, :rho12) && !isempty(fit.scales[:rho12])
+        ρ = fit.scales[:rho12]
+        η = _rho12_eta(fit)
+        ncoef = 0
+        for (pp, r) in fit.blocks
+            pp === :rho12 && (ncoef = length(r))
+        end
+        fr, tr = if fit.formula isa BivariateDrmFormula
+            String(fit.formula.response1), String(fit.formula.response2)
+        else
+            "y1", "y2"
+        end
+        push_row!(
+            lvl = "residual", grp = missing, blk = missing,
+            fd = "residual", td = "residual",
+            fc = missing, tc = missing,
+            fr = fr, tr = tr,
+            cls = "residual", parm = "rho12",
+            est = mean(ρ), mn = minimum(ρ), mx = maximum(ρ), nv = length(ρ),
+            lest = mean(η), lmin = minimum(η), lmax = maximum(η),
+            mod = ncoef > 1,
+        )
+    else
+        resp = fit.formula isa DrmFormula ? String(fit.formula.response) : missing
+        for e in _group_slope_correlation_entries(fit)
+            meta = _corpairs_mu_group_meta(fit, e.group)
+            fc, tc, blk = meta.from_coef, meta.to_coef, meta.block
+            parm = if ismissing(fc) || ismissing(tc)
+                ismissing(blk) ? "cor((Intercept),slope | $(e.group))" :
+                    "cor((Intercept),slope | $(blk) | $(e.group))"
+            elseif ismissing(blk)
+                "cor($(fc),$(tc) | $(e.group))"
+            else
+                "cor($(fc),$(tc) | $(blk) | $(e.group))"
+            end
+            cls = ismissing(fc) || ismissing(tc) ? "mean-slope" :
+                _corpairs_random_class("mu", fc, tc, "mu")
+            lval = _corpairs_guarded_link(e.cor)
+            push_row!(
+                lvl = "group", grp = e.group, blk = blk,
+                fd = "mu", td = "mu",
+                fc = fc, tc = tc,
+                fr = resp, tr = resp,
+                cls = cls, parm = parm,
+                est = e.cor, mn = e.cor, mx = e.cor, nv = 1,
+                lest = lval, lmin = lval, lmax = lval,
+                mod = false,
+            )
+        end
+    end
+
+    return NamedTuple{_CORPAIRS_TABLE_COLS}((
+        level, group, block, from_dpar, to_dpar,
+        from_coef, to_coef, from_response, to_response,
+        class, parameter,
+        estimate, min_col, max_col, n_values,
+        link_estimate, link_min, link_max,
+        modelled, constant,
+        conf_status, interval_source,
+    ))
 end
 
 """
