@@ -98,6 +98,13 @@ function bias_correct(fit::DrmFit, g::Function; level::Real = 0.95)
     _is_fixed_prior_fit(fit) && fit.estim_method === :MAP && throw(ArgumentError("bias_correct: intervals are not qualified for $(_prior_kind_label(fit)) MAP fits"))
     θ̂ = coef(fit)
     V = vcov(fit)
+    # A coordinate the fit held at 0 is a constant: it adds no variance.
+    pinned = _pinned_coords(fit)
+    if !isempty(pinned) && !all(isnan, V)
+        V = copy(V)
+        V[pinned, :] .= 0
+        V[:, pinned] .= 0
+    end
     return _bias_correct(g, θ̂, V; level = level, all_flagged = fit.uncertainty === :boundary_all)
 end
 

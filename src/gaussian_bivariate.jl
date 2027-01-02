@@ -1523,7 +1523,9 @@ function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         copyto!(g, gg)
         return g
     end
-    V = q4_vcov ? _q4_fd_vcov(prob, Q_cond, θ̂; n_newton = q4_n_newton) :
+    q4_converged = r.converged && _q2_lambda_admissible(Matrix{Float64}(r.Λ))
+    V = q4_vcov ? _q4_fd_vcov(prob, Q_cond, θ̂; n_newton = q4_n_newton, pinned = rng(6)[lc_zero],
+                              reml = method === :REML, converged = q4_converged) :
         fill(NaN, length(θ̂), length(θ̂))
 
     β̂ = r.β
@@ -1553,12 +1555,12 @@ function _fit_bivariate_q4_structured(f::BivariateDrmFormula, fam::Gaussian, dat
             nothing,
         prob = prob,
         n_newton = q4_n_newton,
+        lc_zero = lc_zero,
     )
     # #509: the optimiser reported success at a numerically singular Λ
     # (saturated fixture, cond(Λ) = 1.3e12). Gate the public flag on the same
     # Λ-admissibility notion the q2 route's #503 guard uses — the estimates
     # stay available; success is just not claimed at an inadmissible Λ.
-    q4_converged = r.converged && _q2_lambda_admissible(Matrix{Float64}(r.Λ))
     fit = DrmFit(fam, blocks, names, θ̂, V, r.loglik, length(y1), q4_converged, means, obs, scales)
     fit = method === :REML ? _withreml(fit, reml_ll, ml_ll) : fit
     return _withranef(_withformula(_withnll(fit, nll, nllgrad!), f), re)
@@ -1745,7 +1747,10 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
     # at θ̂. Under method = :REML this is θ̂_reml, so V is the ML curvature at the
     # REML point; the restricted-penalty curvature (−0.5·∂²logdet S/∂θ²) is
     # omitted, mirroring the q=2 σ-phylo REML route (gaussian_locscale_phylo.jl).
-    V = q4_vcov ? _q4_fd_vcov(prob, Q_cond, θ̂; n_newton = q4_n_newton, u0 = u_hat) :
+    q4_converged = r.converged && _q2_lambda_admissible(Matrix{Float64}(r.Λ))
+    V = q4_vcov ? _q4_fd_vcov(prob, Q_cond, θ̂; n_newton = q4_n_newton, u0 = u_hat,
+                              pinned = rng(6)[lc_zero], reml = method === :REML,
+                              converged = q4_converged) :
         fill(NaN, length(θ̂), length(θ̂))
 
     β̂ = r.β
@@ -1772,9 +1777,9 @@ function _fit_bivariate_q4_phylo(f::BivariateDrmFormula, fam::Gaussian, data, fi
         species = species,
         prob = prob,                 # AugProblem — lets profile_sigma_a re-optimise the marginal
         n_newton = q4_n_newton,      # the inner-mode iteration count this fit used
+        lc_zero = lc_zero,
     )
     # #509: same Λ-admissibility gate as the structured constructor above.
-    q4_converged = r.converged && _q2_lambda_admissible(Matrix{Float64}(r.Λ))
     fit = DrmFit(fam, blocks, names, θ̂, V, r.loglik, length(y1), q4_converged, means, obs, scales)
     fit = method === :REML ? _withreml(fit, reml_ll, ml_ll) : fit
     if method === :REML
@@ -1824,8 +1829,32 @@ end
 
 _q2_phylocov_names() = ["Sigma_a:L11", "Sigma_a:L21", "Sigma_a:L22"]
 
+# The coordinates of `fit.theta` that the fit held at 0 instead of estimating: the cross-block
+# log-Cholesky entries of a split q = 4 fit (`_q4_block_lc_zero`). Empty for every other fit.
+function _pinned_coords(fit)
+    re = fit.ranef
+    (re isa NamedTuple && haskey(re, :lc_zero)) || return Int[]
+    return collect(Int, _block_range(fit, :phylocov)[re.lc_zero])
+end
+
+# The block of `V` (indexed as `fit.theta`) that belongs to the estimated coordinates.
+function _estimated_block(fit, V::AbstractMatrix)
+    pinned = _pinned_coords(fit)
+    (isempty(pinned) || size(V, 1) != length(fit.theta)) && return V
+    free = setdiff(axes(V, 1), pinned)
+    return V[free, free]
+end
+
+# `pinned` coordinates were held at 0 by the optimiser. The likelihood is not at a maximum in
+# them, so only the Hessian of the other coordinates is a curvature at the optimum (#2024).
+# Their rows and columns are NaN: no variance was estimated. A positive definite block is still
+# not a covariance away from the maximum, so such a fit (`pinned` non-empty) gets all `NaN` when
+# it did not converge, or the objective it fitted (restricted when `reml`) is not stationary at `θ`.
+# The score alone does not do it: with a variance collapsed to 0 it can vanish far below the maximum.
 function _q4_fd_vcov(prob::AugProblem, Q_cond::SparseMatrixCSC, θ::Vector{Float64};
-                     h::Real = 1e-4, n_newton::Int = 40, u0 = nothing)
+                     h::Real = 1e-4, n_newton::Int = 40, u0 = nothing,
+                     pinned::AbstractVector{<:Integer} = Int[], reml::Bool = false,
+                     converged::Bool = true)
     # S5 change (c): warm u0 into every perturbed evaluation's inner Newton
     # (u0 = nothing, the pre-S5 default, is unaffected -- still goes
     # straight to the cold robust path).
@@ -1837,7 +1866,83 @@ function _q4_fd_vcov(prob::AugProblem, Q_cond::SparseMatrixCSC, θ::Vector{Float
             return Float64[]      # a failed probe: reported as `ok = false` below
         end
     end
-    return _q4_fd_vcov_from_grad(grad_at, θ; h = h)
+    isempty(pinned) && return _q4_fd_vcov_from_grad(grad_at, θ; h = h)
+    n = length(θ)
+    free = setdiff(1:n, pinned)
+    # The Hessian is taken in unit-free coordinates `θ ./ u`: a mean coefficient is in units of
+    # its response over its design column, and the covariance-factor entry between the two mean
+    # effects is in units of the second response. An absolute step, and the inner-mode tolerance
+    # of a warm start (looser than a cold one), gave Wald intervals several times too narrow for
+    # responses in large units (#2024).
+    units = _q4_coord_units(prob, n)
+    u = units[free]
+    function grad_free(t)
+        full = copy(θ)
+        full[free] = t .* u
+        g = marginal_and_exact_grad(prob, Q_cond, full; u0 = nothing, n_newton = n_newton)[2]
+        return all(isfinite, g) ? g[free] .* u : Float64[]
+    end
+    V = _derived_vcov(_q4_fd_vcov_from_grad(grad_free, θ[free] ./ u; h = h), free) do v
+        out = fill(NaN, n, n)
+        out[free, free] .= v .* u .* u'
+        out
+    end
+    any(isfinite, V) || return V
+    converged &&
+        _q4_is_stationary(_q4_fitted_score(prob, Q_cond, θ; reml = reml, n_newton = n_newton),
+                          V, units, free) && return V
+    @warn "This split q = 4 fit did not converge to a maximum. Wald standard errors are " *
+          "withheld." maxlog = 1
+    return fill(NaN, n, n)
+end
+
+# Score of the fitted objective at `θ`: of the marginal likelihood, or under REML of the
+# restricted likelihood, which has no score in the mean and scale coefficients (they are
+# integrated out). `NaN` where it can not be evaluated.
+function _q4_fitted_score(prob::AugProblem, Q_cond::SparseMatrixCSC, θ::Vector{Float64};
+                          reml::Bool, n_newton::Int)
+    reml || return marginal_and_exact_grad(prob, Q_cond, θ; u0 = nothing, n_newton = n_newton)[2]
+    k1, k2, ks1, ks2, kr = beta_widths(prob)
+    o = cumsum([0, k1, k2, ks1, ks2])
+    idx = vcat((o[5] + 1):(o[5] + kr), (length(θ) - 9):length(θ))
+    beta0 = (mu1 = θ[(o[1] + 1):o[2]], mu2 = θ[(o[2] + 1):o[3]],
+             s1 = θ[(o[3] + 1):o[4]], s2 = θ[(o[4] + 1):o[5]])
+    g = zeros(length(θ))
+    g[idx] = reml_nll_and_exact_grad(prob, Q_cond, θ[idx]; beta0 = beta0, n_newton = n_newton)[2]
+    return g
+end
+
+# The log-likelihood one more Newton step is predicted to gain, `g' V g / 2`, which does not
+# depend on units. Above this the point is not taken for the maximum: 0.05 is an estimate about
+# 0.3 standard errors from it.
+const _Q4_SPLIT_MAX_GAIN = 0.05
+
+# `free` coordinates with a variance enter the predicted gain. One flagged flat (`NaN` in `V`)
+# has no variance, so its score per unit must be small.
+function _q4_is_stationary(g::Vector{Float64}, V::Matrix{Float64}, units::Vector{Float64},
+                           free::Vector{Int})
+    all(isfinite, g[free]) || return false
+    est = filter(i -> isfinite(V[i, i]), free)
+    flat = setdiff(free, est)
+    all(i -> abs(g[i] * units[i]) <= _Q4_SPLIT_MAX_GAIN, flat) || return false
+    return dot(g[est], V[est, est], g[est]) / 2 <= _Q4_SPLIT_MAX_GAIN
+end
+
+# The unit of each coordinate of a q = 4 `θ` = (β_mu1, β_mu2, β_s1, β_s2, β_rho, 10 log-Cholesky).
+function _q4_coord_units(prob::AugProblem, n::Int)
+    spread(y) = (v = filter(isfinite, y); s = length(v) > 1 ? std(v) : 0.0; s > 0 ? s : 1.0)
+    rms(x) = (s = sqrt(sum(abs2, x) / length(x)); s > 0 ? s : 1.0)
+    s1, s2 = spread(prob.y1[prob.obs1]), spread(prob.y2[prob.obs2])
+    u = ones(n)
+    k1, k2 = size(prob.X1, 2), size(prob.X2, 2)
+    for j in 1:k1
+        u[j] = s1 / rms(view(prob.X1, :, j))
+    end
+    for j in 1:k2
+        u[k1 + j] = s2 / rms(view(prob.X2, :, j))
+    end
+    u[n - 8] = s2            # L21
+    return u
 end
 
 # Guarded FD Hessian -> vcov. A failed / empty / non-finite gradient probe gives the

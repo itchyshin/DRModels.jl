@@ -25,7 +25,9 @@ Two other cases are kept apart:
   be told from zero (a random-effect SD at zero, the size of a negative binomial fitted
   to Poisson data, a coefficient on a column that is zero), so no variance is computed
   and `vcov(fit)` holds `NaN` in its row and column. Its Wald interval is `NaN` too. When
-  every coordinate is flagged, every standard error is `NaN`.
+  every coordinate is flagged, every standard error is `NaN`. A covariance entry that a
+  split bivariate fit holds at 0 (`phylo(1 | location | g)` on the means and
+  `phylo(1 | scale | g)` on the scales) is `NaN` for the same reason: it is not estimated.
 - `Inf` where the estimate itself diverges (complete separation in a binomial fit) or the
   variance is not finite and positive for another reason. The standard error is then
   unbounded and the Wald interval is `(-Inf, Inf)`. Every coordinate is also `Inf` when
@@ -61,7 +63,7 @@ end
 # step sizes, plots); `_display_se` is what `coeftable` / `show` print.
 _stderror(fit::DrmFit) = _boundary_se.(diag(fit.vcov))
 _display_se(fit::DrmFit) = (_wald_withheld(fit) || _wald_unreliable(fit) !== nothing) ?
-    fill(NaN, length(fit.theta)) : _stderror(fit)
+    fill(NaN, length(fit.theta)) : _stderror_flagged(fit)
 
 # #1193 (from #1127 Part B): `show` and `coeftable` do not print Wald SEs when the
 # fit is not converged (`is_converged` false) or its Hessian is not positive
@@ -69,9 +71,9 @@ _display_se(fit::DrmFit) = (_wald_withheld(fit) || _wald_unreliable(fit) !== not
 # `nothing` when the printed SEs stand. `stderror()` / `vcov()` are unchanged.
 function _wald_unreliable(fit::DrmFit)
     # The same test as `convergence_status`, so that the printout does not contradict it (#936).
-    if fit.uncertainty !== :skipped &&
-       !_twin_vcov_positive_definite(_twin_vcov_for_pd_test(fit, _status_vcov(fit)))
-        d = diag(fit.vcov)
+    if fit.uncertainty !== :skipped && !_twin_vcov_positive_definite(
+            _estimated_block(fit, _twin_vcov_for_pd_test(fit, _status_vcov(fit))))
+        d = diag(_estimated_block(fit, fit.vcov))
         flagged = isempty(_aliased_coords(fit)) &&
             (fit.uncertainty === :boundary_all || (any(isnan, d) && any(isfinite, d)))
         return flagged ?
@@ -5354,6 +5356,9 @@ function _check_grad_fallback(nll, theta::Vector{Float64})
     return (magnitude = m, source = :finite)
 end
 
+# Largest score over the estimated coordinates: one held at 0 has a non-zero score (#2024).
+_max_abs_free(fit, g) = maximum(abs, g[setdiff(eachindex(g), _pinned_coords(fit))])
+
 function _check_max_abs_grad(fit::DrmFit)
     nll = fit.nll
     if nll === nothing && fit.nllgrad isa _IntegratedREMLObjective
@@ -5369,7 +5374,7 @@ function _check_max_abs_grad(fit::DrmFit)
     if nll isa _FitObjectiveGradient
         score = _fit_objective_gradient(fit)
         score === nothing ||
-            return (magnitude = maximum(abs, score), source = :objective)
+            return (magnitude = _max_abs_free(fit, score), source = :objective)
         return _check_grad_fallback(nll.objective, fit.theta)
     end
     if nll isa _AGHQDiagnosticObjective && fit.nllgrad === nothing
@@ -5390,7 +5395,7 @@ function _check_max_abs_grad(fit::DrmFit)
         m = _check_grad_attempt(function ()
             g = zeros(length(fit.theta))
             fit.nllgrad(g, fit.theta)
-            return maximum(abs, g)
+            return _max_abs_free(fit, g)
         end)
         isnan(m) || return (magnitude = m, source = :stored)
         return _check_grad_fallback(nll, fit.theta)
@@ -5730,7 +5735,7 @@ remaining directions — see [`confint`](@ref).
 function check_drm(fit::DrmFit; grad_tol::Real=1e-3)
     grad = _check_max_abs_grad(fit)
     mag = grad.magnitude
-    V = fit.vcov
+    V = _estimated_block(fit, fit.vcov)
     # A diagnostic must REPORT trouble, not crash on it. Several routes return a
     # deliberately PARTIAL covariance — the sparse phylo fitter
     # (`_fit_structured_gaussian_sparse_lbfgs`) computes the β block and leaves the
@@ -5740,7 +5745,7 @@ function check_drm(fit::DrmFit; grad_tol::Real=1e-3)
     # returning a report, which is backwards. Report the incompleteness as a field.
     vcov_complete = all(isfinite, V)
     pd, mineig, cnd = if vcov_complete
-        S = Symmetric(_status_vcov(fit))   # as `convergence_status` reads it (#936)
+        S = Symmetric(_estimated_block(fit, _status_vcov(fit)))   # as `convergence_status` reads it (#936)
         _pd = isposdef(S)
         ev = eigvals(S)
         _mineig = minimum(ev)
