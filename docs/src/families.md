@@ -38,6 +38,17 @@ parameters: `Poisson(3.0)` is refused, because the parameters are estimated. `Bi
 DRModels' own *family* object (it carries the link), so with both packages loaded write
 `DRModels.Binomial()` for the family and `Distributions.Binomial` for the distribution.
 
+!!! warning "No censored responses"
+    DRModels.jl does not support right-censored, left-censored, or
+    interval-censored responses in any family (`Gaussian()`, `LogNormal()`,
+    `Gamma()`, or any other family), including accelerated-failure-time
+    location-scale survival models with a censoring indicator (`cens(...)` or
+    `Surv(...)`). Dropping censored rows or treating censored times as exact
+    event times biases both location (`mu`) and scale (`sigma`) estimates.
+    Use a package with censored likelihoods, such as R `survival::survreg` or
+    `brms` (`y | cens(censored) ~ ...`). See
+    [DRModels.jl#955](https://github.com/itchyshin/DRModels.jl/issues/955).
+
 ## Continuous, real-valued
 
 ### Gaussian — `Gaussian()`

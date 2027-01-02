@@ -27,6 +27,9 @@ parameters a formula with `bf`.
 
 Each family's `sigma` slot is its natural dispersion handle — the same
 `sigma ~ …` formula machinery, with a family-specific link/mapping.
+Right-censored and other censored observations (such as survival times or
+detection limits) are not supported in any family; see
+[Response families](../families.md) and [Evidence & limits](../capabilities.md).
 
 ## Example: a Gamma model for positive data
 
