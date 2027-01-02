@@ -1,0 +1,4 @@
+drmtmb_version = "0.9.0"
+drmtmb_built = "R 4.6.2; aarch64-apple-darwin23; 2026-12-28 13:09:00 UTC; unix"
+drmtmb_code_hash = "44753e3acb76b4bb37fa897027853a06ffa802c7c634371f6f0bb693ad1bfab2"
+drmtmb_library_sha256 = "41a4c84a766c76ab8018c46fb9b2bcf7ebe704a992ec09088518e2ee85c13ce3"

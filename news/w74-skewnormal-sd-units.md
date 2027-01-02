@@ -1,0 +1,1 @@
+- SkewNormal fits with `sd(g) ~ 1` or `sd(g) ~ z` now allow fixed predictors of the residual SD, such as `sigma ~ 1 + x` (#2049). The fit rescales the response internally and returns coefficients, covariance and group effects in the original units. Use `nAGQ = 1` for comparison with drmTMB's Laplace fit.
