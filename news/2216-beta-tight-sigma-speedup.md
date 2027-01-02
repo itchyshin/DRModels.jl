@@ -1,0 +1,1 @@
+- Sped up Beta independent random-slope fits with a tight `sigma` level (`src/indep_slopes_laplace.jl`) via three-tier restart screening, absent-SD basin deduplication, initial-path `parted` tracking, and a bounded legacy-density fallback, preserving `#2154` optima (Refs #2216).

@@ -363,8 +363,11 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         kind isa Val{:beta} && any(l -> !(-6.9 <= _indep_primal(l) <= 12), ησ) && (parted[] = true)
         invs = exp.(-2 .* lsg)
         f0 = (_indep_primal.(η0), _indep_primal.(ησ), _indep_primal.(ην), _indep_primal.(invs))
-        b̂, ok = inner_mode(f0..., binit)
-        ok || ((b̂, ok) = inner_mode(f0..., zeros(q)))
+        # The legacy `plain` density loses digits at tiny sigma (#2154), so cap its exploratory
+        # inner Newton iterations so it fails fast instead of grinding 200 line-search loops (#2216).
+        imax = plain[] ? 20 : 200
+        b̂, ok = inner_mode(f0..., binit; maxiter = imax)
+        ok || all(iszero, binit) || ((b̂, ok) = inner_mode(f0..., zeros(q); maxiter = imax))
         ok || return T(1e18)
         T === Float64 && update_last && (last_b .= b̂)
         b = Vector{T}(b̂)
@@ -410,21 +413,43 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
     # BFGS first: on the near-flat slope-variance ridge L-BFGS stalled at a 1e18 line-search
     # probe (simulated growth data) while BFGS reaches drmTMB's optimum in 5–25 iterations.
     opts = Optim.Options(g_tol = g_tol, iterations = 1000, f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
-    function search(θs)
-        local r = Optim.optimize(nll, θs, Optim.BFGS(), opts; autodiff = :forward)
-        for k in 1:8                                   # bounded restarts (see student.jl #827)
-            (Optim.converged(r) && nll(Optim.minimizer(r)) < 1e17) && break
+    function search(θs; run_opts = opts, max_restarts::Int = 8, min_improve::Float64 = 0.0)
+        local r = Optim.optimize(nll, θs, Optim.BFGS(), run_opts; autodiff = :forward)
+        local vr = nll(Optim.minimizer(r))
+        for k in 1:max_restarts                        # bounded restarts (see student.jl #827)
+            (Optim.converged(r) && vr < 1e17) && break
             local r2 = Optim.optimize(nll, Optim.minimizer(r), isodd(k) ? Optim.LBFGS() : Optim.BFGS(),
-                                      opts; autodiff = :forward)
-            nll(Optim.minimizer(r2)) < nll(Optim.minimizer(r)) || break
-            r = r2
+                                      run_opts; autodiff = :forward)
+            local vr2 = nll(Optim.minimizer(r2))
+            vr2 < vr - min_improve || break
+            r = r2; vr = vr2
         end
         return r
     end
-    res = search(θ0)
+    res = search(θ0; min_improve = kind isa Val{:beta} ? 1e-7 : 0.0)
     if kind isa Val{:beta} && start === nothing        # never below the fixed-effect model it contains (#2154)
+        # Capture whether the initial search ever entered the region where the legacy `plain`
+        # density differs; restarts below may push log sigma lower artificially, which does not
+        # change the initial trajectory (#2216).
+        parted_init = parted[]
+        # Three-tier budget for Beta tight-sigma restarts (#2216): screen candidates in 15 BFGS
+        # steps, confirm distinct promising basins in 60 steps, and run a full-tolerance polish
+        # only when a candidate actually beats the incumbent. Absent log-SD coordinates (<= -10)
+        # all represent SD ~ 0, so treat them as the same basin rather than distinct local optima.
+        screen_opts = Optim.Options(g_tol = max(g_tol, 1e-3), iterations = 15,
+                                    f_reltol = NaN, x_abstol = NaN, x_reltol = NaN)
+        mid_opts = Optim.Options(g_tol = max(g_tol, 1e-4), iterations = 60,
+                                 f_reltol = 1e-8, x_abstol = NaN, x_reltol = NaN)
+        sdi = sdoffs[1:K] .+ 1
+        same_beta_basin(a, b) = all(eachindex(a)) do i
+            if i in sdi && a[i] <= _INDEP_ABSENT_LOGSD && b[i] <= _INDEP_ABSENT_LOGSD
+                true
+            else
+                abs(a[i] - b[i]) < 5e-2
+            end
+        end
         θnest = copy(θ0)
-        θnest[sdoffs[1:K].+1] .= _INDEP_NESTED_LOGSD
+        θnest[sdi] .= _INDEP_NESTED_LOGSD
         vnest = nll_cold(θnest)                        # cold: leaves the warm start, so an unaffected fit is unchanged
         nested = vnest < 1e17 && !(vnest >= Optim.minimum(res) - 1e-6)
         if nested
@@ -432,7 +457,6 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         end
         # At an SD of zero the gradient in log SD vanishes, so the optimiser stays there even where a
         # positive SD is far better (#2154). Restart with each absent SD back at its starting value.
-        sdi = sdoffs[1:K] .+ 1
         gone = [i for i in sdi if Optim.minimizer(res)[i] <= _INDEP_ABSENT_LOGSD]
         # Each restart is a whole fit, and an SD of zero is common in ordinary data, so they run only
         # after a refit from the fixed-effect model (that fit has every SD at zero, and its sigma does not
@@ -441,43 +465,88 @@ function _fit_indep_re_laplace(fam, kind::Val, y, Xμ, Xσ, Xν, comps, nmμ, nm
         lσ = Xσ * Optim.minimizer(res)[σi]
         lomin, lomax = extrema(lσ)
         if !isempty(gone) && (nested || (lomin < _INDEP_TIGHT_LOGSIGMA && lomax - lomin > _INDEP_TIGHT_GAP))
-            θc = copy(Optim.minimizer(res)); vbest = nll_cold(θc)
+            θc = copy(Optim.minimizer(res)); vbest = nll_cold(θc); bbest = copy(last_b)
             sets = [[i] for i in gone]
             length(gone) > 1 && push!(sets, gone)
-            starts = [(θr = copy(θc); θr[set] .= θ0[set]; θr) for set in sets]
+            starts = Tuple{Int,Vector{Float64}}[]
+            for (si, set) in enumerate(sets)
+                θr = copy(θc); θr[set] .= θ0[set]
+                push!(starts, (si, θr))
+            end
             # The rows with the smallest sigma can also be explained the other way round: a smaller sigma
             # and a random effect that takes up their spread. Releasing the SD alone does not get there.
             lo = max(lomin, -15.0)
             for Δ in (1.0, 3.0)
                 θσ = Xσ \ [l <= lo + 1 ? l - Δ : l for l in lσ]
-                for set in sets
+                for (si, set) in enumerate(sets)
                     θr = copy(θc); θr[σi] .= θσ; θr[set] .= θ0[set] .+ (lo - base)
-                    push!(starts, θr)
+                    push!(starts, (si, θr))
                 end
             end
-            for θr in starts
-                bkeep = copy(last_b)
-                res2 = Optim.optimize(nll, θr, Optim.BFGS(), opts; autodiff = :forward)
-                v2 = nll_cold(Optim.minimizer(res2))
-                if v2 < vbest - 1e-6
-                    res = res2; vbest = v2
-                else
-                    last_b .= bkeep                    # a rejected restart leaves the fit as it was
+            # Stage 1: cheap 15-iteration screen of every restart candidate (#2216).
+            cands = Tuple{Float64,Int,Vector{Float64},Vector{Float64},Bool}[]
+            for (si, θr) in starts
+                last_b .= bbest
+                rs = Optim.optimize(nll, θr, Optim.BFGS(), screen_opts; autodiff = :forward)
+                vs = Optim.minimum(rs)
+                vs < 1e17 && push!(cands, (vs, si, copy(Optim.minimizer(rs)), copy(last_b), Optim.iterations(rs) >= 15))
+            end
+            sort!(cands; by = first)
+            # Stage 2/3: confirm distinct promising basins, then full-polish only winners.
+            # Budget non-improving confirmations per released RE subset so one subset cannot
+            # starve another (e.g. a second RE taking up the tight level, #2154 seed 105).
+            seen = [copy(θc)]
+            nonimprove_per_set = zeros(Int, length(sets))
+            nonimprove_cap = length(sets) == 1 ? 2 : 1
+            for (vs, si, θs, bs, hit_cap) in cands
+                in_seen = any(p -> same_beta_basin(θs, p), seen)
+                if in_seen && vs >= vbest - 1e-4
+                    continue
+                end
+                improving = vs < vbest - 1e-6
+                if !improving && (!hit_cap || nonimprove_per_set[si] >= nonimprove_cap)
+                    continue
+                end
+                improving || (nonimprove_per_set[si] += 1)
+                last_b .= bs
+                rmid = Optim.optimize(nll, θs, Optim.BFGS(), mid_opts; autodiff = :forward)
+                θm = copy(Optim.minimizer(rmid))
+                vm = nll_cold(θm)
+                push!(seen, θs); push!(seen, θm)
+                if vm < vbest - 1e-6 || (Optim.iterations(rmid) >= 60 && vm <= vbest + 1e-2)
+                    res2 = Optim.optimize(nll, θm, Optim.BFGS(), opts; autodiff = :forward)
+                    θ2 = copy(Optim.minimizer(res2))
+                    v2 = nll_cold(θ2)
+                    push!(seen, θ2)
+                    if v2 < vbest - 1e-6
+                        res = res2; vbest = v2; bbest = copy(last_b)
+                    end
                 end
             end
+            last_b .= bbest
         end
         # The density above changes the path of the search, which can then end at a lower local
         # optimum than the previous code reached. Where the two have differed, repeat that search and
         # continue from its end point if it scores higher here.
-        if parted[]
-            bkeep = copy(last_b); vbest = nll_cold(Optim.minimizer(res))
+        if parted_init
+            bkeep = copy(last_b); θbest = copy(Optim.minimizer(res)); vbest = nll_cold(θbest)
             fill!(last_b, 0); plain[] = true
-            θp = Optim.minimizer(search(θ0))
+            plain_opts = Optim.Options(g_tol = max(g_tol, 1e-2), iterations = 40,
+                                       f_reltol = 1e-5, x_abstol = NaN, x_reltol = NaN)
+            θp = Optim.minimizer(Optim.optimize(nll, θ0, Optim.BFGS(), plain_opts; autodiff = :forward))
             plain[] = false; fill!(last_b, 0)
-            if nll_cold(θp) < 1e17
-                res2 = Optim.optimize(nll, θp, Optim.BFGS(), opts; autodiff = :forward)
-                if nll_cold(Optim.minimizer(res2)) < vbest - 1e-6
-                    res = res2; bkeep = copy(last_b)
+            vp = nll_cold(θp)
+            if vp < 1e17 && !(same_beta_basin(θp, θbest) && vp >= vbest - 1e-4)
+                rmid = Optim.optimize(nll, θp, Optim.BFGS(), mid_opts; autodiff = :forward)
+                θpm = copy(Optim.minimizer(rmid))
+                vpm = nll_cold(θpm)
+                in_best = same_beta_basin(θpm, θbest) && vpm >= vbest - 1e-4
+                if vpm < 1e17 && !in_best &&
+                   (vpm < vbest - 1e-6 || (Optim.iterations(rmid) >= 60 && vpm <= vbest + 1e-2))
+                    res2 = Optim.optimize(nll, θpm, Optim.BFGS(), opts; autodiff = :forward)
+                    if nll_cold(Optim.minimizer(res2)) < vbest - 1e-6
+                        res = res2; bkeep = copy(last_b)
+                    end
                 end
             end
             last_b .= bkeep
