@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `formula_power_xz_2` (`bf(y ~ (x + z)^2, sigma ~ 1), family = gaussian()`), closing the interval evidence gap for an expanded `(x + z)^2` interaction term on `mu` (Refs #563, Refs #473).
