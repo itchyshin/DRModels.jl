@@ -56,10 +56,16 @@ function _objective_at(fit::DrmFit, at)
         "objective_at: `at` is empty. Give at least one `fixef:<parameter>:<coef>` label; " *
         "at the fitted point the value is `-loglik(fit)`."))
     θ = copy(fit.theta)
-    for (label, value) in specs
-        value isa Real && isfinite(value) || throw(ArgumentError(
+    seen = Set{Int}()
+    for (key, value) in specs
+        key isa Union{AbstractString,Symbol} || throw(ArgumentError(
+            "objective_at: each label must be a string or symbol (got $(repr(key)))."))
+        label = String(key)
+        value isa Real && isfinite(value) && isfinite(Float64(value)) || throw(ArgumentError(
             "objective_at: the value for `$label` must be one finite number (got $(repr(value)))."))
-        i = _fixef_label_index(fit, String(label))
+        i = _fixef_label_index(fit, label)
+        i in seen && throw(ArgumentError("objective_at: duplicate label `$label`."))
+        push!(seen, i)
         fit.estim_method === :REML && split(String(label), ':')[2] in ("mu", "mu1", "mu2") &&
             throw(ArgumentError("objective_at: `$label` cannot be set on a REML fit, because the " *
                 "restricted likelihood does not depend on the mean coefficients. " *
@@ -78,7 +84,7 @@ function _objective_at(fit::DrmFit, at)
     fit.estim_method === :REML && value == at_fit && θ != fit.theta && throw(ArgumentError(
         "objective_at: the coefficients in `at` are integrated out of the REML criterion of this fit, " *
         "so it can not be evaluated at them. Refit with `method = :ML`."))
-    return value >= 1e15 ? Inf : value   # 1e18 is the engine's failed-evaluation marker
+    return !isfinite(value) || value >= 1e15 ? Inf : value   # 1e18 is the engine's failed-evaluation marker
 end
 
 function _objective_at_pairs(at::AbstractDict)

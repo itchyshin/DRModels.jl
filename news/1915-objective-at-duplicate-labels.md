@@ -1,0 +1,1 @@
+- **`objective_at` refuses a coefficient named twice in `at` (#1915).** For example the same label given once as a string and once as a symbol, or twice in a vector of pairs: one value was used silently. It is now an `ArgumentError`. `profile_targets` now reports a coefficient with a non-finite estimate as not ready for profiling.
