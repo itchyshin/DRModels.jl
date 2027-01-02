@@ -3803,8 +3803,36 @@ as [`fitted`](@ref) does; the R bridge payload keeps one value per input row.
 
 For the population-level scale *coefficients* (on the working/log scale) use
 `coef(fit, :sigma)` instead.
+
+`rule = :drmtmb` is available for one case: a bivariate Gaussian ML fit with
+`phylo(1 | group)` on all four location and scale predictors and no missing response.
+It returns `sigma1` and `sigma2` at the fitted species modes, as drmTMB's `sigma()` does,
+instead of the population scales. Any other fit is refused.
 """
-sigma(fit::DrmFit) = _on_used_rows(fit, _sigma_all_rows(fit))
+function sigma(fit::DrmFit; rule::Symbol = :native)
+    rule === :native && return _on_used_rows(fit, _sigma_all_rows(fit))
+    rule === :drmtmb || throw(ArgumentError("sigma: rule must be :native or :drmtmb"))
+    return _sigma_drmtmb_phylo_q4(fit)
+end
+
+# drmTMB's `sigma()` on the bivariate phylogenetic location-scale fit is conditional on the
+# fitted species modes; `fit.scales` holds the population scales. Rows 3 and 4 of the modes are
+# the log-SD effects, and `prob.leaf_node[i]` is the tree node of data row `i`.
+function _sigma_drmtmb_phylo_q4(fit::DrmFit)
+    re = fit.ranef
+    re isa NamedTuple && haskey(re, :prob) && haskey(re, :phy) && re.phy !== nothing &&
+        fit.estim_method === :ML || throw(ArgumentError(
+        "sigma: rule=:drmtmb is implemented only for a bivariate Gaussian ML fit with " *
+        "`phylo(1 | group)` on mu1, mu2, sigma1 and sigma2"))
+    prob = re.prob
+    all(prob.obs1) && all(prob.obs2) || throw(ArgumentError(
+        "sigma: rule=:drmtmb is not implemented for a fit with a missing response"))
+    modes = only(values(re.effects))
+    out = copy(sigma(fit))
+    out[:sigma1] = out[:sigma1] .* exp.(modes[3, prob.leaf_node])
+    out[:sigma2] = out[:sigma2] .* exp.(modes[4, prob.leaf_node])
+    return out
+end
 
 # Rows used in the fit. A route that keeps one value per INPUT row marks a row with a missing
 # response by `NaN` in `fit.obs[:mu]`; drmTMB returns the used rows only (`nobs`). `_on_used_rows`
