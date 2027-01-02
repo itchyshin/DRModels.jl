@@ -17,16 +17,28 @@ using LinearAlgebra, ForwardDiff, Statistics
 
 const RHO_GUARD = 0.99999999
 
+function _check_square(A, name)
+    n, m = size(A)
+    n == m && n > 0 || throw(ArgumentError("$name must be nonempty and square, got $(size(A))"))
+    all(isfinite, A) || throw(ArgumentError("$name must contain only finite entries"))
+    return n
+end
+
 # PD-safe linear solve: escalate a ridge until Cholesky succeeds. Used by
 # the inner Newton (E-step) and the small scale/rho M-step Newton, both of
 # which can transiently hit an indefinite Hessian far from the optimum.
 function pd_solve(Hmat::AbstractMatrix, gvec::AbstractVector)
+    n = _check_square(Hmat, "Hmat")
+    length(gvec) == n || throw(ArgumentError("gvec must have length $n, got $(length(gvec))"))
+    all(isfinite, gvec) || throw(ArgumentError("gvec must contain only finite entries"))
     for λ in (0.0, 1e-8, 1e-6, 1e-4, 1e-2, 1.0, 1e2)
         Hr = λ == 0.0 ? Symmetric(Matrix(Hmat)) : Symmetric(Matrix(Hmat) + λ * I)
         ch = cholesky(Hr; check = false)
-        issuccess(ch) && return ch \ gvec
+        issuccess(ch) || continue
+        step = ch \ gvec
+        all(isfinite, step) && return step
     end
-    return gvec ./ maximum(abs.(diag(Hmat)))   # last-resort scaled gradient
+    return gvec ./ max(1.0, maximum(abs, diag(Hmat)))   # last-resort scaled gradient
 end
 
 # ---------------------------------------------------------------------------
@@ -81,6 +93,37 @@ struct Q4Params
     Λ::Matrix{Float64}   # 4×4 phylo covariance
 end
 
+_betas(P::Q4Params) = (P.β_mu1, P.β_mu2, P.β_s1, P.β_s2, P.β_rho)
+
+# Symmetric up to rounding (a single-precision copy passes).
+_nearly_symmetric(A) = isapprox(A, A'; rtol = sqrt(eps(Float32)))
+
+# One observation per species, in the same order as the rows of Σ.
+function _check_inputs(y1, y2, D, Σ, name, tol, par=nothing)
+    p = length(y1)
+    p == length(y2) && p > 0 || throw(ArgumentError("y1 and y2 must have equal positive lengths"))
+    for (label, y) in (("y1", y1), ("y2", y2))
+        y isa AbstractVector && axes(y, 1) == Base.OneTo(p) &&
+            all(x -> x isa Real && isfinite(x), y) ||
+            throw(ArgumentError("$label must be a one-based vector of finite real values"))
+    end
+    _check_square(Σ, name) == p || throw(ArgumentError("$name must have one row per species ($p)"))
+    isfinite(tol) && tol >= 0 || throw(ArgumentError("tol must be finite and non-negative"))
+    for (i, field) in enumerate(fieldnames(Q4Design))
+        X = getfield(D, field)
+        size(X, 1) == p || throw(ArgumentError("$field must have $p rows"))
+        all(isfinite, X) || throw(ArgumentError("$field must contain only finite entries"))
+        if par !== nothing
+            β = _betas(par)[i]
+            length(β) == size(X, 2) || throw(ArgumentError("$field needs $(size(X, 2)) coefficients"))
+            all(isfinite, β) || throw(ArgumentError("coefficients for $field must be finite"))
+        elseif field in (:X_s1, :X_s2, :X_rho) && size(X, 2) == 0
+            throw(ArgumentError("$field needs an initial intercept column"))
+        end
+    end
+    return p
+end
+
 eta(D::Q4Design, P::Q4Params) = (
     D.X_mu1 * P.β_mu1, D.X_mu2 * P.β_mu2,
     D.X_s1 * P.β_s1, D.X_s2 * P.β_s2, D.X_rho * P.β_rho,
@@ -91,15 +134,20 @@ eta(D::Q4Design, P::Q4Params) = (
 # Prior precision P = kron(Σ_phy_inv, Λ_inv). Data Hessian is block-diagonal.
 # ---------------------------------------------------------------------------
 """
-    estep(y1, y2, D, params, Σ_inv; n_newton=30, tol=1e-9)
+    estep(y1, y2, D, params, Σ_inv; n_newton=30, max_iter=n_newton, tol=1e-9)
 
 Newton solve for the joint-NLL mode û, converging on the TRUE gradient norm
 (`norm(∇_u J) < tol`), NOT on the step size — see #307. Returns (Û::4×p,
 Hinv::4p×4p dense posterior covariance, H::4p×4p observed Hessian at û).
 """
 function estep(y1, y2, D::Q4Design, par::Q4Params, Σ_inv::Matrix{Float64};
-               n_newton::Int = 30, tol::Float64 = 1e-9)
-    p = length(y1)
+               n_newton::Int = 30, max_iter::Int = n_newton, tol::Real = 1e-9)
+    n_newton >= 0 || throw(ArgumentError("n_newton must be non-negative"))
+    max_iter >= 0 || throw(ArgumentError("max_iter must be non-negative"))
+    p = _check_inputs(y1, y2, D, Σ_inv, "Σ_inv", tol, par)
+    size(par.Λ) == (4, 4) && all(isfinite, par.Λ) && _nearly_symmetric(par.Λ) &&
+        isposdef(Symmetric(par.Λ)) ||
+        throw(ArgumentError("Λ must be a finite symmetric positive-definite 4×4 matrix"))
     η1, η2, ηs1, ηs2, ηr = eta(D, par)
     Λ_inv = inv(par.Λ)
     Pprec = kron(Σ_inv, Λ_inv)          # 4p × 4p dense prior precision
@@ -115,7 +163,7 @@ function estep(y1, y2, D::Q4Design, par::Q4Params, Σ_inv::Matrix{Float64};
     end
     u = zeros(4p)
     local H
-    for _ in 1:n_newton
+    for _ in 1:max_iter
         g = Pprec * u
         H = copy(Pprec)
         @inbounds for i in 1:p
@@ -138,11 +186,13 @@ function estep(y1, y2, D::Q4Design, par::Q4Params, Σ_inv::Matrix{Float64};
         f0 = joint_nll(u)
         α = 1.0
         unew = u .- α .* step
-        for _bt in 1:20
-            (joint_nll(unew) <= f0 || α < 1e-6) && break
+        fnew = joint_nll(unew)
+        while α > 1e-6 && !(isfinite(fnew) && fnew <= f0)
             α *= 0.5
             unew = u .- α .* step
+            fnew = joint_nll(unew)
         end
+        isfinite(fnew) && fnew <= f0 || break
         u = unew
     end
     # Final Hessian at û
@@ -152,6 +202,7 @@ function estep(y1, y2, D::Q4Design, par::Q4Params, Σ_inv::Matrix{Float64};
         args = (y1[i], y2[i], η1[i], η2[i], ηs1[i], ηs2[i], ηr[i])
         H[idx, idx] .+= data_hess_species(u[idx], args...)
     end
+    all(isfinite, H) || throw(ArgumentError("nonfinite E-step Hessian"))
     # PD-safe inverse for the posterior covariance. Escalate the ridge until a
     # Cholesky succeeds, and ALWAYS leave Hinv assigned: if every preset level
     # fails (e.g. a wildly indefinite H far from the optimum), fall back to a
@@ -244,10 +295,12 @@ function mstep_beta_joint(y1, y2, D::Q4Design, par::Q4Params, Û::Matrix{Float64
         step = pd_solve(H, g)
         # damped step: halve if the conditional data nll would rise
         f0 = nll_beta(β); α = 1.0; βnew = β .- α .* step
-        for _bt in 1:25
-            (nll_beta(βnew) <= f0 || α < 1e-8) && break
+        fnew = nll_beta(βnew)
+        while α > 1e-8 && !(isfinite(fnew) && fnew <= f0)
             α *= 0.5; βnew = β .- α .* step
+            fnew = nll_beta(βnew)
         end
+        isfinite(fnew) && fnew <= f0 || break
         β = βnew
         norm(α .* step) < tol && break
     end
@@ -292,18 +345,25 @@ end
 # Project a symmetric matrix onto the PD cone with a small floor on eigenvalues.
 # Used when interpolating Λ during backtracking (a convex combo of two PD
 # matrices is PD, but re-symmetrize + floor guards against round-off).
-function pd_project(M::AbstractMatrix; floor::Float64 = 1e-8)
-    S = Symmetric((M + M') / 2)
+function pd_project(M::AbstractMatrix; floor::Real = 1e-8)
+    _check_square(M, "M")
+    isfinite(floor) && floor >= 0 || throw(ArgumentError("floor must be finite and non-negative"))
+    S = Symmetric(M / 2 + M' / 2)
     E = eigen(S)
     λ = max.(E.values, floor)
     return Matrix(Symmetric(E.vectors * Diagonal(λ) * E.vectors'))
 end
 
-# Geometric interpolation of a full parameter set toward θ_old by factor α∈(0,1].
+# Interpolate from old to new with α in [0, 1].
 # Vector blocks interpolate linearly; Λ interpolates then PD-projects.
-function interp_params(old::Q4Params, new::Q4Params, α::Float64)
-    lin(a, b) = a .+ α .* (b .- a)
-    Λα = pd_project(old.Λ .+ α .* (new.Λ .- old.Λ))
+function interp_params(old::Q4Params, new::Q4Params, α::Real)
+    isfinite(α) && 0 <= α <= 1 || throw(ArgumentError("α must be finite and in [0, 1]"))
+    for (i, (a, b)) in enumerate(zip(_betas(old), _betas(new)))
+        length(a) == length(b) || throw(ArgumentError("$(fieldname(Q4Params, i)) lengths must match"))
+    end
+    size(old.Λ) == size(new.Λ) == (4, 4) || throw(ArgumentError("both Λ matrices must be 4×4"))
+    lin(a, b) = (1 - α) .* a .+ α .* b
+    Λα = pd_project(lin(old.Λ, new.Λ))
     return Q4Params(lin(old.β_mu1, new.β_mu1), lin(old.β_mu2, new.β_mu2),
                     lin(old.β_s1, new.β_s1), lin(old.β_s2, new.β_s2),
                     lin(old.β_rho, new.β_rho), Λα)
@@ -313,17 +373,24 @@ end
 # Full EM driver
 # ---------------------------------------------------------------------------
 function fit_q4_em(y1, y2, D::Q4Design, Σ_phy::Matrix{Float64};
-                   max_em::Int = 200, tol::Float64 = 1e-6, verbose::Bool = true)
-    p = length(y1)
-    Σ_inv = Matrix(inv(Symmetric(Σ_phy)))   # computed ONCE (tree fixed)
+                   max_em::Int = 200, tol::Real = 1e-6, verbose::Bool = true)
+    max_em >= 0 || throw(ArgumentError("max_em must be non-negative"))
+    _check_inputs(y1, y2, D, Σ_phy, "Σ_phy", tol)
+    _nearly_symmetric(Σ_phy) || throw(ArgumentError("Σ_phy must be symmetric"))
+    factor = cholesky(Symmetric(Σ_phy); check=false)
+    issuccess(factor) || throw(ArgumentError("Σ_phy must be positive definite"))
+    Σ_inv = Matrix(inv(factor))   # computed ONCE (tree fixed)
 
     # --- initial values ---
     β_mu1 = D.X_mu1 \ y1
     β_mu2 = D.X_mu2 \ y2
     r1 = y1 .- D.X_mu1 * β_mu1
     r2 = y2 .- D.X_mu2 * β_mu2
-    β_s1 = zeros(size(D.X_s1, 2)); β_s1[1] = log(std(r1))
-    β_s2 = zeros(size(D.X_s2, 2)); β_s2[1] = log(std(r2))
+    sd1, sd2 = std(r1), std(r2)
+    all(s -> isfinite(s) && s > 0, (sd1, sd2)) ||
+        throw(ArgumentError("initial residual standard deviations must be finite and positive"))
+    β_s1 = zeros(size(D.X_s1, 2)); β_s1[1] = log(sd1)
+    β_s2 = zeros(size(D.X_s2, 2)); β_s2[1] = log(sd2)
     β_rho = zeros(size(D.X_rho, 2)); β_rho[1] = atanh(clamp(cor(r1, r2), -0.9, 0.9))
     Λ = Matrix(0.3 .* I(4))            # moderate phylo SDs to start
     par = Q4Params(β_mu1, β_mu2, β_s1, β_s2, β_rho, Λ)
@@ -331,6 +398,7 @@ function fit_q4_em(y1, y2, D::Q4Design, Σ_phy::Matrix{Float64};
     # Marginal at the initial parameters (true Laplace, reusing the first E-step).
     Û, Hinv, H = estep(y1, y2, D, par, Σ_inv)
     ll_old = laplace_loglik(y1, y2, D, par, Σ_inv, Û, H)
+    isfinite(ll_old) || throw(ArgumentError("initial Laplace log-likelihood must be finite"))
     verbose && @info "EM init" loglik=round(ll_old; digits=4)
 
     # --- guarded conditional-maximization step ------------------------------
@@ -342,7 +410,7 @@ function fit_q4_em(y1, y2, D::Q4Design, Σ_phy::Matrix{Float64};
     # block is not undone by a fighting update in another.
     function guarded(par_cur::Q4Params, ll_cur::Float64, par_prop::Q4Params)
         ll_prop = marginal_ll(y1, y2, D, par_prop, Σ_inv)
-        best_par = par_prop; best_ll = ll_prop
+        best_par = par_prop; best_ll = isfinite(ll_prop) ? ll_prop : -Inf
         # Always probe at least one interior α before accepting the full step
         # (#325.1). The old loop only backtracked when ll_prop < ll_cur, so a step
         # that OVERSHOT but still marginally beat ll_cur was accepted whole even
@@ -355,7 +423,7 @@ function fit_q4_em(y1, y2, D::Q4Design, Σ_phy::Matrix{Float64};
             α *= 0.5
             par_try = interp_params(par_cur, par_prop, α)
             ll_try = marginal_ll(y1, y2, D, par_try, Σ_inv)
-            improved = ll_try > best_ll
+            improved = isfinite(ll_try) && ll_try > best_ll
             improved && (best_par = par_try; best_ll = ll_try)
             # Stop once we have a point above ll_cur AND the interior probe no
             # longer improves — keeps the extra cost to ~1 interior evaluation in
