@@ -132,7 +132,7 @@ function _fit_structured_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, K, nmμ, 
     if pσ > 1
         return _fit_structured_gaussian_lss(fam, y, Xμ, Xσ, ones(G, 1), gidx, G, K,
                                             nmμ, nmσ, [String(grp)], grp, g_tol;
-                                            block = :resd)
+                                            block = :resd, reml)
     end
     # #2065: REML with a constant sigma decomposes K once (src/aireml.jl); the L-BFGS search below is its
     # fallback, and `algorithm = :lbfgs` asks for it. `sigma ~ 0 + x` also has one column, so the
@@ -327,7 +327,7 @@ end
 # Follow-up: sparse/Woodbury assembly for speed (tracked separately); a `sigma`
 # predictor on the residual is a straightforward extension (D → diag).
 function _fit_two_structured_gaussian(fam::Gaussian, y, Xμ, gidx1, G1, C1, gidx2, G2, C2,
-                                      nmμ, grp1, grp2, g_tol)
+                                      nmμ, grp1, grp2, g_tol; reml::Bool = false)
     n = length(y)
     pμ = size(Xμ, 2)
     # Symmetry only: this route forms and factors the marginal V = σ²I +
@@ -356,6 +356,12 @@ function _fit_two_structured_gaussian(fam::Gaussian, y, Xμ, gidx1, G1, C1, gidx
         return 0.5 * (logdet(Vfac) + quad) + 0.5 * n * log(2π)
     end
 
+    # REML (exact for Gaussian): nll_ML + ½ logdet(Xμ′V⁻¹Xμ) − ½ pμ log(2π), as in the other routes.
+    ZF1 = reml ? Z1 * _psd_factor(C1) : Z1
+    ZF2 = reml ? Z2 * _psd_factor(C2) : Z2
+    nll_reml(θ) = _reml_add_restriction(nll(θ),
+        _reml_xtvinvx_qr([exp(θ[pμ+2]) .* ZF1 exp(θ[pμ+3]) .* ZF2], fill(exp(-θ[pμ+1]), n), Xμ), pμ)
+
     βμ0 = Xμ \ y; res0 = y - Xμ * βμ0
     s0 = std(res0)
     θ0 = zeros(pμ + 3)
@@ -363,14 +369,14 @@ function _fit_two_structured_gaussian(fam::Gaussian, y, Xμ, gidx1, G1, C1, gidx
     θ0[pμ+1] = log(s0 / sqrt(3) + eps())     # balanced split: resid + 2 structured
     θ0[pμ+2] = log(s0 / sqrt(3) + eps())
     θ0[pμ+3] = log(s0 / sqrt(3) + eps())
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll, θ̂)
     # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
     # rescaled predictor trips on the same stationary fit.
-    converged = !_optim_capped(res) &&
-        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    present(start) = _present_search(reml ? nll_reml : nll, something(start, θ0), g_tol)
+    found = reml ? _reml_fit(() -> _fit_aireml_general(y, Xμ, ones(n, 1), [_AITerm(gidx1, G1, ones(n), C1),
+                                                                           _AITerm(gidx2, G2, ones(n), C2)]),
+                             present, nll_reml) : present(nothing)
+    θ̂, H, converged = found.theta, found.H, found.converged
     # `V` is assigned after the gradient call: the objective closure assigns an
     # outer `V`, which a Dual-valued call would otherwise leave in the fit.
     V = _vcov_from_hessian(H)
@@ -394,8 +400,9 @@ function _fit_two_structured_gaussian(fam::Gaussian, y, Xμ, gidx1, G1, C1, gidx
     _flag_blup_unavailable!(scales, blup)
     haskey(scales, :cond_blup_unavailable) ||
         _record_cond_fit!(scales, Z1 * blup[Symbol(grp1)] .+ Z2 * blup[Symbol(grp2)])   # fitted-row modes for `fitted(fit)`
-    return _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n,
-        converged, means, obs, scales), nll), blup)
+    fit = _withranef(_withnll(DrmFit(fam, blocks, names, θ̂, V, -nll(θ̂), n,
+        converged, means, obs, scales), reml ? _reml_fit_nll(nll_reml) : nll), blup)
+    return reml ? _withreml(fit, -nll_reml(θ̂), -nll(θ̂)) : fit
 end
 
 # Gaussian phylogenetic random INTERCEPT + SLOPE with two SDs (#620) — the
@@ -462,14 +469,13 @@ function _fit_phylo_slope_gaussian(fam::Gaussian, y, Xμ, Xσ, gidx, G, C, xs, n
     θ0[pμ+1] = log(s0 / sqrt(3) + eps())              # balanced split: resid + 2 fields
     θ0[pμ+pσ+1] = log(s0 / sqrt(3) + eps())
     θ0[pμ+pσ+2] = log(s0 / sqrt(3) / (std(xs) + eps()) + eps())
-    res = Optim.optimize(nll_opt, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll_opt, θ̂)
     # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
     # rescaled predictor trips on the same stationary fit.
-    converged = !_optim_capped(res) &&
-        _unitfree_converged(H, ForwardDiff.gradient(nll_opt, θ̂))
+    present(start) = _present_search(nll_opt, something(start, θ0), g_tol)
+    found = reml ? _reml_fit(() -> _fit_aireml_general(y, Xμ, Xσ, [_AITerm(gidx, G, ones(n), C), _AITerm(gidx, G, xs, C)]),
+                             present, nll_reml) : present(nothing)
+    θ̂, H, converged = found.theta, found.H, found.converged
     # `V` is assigned after the gradient call: the objective closure assigns an
     # outer `V`, which a Dual-valued call would otherwise leave in the fit.
     Vθ = _vcov_from_hessian(H)
@@ -527,7 +533,8 @@ end
 # lays out in drmTMB's own order: ordinary bars first (formula order), the
 # structured marker last. DENSE assembly (n×n), like
 # `_fit_two_structured_gaussian`; a sparse/Woodbury spine is a follow-up.
-function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol)
+function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol;
+                                        reml::Bool = false)
     n = length(y)
     pμ, pσ = size(Xμ, 2), size(Xσ, 2)
     m = length(comps)
@@ -560,6 +567,13 @@ function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ,
         return 0.5 * (logdet(Vfac) + dot(r, Vfac \ r)) + const_2pi
     end
 
+    # REML (exact for Gaussian): nll_ML + ½ logdet(Xμ′V⁻¹Xμ) − ½ pμ log(2π), as in the other routes.
+    ZFs = reml ? [c[4] === nothing ? Zs[k] : Zs[k] * _psd_factor(c[4]) for (k, c) in enumerate(comps)] : Zs
+    function nll_reml(θ)
+        Z̃ = reduce(hcat, [exp(θ[pμ+pσ+k]) .* ZFs[k] for k in 1:m])
+        return _reml_add_restriction(nll(θ), _reml_xtvinvx_qr(Z̃, exp.(-(Xσ * θ[pμ+1:pμ+pσ])), Xμ), pμ)
+    end
+
     βμ0 = Xμ \ y; res0 = y - Xμ * βμ0
     s0 = std(res0)
     θ0 = zeros(pμ + pσ + m)
@@ -568,14 +582,13 @@ function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ,
     for (k, c) in enumerate(comps)
         θ0[pμ+pσ+k] = log(s0 / sqrt(m + 1) / (sqrt(mean(abs2, c[1])) + eps()) + eps())
     end
-    res = Optim.optimize(nll, θ0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
-    θ̂ = Optim.minimizer(res)
-    H = ForwardDiff.hessian(nll, θ̂)
     # Unit-free stationarity (DRModels.jl#1050, as PR #1044): not the iteration cap,
     # and the Newton step in SE units, not `g_converged` (absolute 1e-8), which a
     # rescaled predictor trips on the same stationary fit.
-    converged = !_optim_capped(res) &&
-        _unitfree_converged(H, ForwardDiff.gradient(nll, θ̂))
+    present(start) = _present_search(reml ? nll_reml : nll, something(start, θ0), g_tol)
+    found = reml ? _reml_fit(() -> _fit_aireml_general(y, Xμ, Xσ, [_AITerm(c[2], c[3], c[1], c[4]) for c in comps]),
+                             present, nll_reml) : present(nothing)
+    θ̂, H, converged = found.theta, found.H, found.converged
     # `V` is assigned after the gradient call: the objective closure assigns an
     # outer `V`, which a Dual-valued call would otherwise leave in the fit.
     Vθ = _vcov_from_hessian(H)
@@ -613,7 +626,8 @@ function _fit_structured_ranef_gaussian(fam::Gaussian, y, Xμ, Xσ, comps, nmμ,
     _flag_blup_unavailable!(scales, blup)
     haskey(scales, :cond_blup_unavailable) || _record_cond_fit!(scales, eta_rows)   # for `fitted(fit)`
     fit = DrmFit(fam, blocks, names, θ̂, Vθ, -nll(θ̂), n, converged, means, obs, scales)
-    return _withranef(_withnll(fit, nll), blup)
+    fit = _withranef(_withnll(fit, reml ? _reml_fit_nll(nll_reml) : nll), blup)
+    return reml ? _withreml(fit, -nll_reml(θ̂), -nll(θ̂)) : fit
 end
 
 # Router for one structured marker + ordinary bars on the Gaussian mean (see
@@ -627,7 +641,8 @@ end
 # grouping — `(1 | sp) + phylo(1 | sp)` — the ordinary one is keyed `sp_iid` so
 # every `:resd` name (and `re_sd`/`vc`/`ranef` key) stays unique.
 function _drm_gaussian_structured_plus_ranef(fam::Gaussian, structured, re, metav, y, Xμ, Xσ,
-        nmμ, nmσ, data; K, A, tree, algorithm::Symbol, penalty, g_tol)
+        nmμ, nmσ, data; K, A, tree, algorithm::Symbol, penalty, g_tol,
+        reml::Bool = false)
     kind, sgrp = structured
     marker = "$(kind)(1 | $(sgrp))"
     metav === nothing ||
@@ -671,9 +686,11 @@ function _drm_gaussian_structured_plus_ranef(fam::Gaussian, structured, re, meta
     else  # :relmat / :animal — K over the levels in first-seen order
         gidx, G = _group_index(getproperty(data, sgrp); col = sgrp)
         Kmat = _resolve_structured_matrix(kind, sgrp, G; K = K, A = A, tree = nothing, coords = nothing)
+        # Symmetric(V) reads only one triangle after expansion to observation order.
+        _checked_relmat_symmetric(Kmat, sgrp)
         push!(comps, (ones(n), gidx, G, Kmat, String(sgrp)))
     end
-    return _fit_structured_ranef_gaussian(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol)
+    return _fit_structured_ranef_gaussian(fam, y, Xμ, Xσ, comps, nmμ, nmσ, g_tol; reml)
 end
 
 # Coordinate-spatial structured intercept: K(ρ) = exp(-d/ρ) from site distances,

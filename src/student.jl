@@ -20,6 +20,22 @@ using Distributions: TDist, logpdf
 # (ν+1)/2·log1p(z²/ν) = (1+r)/2 · z² · log1p(u)/u with u = z²r. As ην → ∞ this
 # tends exactly to the Normal logpdf. Below the switch, TDist is accurate (< 1e-12).
 function _student_logpdf_std(z, ην)
+    if abs(z) > sqrt(floatmax(Float64))
+        isinf(z) && return -Inf
+        # Form log(z²/ν) without squaring z or exponentiating a large ην.
+        logν = ην > 7 ? ην + log1p(2 * exp(-ην)) : log(2 + exp(ην))
+        a = 2 * log(abs(z)) - logν
+        if a > 0
+            # log1p(exp(a)) in the far tail. The normalising constant is
+            # the density at zero on the log scale.
+            halfν1 = exp(ην - log(2)) + 1.5
+            return _student_logpdf_std(zero(z), ην) - halfν1 * (a + log1p(exp(-a)))
+        end
+        # Here ν ≥ z² exceeds Float64 range. Half the square can still fit.
+        u = exp(a)
+        L = u < 1e-8 ? 1 - u / 2 : log1p(u) / u
+        return -(z / 2) * (z * L)
+    end
     ην > 7 || return logpdf(TDist(2 + exp(ην)), z)
     e = exp(-ην); r = e / (1 + 2e)                  # r = 1/ν, → 0 without overflow
     u = z^2 * r
