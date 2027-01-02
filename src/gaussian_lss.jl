@@ -605,7 +605,7 @@ function _fit_structured_gaussian_lss(fam::Gaussian, y, Xμ, Xσ, Zg, gidx, G, K
     n ≤ 5000 || throw(ArgumentError("drm: this forced dense `sd_phylo` route assembles a $(n)×$(n) " *
         "marginal covariance and is limited to 5000 rows. Use `sparse = true` or " *
         "`algorithm = :sparse_lbfgs` for the existing O(p) whole-tree engine."))
-    Ksym = Symmetric(_finite_user_matrix(K, "K"))
+    Ksym = Symmetric(_checked_relmat_symmetric(_finite_user_matrix(K, "K"), Symbol(grp)))
 
     function nll_ml(θ)
         βμ = θ[1:pμ]; βσ = θ[pμ+1:pμ+pσ]; α = θ[pμ+pσ+1:pμ+pσ+psd]
@@ -1001,7 +1001,7 @@ function _fit_structured_gaussian_q2_sd(fam::Gaussian, y, Xμ, Xσ, Zgs, gidx, G
     ps = size.(Zgs, 2)
     r0 = (pμ + pσ + 1):(pμ + pσ + ps[1])
     r1 = (pμ + pσ + ps[1] + 1):(pμ + pσ + ps[1] + ps[2])
-    Csym = Symmetric(_finite_user_matrix(C, "C"))
+    Csym = Symmetric(_checked_relmat_symmetric(_finite_user_matrix(C, "C"), Symbol(grp)))
     const_2pi = 0.5 * n * log(2π)
     const_pμ = 0.5 * pμ * log(2π)
     # One objective for ML and REML. REML (Patterson-Thompson, the restriction native
