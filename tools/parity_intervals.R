@@ -219,6 +219,51 @@ list(
     formula = function() bf(y ~ x, sigma ~ 1),
     family  = function() truncated_nbinom2()
   ),
+  # hurdle_nbinom2. Hurdle NegBinomial2 (mu ~ x + habitat, sigma ~ z,
+  # hu ~ w + habitat), fixed effects, measured 2027-01-01 against drmTMB 0.9.0
+  # main (4cee9cc26, code_hash 4e326e90abd40277...). The draw is the committed
+  # native and bridge hurdle fixture (drmTMB tests/testthat/test-hurdle-nbinom2.R
+  # and tests/testthat/test-julia-family-hurdle_nbinom2.R, n = 1800, seed 20260623,
+  # 492 zeros and 1308 positive counts), so this interval receipt sits on the
+  # same fit as the point/SE/fitted receipts (logLik -2996.364475110835 tmb vs
+  # -2996.364475110862 julia, diff 2.64e-11). Both engines fit the identical
+  # call `family = truncated_nbinom2()` + `hu ~ ...` (since DRModels.jl #662).
+  # Target for profile and bootstrap is `fixef:mu:x`: Wald passes over all 8
+  # shared parameters (rel 6.22e-06, width_ratio 1.000001), profile passes
+  # (rel 3.33e-10, width_ratio 1.0000000008, both [-0.248415, -0.148005]), and
+  # bootstrap at R = 99 / seed 20260824 overlaps (tmb [-0.252003, -0.149017] vs
+  # julia [-0.251845, -0.140647]).
+  list(
+    id    = "hurdle_nbinom2",
+    label = "Hurdle NegBinomial2 (mu ~ x + habitat, sigma ~ z, hu ~ w + habitat), fixed effects",
+    parm  = "fixef:mu:x",
+    build = function() {
+      set.seed(20260623L)
+      n <- 1800L
+      dat <- data.frame(
+        x = stats::rnorm(n),
+        z = stats::rnorm(n),
+        w = stats::rnorm(n),
+        habitat = factor(rep(c("open", "closed"), length.out = n))
+      )
+      X_mu <- stats::model.matrix(~ x + habitat, dat)
+      X_sigma <- stats::model.matrix(~ z, dat)
+      X_hu <- stats::model.matrix(~ w + habitat, dat)
+      mu <- exp(as.vector(X_mu %*% c(0.40, -0.22, 0.20)))
+      sigma <- exp(as.vector(X_sigma %*% c(-0.75, 0.18)))
+      hu <- stats::plogis(as.vector(X_hu %*% c(-0.85, 0.45, -0.35)))
+      p0 <- stats::dnbinom(0, size = 1 / sigma^2, mu = mu)
+      positive_u <- p0 + pmax(stats::runif(n), .Machine$double.eps) * (1 - p0)
+      dat$count <- ifelse(
+        stats::runif(n) < hu,
+        0,
+        stats::qnbinom(positive_u, size = 1 / sigma^2, mu = mu)
+      )
+      dat
+    },
+    formula = function() bf(count ~ x + habitat, sigma ~ z, hu ~ w + habitat),
+    family  = function() truncated_nbinom2()
+  ),
 # fe_tweedie. Tweedie (log mu, log sigma, logit12 nu), fixed effects, measured
   # 2026-09-07. Profile and bootstrap are BOTH at parity: profile endpoints agree
   # to 7.29e-06 absolute (~1.3e-05 relative) and both engines return 99/99
@@ -377,7 +422,8 @@ for (cell in cells) {
       # recorded UNSUPPORTED_JULIA -- a DRIVER convention gap that was being read as
       # an engine limitation. Measured otherwise: with an explicit parm the bridge
       # returns finite bootstrap intervals for 7 non-Gaussian families.
-      parm_m <- if (m %in% c("profile", "bootstrap")) "fixef:mu:x" else NULL
+      cell_parm <- if (!is.null(cell$parm)) cell$parm else "fixef:mu:x"
+      parm_m <- if (m %in% c("profile", "bootstrap")) cell_parm else NULL
       a <- get_ci(ft, m, parm_m); b <- get_ci(fj, m, parm_m)
       if (!a$ok && !b$ok) {
         rec$status <- "UNSUPPORTED_BOTH"; rec$note <- one_line(a$note)
@@ -421,6 +467,14 @@ df <- do.call(rbind, lapply(rows, function(r) as.data.frame(r, stringsAsFactors 
 df$drmtmb_version <- as.character(utils::packageVersion("drmTMB"))
 df$R_boot <- R_boot
 df$seed <- boot_seed
+# Provenance stamp (#473): record WHICH drmTMB build produced these rows, from the
+# single definition in drmtmb_provenance_lib.R (same convention as parity_classc.R).
+.tools_dir <- tryCatch({
+  f <- grep("^--file=", commandArgs(FALSE), value = TRUE)
+  if (length(f)) dirname(sub("^--file=", "", f[1])) else "tools"
+}, error = function(e) "tools")
+source(file.path(.tools_dir, "drmtmb_provenance_lib.R"))
+df$drmtmb_code_hash <- drmtmb_code_hash()
 write.table(df, out_path, sep = "\t", row.names = FALSE, quote = FALSE)
 cat(sprintf("\nwrote %s\n", out_path))
 
