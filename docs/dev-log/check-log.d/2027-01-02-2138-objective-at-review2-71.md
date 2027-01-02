@@ -1,0 +1,1 @@
+| 2027-01-02 | **Review2 for `objective_at` single-term `(0 + x \| g)` bare `:resd` name** (Refs #2138; off `30bdbcc1a`) | Totoro Julia 1.10.12 (`test_2138_objective_at_sd_cor.jl`, `test_objective_at.jl`, `test_reml_objective_at.jl`) | PASS 94/0/0 (44 + 45 + 5) in 325.9s; `sd:mu:(0 + x \| g)` matches drmTMB 0.9.0 (`62.649039484546`) | Antigravity |

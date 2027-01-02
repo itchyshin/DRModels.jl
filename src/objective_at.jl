@@ -21,13 +21,20 @@ compare it with the value from a fit with another `marginal`.
 
 A fit whose stored objective does not reproduce `-loglik(fit)` at its own
 estimates is refused with an `ArgumentError`. A `method = :REML` fit also refuses
-labels of the mean (`mu`, `mu1`, `mu2`), as drmTMB does: the restricted likelihood
-has no mean coefficients to set. In a Gaussian REML fit the mean coefficients move to
-their best values for the parameters in `at`.
+fixed-effect labels of the mean (`fixef:mu:*`, `fixef:mu1:*`, `fixef:mu2:*`), as
+drmTMB does: the restricted likelihood has no mean coefficients to set. In a
+Gaussian REML fit the mean coefficients move to their best values for the
+parameters in `at`.
 
-drmTMB's `sd:` and `cor:` labels are not accepted here: pass fixed-effect labels
-`fixef:<parameter>:<coef>`. A MAP fit is evaluated on the unpenalized data
-objective when that objective was retained.
+Public random-effect labels match drmTMB's vocabulary on the natural scale:
+`sd:<dpar>:<term>` (positive standard deviation, e.g. `"sd:mu:(1 | g)"`,
+`"sd:sigma:(1 | g)"`, `"sd:mu:(1 + x | g):(Intercept)"`, `"sd:mu:(1 + x | g):x"`),
+`cor:<dpar>:<term>` (correlation in `(-1, 1)`, e.g. `"cor:mu:cor((Intercept),x | g)"`),
+and `phylo_sd:<axis>` (positive standard deviation for a structured intercept
+on `fit`'s own `re_sd(fit)` scale, e.g. `"phylo_sd:mu"`, matching `drmTMB`
+directly on unit-height trees and Gaussian/spatial/relmat/animal fits). A MAP
+fit is evaluated on the unpenalized data objective when that objective was
+retained.
 
 This function is experimental.
 
@@ -53,19 +60,35 @@ end
 function _objective_at(fit::DrmFit, at)
     specs = _objective_at_pairs(at)
     isempty(specs) && throw(ArgumentError(
-        "objective_at: `at` is empty. Give at least one `fixef:<parameter>:<coef>` label; " *
+        "objective_at: `at` is empty. Give at least one public label (e.g. `fixef:<parameter>:<coef>` or `sd:<parameter>:<term>`); " *
         "at the fitted point the value is `-loglik(fit)`."))
     θ = copy(fit.theta)
-    for (label, value) in specs
+    recov_updates = Dict{UnitRange{Int},Dict{Symbol,Float64}}()
+    for (raw_label, value) in specs
+        label = String(raw_label)
         value isa Real && isfinite(value) || throw(ArgumentError(
             "objective_at: the value for `$label` must be one finite number (got $(repr(value)))."))
-        i = _fixef_label_index(fit, String(label))
-        fit.estim_method === :REML && split(String(label), ':')[2] in ("mu", "mu1", "mu2") &&
-            throw(ArgumentError("objective_at: `$label` cannot be set on a REML fit, because the " *
-                "restricted likelihood does not depend on the mean coefficients. " *
-                "Use a `sigma` label or refit with `method = :ML`."))
-        θ[i] = Float64(value)
+        val = Float64(value)
+        if startswith(label, "fixef:")
+            i = _fixef_label_index(fit, label)
+            fit.estim_method === :REML && split(label, ':')[2] in ("mu", "mu1", "mu2") &&
+                throw(ArgumentError("objective_at: `$label` cannot be set on a REML fit, because the " *
+                    "restricted likelihood does not depend on the mean coefficients. " *
+                    "Use a `sigma` or `sd:` label, or refit with `method = :ML`."))
+            θ[i] = val
+        elseif startswith(label, "sd:")
+            _apply_objective_at_sd!(θ, recov_updates, fit, label, val)
+        elseif startswith(label, "cor:")
+            _apply_objective_at_cor!(recov_updates, fit, label, val)
+        elseif startswith(label, "phylo_sd:")
+            _apply_objective_at_phylo_sd!(θ, fit, label, val)
+        else
+            throw(ArgumentError(
+                "objective_at: unsupported label `$label`. Expected `fixef:<parameter>:<coef>`, " *
+                "`sd:<parameter>:<term>`, `cor:<parameter>:<term>`, or `phylo_sd:<axis>`."))
+        end
     end
+    _commit_objective_at_recov!(θ, recov_updates)
     # A route may store another objective than the one behind `loglik` (the q = 4 REML fits).
     # Refuse those rather than return a wrong number.
     at_fit = _objective_at_nll(fit, fit.theta)
@@ -117,6 +140,206 @@ function _fixef_label_index(fit::DrmFit, label::AbstractString)
     i === nothing && throw(ArgumentError(
         "objective_at: no coefficient `$coefname` on `$param` (have $(join(names, ", ")))."))
     return first(range) + i - 1
+end
+
+function _objective_at_block_and_names(fit::DrmFit, blk::Symbol)
+    range = nothing
+    names = nothing
+    for (p, r) in fit.blocks
+        p === blk && (range = r)
+    end
+    for (p, nms) in fit.coefnames
+        p === blk && (names = nms)
+    end
+    return range, names
+end
+
+function _objective_at_dpar_rhs(fit::DrmFit, dpar::Symbol)
+    fit.formula === nothing && return nothing
+    for (p, rhs) in fit.formula.forms
+        p === dpar && return rhs
+    end
+    return nothing
+end
+
+# Extract ordinary random-effect terms on `dpar` as (term_label, group_sym, kind, var_or_nothing).
+function _objective_at_ordinary_re_terms(fit::DrmFit, dpar::Symbol)
+    rhs = _objective_at_dpar_rhs(fit, dpar)
+    rhs === nothing && return Tuple{String,Symbol,Symbol,Any}[]
+    _, re, _, _ = _split_ranef(rhs; unwrap_label = false)
+    out = Tuple{String,Symbol,Symbol,Any}[]
+    for (rl, grp) in re
+        lbl = _gsl_re_label(rl)
+        if lbl !== nothing
+            tag, inner = lbl
+            if inner isa ConstantTerm && inner.n == 1
+                push!(out, ("(1 | $(tag) | $(grp))", grp, :intercept, nothing))
+            end
+        else
+            k, v = _re_kind(rl)
+            if k === :intercept
+                push!(out, ("(1 | $(grp))", grp, :intercept, nothing))
+            elseif k === :slope
+                push!(out, ("(0 + $(v) | $(grp))", grp, :slope, v))
+            elseif k === :corr
+                push!(out, ("(1 + $(v) | $(grp))", grp, :corr, v))
+            end
+        end
+    end
+    return out
+end
+
+function _objective_at_resd_index(fit::DrmFit, dpar::Symbol, grp::Symbol;
+                                  kind::Symbol = :intercept, var = nothing,
+                                  allow_bare_slope::Bool = false)
+    range, names = _objective_at_block_and_names(fit, :resd)
+    if kind === :slope
+        var === nothing && return nothing
+        candidates = dpar === :sigma ?
+            ("$(grp)_$(var)_logsigma", "$(grp):$(var)_logsigma") :
+            ("$(grp):$(var)",)
+        if range !== nothing && names !== nothing
+            for cand in candidates
+                i = findfirst(==(cand), names)
+                i !== nothing && return first(range) + i - 1
+            end
+            # A single-term `(0 + x | g)` mean fit stores its log-SD under the
+            # bare group name `"g"` (`gaussian_ranef.jl:1080`). Allow that
+            # fallback only when no other ordinary or structured term on `dpar`
+            # shares `grp`, so `(1 | g) + (0 + x | g)` can never collide.
+            if allow_bare_slope && dpar === :mu
+                i = findfirst(==(String(grp)), names)
+                i !== nothing && return first(range) + i - 1
+            end
+        end
+        return nothing
+    end
+    target_name = dpar === :sigma ? "$(grp)_logsigma" : String(grp)
+    if range !== nothing && names !== nothing
+        i = findfirst(==(target_name), names)
+        i !== nothing && return first(range) + i - 1
+    end
+    if dpar === :sigma
+        r_sig, n_sig = _objective_at_block_and_names(fit, :resd_sigma)
+        if r_sig !== nothing && length(r_sig) == 1 &&
+           (n_sig === nothing || first(n_sig) in (String(grp), "$(grp)_logsigma"))
+            return first(r_sig)
+        end
+    end
+    return nothing
+end
+
+function _objective_at_recov_range(fit::DrmFit, grp::Symbol)
+    range, names = _objective_at_block_and_names(fit, :recov)
+    (range !== nothing && names !== nothing && length(range) == 3) || return nothing
+    names == ["$(grp):L11", "$(grp):L22", "$(grp):L21"] || return nothing
+    return range
+end
+
+function _apply_objective_at_sd!(θ::Vector{Float64}, recov_updates, fit::DrmFit,
+                                 label::AbstractString, val::Float64)
+    parts = split(String(label), ':'; limit = 3)
+    length(parts) == 3 || throw(ArgumentError(
+        "objective_at: unsupported label `$label`. Expected `sd:<parameter>:<term>` " *
+        "(for example `sd:mu:(1 | g)`)."))
+    dpar = Symbol(parts[2])
+    target = String(parts[3])
+    val > 0 || throw(ArgumentError(
+        "objective_at: `sd:` label `$label` must be a positive number (got $val)."))
+    terms = _objective_at_ordinary_re_terms(fit, dpar)
+    for (tlabel, grp, kind, var) in terms
+        if kind === :corr
+            r = _objective_at_recov_range(fit, grp)
+            if r !== nothing
+                if target == "$(tlabel):(Intercept)"
+                    get!(recov_updates, r, Dict{Symbol,Float64}())[:sd1] = val
+                    return nothing
+                elseif target == "$(tlabel):$(var)"
+                    get!(recov_updates, r, Dict{Symbol,Float64}())[:sd2] = val
+                    return nothing
+                end
+            end
+        elseif target == tlabel
+            allow_bare_slope = false
+            if kind === :slope && dpar === :mu
+                rhs = _objective_at_dpar_rhs(fit, dpar)
+                has_struct_same = rhs !== nothing && any(st -> st[2] === grp, _collect_structured(rhs))
+                allow_bare_slope = !has_struct_same && count(t -> t[2] === grp, terms) == 1
+            end
+            idx = _objective_at_resd_index(fit, dpar, grp; kind = kind, var = var,
+                                           allow_bare_slope = allow_bare_slope)
+            if idx !== nothing
+                θ[idx] = log(val)
+                return nothing
+            end
+        end
+    end
+    throw(ArgumentError(
+        "objective_at: unknown random-effect standard-deviation label `$label` for this fit."))
+end
+
+function _apply_objective_at_cor!(recov_updates, fit::DrmFit,
+                                  label::AbstractString, val::Float64)
+    parts = split(String(label), ':'; limit = 3)
+    length(parts) == 3 || throw(ArgumentError(
+        "objective_at: unsupported label `$label`. Expected `cor:<parameter>:<term>` " *
+        "(for example `cor:mu:cor((Intercept),x | g)`)."))
+    dpar = Symbol(parts[2])
+    target = String(parts[3])
+    (-1.0 < val < 1.0) || throw(ArgumentError(
+        "objective_at: `cor:` label `$label` must lie strictly between -1 and 1 (got $val)."))
+    terms = _objective_at_ordinary_re_terms(fit, dpar)
+    for (_, grp, kind, var) in terms
+        if kind === :corr && target == "cor((Intercept),$(var) | $(grp))"
+            r = _objective_at_recov_range(fit, grp)
+            if r !== nothing
+                get!(recov_updates, r, Dict{Symbol,Float64}())[:cor] = val
+                return nothing
+            end
+        end
+    end
+    throw(ArgumentError(
+        "objective_at: unknown random-effect correlation label `$label` for this fit."))
+end
+
+function _apply_objective_at_phylo_sd!(θ::Vector{Float64}, fit::DrmFit,
+                                       label::AbstractString, val::Float64)
+    parts = split(String(label), ':'; limit = 2)
+    length(parts) == 2 || throw(ArgumentError(
+        "objective_at: unsupported label `$label`. Expected `phylo_sd:<axis>` (for example `phylo_sd:mu`)."))
+    axis = Symbol(parts[2])
+    val > 0 || throw(ArgumentError(
+        "objective_at: `phylo_sd:` label `$label` must be a positive number (got $val)."))
+    rhs = _objective_at_dpar_rhs(fit, axis)
+    rhs === nothing && throw(ArgumentError(
+        "objective_at: unknown structured standard-deviation label `$label` for this fit."))
+    all_st = _collect_structured(rhs)
+    length(all_st) == 1 || throw(ArgumentError(
+        "objective_at: unknown structured standard-deviation label `$label` for this fit."))
+    _, grp = all_st[1]
+    idx = _objective_at_resd_index(fit, axis, grp)
+    idx === nothing && throw(ArgumentError(
+        "objective_at: unknown structured standard-deviation label `$label` for this fit."))
+    θ[idx] = log(val)
+    return nothing
+end
+
+function _commit_objective_at_recov!(θ::Vector{Float64}, recov_updates::Dict{UnitRange{Int},Dict{Symbol,Float64}})
+    for (r, upd) in recov_updates
+        l11 = exp(θ[r[1]])
+        l22 = exp(θ[r[2]])
+        l21 = θ[r[3]]
+        s1 = l11
+        s2 = hypot(l21, l22)
+        rho = s2 > 0 ? clamp(l21 / s2, -1.0 + 1e-12, 1.0 - 1e-12) : 0.0
+        s1 = get(upd, :sd1, s1)
+        s2 = get(upd, :sd2, s2)
+        rho = get(upd, :cor, rho)
+        θ[r[1]] = log(s1)
+        θ[r[3]] = rho * s2
+        θ[r[2]] = log(s2) + 0.5 * log1p(-rho^2)
+    end
+    return nothing
 end
 
 # A restricted objective that only `objective_at` and the convergence checks may read. The fit
