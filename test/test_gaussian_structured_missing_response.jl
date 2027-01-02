@@ -172,10 +172,15 @@ using Test, LinearAlgebra
 
     @testset "shapes that are still refused, and a complete response is unchanged" begin
         g2 = repeat(1:5, 8)
+        # `(1 | g2)` beside the marker drops the rows (#2046); a slope beside it, or
+        # `response = "include"`, is still refused.
+        slope = bf(@formula(y ~ x1 + relmat(1 | species) + (0 + x1 | g2)), @formula(sigma ~ 1))
         form = bf(@formula(y ~ x1 + relmat(1 | species) + (1 | g2)), @formula(sigma ~ 1))
-        err = try; quiet(() -> drm(form, Gaussian(); data = (; y, x1, f, species = sp, g2), K)); nothing; catch e; e; end
-        @test err isa ArgumentError
-        @test occursin("ROUTE-level", sprint(showerror, err))
+        for (f_, kw) in ((slope, (;)), (form, (; missing = miss_control(response = "include"))))
+            err = try; quiet(() -> drm(f_, Gaussian(); data = (; y, x1, f, species = sp, g2), K, kw...)); nothing; catch e; e; end
+            @test err isa ArgumentError
+            @test occursin("ROUTE-level", sprint(showerror, err))
+        end
         yc = Float64.(coalesce.(y, 0.0))
         fit = quiet(() -> drm(bf(@formula(y ~ x1 + relmat(1 | species)), @formula(sigma ~ 1)), Gaussian(); data = (; y = yc, x1, f, species = sp), K))
         @test nobs(fit) == 40
