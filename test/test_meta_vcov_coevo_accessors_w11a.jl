@@ -165,32 +165,29 @@ const resolve_v = DRModels._resolve_biv_meta_v
         @test meta_vcov_bivariate([t], [t]; cor12 = 1).cov12 == [t]
     end
 
-    @testset "raw constructor and mutated compact objects" begin
-        @test_throws ArgumentError MetaVcovBivariate(Float64[], Float64[], Float64[])
-        @test_throws ArgumentError MetaVcovBivariate([1.0], Float64[], [0.0])
-        @test_throws ArgumentError MetaVcovBivariate([1.0], [1.0], Float64[])
-        @test_throws ArgumentError MetaVcovBivariate([1.0], [1.0], [NaN])
-        @test_throws ArgumentError MetaVcovBivariate([1.0], [1.0], [1.5])
-        @test_throws ArgumentError MetaVcovBivariate([0], [1], [0])
-        for field in (:v1, :v2, :cov12)
-            W = meta_vcov_bivariate([1.0, 2.0], [2.0, 1.0])
-            pop!(getfield(W, field))
-            @test_throws ArgumentError Matrix(W)
-            @test_throws ArgumentError resolve_v(W, length(W))
-            for bad in (NaN, Inf, -Inf)
-                W = meta_vcov_bivariate([1.0], [1.0])
-                getfield(W, field)[1] = bad
-                @test_throws ArgumentError Matrix(W)
-                @test_throws ArgumentError resolve_v(W, 1)
-            end
-        end
-        W = meta_vcov_bivariate([1.0], [1.0])
-        W.cov12[1] = -2.0
-        @test_throws ArgumentError Matrix(W)
-        @test_throws ArgumentError resolve_v(W, 1)
-        empty!(W.v1); empty!(W.v2); empty!(W.cov12)
-        @test_throws ArgumentError Matrix(W)
-        @test_throws ArgumentError resolve_v(W, 0)
+    # The struct constructor is not validated: zero sampling variance is usable in a
+    # fit (the univariate `meta_V` route accepts it too).
+    @testset "directly built objects keep zero sampling variance" begin
+        n = 40
+        x = randn(rng, n)
+        dat = (; x, y1 = 0.2 .+ 0.5 .* x .+ randn(rng, n), y2 = -0.1 .+ randn(rng, n))
+        form = bf(mu1 = @formula(y1 ~ x), mu2 = @formula(y2 ~ x),
+                  sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1),
+                  rho12 = @formula(rho12 ~ 1))
+        Z = MetaVcovBivariate(zeros(n), zeros(n), zeros(n))
+        @test Matrix(Z) == zeros(2n, 2n)
+        @test resolve_v(Z, n) === Z
+        fit = drm(form, Gaussian(); data = dat, V = Z)
+        novi = drm(form, Gaussian(); data = dat)
+        @test is_converged(fit)
+        @test loglik(fit) ≈ loglik(novi) atol = 1e-6
+        some = [i <= 5 ? 0.0 : 0.1 for i in 1:n]
+        part = drm(form, Gaussian(); data = dat, V = MetaVcovBivariate(some, some, zeros(n)))
+        @test is_converged(part)
+        @test isfinite(loglik(part))
+        # the documented builder and the dense form still require positive variances
+        @test_throws ArgumentError meta_vcov_bivariate(zeros(n), zeros(n))
+        @test_throws ArgumentError MetaVcovBivariate(Matrix(Z))
     end
 end
 

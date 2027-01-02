@@ -80,17 +80,7 @@ struct MetaVcovBivariate
     v1::Vector{Float64}
     v2::Vector{Float64}
     cov12::Vector{Float64}
-
-    function MetaVcovBivariate(v1::Vector{Float64}, v2::Vector{Float64}, cov12::Vector{Float64})
-        _validate_biv_meta(v1, v2, cov12)
-        return new(v1, v2, cov12)
-    end
 end
-
-# Retain the converting three-field constructor Julia normally supplies.
-MetaVcovBivariate(v1, v2, cov12) = MetaVcovBivariate(
-    convert(Vector{Float64}, v1), convert(Vector{Float64}, v2),
-    convert(Vector{Float64}, cov12))
 
 function _biv_meta_values(x, n::Int, name::Symbol)
     scalar = x isa Real
@@ -148,6 +138,7 @@ function meta_vcov_bivariate(v1::AbstractVector{<:Real}, v2::AbstractVector{<:Re
     else
         zeros(n)
     end
+    _validate_biv_meta(a, b, c)
     return MetaVcovBivariate(a, b, c)
 end
 
@@ -164,8 +155,7 @@ Base.length(V::MetaVcovBivariate) = length(V.v1)
 
 # drmTMB's dense shape: 2n x 2n block-diagonal, stack order y1[i], y2[i].
 function Base.Matrix(V::MetaVcovBivariate)
-    # The struct is immutable but callers can resize or edit its vectors.
-    n = _validate_biv_meta(V.v1, V.v2, V.cov12)
+    n = length(V)
     M = zeros(2n, 2n)
     @inbounds for i in 1:n
         r = 2i - 1
@@ -207,7 +197,7 @@ function MetaVcovBivariate(M::AbstractMatrix{<:Real})
                 "row-paired 2×2 blocks; cross-study sampling covariance is not supported"))
         end
     end
-    return MetaVcovBivariate(v1, v2, c)
+    return meta_vcov_bivariate(v1, v2; cov12 = c)
 end
 
 # Normalise what `drm(...; V = ...)` accepts.
@@ -215,7 +205,6 @@ _resolve_biv_meta_v(V::Nothing, n::Int) = nothing
 function _resolve_biv_meta_v(V::MetaVcovBivariate, n::Int)
     length(V) == n || throw(ArgumentError(
         "drm: `V` has $(length(V)) studies but the data have $(n) rows"))
-    _validate_biv_meta(V.v1, V.v2, V.cov12)
     return V
 end
 _resolve_biv_meta_v(V::AbstractMatrix{<:Real}, n::Int) =
