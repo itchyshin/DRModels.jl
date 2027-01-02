@@ -99,26 +99,58 @@ end
 axes_indices(M) = 1:size(M, 1)
 
 """
-    coevolution_vc(fit) -> NamedTuple
+    coevolution_vc(fit; rule = :native) -> NamedTuple
 
-Per-axis phylogenetic **variance components** of a q=4 coevolution fit: the
-diagonal of the group-level covariance `Σ_a` (the among-species variance on each
-of the four shared-phylogenetic axes) and the matching standard deviations.
+Report the four group-level variances, their standard deviations and the
+covariance matrix for a q=4 coevolution fit.
 
-Returns a `NamedTuple`:
+By default the returned `NamedTuple` uses the fitted scale:
 
 - `axes`     — the axis labels `(:mu1, :mu2, :sigma1, :sigma2)`;
-- `variance` — `Dict(:mu1 => σ²_a(mu1), …)`, the per-axis phylo variances
+- `variance` — `Dict(:mu1 => σ²_a(mu1), …)`, the per-axis variances
   (`diag(Σ_a)`);
 - `sd`       — `Dict(:mu1 => σ_a(mu1), …)`, their square roots;
 - `cov`      — the full `4×4` covariance `Σ_a` (`== fit.ranef.Sigma_a`).
 
-The variances are positive by construction (the log-Cholesky parameterisation
-keeps `Σ_a` positive-definite). For the correlations see [`coevolution_cor`](@ref);
-`vc(fit)[group]` returns the same `Σ_a` keyed by grouping factor.
+Use `coevolution_vc(fit; rule = :drmtmb).sd[:mu1]` to read the first mean's
+SD on drmTMB's scale. This rule returns `variance` and `sd` as named tuples in
+`axes` order, which also labels both dimensions of `cov`. For an ultrametric
+tree of height `h`, it multiplies the covariance matrix by `h` and hence SDs
+by `sqrt(h)`. The `relmat`, `animal` and `spatial` providers retain their fitted
+scale. The rule requires a bivariate Gaussian fit with a single block or
+separate blocks for the means and log SDs. It leaves the fit and the
+correlations from [`coevolution_cor`](@ref) unchanged.
 """
-function coevolution_vc(fit::DrmFit)
+function coevolution_vc(fit::DrmFit; rule = :native)
+    rule === :native || rule === :drmtmb ||
+        throw(ArgumentError("`rule` must be :native or :drmtmb"))
     Σ, axes = _coevo_sigma_a(fit)
+    if rule === :drmtmb
+        fit.family isa Gaussian && Tuple(axes) == (:mu1, :mu2, :sigma1, :sigma2) ||
+            throw(ArgumentError("drmTMB requires a four-axis bivariate Gaussian fit"))
+        # A fitted zero does not identify a structural zero. Read the block
+        # labels from the formula, including Julia's implicit shared block.
+        rhs = Dict(fit.formula.forms)
+        tags = map(axes) do axis
+            _, marker = _split_bivariate_q4_rhs(rhs[axis], axis)
+            last(marker)
+        end
+        tags[1] == tags[2] && tags[3] == tags[4] || throw(ArgumentError(
+            "Unsupported drmTMB block layout. Use one shared block or separate " *
+            "blocks for mu1/mu2 and sigma1/sigma2."))
+        phy = fit.ranef.phy
+        if phy !== nothing
+            # drmTMB checks the spread relative to the maximum tip depth.
+            shortest, height = extrema(_phylo_tip_depths(phy))
+            if !isfinite(height) || height <= 0 || height - shortest > sqrt(eps(Float64)) * height
+                throw(ArgumentError("drmTMB requires an ultrametric tree for unit-height reporting"))
+            end
+            Σ .*= height
+        end
+        labels = Tuple(axes)
+        variance = NamedTuple{labels}(Tuple(diag(Σ)))
+        return (; axes = labels, variance, sd = map(sqrt, variance), cov = Σ)
+    end
     v = diag(Σ)
     variance = Dict{Symbol,Float64}(axes[i] => v[i] for i in eachindex(axes))
     sd = Dict{Symbol,Float64}(axes[i] => sqrt(v[i]) for i in eachindex(axes))
