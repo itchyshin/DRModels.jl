@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `fe_zero_one_beta_coi_pred` (`bf(y ~ x, sigma ~ 1, zoi ~ 1, coi ~ v), family = zero_one_beta()`), closing interval evidence for a conditional-one predictor target (`fixef:coi:v`) on zero-one-inflated beta (Refs #563, Refs #473).
