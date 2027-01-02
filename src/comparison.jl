@@ -1155,7 +1155,8 @@ Explicit keywords override those stored options (`update(fit, formula; data,
 method = :ML)` refits a REML seed by maximum likelihood). Changing `method`
 on a penalized MAP fit drops the stored penalty unless `penalty` is passed
 again; otherwise `method = :ML` would still be a MAP refit. `family` is not a
-refit keyword: the fitted family is kept, and passing one is an error. An
+refit keyword under the default `rule = :native`: the fitted family is kept, and passing
+one is an error (see `rule = :drmtmb` below). An
 unnamed extra positional argument is an error: a keyword-only refit would
 otherwise drop it and silently ignore the value.
 
@@ -1178,6 +1179,15 @@ options that were only arguments to the original `drm` call: `K`, `A`, `tree`,
 `coords`, `algorithm`, `g_tol`, `profile_ci`, `phylo_coupled`, `sparse`,
 `impute`, and `missing`. Pass those again as keywords when the refit needs them.
 
+`rule = :drmtmb` is opt-in, as in drmTMB's `update()`:
+
+- `family =` refits with another family, for example
+  `update(fit; rule = :drmtmb, family = Poisson(), data = data)`. Every other rule above
+  still applies. If the fit stores `priors` or a `penalty` and the family changes, say what
+  to do with them: pass `priors =` / `penalty =` again, or `nothing` to drop them.
+- `evaluate = false` returns a function of no arguments that runs the refit when called. It
+  holds the `data` and keyword values given here, and checks them when it is called.
+
 # Example
 ```julia
 full    = drm(bf(@formula(y ~ 1 + x), @formula(sigma ~ 1 + x)), Gaussian(); data)
@@ -1193,7 +1203,14 @@ function update(fit::DrmFit; kwargs...)
     return update(fit, fit.formula; kwargs...)
 end
 
-function update(fit::DrmFit, formula, args...; data = nothing, kwargs...)
+function update(fit::DrmFit, formula, args...; data = nothing, rule::Symbol = :native,
+                family = nothing, evaluate::Bool = true, kwargs...)
+    rule in (:native, :drmtmb) ||
+        throw(ArgumentError("update: `rule` must be :native or :drmtmb (got $(repr(rule)))."))
+    if !evaluate
+        rule === :drmtmb || throw(ArgumentError("update: `evaluate = false` needs `rule = :drmtmb`."))
+        return () -> update(fit, formula, args...; data, rule, family, kwargs...)
+    end
     data === nothing && throw(ArgumentError(
         "update: pass `data =` with the table used to fit the model " *
         "(and `tree` / `K` / `A` / `coords` for structured random effects when needed). " *
@@ -1203,12 +1220,13 @@ function update(fit::DrmFit, formula, args...; data = nothing, kwargs...)
         "`method = ...`, or another named argument; an unnamed extra is dropped " *
         "by a keyword-only refit and would silently refit without it " *
         "(got $(length(args)) unnamed)."))
-    if haskey(kwargs, :family)
+    if family !== nothing && rule !== :drmtmb
         throw(ArgumentError(
             "update keeps the fitted family. `family` is not a refit keyword; " *
-            "call `drm(formula, family; data = ...)` to fit a different family " *
-            "(got family = $(repr(kwargs[:family])))."))
+            "call `drm(formula, family; data = ...)` to fit a different family, or pass " *
+            "`rule = :drmtmb` (got family = $(repr(family)))."))
     end
+    new_family = family === nothing ? fit.family : family
     # A fit made with prior `weights` must not be refitted unweighted by accident. The fit
     # stores its weights but `update` takes new `data`, whose rows may differ, so the caller
     # says which weights to use: `weights = weights(fit)` for the same rows, new weights for
@@ -1231,7 +1249,7 @@ function update(fit::DrmFit, formula, args...; data = nothing, kwargs...)
         "Pass `control =` again, or `control = nothing` to refit with the default control. " *
         "A fit whose only non-default setting is `se = false` can repeat that with `se = false`."))
     stored = _update_stored_options(fit)
-    if _marginal_not_needed(formula, fit.family)
+    if _marginal_not_needed(formula, new_family)
         stored = Base.structdiff(stored, NamedTuple{(:marginal, :nAGQ)})
     end
     # A caller who changes the estimator does not want the old MAP penalty.
@@ -1245,8 +1263,19 @@ function update(fit::DrmFit, formula, args...; data = nothing, kwargs...)
             haskey(stored, :priors) && !haskey(kwargs, :priors)
         stored = Base.structdiff(stored, NamedTuple{(:priors,)})
     end
+    if new_family != fit.family
+        # A prior or penalty chosen for one likelihood is not carried to another silently.
+        for key in (:priors, :penalty)
+            haskey(stored, key) && !haskey(kwargs, key) && throw(ArgumentError(
+                "update: the fit stores `$key` and `family` changes; pass `$key =` again, " *
+                "or `$key = nothing` to refit without it."))
+        end
+    end
     merged = merge(stored, NamedTuple(kwargs))
-    refit = drm(formula, fit.family; data = data, merged...)
+    if rule === :drmtmb    # `nothing` drops a stored prior or penalty
+        merged = (; (k => v for (k, v) in pairs(merged) if !(k in (:priors, :penalty) && v === nothing))...)
+    end
+    refit = drm(formula, new_family; data = data, merged...)
     # Replay the resolved specifications, while retaining the original table for
     # provenance. Do not reinterpret a broad selector against the new formula.
     if _is_fixed_prior_fit(fit) && haskey(fit.penalty, :input_table) &&
