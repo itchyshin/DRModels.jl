@@ -530,6 +530,18 @@ function _with_bivariate_prior_table(fit::DrmFit, specs, fixed_rows, correlation
         fit.iterations, fit.phylo_scale, fit.control_info, fit.uncertainty, fit.geometry)
 end
 
+const _BIV_SAMPLING_KEY = :__bivariate_sampling_covariance__
+
+function _biv_sampling_covariance(fit::DrmFit)
+    f = fit.formula
+    if fit.family isa Gaussian && f isa BivariateDrmFormula && fit.estim_method === :ML
+        haskey(f.schema_cache[], _BIV_SAMPLING_KEY) && return f.schema_cache[][_BIV_SAMPLING_KEY]
+        # Older residual ML fits captured the row blocks only in their objective.
+        hasproperty(fit.nll, :meta_v) && return fit.nll.meta_v
+    end
+    throw(ArgumentError("the drmTMB rule requires a fixed-effect bivariate Gaussian ML fit"))
+end
+
 function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Gaussian, data, rhs, g_tol::Real;
                                  V = nothing, rho_prior=nothing, rho_guard=RHO_GUARD,
                                  fixed_prior_rows=NamedTuple[])
@@ -549,7 +561,10 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Gaussian, data, rh
     #   S = V_i + Sigma_het,i,  Sigma_het = [[s1^2, rho*s1*s2], [., s2^2]]
     # with a positive-definiteness sentinel where the guarded rho cannot save us
     # (V's own correlation plus the heterogeneity correlation can exceed 1).
-    meta_v = _resolve_biv_meta_v(V, n)
+    # Keep a single fit-owned snapshot for the objective, residuals and marginals.
+    # An explicit nothing distinguishes a fit without V from an unsupported route.
+    meta_v = deepcopy(_resolve_biv_meta_v(V, n))
+    f.schema_cache[][_BIV_SAMPLING_KEY] = meta_v
     # drmTMB `weights`: row i's whole log-density contribution is multiplied by pw[i]
     # (a row with one observed response is weighted the same). `nothing` = unit weights, and
     # the unweighted arithmetic below is then untouched. R refuses weights with a known
@@ -1217,6 +1232,7 @@ function _fit_bivariate_q2_structured(f::BivariateDrmFormula, fam::Gaussian, dat
         D = Matrix(Symmetric([σ1^2 ρ * σ1 * σ2; ρ * σ1 * σ2 σ2^2]))
         ℓ, = coevo_marginal_cov(prob, Q_cond, β, chΛ, D)
         method === :ML && return -ℓ
+        isfinite(ℓ) || return Inf
         # REML (D-342): the objective that was minimised, -(ML log-likelihood at beta) + log|X'V^-1 X| / 2.
         # It is smallest over beta at the GLS coefficients, where it equals minus the REML log-likelihood.
         fix = _q2_profile_and_schur(prob, Q_cond, chΛ, D, β)
