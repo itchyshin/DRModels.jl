@@ -847,11 +847,11 @@ function biv_associate(formula_1, formula_2, family;
         "biv_associate: all columns in `data` must have equal length."))
 
     fit_1 = control_1 === nothing ?
-        drm(formula_1, family[1]; data = data) :
-        drm(formula_1, family[1]; data = data, control = control_1)
+        drm(formula_1, family[1]; data = cols) :
+        drm(formula_1, family[1]; data = cols, control = control_1)
     fit_2 = control_2 === nothing ?
-        drm(formula_2, family[2]; data = data) :
-        drm(formula_2, family[2]; data = data, control = control_2)
+        drm(formula_2, family[2]; data = cols) :
+        drm(formula_2, family[2]; data = cols, control = control_2)
     if nobs(fit_1) != n_raw
         throw(ArgumentError(
             "biv_associate: margin 1 dropped rows (nobs = $(nobs(fit_1)), data has $n_raw rows). " *

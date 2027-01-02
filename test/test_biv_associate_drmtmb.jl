@@ -123,4 +123,12 @@ using Test
         @test_throws ArgumentError biv_associate(f_g, f_b1, (Gaussian(), Binomial()), dat;
                                                  control_2 = :bad)
     end
+
+    @testset "Tables.jl row-table input works identically to column table" begin
+        rows = [(x = x[i], y_g = y_g[i], y_b1 = y_b1[i]) for i in eachindex(x)]
+        a_col = biv_associate(f_g, f_b1, (Gaussian(), Binomial()), dat)
+        a_row = biv_associate(f_g, f_b1, (Gaussian(), Binomial()), rows)
+        @test isapprox(a_row.eta, a_col.eta; atol = 1e-12)
+        @test isapprox(a_row.loglik, a_col.loglik; atol = 1e-12)
+    end
 end
