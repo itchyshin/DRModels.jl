@@ -33,11 +33,18 @@ using Test, LinearAlgebra
     # damped Newton from the fitted effects
     w = vcat(fit.ranef[:g], fit.ranef[:g_logsigma], coef(fit, :mu), coef(fit, :sigma))
     for _ in 1:200
+        g = DRModels.ForwardDiff.gradient(F, w)
+        g_inf = maximum(abs, g)
+        g_inf < 1e-12 && break
         H = Symmetric(DRModels.ForwardDiff.hessian(F, w))
-        δ = (H + (isposdef(H) ? 0.0 : 1 - minimum(eigvals(H))) * I) \
-            DRModels.ForwardDiff.gradient(F, w)
+        δ = (H + (isposdef(H) ? 0.0 : 1 - minimum(eigvals(H))) * I) \ g
+        F0 = F(w)
         t = 1.0
-        while !(F(w .- t .* δ) <= F(w)) && t > 1e-8
+        while t > 1e-8
+            w_try = w .- t .* δ
+            if F(w_try) <= F0 || maximum(abs, DRModels.ForwardDiff.gradient(F, w_try)) < g_inf
+                break
+            end
             t /= 2
         end
         w .-= t .* δ
