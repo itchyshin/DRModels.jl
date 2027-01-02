@@ -153,6 +153,32 @@ def main() -> int:
                     print(f"OK   {tag} -> include(\"{target}\") at :{actual}")
             continue
 
+        # When a long paragraph names several included files within +/-400 chars,
+        # resolve a single-line citation if the immediate preceding clause names
+        # exactly one included `.jl` file alongside explicit `included` / `wired via`
+        # wording (so export-line citations in the same sentence stay skipped).
+        if len(nums) == 1 and len(resolvable) > 1:
+            pre_clause = re.split(r"[;,]|\.\s+|\n\s*\n", text[max(0, m.start() - 160) : m.start()])[-1]
+            if re.search(r"\b(?:includ\w*|wired\s+via)\b", pre_clause, re.I):
+                clause_candidates = {
+                    os.path.basename(j)
+                    for j in NEARBY_JL.findall(pre_clause)
+                    if os.path.basename(j) != os.path.basename(path)
+                }
+                clause_resolvable = sorted(clause_candidates & table.keys())
+                if len(clause_resolvable) == 1:
+                    target = clause_resolvable[0]
+                    actual = table[target]
+                    if actual != nums[0]:
+                        failures.append(
+                            f"{tag} -> STALE: `include(\"{target}\")` is at {path}:{actual}, not {nums[0]}"
+                        )
+                    else:
+                        ok += 1
+                        if args.verbose:
+                            print(f"OK   {tag} -> include(\"{target}\") at :{actual}")
+                    continue
+
         # A multi-line citation (`:296,374,376` or `:49-51`) that names exactly as many
         # includable files nearby is still provable: compare the two sorted sets. This
         # was originally skipped, and four genuinely stale citations hid in that gap --

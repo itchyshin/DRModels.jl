@@ -145,12 +145,25 @@ and quietly fit `phylo(1 | g)` instead. The R-side bridge
 receipt (coef labels for the two-row `resd` block, design 258) is the drmTMB
 lane's, after this lands.
 
-`Non-Gaussian phylogenetic random intercept (mean)` is `implemented` via the
-sparse augmented-state Laplace engine (`src/sparse_laplace_glmm.jl`) for
-Poisson, NegBinomial2, Gamma, Binomial, and Beta, each with its own
-`test/test_*_phylo_laplace.jl` plus a gradient gate. This is a genuine R <-> Julia
-gap: drmTMB reports this row `scope-limited` (mixed rejected/scope-limited
-across families).
+`Non-Gaussian phylogenetic random intercept (mean)` is `implemented` across 10
+of the 16 shared non-Gaussian families: via the sparse augmented-state Laplace
+engine (`src/sparse_laplace_glmm.jl`) for Poisson, NegBinomial2, Gamma,
+Binomial, Beta, CumulativeLogit, and BetaBinomial (`docs/dev-log/evidence/parity-phylo-nongaussian.tsv`,
+`docs/dev-log/evidence/parity-classc.tsv`), plus `src/zeroonebeta.jl` for
+ZeroOneBeta (`test/test_twin_gap_739.jl`, `test/test_zeroonebeta_phylo_se.jl`),
+`src/lognormal.jl` for LogNormal (`test/test_lognormal_structured_mean.jl`,
+`test/test_lognormal_phylo_se_parity.jl`), and `src/tweedie.jl` for Tweedie,
+each with dedicated tests and same-target parity against drmTMB 0.9.0. Both
+engines refuse the remaining 6 shared non-Gaussian families on `phylo(1 | g)`
+(Student on `mu`, SkewNormal, TruncatedNegBinomial2, HurdleNegBinomial2,
+ZI-Poisson, and ZI-NegBinomial2; `TruncatedPoisson` also has no phylo route).
+The status-word difference against drmTMB (`implemented` here vs
+`scope-limited` in drmTMB) reflects both the 6 unimplemented families on both
+sides and the two status ladders: DRModels.jl's five-word ladder has no
+`scope-limited` word, whereas drmTMB reserves `implemented` for capabilities
+covering every family in a multi-family census row (and three runtime-admitted
+families, `mc-0037` `beta_binomial`, `mc-0063` `binomial`, and `mc-0544`
+`tweedie`, still lag as `rejected_by_design` in drmTMB's `cells.tsv`).
 
 `cumulative_logit()`'s unlabelled, intercept-only `phylo(1 | species)` on `mu`
 (#563 S8 follow-on) reuses the same sparse-Laplace engine — the ordinal
@@ -169,12 +182,18 @@ there either).
 
 `Non-Gaussian phylogenetic location-scale (μ + log σ)` is `implemented`
 (`closes #202`): shared structured RE on mean **and** scale via grammar B
-`(1 | p | phylo(species))` on both axes, routed through `src/locscale_*.jl`.
+`(1 | p | phylo(species))` on both axes for 2 of the 16 shared non-Gaussian
+families (NegBinomial2 in `src/negbinomial.jl` and Gamma in `src/gamma.jl`,
+routed through `src/locscale_frontend.jl`), alongside standalone structured
+`sigma` Laplace routes for NegBinomial2 and Gamma
+(`src/sigma_structured_laplace.jl`); the remaining 14 non-Gaussian families are
+not wired on this route.
 Public evidence: `test/test_public_phylo_locscale.jl` (NB2 recovery + Gamma
 smoke; dual issue-text `phylo(1|sp)` on both axes still rejected). Private
 Gamma recovery + FD ≤1e-6 already in `test/test_phylo_locscale.jl` (#253).
-**D-94 honesty:** drmTMB still skips coupled `(1|p|species)` for nbinom2 in
-our parity generator; R q=1 NB2 structured-σ covers scale-axis existence.
+**D-94 honesty:** native drmTMB (`scope-limited`) implements single-axis
+`sigma` phylo for `nbinom2` (`mc-0421`) and `zero_one_beta` (`mc-0593`) only,
+with coupled non-Gaussian `mu + sigma` phylo still `not_implemented` (`mc-0426`).
 No `nbinom2-locscale` R fixture in this closeout.
 
 `Tweedie random intercept (mean)` is `implemented` (#563 S8): an ordinary
@@ -231,7 +250,7 @@ and `meta_V` also fit by REML, and AI-REML is the default search
 (`docs/src/developer-notes/aireml-gaussian.md`, section 13).
 
 `REML bivariate phylogenetic location-scale (q4, all axes)` is `implemented`:
-`src/reml_q4.jl` is included in the module (`src/DRModels.jl:65`) and
+`src/reml_q4.jl` is included in the module (`src/DRModels.jl:61`) and
 `test/test_reml_q4_allaxes.jl` is in the default suite
 (`test/runtests.jl`), asserting the restricted correction reaches all four
 axes (mu1, mu2, sigma1, sigma2; issue #18 regression). The current public
@@ -263,14 +282,14 @@ file's stated bar. Flagged because a row can meet the bar and still leave a read
 believing something false — and the fix for that is prose, not a status change.
 
 `Chi-bar-square boundary LRT p-value` is `implemented`: `src/chibar.jl` is
-included (`src/DRModels.jl:161`), exports `chibar_pvalue`/`lrt_boundary`
-(`src/DRModels.jl:160`), and `test/test_chibar.jl` is in the default suite
+included (`src/DRModels.jl:178`), `src/DRModels.jl` exports `chibar_pvalue`/`lrt_boundary`,
+and `test/test_chibar.jl` is in the default suite
 (`test/runtests.jl`). The current public capabilities page lists chi-bar-square
 boundary inference as tested.
 
 `AGHQ adaptive-quadrature marginal estimator` is `implemented` (2026-08-24
 audit, PR #449 / commit `93c3db6b`, merged 2026-08-18): `src/aghq_1d.jl` is
-included at `src/DRModels.jl:91` and wires a public front end on `drm()`
+included at `src/DRModels.jl:94` and wires a public front end on `drm()`
 (`marginal = :AGHQ`, Poisson `(1 | g)` only — `src/poisson.jl:35-37,176-177`).
 `test/test_aghq_1d.jl` is in the default suite (`test/runtests.jl`) and
 exercises the quadrature kernel, the public fit path, and the fail-loud
@@ -408,9 +427,15 @@ method also refuses a `marginal =` keyword other than the default `:LA` with an
 `Bivariate structured random effect on all four axes (q4 PLSM)` is the
 flagship verified engine (`src/sparse_phy.jl`, `src/takahashi_selinv.jl`,
 `src/sparse_aug_plsm.jl`, `src/fit_q4_sparse_tmb.jl`), with `Sigma_a` stored
-on the fit. Providers: phylo tree (`test/test_gaussian_bivariate_phylo.jl`) and
-level-indexed `relmat` / `animal` / fixed-range `spatial` via
-`make_problem_from_Q` (`test/test_gaussian_bivariate_q4_structured.jl`, #189).
+on the fit (also reused for bivariate `LogNormal()` on `log(y)` via
+`src/bivariate_lognormal.jl`, #471). Providers: phylo tree
+(`test/test_gaussian_bivariate_phylo.jl`) and level-indexed `relmat` /
+`animal` / fixed-range `spatial` via `make_problem_from_Q`
+(`test/test_gaussian_bivariate_q4_structured.jl`, #189). Native drmTMB remains
+`point-fit-recovery` because its ML `phylo` (`mc-0093..0096`) and `spatial`
+(`mc-0115..0118`) `q4` slices stay `diagnostic_only` without calibrated
+`vcov()` intervals, whereas `animal` (`mc-0137..0140`) and `relmat`
+(`mc-0159..0162`) reach `interval_feasible`.
 `Cross-family bivariate` is `experimental`, not `missing`: `src/mixed_family.jl`
 (shared-latent GHQ across two different families) and
 `src/mixed_family_postfit.jl` are included by the module, and the formula front
@@ -426,32 +451,36 @@ parity, interval calibration, or broader random-effect support. The related
 `docs/src/capabilities.md` is stale and should be reconciled separately.
 
 `Missing-response handling (native, per fitted route)` stays `missing`, with
-two citation corrections. First, `src/missing_data.jl` is included at
-`src/DRModels.jl:131`, not `:101` (`:101` is `mixed_family.jl`, above). Second,
+updated citations and route accounting. First, `src/missing_data.jl` is included at
+`src/DRModels.jl:181`. Second,
 "explicit listwise (complete-case) deletion only" undersells what exists:
-`_fit_observed_response_rows` (`src/gaussian_core.jl:740`) is a shared helper
-used by twelve family files (`beta.jl`, `betabinomial.jl`, `binomial.jl`,
+`_fit_observed_response_rows` (`src/gaussian_core.jl`) is a shared helper
+used across univariate family files (`beta.jl`, `betabinomial.jl`, `binomial.jl`,
 `cumulative.jl`, `gamma.jl`, `gaussian_core.jl`, `lognormal.jl`,
 `negbinomial.jl`, `poisson.jl`, `tweedie.jl`, `student.jl`,
 `zeroonebeta.jl`) that auto-drops missing/NaN-response rows inside `drm()`
-itself, with a warning, for every one of those families -- no separate
-`drm_listwise` call needed. Separately, `leaf_nll` in `src/sparse_aug_plsm.jl:37`
+itself, with a warning, without a separate
+`drm_listwise` call. Separately, `leaf_nll` in `src/sparse_aug_plsm.jl:37`
 (the flagship q4 bivariate phylo engine, wired via `src/fit_q4_sparse_tmb.jl`
-at `src/DRModels.jl:40`) takes per-cell `o1`/`o2` observed flags and evaluates the
-correct univariate marginal when only one axis is observed -- a genuine
-masked partial likelihood, not row deletion. Registered tests:
+at `src/DRModels.jl:38`) takes per-cell `o1`/`o2` observed flags and evaluates the
+correct univariate marginal when only one axis is observed, and
+`missing = miss_control(response = "include")` evaluates native masked or
+partial-pair likelihoods for all three bivariate families (`Gaussian`,
+`LogNormal`, and `Student`, #1409; `test/test_bivariate_missing_default.jl`) and
+for univariate `Gaussian()` (#517, #559; `test/test_w33_missing_data_parity.jl`,
+`docs/dev-log/evidence/parity-fixtures.tsv:35`). Registered tests also include
 `test/test_missing_response.jl`, `test/test_missing_response_nongaussian.jl`
 (fourteen families), and `test/test_missing_response_bivariate.jl` (FD-vs-exact
 gradient with masked cells, plus a missing-at-random fit check)
-(`test/runtests.jl`). This is still short of drmTMB's named row --
-a native masked likelihood across 18 fitted routes -- because outside the q4
-bivariate engine the native mechanism is auto-triggered listwise deletion,
+(`test/runtests.jl`). This is still short of drmTMB's named row (a native
+`miss_control(response = "include")` masked likelihood across all 18 fitted
+routes) because on the 13 univariate non-Gaussian `drm()` routes the native
+mechanism is auto-triggered listwise deletion,
 the same underlying operation as `drm_listwise`, not a masked likelihood;
 issue #49 remains open and its own file header states FIML for missing
 responses is explicitly out of scope. This audit leaves the chip as `missing`
 given #49 is parked and the owner's 2026-08-24 authorization did not name
-this row, but corrects the stale citations and the "listwise deletion only"
-undercount above. `Missing-predictor imputation (mi())` was `missing` before
+this row, while recording the bivariate and univariate-Gaussian masked routes. `Missing-predictor imputation (mi())` was `missing` before
 2026-08-30 (#563); that is now stale. Real code exists AND is exported AND is
 tested: `mi`, `JointDrmFit`, `JointTwoDrmFit`, `JointFiniteDrmFit`, `imputed`,
 `miss_control`, `impute_model` are exported from `src/DRModels.jl:193-197`, backed
@@ -587,6 +616,173 @@ attempts, failed or unavailable intervals, positive-information status,
 coverage, width, and Monte Carlo error. Curie's read-only audit recommends this
 route because the historical q4 inference source has changed substantially;
 it is a proposed next gate, not work run or approved in this reconciliation.
+
+## Predictor-dependent SD regression (random-effect scale)
+
+The 22 rows below mirror the predictor-dependent random-effect SD rows in
+drmTMB's `docs/design/capability-status.md` byte-for-byte so the cross-twin
+parity scoreboard (`tools/write-parity-scoreboard.R`) can read native Julia
+status from cited source and test files rather than leaving those cells
+`UNCITED`. Every status word uses this ledger's own five-word vocabulary
+(`implemented`, `experimental`, `rejected`, `planned`, `missing`) and cites the
+exact source file and line plus default-suite test file (`test/test_*.jl`,
+auto-discovered by `test/runtests.jl`) where applicable; every cited `src/*.jl`
+file is included by `src/DRModels.jl`. The `## Snapshot` recount below retains
+the earlier 51-capability baseline prior to these 22 SD rows. These native
+statuses do not claim bridge parity or interval coverage; bridge receipts and
+pre-Julia refusals are tracked separately in
+`docs/dev-log/evidence/parity-classc.tsv`.
+
+| Capability | Status |
+|---|---|
+| Poisson animal slope-only coefficient with predictor-dependent SD | implemented |
+| Gaussian ordinary correlated q3 and q4 blocks with one SD formula per coefficient (native only) | implemented |
+| Gaussian correlated q2, same-group, relmat/spatial, and mu + sigma joint predictor-dependent SDs (native only) | implemented |
+| Poisson phylo/relmat slope-only, same-group/crossed, and ordinary + structured intercept predictor-dependent SDs (native only) | experimental |
+| NB2 relmat/spatial intercept, phylo/relmat slope-only, and ordinary + structured intercept predictor-dependent SDs (native only) | experimental |
+| Poisson phylo_interaction intercept and slope-only pair-level predictor-dependent SDs (native only) | missing |
+| Gamma crossed (distinct groups) and ordinary + relmat intercept predictor-dependent SDs (native only) | implemented |
+| Gamma animal correlated q2 (intercept + slope) with coefficient-specific SDs (native only) | implemented |
+| Gamma ordinary + animal/phylo/spatial intercept predictor-dependent SDs (native only) | experimental |
+| Gamma and NB2 same-group intercept + slope with `coef`-selected SDs (native only) | implemented |
+| Zero-inflated Poisson plain independent slope without `sd()` (native only) | rejected |
+| Gaussian structured q2 (animal, relmat, phylo; unlabelled and labelled) with coefficient-specific SDs (native only) | implemented |
+| Gaussian structured `sigma` intercept (phylo, animal, relmat, spatial) with predictor-dependent SD (native only) | implemented |
+| Gaussian and NB2 phylo_interaction pair-level predictor-dependent SDs (Gaussian slope-only; NB2 intercept and slope-only) (native only) | missing |
+| Poisson and NB2 structured q2 (animal, relmat, phylo, spatial) with coefficient-specific SDs; NB2 labelled animal q2 (native only) | implemented |
+| Gamma slope-only phylo, spatial and relmat predictor-dependent SDs (native only) | implemented |
+| Binomial phylo and spatial q2 with coefficient-specific SDs (native only) | implemented |
+| NB2 and Gamma joint ordinary `mu` plus `sigma` intercepts, each with an SD formula (native only) | implemented |
+| Gaussian spatial q2 (unlabelled and labelled) with coefficient-specific SDs (native only) | implemented |
+| Poisson and NB2 labelled relmat q2 with coefficient-specific SDs (native only) | implemented |
+| Poisson, NB2 and Gamma ordinary `mu` SD regression with `miss_control(response = "include")` (native only) | rejected |
+| Julia bridge: Poisson, NB2 and Gamma `relmat` slope-only SD, NB2 and Gamma coordinate `spatial` slope-only SD, and NB2 animal slope-only SD (supplied `A`); `K` used as supplied | implemented |
+
+Source-and-test basis for the 22 rows above (every `src/*.jl` file is included
+by `src/DRModels.jl`, and every `test/test_*.jl` file is in the default suite
+via `test/runtests.jl` auto-discovery):
+
+- `Poisson animal slope-only coefficient with predictor-dependent SD`
+  (`implemented`): `_drm_poisson_animal_sd_regression` in `src/poisson.jl:760`,
+  exercised by `test/test_poisson_animal_slope_sd_regression.jl` and
+  `test/test_animal_slope_routes.jl`; two-engine bridge receipts across `A`,
+  `Ainv`, and `pedigree` are recorded in
+  `docs/dev-log/evidence/parity-classc.tsv:19-21`.
+- `Gaussian ordinary correlated q3 and q4 blocks with one SD formula per coefficient (native only)`
+  (`implemented`): `src/gaussian_ordinary_q34_sd.jl:23-63`, dispatched from
+  `src/gaussian_core.jl:1933,1946-1949`, exercised by
+  `test/test_gaussian_ordinary_q3_q4_sd.jl` and
+  `test/test_q34_sd_objective_quadform_nonneg.jl`.
+- `Gaussian correlated q2, same-group, relmat/spatial, and mu + sigma joint predictor-dependent SDs (native only)`
+  (`implemented`): `src/gaussian_core.jl:1944-1984`,
+  `src/gaussian_corr_crossed_sd.jl:243`, `src/gaussian_structured.jl:1`, and
+  `src/gaussian_sigma_sd_laplace.jl:225`; exercised by
+  `test/test_gaussian_ordinary_q2_sd.jl`, `test/test_gaussian_sd_gaps.jl`,
+  `test/test_gaussian_structured_sd_intercept.jl`,
+  `test/test_gaussian_structured_sd_slope.jl`, and
+  `test/test_gaussian_joint_mu_sigma_sd.jl`.
+- `Poisson phylo/relmat slope-only, same-group/crossed, and ordinary + structured intercept predictor-dependent SDs (native only)`
+  (`experimental`): partial subset implemented -- `relmat` slope-only SD
+  (`src/poisson.jl:630`, `test/test_poisson_relmat_slope_sd_regression.jl`) and
+  same-group/crossed independent SD (`src/indep_slopes_laplace.jl:455,575`,
+  `src/poisson.jl:543-545`, `test/test_nongauss_indep_routes.jl`); `phylo`
+  slope-only (`src/poisson.jl:867`, intercept-only guard) and
+  ordinary-plus-structured intercept SD remain refused.
+- `NB2 relmat/spatial intercept, phylo/relmat slope-only, and ordinary + structured intercept predictor-dependent SDs (native only)`
+  (`experimental`): partial subset implemented -- `relmat` and `spatial`
+  intercept SD (`src/negbinomial.jl:373`, `test/test_nb2_relmat_sd_regression.jl`,
+  `test/test_struct_sd_counts.jl`), `relmat` slope-only SD
+  (`test/test_nb2_relmat_slope_sd_regression.jl`), and ordinary-plus-`relmat`
+  or `animal` intercept SD (`src/twofield_sd_laplace.jl:466-484`,
+  `test/test_gamma_nb2_twofield_sd.jl`); `phylo` slope-only
+  (`src/negbinomial.jl:631`, intercept-only guard) and ordinary-plus-`phylo` or
+  `spatial` remain refused.
+- `Poisson phylo_interaction intercept and slope-only pair-level predictor-dependent SDs (native only)`
+  (`missing`): `src/binomial_sd_regression.jl:18,571,643` implements
+  `phylo_interaction()` SD regression for `Binomial()` only, and
+  `src/phylo_interaction.jl:80` fits constant-SD Gaussian bipartite intercepts
+  only; no Poisson `phylo_interaction()` SD route exists in `src/poisson.jl:501`.
+- `Gamma crossed (distinct groups) and ordinary + relmat intercept predictor-dependent SDs (native only)`
+  (`implemented`): `src/twofield_sd_laplace.jl:12-13,454-484`, dispatched from
+  `src/gamma.jl:510`, exercised by `test/test_gamma_nb2_twofield_sd.jl`;
+  two-engine bridge receipts are recorded in
+  `docs/dev-log/evidence/parity-classc.tsv:28-29`.
+- `Gamma animal correlated q2 (intercept + slope) with coefficient-specific SDs (native only)`
+  (`implemented`): labelled `animal(1 + x | p | g)` correlated two-field Laplace
+  in `src/twofield_sd_laplace.jl:19,369-388,654`, dispatched from
+  `src/gamma.jl:510`, exercised by `test/test_gamma_nb2_twofield_sd.jl`
+  (`:labanimal`).
+- `Gamma ordinary + animal/phylo/spatial intercept predictor-dependent SDs (native only)`
+  (`experimental`): partial subset implemented -- ordinary `(1 | g) + animal(1 | p)`
+  intercept SD in `src/twofield_sd_laplace.jl:466-484`
+  (`test/test_gamma_nb2_twofield_sd.jl`); ordinary-plus-`phylo` and
+  ordinary-plus-`spatial` return `nothing` at `src/twofield_sd_laplace.jl:469`
+  and stay refused.
+- Gamma and NB2 same-group intercept + slope with `coef`-selected SDs (native only)
+  (`implemented`): `src/twofield_sd_laplace.jl:11,439-452`, exercised by
+  `test/test_gamma_nb2_twofield_sd.jl` and `test/test_nongauss_indep_routes.jl`;
+  two-engine bridge receipts are recorded in
+  `docs/dev-log/evidence/parity-classc.tsv:30-31`.
+- Zero-inflated Poisson plain independent slope without `sd()` (native only)
+  (`rejected`): explicitly refused by `ArgumentError` in
+  `src/zi_re_laplace.jl:178-179` (allowing `(1 | g)` only), exercised by
+  `test/test_zi_re_laplace_parity.jl`.
+- `Gaussian structured q2 (animal, relmat, phylo; unlabelled and labelled) with coefficient-specific SDs (native only)`
+  (`implemented`): `src/gaussian_structured.jl:1` and
+  `src/structured_q2_phylo_spatial.jl:1`, exercised by
+  `test/test_gaussian_structured_q2_sd.jl`, `test/test_labelled_rho_q2_sd.jl`,
+  `test/test_phylo_spatial_q2_sd.jl`, and
+  `test/test_labelled_phylo_spatial_q2_sd.jl`.
+- Gaussian structured `sigma` intercept (phylo, animal, relmat, spatial) with predictor-dependent SD (native only)
+  (`implemented`): `src/gaussian_sigma_sd_laplace.jl:620`, exercised across all
+  four providers by `test/test_gaussian_sigma_structured_sd.jl` (`animal`,
+  `relmat`) and `test/test_gaussian_sigma_phylo_spatial_sd.jl` (`phylo`,
+  `spatial`).
+- `Gaussian and NB2 phylo_interaction pair-level predictor-dependent SDs (Gaussian slope-only; NB2 intercept and slope-only) (native only)`
+  (`missing`): `src/phylo_interaction.jl:80` fits constant-SD Gaussian bipartite
+  intercepts only and `src/binomial_sd_regression.jl:643` is Binomial-only; no
+  Gaussian slope-only or NB2 `phylo_interaction()` SD route exists in `src/`.
+- `Poisson and NB2 structured q2 (animal, relmat, phylo, spatial) with coefficient-specific SDs; NB2 labelled animal q2 (native only)`
+  (`implemented`): `src/poisson.jl:1638,1940`, `src/negbinomial.jl:1945,2023`,
+  and `src/structured_q2_phylo_spatial.jl:1`, exercised by
+  `test/test_poisson_animal_intercept_slope_sd.jl`,
+  `test/test_poisson_relmat_intercept_slope_sd.jl`,
+  `test/test_nb2_animal_intercept_slope_sd.jl`,
+  `test/test_nb2_relmat_intercept_slope_sd.jl`,
+  `test/test_phylo_spatial_q2_sd.jl`, and `test/test_labelled_rho_q2_sd.jl`.
+- `Gamma slope-only phylo, spatial and relmat predictor-dependent SDs (native only)`
+  (`implemented`): `src/gamma.jl:656`, exercised across all three providers
+  (`relmat`, `spatial`, `phylo`) by
+  `test/test_gamma_structured_slope_sd_regression.jl`.
+- `Binomial phylo and spatial q2 with coefficient-specific SDs (native only)`
+  (`implemented`): `src/structured_q2_phylo_spatial.jl:1` and
+  `src/binomial_sd_regression.jl:1090,2130`, exercised by
+  `test/test_binomial_phylo_spatial_q2_sd.jl`.
+- NB2 and Gamma joint ordinary `mu` plus `sigma` intercepts, each with an SD formula (native only)
+  (`implemented`): `_drm_joint_sigma_sd_laplace` in
+  `src/gaussian_sigma_sd_laplace.jl:816`, dispatched from
+  `src/negbinomial.jl:431` and `src/gamma.jl:518`, exercised by
+  `test/test_joint_sigma_wave2.jl`.
+- `Gaussian spatial q2 (unlabelled and labelled) with coefficient-specific SDs (native only)`
+  (`implemented`): `src/structured_q2_phylo_spatial.jl:1`, exercised by
+  `test/test_phylo_spatial_q2_sd.jl` and
+  `test/test_labelled_phylo_spatial_q2_sd.jl`.
+- `Poisson and NB2 labelled relmat q2 with coefficient-specific SDs (native only)`
+  (`implemented`): `src/poisson.jl:1940` and `src/negbinomial.jl:2023`,
+  exercised by `test/test_labelled_rho_q2_sd.jl`.
+- Poisson, NB2 and Gamma ordinary `mu` SD regression with `miss_control(response = "include")` (native only)
+  (`rejected`): explicitly refused by `ArgumentError` on incomplete responses in
+  `src/poisson.jl:583`, `src/negbinomial.jl:559`, and `src/gamma.jl:561`.
+- Julia bridge: Poisson, NB2 and Gamma `relmat` slope-only SD, NB2 and Gamma coordinate `spatial` slope-only SD, and NB2 animal slope-only SD (supplied `A`); `K` used as supplied
+  (`implemented`): `src/poisson.jl:630`, `src/negbinomial.jl:373`,
+  `src/gamma.jl:656`, and `src/bridge.jl:1`, exercised by
+  `test/test_poisson_relmat_slope_sd_regression.jl`,
+  `test/test_nb2_relmat_slope_sd_regression.jl`,
+  `test/test_gamma_structured_slope_sd_regression.jl`,
+  `test/test_nb2_spatial_slope_sd_regression.jl`,
+  `test/test_nb2_animal_slope_sd_regression.jl`, and
+  `test/test_bridge_poisson_relmat_slope_sd.jl`; all six two-engine bridge
+  receipts are recorded in `docs/dev-log/evidence/parity-classc.tsv:22-27`.
 
 ## Snapshot
 
