@@ -1,0 +1,1 @@
+- **`format_lrt_boundary` display helper added (Refs #2081).** `format_lrt_boundary` was added as a display helper that formats the result of `lrt_boundary()` as readable text; the `NamedTuple` returned by `lrt_boundary()` is unchanged.

@@ -306,6 +306,7 @@ profile_sigma_a
 bootstrap_sigma_a
 repeatability
 lrt_boundary
+format_lrt_boundary
 ```
 
 ## R bridge and preprocessing

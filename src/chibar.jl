@@ -39,6 +39,202 @@
 #   Stram, D.O. & Lee, J.W. (1994) Biometrics 50:1171–1177.
 
 using Distributions: Chisq, ccdf
+using Printf: @sprintf
+
+function _format_lrt_stat(x::Real)
+    fx = float(x)
+    isfinite(fx) || return isnan(fx) ? "NaN" : (fx > 0 ? "Inf" : "-Inf")
+    fx == 0 && return "0.0000"
+    abs(fx) < 1e-4 && return @sprintf("%.4g", fx)
+    return @sprintf("%.4f", fx)
+end
+
+function _format_lrt_pvalue(p::Real)
+    fp = float(p)
+    isfinite(fp) || return isnan(fp) ? "NaN" : (fp > 0 ? "Inf" : "-Inf")
+    fp == 0 && return "0"
+    return @sprintf("%.4g", fp)
+end
+
+function _lrt_boundary_reference_label(q::Int, r::Int)
+    if q == 1
+        return "0.5·χ²($r) + 0.5·χ²($(r + 1))"
+    elseif q == 2
+        return "0.25·χ²($r) + 0.5·χ²($(r + 1)) + 0.25·χ²($(r + 2))"
+    else
+        return "chi-bar-square mixture (q = $q, r = $r)"
+    end
+end
+
+function _first_present_property(obj, names::Tuple{Vararg{Symbol}})
+    for nm in names
+        if hasproperty(obj, nm)
+            v = getproperty(obj, nm)
+            v === nothing || return v
+        end
+    end
+    return nothing
+end
+
+# `lrt_boundary` does not store `df_diff`, and `df_diff > q` is allowed. Recover it
+# from the stored p-values, so the labels never describe a different reference from
+# the one used. `nothing` when they do not single out one value (for example a
+# negative statistic with `df_diff > q`, where both p-values are 1).
+function _lrt_boundary_df(statistic, q, pvalue, pvalue_naive)
+    (q == 1 || q == 2) && isfinite(statistic) || return nothing
+    same(a, b) = isapprox(a, b; rtol = 1e-8)
+    hits = filter(q:(q + 200)) do df
+        same(_chibar_shifted_pvalue(statistic, q, df - q), pvalue) &&
+            (pvalue_naive === nothing ||
+             same(ccdf(Chisq(df), max(statistic, 0.0)), pvalue_naive))
+    end
+    return length(hits) == 1 ? only(hits) : nothing
+end
+
+function _extract_lrt_boundary_fields(res, df_diff_override::Union{Nothing,Integer})
+    stat_raw = _first_present_property(res, (:statistic, :stat))
+    (stat_raw isa Real && !(stat_raw isa Bool)) || throw(ArgumentError(
+        "format_lrt_boundary: result must provide a numeric `statistic` (or `stat`) field"))
+    statistic = Float64(stat_raw)
+
+    q_raw = _first_present_property(res, (:q,))
+    (q_raw isa Integer && !(q_raw isa Bool) && q_raw > 0) || throw(ArgumentError(
+        "format_lrt_boundary: result must provide a positive integer `q` field"))
+    q = Int(q_raw)
+
+    df_raw = _first_present_property(res, (:df_diff, :df, :dof))
+    if df_raw !== nothing
+        (df_raw isa Integer && !(df_raw isa Bool)) || throw(ArgumentError(
+            "format_lrt_boundary: stored `df_diff`/`df`/`dof` field must be an integer " *
+            "(got $(typeof(df_raw)))"))
+        stored_df = Int(df_raw)
+        if df_diff_override !== nothing && Int(df_diff_override) != stored_df
+            throw(ArgumentError(
+                "format_lrt_boundary: `df_diff = $df_diff_override` disagrees with the " *
+                "result's stored parameter-count difference ($stored_df)"))
+        end
+        df_diff = stored_df
+    else
+        if df_diff_override isa Bool
+            throw(ArgumentError(
+                "format_lrt_boundary: `df_diff` must be an integer (got Bool)"))
+        end
+        df_diff = df_diff_override === nothing ? nothing : Int(df_diff_override)
+    end
+    df_diff === nothing || df_diff >= q || throw(ArgumentError(
+        "format_lrt_boundary: parameter-count difference `df_diff` must satisfy " *
+        "df_diff >= q (got df_diff = $df_diff, q = $q)"))
+
+    p_raw = _first_present_property(res, (:pvalue, :p_value, :p_chibar))
+    (p_raw isa Real && !(p_raw isa Bool)) || throw(ArgumentError(
+        "format_lrt_boundary: result must provide a numeric `pvalue` (or `p_value`) field"))
+    pvalue = Float64(p_raw)
+
+    pn_raw = _first_present_property(res, (:pvalue_naive, :p_naive, :p_chisq, :pvalue_chisq))
+    if pn_raw !== nothing && (!(pn_raw isa Real) || pn_raw isa Bool)
+        throw(ArgumentError(
+            "format_lrt_boundary: `pvalue_naive` field must be numeric or `nothing` " *
+            "(got $(typeof(pn_raw)))"))
+    end
+    pvalue_naive = pn_raw === nothing ? nothing : Float64(pn_raw)
+
+    df_diff === nothing && (df_diff = _lrt_boundary_df(statistic, q, pvalue, pvalue_naive))
+
+    return (; statistic, q, df_diff, pvalue, pvalue_naive)
+end
+
+"""
+    format_lrt_boundary(res; df_diff = nothing) -> String
+    format_lrt_boundary(io::IO, res; df_diff = nothing)
+
+Format the `NamedTuple` returned by [`lrt_boundary`](@ref) (or a compatible
+`NamedTuple`) as a readable multi-line summary. This is a display helper only:
+`lrt_boundary` still returns its original `NamedTuple`.
+
+The formatted text labels:
+- the likelihood-ratio statistic (`statistic`),
+- the number of boundary variance components (`q`),
+- the parameter-count difference (`df_diff`, also read from `df` or `dof` on a
+  `NamedTuple`, or passed via the `df_diff` keyword when absent; when neither is
+  given it is recovered from the stored p-values, and reported as "not recorded"
+  when they do not determine it),
+- the chi-bar-square (`χ̄²`) reference distribution and p-value (`pvalue`),
+- the standard `χ²(df_diff)` p-value (`pvalue_naive`, when present), and
+- an explanation of how the p-values are calculated when `statistic < 0`.
+
+# Example
+```julia
+t = lrt_boundary(full, reduced; q = 1)
+println(format_lrt_boundary(t))
+```
+"""
+function format_lrt_boundary(io::IO, res; df_diff::Union{Nothing,Integer} = nothing)
+    f = _extract_lrt_boundary_fields(res, df_diff)
+    r = f.df_diff === nothing ? nothing : f.df_diff - f.q
+    df_label = r === nothing ? "not recorded (pass `df_diff`)" :
+               r == 0 ? string(f.df_diff) :
+                        string(f.df_diff, " (", r, " regular + ", f.q, " boundary)")
+    naive_label = r === nothing ? "p-value (standard χ²)" : "p-value (standard χ²($(f.df_diff)))"
+
+    rows = Pair{String,String}[
+        "LR statistic"                         => _format_lrt_stat(f.statistic),
+        "Boundary variance components (q)"     => string(f.q),
+        "Parameter-count difference (df_diff)" => df_label,
+        "Reference distribution"               =>
+            r === nothing ? "not recorded (pass `df_diff`)" : _lrt_boundary_reference_label(f.q, r),
+        "p-value (chi-bar-square)"             => _format_lrt_pvalue(f.pvalue),
+    ]
+    if f.pvalue_naive !== nothing
+        push!(rows, naive_label => _format_lrt_pvalue(f.pvalue_naive))
+    end
+    w = maximum(length ∘ first, rows)
+
+    lines = String["Boundary likelihood-ratio test (chi-bar-square)"]
+    for (label, val) in rows
+        push!(lines, "  " * rpad(label, w) * " = " * val)
+    end
+
+    if f.statistic < 0
+        push!(lines,
+              "  Note: LR statistic is negative (the reduced model achieved a higher",
+              "        log-likelihood; check nesting and convergence).")
+        if r === nothing
+            push!(lines, "        The p-values are calculated with the statistic clamped to 0.")
+        elseif r == 0
+            atom_note = f.q == 1 ? " (giving 0.5 for q = 1)" :
+                        f.q == 2 ? " (giving 0.75 for q = 2)" : ""
+            if f.pvalue_naive !== nothing
+                push!(lines,
+                      "        Both p-values clamp the statistic to 0: the chi-bar-square",
+                      "        p-value excludes the χ²(0) point mass at 0" * atom_note * ",",
+                      "        and the standard χ²($(f.df_diff)) p-value evaluates at 0 (giving 1).")
+            else
+                push!(lines,
+                      "        The chi-bar-square p-value clamps the statistic to 0 and",
+                      "        excludes the χ²(0) point mass at 0" * atom_note * ".")
+            end
+        else
+            reg = r == 1 ? "1 regular parameter" : "$r regular parameters"
+            if f.pvalue_naive !== nothing
+                push!(lines,
+                      "        Both p-values clamp the statistic to 0: because df_diff > q",
+                      "        ($reg), the shifted chi-bar-square mixture has no",
+                      "        χ²(0) point mass at 0, so both p-values evaluate to 1.")
+            else
+                push!(lines,
+                      "        The chi-bar-square p-value clamps the statistic to 0: because",
+                      "        df_diff > q ($reg), the shifted mixture has no",
+                      "        χ²(0) point mass at 0, so it evaluates to 1.")
+            end
+        end
+    end
+
+    print(io, join(lines, '\n'))
+    return nothing
+end
+
+format_lrt_boundary(res; df_diff::Union{Nothing,Integer} = nothing) =
+    sprint(io -> format_lrt_boundary(io, res; df_diff = df_diff))
 
 """
     chibar_pvalue(stat::Real, q::Integer = 1) -> Float64
