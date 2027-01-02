@@ -1,0 +1,1 @@
+- Tests compare `coevolution_cor` with drmTMB across **ten fits** of animal, spatial, phylogenetic and relatedness models (#2138). They also check that correlations between separate mean and scale blocks are exactly zero.
