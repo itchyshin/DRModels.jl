@@ -1697,6 +1697,16 @@ returned fit reports `NegBinomial2` as its family).
 ```julia
 fit = drm(bf(@formula(y ~ x), @formula(sigma ~ 1), @formula(hu ~ w)), TruncatedNegBinomial2(); data = dat)
 ```
+
+`sd(g, coef(x)) ~ z` gives a mean random effect a group-level log-SD regression, for `(1 | g)`,
+`(0 + x | g)`, or both on one grouping. With both, name each coefficient (`coef(intercept)`,
+`coef(x)`); the fit uses the Laplace approximation, as `drmTMB` does, while a single term uses
+adaptive quadrature. `sigma ~ 1`, observed responses and a `z` constant within `g` are required.
+
+```julia
+fit = drm(bf(@formula(y ~ x + (1 | id) + (0 + x | id)), @formula(sigma ~ 1),
+             @formula(sd(id, coef(x)) ~ w)), TruncatedNegBinomial2(); data = dat)
+```
 """
 struct TruncatedNegBinomial2 end
 
@@ -1719,6 +1729,13 @@ function _drm_truncated_negbin2_fit(f::DrmFormula, fam::TruncatedNegBinomial2; d
         "TruncatedNegBinomial2() accepts `marginal = :Laplace` only (its random-intercept route); " *
         "got `marginal = :$marginal`."))
     if !isempty(_sd_parts(f)) || !isempty(_sdphylo_parts(f))
+        pair = _pair_sd_shape(f)         # `(1 | g) + (0 + x | g)`: Laplace, drmTMB's objective
+        if pair !== nothing
+            nAGQ in (nothing, 1) || throw(ArgumentError(
+                "TruncatedNegBinomial2 `sd()` formulas with `(1 | g) + (0 + x | g)` are fitted by the " *
+                "Laplace approximation (`nAGQ = 1`); got nAGQ = $nAGQ."))
+            return _drm_pair_sd_laplace(f, fam, Val(:tnb), pair; data, g_tol, se)
+        end
         marginal === nothing ||
             _refuse_unsupported_kwargs((:marginal,), f, fam, (:control, :data, :g_tol, :nAGQ, :se, :weights))
         nodes = nAGQ === nothing ? _SD_IID_AGHQ_K : nAGQ
@@ -1794,7 +1811,8 @@ function _drm_truncated_negbin2_sd_regression(f::DrmFormula,
     rhs = Dict(f.forms)
     fixed_mu, re, mv, st = _split_ranef(rhs[:mu])
     mv === nothing && st === nothing && length(re) == 1 || throw(ArgumentError(
-        "TruncatedNegBinomial2 `sd($grp)` currently requires one ordinary independent random-effect coefficient."))
+        "TruncatedNegBinomial2 `sd($grp)` requires one unlabelled mean term, `(1 | $grp)` or " *
+        "`(0 + x | $grp)`, or both on `$grp`."))
     kind, slope = _re_kind(re[1][1])
     member = kind === :intercept ? :intercept : kind === :slope ? slope : nothing
     kind in (:intercept, :slope) || throw(ArgumentError(
