@@ -38,8 +38,17 @@ end
 @testset "unconverged and degenerate fits warn (#1542, #1543)" begin
     @testset "optimiser did not finish (#1542)" begin
         zip = _zip_fit(se = false)
-        @test convergence_status(zip) === :not_converged
-        _warns_once(zip, "not_converged")
+        # Its group SD is zero and the optimiser does finish: a boundary fit since #2060.
+        @test convergence_status(zip) === :boundary
+        _stays_quiet(zip)
+        # The same fit with the optimiser flag cleared.
+        unfinished = DRModels.DrmFit(zip.family, zip.blocks, zip.coefnames, zip.theta, zip.vcov,
+            zip.loglik, zip.nobs, false, zip.means, zip.obs, zip.scales, zip.formula, zip.nll,
+            zip.nllgrad, zip.ranef, zip.estim_method, zip.reml_loglik, zip.ml_loglik, zip.marginal,
+            zip.phylo_penalty, zip.penalty, zip.iterations, zip.phylo_scale, zip.uncertainty,
+            zip.geometry)
+        @test convergence_status(unfinished) === :not_converged
+        _warns_once(unfinished, "not_converged")
     end
 
     sep = (; y = [0, 0, 0, 0, 1, 1, 1, 1], x = collect(-4.0:3.0))
