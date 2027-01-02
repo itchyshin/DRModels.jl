@@ -175,8 +175,8 @@ end
 # on Julia 1.10.12, a finite value on b4 only on 1.13.3), because its correlated prior lost precision at the
 # edge. It now works in whitened coordinates (#1366) and reaches drmTMB's log-likelihood on both (checked on
 # Julia 1.12.6), with `fit.converged` true. The honesty contract below is kept as it was: no failure sentinel is
-# shown as a log-likelihood, and while `convergence_status` does not say converged (this route stores no
-# objective, so the relative-gradient rule cannot pass) the displayed standard errors are withheld (NaN).
+# shown as a log-likelihood, and while `convergence_status` does not say converged the displayed standard errors
+# are withheld (NaN). The status reads the restricted criterion (#2166).
 
 @testset "REML (1 | p | g) near the correlation boundary: an honest failure, never a sentinel logLik" begin
     for (case, rll) in (("b2", -235.221), ("b4", -443.4403))
