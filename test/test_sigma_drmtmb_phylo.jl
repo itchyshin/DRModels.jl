@@ -37,4 +37,12 @@ using DRModels, Test
     @test_throws "rule must be" sigma(fit; rule=:other)
     fixed = drm(bf(@formula(height ~ x), @formula(sigma ~ 1)), Gaussian(); data)
     @test_throws "implemented only for" sigma(fixed; rule=:drmtmb)
+    # Phylogenetic effects on mu1 and mu2 only (q=2): no species modes on the scales.
+    q2 = drm(bf(mu1=@formula(height ~ x + phylo(1 | taxon)),
+                mu2=@formula(mass ~ x + phylo(1 | taxon)),
+                sigma1=@formula(sigma1 ~ 1), sigma2=@formula(sigma2 ~ 1),
+                rho12=@formula(rho12 ~ 1)), Gaussian(); data, tree)
+    @test q2.ranef.axes == (:mu1, :mu2)
+    @test_throws ArgumentError sigma(q2; rule=:drmtmb)
+    @test_throws "implemented only for" sigma(q2; rule=:drmtmb)
 end

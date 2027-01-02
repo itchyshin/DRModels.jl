@@ -3821,8 +3821,9 @@ end
 # the log-SD effects, and `prob.leaf_node[i]` is the tree node of data row `i`.
 function _sigma_drmtmb_phylo_q4(fit::DrmFit)
     re = fit.ranef
+    # the q=2 mean-only phylo fit carries `prob` and `phy` too, with other axes and no scale modes
     re isa NamedTuple && haskey(re, :prob) && haskey(re, :phy) && re.phy !== nothing &&
-        fit.estim_method === :ML || throw(ArgumentError(
+        re.axes == (:mu1, :mu2, :sigma1, :sigma2) && fit.estim_method === :ML || throw(ArgumentError(
         "sigma: rule=:drmtmb is implemented only for a bivariate Gaussian ML fit with " *
         "`phylo(1 | group)` on mu1, mu2, sigma1 and sigma2"))
     prob = re.prob
