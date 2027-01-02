@@ -478,6 +478,22 @@ function _gsl_joint_reml(fam, y, Xμ, Xσ, gb, d, Pb, w, Gb::Int; deriv::Bool)
     return F, g, H
 end
 
+# The gradient of an integrated REML criterion for the convergence checks (#2166): `laplace`
+# differentiated in `θ[outer]` at the joint mode, zero in the coefficients that are integrated out
+# (held at their values in `θ̂`). `nothing` when there is no joint mode to differentiate at.
+function _integrated_reml_gradient(laplace, joint_at, wfit, w0, θ̂, outer)
+    return function (θ)
+        θ[1:(first(outer)-1)] == θ̂[1:(first(outer)-1)] || return nothing
+        α = Vector{Float64}(θ[outer])
+        w, ok = _gsl_mode(joint_at(α), wfit)
+        ok || ((w, ok) = _gsl_mode(joint_at(α), w0))
+        ok || return nothing
+        g = zeros(length(θ))
+        g[outer] = ForwardDiff.gradient(t -> laplace(t, w), α)
+        return g
+    end
+end
+
 function _fit_gaussian_sigma_sd_laplace_reml(fam::Gaussian, y, Xμ, Xσ, sigma_re, nmμ, nmσ, g_tol;
                                              se::Bool = true)
     n = length(y)
@@ -614,6 +630,19 @@ function _fit_gaussian_sigma_sd_laplace_reml(fam::Gaussian, y, Xμ, Xσ, sigma_r
     ranef = Dict{Symbol,Any}(Symbol(grpb, "_logsigma") => bb)
     fit = DrmFit(fam, blocks, names, θ̂, V, -nllhat, n, conv, means, obs, scales)
     fit = _withmarginal(_withranef(fit, ranef), :Laplace)
+    outer = (p+1):ntheta
+    wfit = copy(ŵ)
+    restricted = function (θ)
+        θ[1:p] == θ̂[1:p] || throw(ArgumentError(
+            "objective_at: the coefficients in `at` are integrated out of the REML criterion of " *
+            "this fit, so it can not be evaluated at them. Refit with `method = :ML`."))
+        α = Vector{Float64}(θ[outer])
+        w, ok = _gsl_mode(joint_at(α), wfit)
+        ok || ((w, ok) = _gsl_mode(joint_at(α), w0))
+        return ok ? laplace(α, w) : Inf
+    end
+    fit = _withnll(fit, nothing, _IntegratedREMLObjective(restricted,
+        _integrated_reml_gradient(laplace, joint_at, wfit, w0, θ̂, outer), outer))
     return _withreml(fit, -nllhat, -ml_nll)
 end
 
@@ -1296,7 +1325,8 @@ function _fit_gaussian_musigma_corr_reml(fam::Gaussian, y, Xμ, Xσ, gidx, G, nm
         ok || ((w, ok) = _gsl_mode(joint_at(α), w0))
         return ok ? laplace(α, w) : Inf
     end
-    fit = _withnll(fit, nothing, _IntegratedREMLObjective(restricted))
+    fit = _withnll(fit, nothing, _IntegratedREMLObjective(restricted,
+        _integrated_reml_gradient(laplace, joint_at, wfit, w0, θ̂, (p+1):(p+3)), (p+1):(p+3)))
     return _withreml(fit, -nllhat, -ml_nll)
 end
 
