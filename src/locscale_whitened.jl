@@ -191,7 +191,7 @@ function _ls_whitened_gradient(kind, y, Xμ, Xψ, Zη, Zψ, η0, ψ0, gidx, G, t
         R12 = W[1, 1] * W[2, 1] * s11 +
               (W[1, 1] * W[2, 2] + W[1, 2] * W[2, 1]) * s12 + W[1, 2] * W[2, 2] * s22
         R22 = W[2, 1]^2 * s11 + 2 * W[2, 1] * W[2, 2] * s12 + W[2, 2]^2 * s22
-        t1, t2, t3, t4 = _ls_third(kind, y[i], η, ψ)
+        t1, t2, t3, t4 = _ls_third_optimizer(kind, y[i], η, ψ)
         κ1 = (t1 * R11 + 2 * t2 * R12 + t3 * R22) / 2
         κ2 = (t2 * R11 + 2 * t3 * R12 + t4 * R22) / 2
         adj[ix] .+= transpose(W) * [κ1, κ2]
@@ -211,7 +211,7 @@ function _ls_whitened_gradient(kind, y, Xμ, Xψ, Zη, Zψ, η0, ψ0, gidx, G, t
         R12 = W[1, 1] * W[2, 1] * s11 +
               (W[1, 1] * W[2, 2] + W[1, 2] * W[2, 1]) * s12 + W[1, 2] * W[2, 2] * s22
         R22 = W[2, 1]^2 * s11 + 2 * W[2, 1] * W[2, 2] * s12 + W[2, 2]^2 * s22
-        t1, t2, t3, t4 = _ls_third(kind, y[i],
+        t1, t2, t3, t4 = _ls_third_optimizer(kind, y[i],
                                     η0[i] + dot(view(Wη, i, :), view(z, ix)),
                                     ψ0[i] + dot(view(Wψ, i, :), view(z, ix)))
         κ = [(t1 * R11 + 2 * t2 * R12 + t3 * R22) / 2,
