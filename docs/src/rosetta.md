@@ -127,7 +127,7 @@ These coefficients are on the log residual standard-deviation scale.
 | random-effect SDs | `re_sd(fit)` / `vc(fit)` |
 | `sigma(fit)` | `sigma(fit)` |
 | `rho12(fit)` | `rho12(fit)` |
-| `corpairs(fit)` | `corpairs(fit)` / `corpairs_data(fit)` |
+| `corpairs(fit)` | `corpairs(fit)` (`format = :table` supports `level`/`group`/`block`/`class` filters and `conf_int = true` profile CIs) / `corpairs_data(fit)` |
 | `fitted(fit)` / `residuals(fit)` | `fitted(fit)` / `residuals(fit)` |
 | `predict(fit, newdata)` (response scale, random effects at zero) | `predict(fit, newdata; type = :response)` |
 | `predict(fit)` (the fitted rows, random effects at their fitted modes) | `predict(fit)` |
