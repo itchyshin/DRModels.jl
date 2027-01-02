@@ -12,6 +12,22 @@
 using LinearAlgebra, SparseArrays, ForwardDiff, Random, Statistics, Printf
 include(joinpath(@__DIR__, "sparse_aug_plsm.jl"))
 
+# Row checks shared by the two problem builders. The engine's leaf loops are
+# @inbounds and run over `leaf_node`, so a mismatched length or row count was
+# read out of bounds or silently dropped rows. NaN marks a missing response; an
+# infinite response has no finite likelihood. Covariates are not inspected: a
+# NaN covariate on a masked row never enters the likelihood.
+function _q4_check_rows(context, y1, y2, designs)
+    n = length(y1)
+    length(y2) == n || throw(ArgumentError(
+        "$context: y1 and y2 must have the same length (got $n and $(length(y2)))"))
+    all(X -> size(X, 1) == n, designs) ||
+        throw(ArgumentError("$context: every design matrix must have $n rows"))
+    (any(isinf, y1) || any(isinf, y2)) &&
+        throw(ArgumentError("$context: responses must be finite, or NaN when missing"))
+    return nothing
+end
+
 # Build a root-conditioned problem + sparse prior Q from a phylogeny and data.
 # Returns (prob, Q_cond). leaf_node maps data row k -> position in the
 # root-removed node set.
@@ -22,8 +38,14 @@ include(joinpath(@__DIR__, "sparse_aug_plsm.jl"))
 Build an [`AugProblem`](@ref) and the root-conditioned prior precision `Q_cond`
 from a phylogeny and data. `species[i]` is the leaf of data row `i`, so repeated
 leaves give replicate observations. `NaN` responses are masked as unobserved.
+`y1`, `y2`, `species` and the rows of every design matrix must have the same
+length, and no response may be infinite (`ArgumentError`).
 """
 function make_problem(phy, y1, y2, X1, X2, Xs1, Xs2, Xr; species = 1:phy.n_leaves)
+    _q4_check_rows("make_problem", y1, y2, (X1, X2, Xs1, Xs2, Xr))
+    length(species) == length(y1) || throw(ArgumentError(
+        "make_problem: species must have one entry per row of y1 " *
+        "(got $(length(species)) for $(length(y1)) rows)"))
     n_total = phy.n_total
     keep = setdiff(1:n_total, [phy.root_index])
     Q_cond = phy.Q_topology[keep, keep]
@@ -71,6 +93,7 @@ function make_problem_from_Q(Q_cond::AbstractMatrix, y1, y2, X1, X2, Xs1, Xs2, X
     size(X1, 1) == n && size(X2, 1) == n && size(Xs1, 1) == n &&
         size(Xs2, 1) == n && size(Xr, 1) == n ||
         error("design matrices must have $n rows")
+    _q4_check_rows("make_problem_from_Q", y1, y2, (X1, X2, Xs1, Xs2, Xr))
     leaf_node = Int.(collect(group))
     all(1 .<= leaf_node .<= G) ||
         error("group indices must be 1-based integers in 1:$G")
