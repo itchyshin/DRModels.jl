@@ -325,14 +325,19 @@ function _fit_binomial_crossed_sd_laplace(fam::Binomial, s, ntr, Xmu, Zg, nmsg,
         return u, ch, false
     end
 
-    function eval_laplace(theta; gradient::Bool = false)
+    # `cold = true` solves the latent mode from the fixed start `u = 0` and leaves
+    # `last_u` untouched, so the value is a pure function of `theta` (#2149).
+    # The default warm start speeds up the optimiser, but the Newton stop rule
+    # accepts a mode within ~1e-9, so a warm-started value depends on which
+    # evaluation came before it.
+    function eval_laplace(theta; gradient::Bool = false, cold::Bool = false)
         tau_g, tau_h, logtau_g, logtau_h = scales_at(theta)
-        u, ch, ok = mode(theta)
-        if !ok
+        u, ch, ok = cold ? mode(theta; start = zeros(q)) : mode(theta)
+        if !ok && !cold
             u, ch, ok = mode(theta; start = zeros(q))
         end
         ok || return gradient ? (1e18, zeros(length(theta))) : 1e18
-        last_u .= u
+        cold || (last_u .= u)
         eta0 = Xmu * @view(theta[1:pμ])
         vstore, rstore, wstore, tstore = (Vector{Float64}(undef, n) for _ in 1:4)
         eta = Vector{Float64}(undef, n)
@@ -427,6 +432,9 @@ function _fit_binomial_crossed_sd_laplace(fam::Binomial, s, ntr, Xmu, Zg, nmsg,
     end
 
     nll(theta) = eval_laplace(theta; gradient = false)
+    # Order-invariant objective for the observed information: every stencil point
+    # re-solves its mode from the same fixed start, never from a neighbour's mode.
+    nll_cold(theta) = eval_laplace(theta; gradient = false, cold = true)
     function grad!(out, theta)
         _, g = eval_laplace(theta; gradient = true)
         out .= g
@@ -443,11 +451,11 @@ function _fit_binomial_crossed_sd_laplace(fam::Binomial, s, ntr, Xmu, Zg, nmsg,
     theta_hat = Optim.minimizer(res)
     final_grad = zeros(length(theta_hat))
     grad!(final_grad, theta_hat)
-    nll_hat = nll(theta_hat)
+    nll_hat = nll_cold(theta_hat)
     converged = _laplace_outer_converged(res, nll_hat, final_grad, theta_hat, n, g_tol)
     V = if se
         hstep = _fd_hessian_step(n)
-        Htheta = _finite_hessian(nll, theta_hat; h = hstep)
+        Htheta = _finite_hessian(nll_cold, theta_hat; h = hstep)
         _vcov_from_fd_hessian(Htheta; context = "crossed Binomial SD regression")
     else
         fill(NaN, length(theta_hat), length(theta_hat))
@@ -476,7 +484,7 @@ function _fit_binomial_crossed_sd_laplace(fam::Binomial, s, ntr, Xmu, Zg, nmsg,
         _warn_at_clamp("Binomial SD regression",
             ["$label random-effect log SD" => (collect(Float64, eta_sd), -12.0, 12.0)])
     end
-    return _withiterations(_withnll(fit, _nll_pinned(nll, theta_hat, nll_hat), grad!), Optim.iterations(res))
+    return _withiterations(_withnll(fit, _nll_pinned(nll_cold, theta_hat, nll_hat), grad!), Optim.iterations(res))
 end
 
 function _binomial_phylo_sd_slope_name(lhs, group::Symbol)
