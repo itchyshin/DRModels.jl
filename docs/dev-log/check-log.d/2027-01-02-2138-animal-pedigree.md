@@ -1,0 +1,1 @@
+| 2027-01-02 | **animal pedigree drmTMB parity** (Refs #2138) | Totoro Julia 1.10.12 (`test_animal_pedigree_drmtmb.jl`, `test_animal_slope_routes.jl`, `test_animal_labels_marginal_guard.jl`) | PASS 111/0/0 (37 + 65 + 9) in 163.2s; `pedigree =` additive A with inbreeding matches drmTMB 0.9.0 ML/REML/slope | Antigravity |
