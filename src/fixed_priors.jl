@@ -162,10 +162,37 @@ function drm_prior_normal(; dpar, coef, mean=0, sd, intercept=nothing)
     _fixed_prior(:normal, dpar, coef, intercept, mean, precision, log(sd) + 0.5log(2π))
 end
 
-"""`drm_prior_ridge(; dpar, coef, lambda, intercept=nothing)` specifies `lambda * beta^2 / 2`."""
+"""
+    drm_prior_ridge(dpar, coef, lambda, intercept)
+    drm_prior_ridge(dpar, coef, lambda; intercept=nothing)
+    drm_prior_ridge(; dpar, coef, lambda, intercept=nothing)
+
+Add `lambda * beta^2 / 2` per selected coefficient of `mu`, `sigma`, `mu1` or
+`mu2`. Zero leaves the coefficients unpenalized. Trailing arguments may be
+named. For example, `drm_prior_ridge("mu", "all", 2.5, "exclude")` penalizes
+all mean coefficients except the intercept. Omit `intercept` for a single
+column, as in `drm_prior_ridge(:mu, "x", 2.5)`.
+"""
 function drm_prior_ridge(; dpar, coef, lambda, intercept=nothing)
-    _fixed_prior(:ridge, dpar, coef, intercept, 0, lambda, 0)
+    dpar isa Union{Symbol,AbstractString} && Symbol(dpar) in (:mu, :sigma, :mu1, :mu2) ||
+        throw(ArgumentError("ridge prior dpar must be mu, sigma, mu1 or mu2"))
+    coef isa Union{Symbol,AbstractString} ||
+        throw(ArgumentError("ridge prior coef must be one column name or all"))
+    intercept isa Union{Nothing,Symbol,AbstractString} ||
+        throw(ArgumentError("ridge prior intercept must be include or exclude"))
+    lambda isa Real && !(lambda isa Bool) && isfinite(lambda) && lambda >= 0 ||
+        throw(ArgumentError("ridge prior lambda must be a nonnegative finite number"))
+    _fixed_prior(:ridge, dpar, coef, intercept, 0, Float64(lambda), 0)
 end
+
+drm_prior_ridge(dpar; coef, lambda, intercept=nothing) =
+    drm_prior_ridge(; dpar, coef, lambda, intercept)
+drm_prior_ridge(dpar, coef; lambda, intercept=nothing) =
+    drm_prior_ridge(; dpar, coef, lambda, intercept)
+drm_prior_ridge(dpar, coef, lambda; intercept=nothing) =
+    drm_prior_ridge(; dpar, coef, lambda, intercept)
+drm_prior_ridge(dpar, coef, lambda, intercept) =
+    drm_prior_ridge(; dpar, coef, lambda, intercept)
 
 """`drm_prior_student_t(; dpar, coef, location=0, scale, df, intercept=nothing)` specifies a normalized Student-t coefficient density."""
 function drm_prior_student_t(; dpar, coef, location=0, scale, df, intercept=nothing)
