@@ -452,13 +452,23 @@ function _fit_bivariate_residual(f::BivariateDrmFormula, fam::Student, data, rhs
                                 c.converged, means, obs, scales), nll), f),
             Optim.iterations(c.res))
     end
-    vcov_of(c) = (c.d .* _vcov_from_hessian(c.H; context = "bivariate Student-t")) .* c.d'
+    function vcov_of(c)
+        V = _vcov_from_hessian(c.H; context = "bivariate Student-t")
+        all(isone, c.d) && return V
+        # Rescaled through `_derived_vcov`, so that what the guard flagged stays flagged.
+        return _derived_vcov(W -> (c.d .* W) .* c.d', V, eachindex(c.d))
+    end
 
     # The standardized solution replaces the raw-scale one only when it is better.
     best = raw_fit === nothing ? std_fit : raw_fit
     if raw_fit !== nothing && all(isfinite, std_fit.H)
+        # Judged as `drm` will report it, silently and with a guard record of its own.
         judge(c) = Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
-            fit = assemble(c, vcov_of(c))
+            recs = _GuardRecords()
+            fit = task_local_storage(_GUARD_RECORDS_KEY, recs) do
+                assemble(c, vcov_of(c))
+            end
+            fit = _note_status_centring(_reconcile_guard_flags(fit, recs), recs, fit.vcov)
             status = convergence_status(fit)
             rank = status === :converged ? 2 : status === :boundary ? 1 : 0
             (; loglik = c.loglik, rank, nbad = count(!isfinite, diag(fit.vcov)))
