@@ -3928,20 +3928,59 @@ output: `level`, `group`, `block`, `from_dpar`, `to_dpar`, `from_coef`, `to_coef
 return a zero-row table with those 22 columns. For a univariate Gaussian fit with a
 correlated group block, `y ~ x + (1 + x | g)`, the table has one `level = "group"` row per
 block with the fitted intercept-slope correlation,
-`C[1,2] / sqrt(C[1,1] * C[2,2])` for `C = vc(fit)[:g]`; only the table reports it. No profile interval is computed for
-these correlations yet (`conf.status = "not_requested"`,
-`interval_source = "not_available"`).
+`C[1,2] / sqrt(C[1,1] * C[2,2])` for `C = vc(fit)[:g]`; only the table reports it.
+
+With `format = :table`, optional filters mirror `drmTMB::corpairs()`: `level`,
+`group`, `block`, and `class` each accept a `String`, `Symbol`, or collection of
+strings/symbols (with `class` accepting drmTMB's location aliases
+`"location-location"` → `"mean-mean"`, `"location-scale"` → `"mean-scale"`, and
+`"location-slope"` → `"mean-slope"`). Set `conf_int = true` (with `conf_level = 0.95`,
+`method = :profile`) to append `profile_target`, `Symbol("conf.low")`,
+`Symbol("conf.high")`, `Symbol("conf.level")`, and `Symbol("conf.method")` (27 columns)
+and compute profile-likelihood intervals for constant residual `rho12` and univariate
+Gaussian correlated `(1 + x | g)` blocks; unsupported derived targets receive
+`conf.status = "derived_interval_unavailable"` and `NaN` bounds.
 
 For the random-effect covariance itself, see [`vc`](@ref).
 """
-function corpairs(fit::DrmFit; format::Symbol = :default)
+function corpairs(fit::DrmFit;
+                  format::Symbol = :default,
+                  level = nothing,
+                  group = nothing,
+                  block = nothing,
+                  class = nothing,
+                  conf_int::Bool = false,
+                  conf_level::Real = 0.95,
+                  method::Symbol = :profile)
     format in (:default, :table) || throw(ArgumentError(
         "corpairs: `format` must be :default or :table; got $(repr(format))"))
+    has_table_opts = (level !== nothing || group !== nothing ||
+                      block !== nothing || class !== nothing || conf_int)
     if format === :default
+        has_table_opts && throw(ArgumentError(
+            "corpairs: filter and interval options (`level`, `group`, `block`, " *
+            "`class`, `conf_int`) require `format = :table`."))
         haskey(fit.scales, :rho12) && return fit.scales[:rho12]
         return Dict{Symbol,Vector{Float64}}()
     end
-    return _corpairs_table(fit)
+    method === :profile || throw(ArgumentError(
+        "corpairs: only `method = :profile` is supported for correlation-pair intervals; " *
+        "got $(repr(method))."))
+    conf_level isa Bool && throw(ArgumentError(
+        "corpairs: `conf_level` must be a finite real number strictly between 0 and 1; got Bool."))
+    cl = Float64(conf_level)
+    (isfinite(cl) && 0.0 < cl < 1.0) || throw(ArgumentError(
+        "corpairs: `conf_level` must be strictly between 0 and 1; got $(conf_level)."))
+
+    lvl_set = _corpairs_filter_set(level, "level")
+    grp_set = _corpairs_filter_set(group, "group")
+    blk_set = _corpairs_filter_set(block, "block")
+    cls_set = _corpairs_filter_set(class, "class"; aliases = _CORPAIRS_CLASS_ALIASES)
+
+    tbl = _corpairs_table(fit)
+    tbl = _corpairs_filter_table(tbl, lvl_set, grp_set, blk_set, cls_set)
+    conf_int || return tbl
+    return _corpairs_attach_profile_ci(fit, tbl, cl)
 end
 
 const _CORPAIRS_TABLE_COLS = (
@@ -3953,6 +3992,356 @@ const _CORPAIRS_TABLE_COLS = (
     :modelled, :constant,
     Symbol("conf.status"), :interval_source,
 )
+
+const _CORPAIRS_CI_TABLE_COLS = (
+    _CORPAIRS_TABLE_COLS...,
+    :profile_target, Symbol("conf.low"), Symbol("conf.high"),
+    Symbol("conf.level"), Symbol("conf.method"),
+)
+
+const _CORPAIRS_CLASS_ALIASES = Dict{String,String}(
+    "location-location" => "mean-mean",
+    "location-scale" => "mean-scale",
+    "scale-location" => "mean-scale",
+    "location-slope" => "mean-slope",
+    "slope-location" => "mean-slope",
+)
+
+function _corpairs_filter_set(val, name::AbstractString; aliases = nothing)
+    val === nothing && return nothing
+    raw = if val isa AbstractString || val isa Symbol
+        String[String(val)]
+    elseif val isa AbstractVector || val isa Tuple
+        out = String[]
+        for v in val
+            (v isa AbstractString || v isa Symbol) || throw(ArgumentError(
+                "corpairs: `$name` elements must be String or Symbol; got $(typeof(v))."))
+            push!(out, String(v))
+        end
+        out
+    else
+        throw(ArgumentError(
+            "corpairs: `$name` must be nothing, a String/Symbol, or a collection of " *
+            "Strings/Symbols; got $(typeof(val))."))
+    end
+    if aliases !== nothing
+        raw = [get(aliases, s, s) for s in raw]
+    end
+    return Set{String}(raw)
+end
+
+function _corpairs_filter_table(tbl, lvl_set, grp_set, blk_set, cls_set)
+    (lvl_set === nothing && grp_set === nothing &&
+     blk_set === nothing && cls_set === nothing) && return tbl
+    n = length(tbl.estimate)
+    keep = Int[]
+    @inbounds for i in 1:n
+        lvl_set !== nothing && !(tbl.level[i] in lvl_set) && continue
+        grp_set !== nothing && (ismissing(tbl.group[i]) || !(tbl.group[i] in grp_set)) && continue
+        blk_set !== nothing && (ismissing(tbl.block[i]) || !(tbl.block[i] in blk_set)) && continue
+        cls_set !== nothing && !(tbl.class[i] in cls_set) && continue
+        push!(keep, i)
+    end
+    return NamedTuple{_CORPAIRS_TABLE_COLS}(Tuple(getfield(tbl, c)[keep] for c in _CORPAIRS_TABLE_COLS))
+end
+
+# 1-D safeguarded bisection / secant root finder on a bracket [a, b] where fa <= 0 <= fb.
+function _corpairs_bisect_root(f, a::Float64, b::Float64, fa::Float64, fb::Float64;
+                               xtol::Float64 = 1e-7, ftol::Float64 = 1e-7, maxiter::Int = 60)
+    lo, hi = a, b
+    flo, fhi = fa, fb
+    for _ in 1:maxiter
+        if abs(hi - lo) <= xtol * (1.0 + abs(lo) + abs(hi))
+            return 0.5 * (lo + hi)
+        end
+        # Try secant inside (lo, hi), fall back to midpoint if too close to edge.
+        mid = 0.5 * (lo + hi)
+        if isfinite(flo) && isfinite(fhi) && fhi != flo
+            sec = lo - flo * (hi - lo) / (fhi - flo)
+            if isfinite(sec) && min(lo, hi) + 0.1 * abs(hi - lo) < sec < max(lo, hi) - 0.1 * abs(hi - lo)
+                mid = sec
+            end
+        end
+        fm = f(mid)
+        if !isfinite(fm)
+            mid = 0.5 * (lo + hi)
+            fm = f(mid)
+            isfinite(fm) || return NaN
+        end
+        abs(fm) <= ftol && return mid
+        if fm <= 0.0
+            lo, flo = mid, fm
+        else
+            hi, fhi = mid, fm
+        end
+    end
+    return 0.5 * (lo + hi)
+end
+
+# Profile the 2x2 intercept-slope correlation of a univariate Gaussian `(1 + x | g)` fit
+# directly against `fit.nll`, holding `rho = _CORPAIRS_LINK_GUARD * tanh(eta)` fixed while
+# optimizing all remaining parameters freely (including both random-effect log SDs).
+# Returns `(supported::Bool, ci)` where `supported = true` means a profileable group
+# correlation block was matched (so `ci === nothing` indicates a profile failure such as a
+# boundary fit rather than an unsupported derived target).
+function _corpairs_profile_group_cor(fit::DrmFit, grp::AbstractString, conf_level::Float64)
+    fit.nll === nothing && return (false, nothing)
+    (_is_fixed_prior_fit(fit) && fit.estim_method === :MAP) && return (false, nothing)
+
+    # Case 1: direct correlation coordinate in `_corr_theta_decode` (e.g. (1 + x | g) + (1 | h))
+    corr_theta = _corr_theta_decode(fit)
+    if corr_theta !== nothing
+        recov_blocks = [(p, r) for (p, r) in fit.blocks if p === :recov || startswith(String(p), "recov_")]
+        for (idx_b, b) in enumerate(corr_theta.blocks)
+            String(b.group) == grp && size(b.covariance) == (2, 2) || continue
+            idx_b <= length(recov_blocks) || continue
+            p_blk, r_blk = recov_blocks[idx_b]
+            length(r_blk) == 1 || continue
+            pr = try
+                profile_result(fit; level = conf_level, parm = p_blk)
+            catch
+                return (true, nothing)
+            end
+            if length(pr.ci) == 1 && isfinite(pr.ci[1].lower) && isfinite(pr.ci[1].upper)
+                lo = _q34_corr_chol([pr.ci[1].lower], 2)[2, 1]
+                hi = _q34_corr_chol([pr.ci[1].upper], 2)[2, 1]
+                return (true, (low = min(lo, hi), high = max(lo, hi)))
+            end
+            return (true, nothing)
+        end
+        return (false, nothing)
+    end
+
+    # Case 2: 3-parameter `:recov` block (log-Cholesky triple or sd/corr)
+    r_recov = nothing
+    is_sd_corr = false
+    for (p, r) in fit.blocks
+        p === :recov || continue
+        _recov_scalar_logsd(fit, r) === nothing || continue
+        if _recov_is_sd_corr(fit)
+            g_nm, _, sds, _ = _recov_sd_corr_decode(fit, r)
+            if String(g_nm) == grp && length(sds) == 2
+                r_recov = r
+                is_sd_corr = true
+                break
+            end
+        elseif length(r) == 3
+            nm = first(cn[2] for cn in fit.coefnames if cn[1] === :recov)[1]
+            if String(split(nm, ":")[1]) == grp
+                r_recov = r
+                break
+            end
+        end
+    end
+    r_recov === nothing && return (false, nothing)
+
+    if is_sd_corr
+        nms = first(cn[2] for cn in fit.coefnames if cn[1] === :recov)
+        pr = try
+            profile_result(fit; level = conf_level, parm = (:recov => nms[3]))
+        catch
+            return (true, nothing)
+        end
+        if length(pr.ci) == 1 && isfinite(pr.ci[1].lower) && isfinite(pr.ci[1].upper)
+            lo = _binomial_partial_correlation_cholesky([pr.ci[1].lower], 2)[2, 1]
+            hi = _binomial_partial_correlation_cholesky([pr.ci[1].upper], 2)[2, 1]
+            return (true, (low = min(lo, hi), high = max(lo, hi)))
+        end
+        return (true, nothing)
+    end
+
+    θ̂ = Float64.(fit.theta)
+    nθ = length(θ̂)
+    nll_fn = fit.nll
+    nll_hat = Float64(nll_fn(θ̂))
+    isfinite(nll_hat) || return (true, nothing)
+    half = Distributions.quantile(Distributions.Chisq(1), conf_level) / 2.0
+
+    a0, b0, c0 = θ̂[r_recov[1]], θ̂[r_recov[2]], θ̂[r_recov[3]]
+    sd1_0 = exp(a0)
+    sd2_0 = sqrt(c0 * c0 + exp(2.0 * b0))
+    (isfinite(sd1_0) && isfinite(sd2_0) && sd1_0 > 0 && sd2_0 > 0) || return (true, nothing)
+    rho_hat = clamp(c0 / sd2_0, -_CORPAIRS_LINK_GUARD + 1e-12, _CORPAIRS_LINK_GUARD - 1e-12)
+    eta_hat = _corpairs_guarded_link(rho_hat)
+
+    other = Int[k for k in 1:nθ if !(k in r_recov)]
+    m_other = length(other)
+    psi_hat = Vector{Float64}(undef, m_other + 2)
+    @inbounds for (j, idx) in enumerate(other)
+        psi_hat[j] = θ̂[idx]
+    end
+    psi_hat[m_other + 1] = log(sd1_0)
+    psi_hat[m_other + 2] = log(sd2_0)
+
+    r1, r2, r3 = r_recov[1], r_recov[2], r_recov[3]
+    function build_theta(psi::AbstractVector{T}, rho::Float64) where {T}
+        th = Vector{T}(undef, nθ)
+        @inbounds for (j, idx) in enumerate(other)
+            th[idx] = psi[j]
+        end
+        lsd1 = psi[m_other + 1]
+        lsd2 = psi[m_other + 2]
+        th[r1] = lsd1
+        th[r2] = lsd2 + 0.5 * log(1.0 - rho * rho)
+        th[r3] = exp(lsd2) * rho
+        return th
+    end
+
+    # Check once whether `nll_fn` accepts ForwardDiff duals.
+    use_forward = try
+        ForwardDiff.gradient(p -> nll_fn(build_theta(p, rho_hat)), psi_hat)
+        true
+    catch
+        false
+    end
+
+    opts = Optim.Options(g_tol = 1e-9, f_reltol = 1e-12, iterations = 250)
+    function prof_nll(eta::Float64, psi_start::Vector{Float64})
+        rho = _CORPAIRS_LINK_GUARD * tanh(eta)
+        obj(p) = (v = nll_fn(build_theta(p, rho)); isfinite(v) ? v : oftype(v, 1e30))
+        ad = use_forward ? :forward : :finite
+        res = try
+            Optim.optimize(obj, psi_start, Optim.BFGS(), opts; autodiff = ad)
+        catch
+            return (NaN, psi_start)
+        end
+        pbest = Optim.minimizer(res)
+        val = Float64(nll_fn(build_theta(pbest, rho)))
+        return (val, pbest)
+    end
+
+    function solve_arm(dir::Float64)
+        psi_cur = copy(psi_hat)
+        eta_lo = eta_hat
+        g_lo = -half
+        step = 0.25
+        eta_lim = 8.0
+        for _ in 1:40
+            eta_try = clamp(eta_lo + dir * step, -eta_lim, eta_lim)
+            val, psi_new = prof_nll(eta_try, psi_cur)
+            isfinite(val) || return NaN
+            g_try = val - nll_hat - half
+            if g_try >= 0.0
+                psi_ref = copy(psi_cur)
+                eta_star = _corpairs_bisect_root(eta_lo, eta_try, g_lo, g_try) do e
+                    v, p = prof_nll(e, psi_ref)
+                    isfinite(v) && (psi_ref = p)
+                    return v - nll_hat - half
+                end
+                return isfinite(eta_star) ? _CORPAIRS_LINK_GUARD * tanh(eta_star) : NaN
+            end
+            eta_lo = eta_try
+            g_lo = g_try
+            psi_cur = psi_new
+            abs(eta_lo) >= eta_lim - 1e-12 && return NaN
+            step = min(step * 1.5, 1.5)
+        end
+        return NaN
+    end
+
+    lo_rho = solve_arm(-1.0)
+    hi_rho = solve_arm(+1.0)
+    (isfinite(lo_rho) && isfinite(hi_rho) && lo_rho < hi_rho) || return (true, nothing)
+    return (true, (low = lo_rho, high = hi_rho))
+end
+
+function _corpairs_attach_profile_ci(fit::DrmFit, tbl, conf_level::Float64)
+    n = length(tbl.estimate)
+    conf_status = copy(tbl[Symbol("conf.status")])
+    interval_source = copy(tbl.interval_source)
+    profile_target = Vector{Union{Missing,String}}(undef, n)
+    conf_low = Vector{Float64}(undef, n)
+    conf_high = Vector{Float64}(undef, n)
+    conf_level_col = fill(conf_level, n)
+    conf_method = Vector{Union{Missing,String}}(undef, n)
+
+    for i in 1:n
+        lvl = tbl.level[i]
+        if lvl == "residual"
+            if tbl.modelled[i]
+                conf_status[i] = "derived_interval_unavailable"
+                interval_source[i] = "not_available"
+                profile_target[i] = missing
+                conf_low[i] = NaN
+                conf_high[i] = NaN
+                conf_method[i] = missing
+            else
+                rho_len = 0
+                for (pp, r) in fit.blocks
+                    pp === :rho12 && (rho_len = length(r))
+                end
+                pr = if fit.nll !== nothing && rho_len == 1
+                    try
+                        profile_result(fit; level = conf_level, parm = :rho12)
+                    catch
+                        nothing
+                    end
+                else
+                    nothing
+                end
+                if pr !== nothing && length(pr.ci) == 1 &&
+                   isfinite(pr.ci[1].lower) && isfinite(pr.ci[1].upper)
+                    conf_status[i] = "profile"
+                    interval_source[i] = "profile"
+                    profile_target[i] = "rho12"
+                    conf_low[i] = _CORPAIRS_LINK_GUARD * tanh(pr.ci[1].lower)
+                    conf_high[i] = _CORPAIRS_LINK_GUARD * tanh(pr.ci[1].upper)
+                    conf_method[i] = "profile"
+                else
+                    conf_status[i] = "profile_unavailable"
+                    interval_source[i] = "not_available"
+                    profile_target[i] = "rho12"
+                    conf_low[i] = NaN
+                    conf_high[i] = NaN
+                    conf_method[i] = missing
+                end
+            end
+        elseif lvl == "group" && tbl.from_dpar[i] == "mu" && tbl.to_dpar[i] == "mu" && !ismissing(tbl.group[i])
+            supported, res = _corpairs_profile_group_cor(fit, tbl.group[i], conf_level)
+            tgt = "cor:mu:$(tbl.parameter[i])"
+            if res !== nothing
+                conf_status[i] = "profile"
+                interval_source[i] = "profile"
+                profile_target[i] = tgt
+                conf_low[i] = res.low
+                conf_high[i] = res.high
+                conf_method[i] = "profile"
+            elseif supported
+                conf_status[i] = "profile_unavailable"
+                interval_source[i] = "not_available"
+                profile_target[i] = tgt
+                conf_low[i] = NaN
+                conf_high[i] = NaN
+                conf_method[i] = missing
+            else
+                conf_status[i] = "derived_interval_unavailable"
+                interval_source[i] = "not_available"
+                profile_target[i] = missing
+                conf_low[i] = NaN
+                conf_high[i] = NaN
+                conf_method[i] = missing
+            end
+        else
+            conf_status[i] = "derived_interval_unavailable"
+            interval_source[i] = "not_available"
+            profile_target[i] = missing
+            conf_low[i] = NaN
+            conf_high[i] = NaN
+            conf_method[i] = missing
+        end
+    end
+
+    base_vals = Tuple(
+        c === Symbol("conf.status") ? conf_status :
+        c === :interval_source ? interval_source :
+        getfield(tbl, c)
+        for c in _CORPAIRS_TABLE_COLS
+    )
+    return NamedTuple{_CORPAIRS_CI_TABLE_COLS}((
+        base_vals...,
+        profile_target, conf_low, conf_high, conf_level_col, conf_method,
+    ))
+end
 
 # Guarded Fisher-z link matching drmTMB's `guarded_correlation_link(x, guard = 0.999999)`.
 const _CORPAIRS_LINK_GUARD = 0.999999

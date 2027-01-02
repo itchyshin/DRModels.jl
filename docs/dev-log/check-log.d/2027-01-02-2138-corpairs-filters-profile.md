@@ -1,0 +1,1 @@
+| 2027-01-02 | **corpairs filters and profile CI parity** (Refs #2138, #1962) | Totoro Julia 1.10.12 (`test_corpairs_filters_profile_drmtmb.jl`, `test_corpairs_group_slope_1962.jl`, `test_corpairs.jl`, `test_w16_corpairs_two_flags.jl`) | PASS 173/0/0 (62 + 89 + 10 + 12) in 102.1s; filters + 27-col profile CI match drmTMB 0.9.0 | Antigravity |
