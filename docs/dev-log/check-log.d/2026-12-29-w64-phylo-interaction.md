@@ -1,0 +1,1 @@
+| 2026-12-29 | #2080 Two-tree mean effects | Julia 1.13.5, eight test files and eight drmTMB 0.9.0 fits | 316 checks passed. The Gaussian covariance and count Laplace checks covered repeated pairs, omitted rows and an unused tip. All four R tables reproduced byte for byte. The full suite was not run. | Codex |
