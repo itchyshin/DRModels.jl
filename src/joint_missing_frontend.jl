@@ -21,6 +21,8 @@ struct JointMissingControl
     predictor::Symbol
 end
 
+struct _NotSupplied end
+
 function _joint_control_value(value, name::AbstractString, allowed::Tuple)
     value isa Symbol || value isa AbstractString ||
         throw(ArgumentError("miss_control: `$name` must be one of $(join(string.(allowed), ", "))"))
@@ -32,6 +34,7 @@ end
 
 """
     miss_control(; response = "fail", predictor = "fail")
+    miss_control(response, predictor = "fail")
 
 Declare missing-data handling. For the joint missing-predictor frontend, the
 currently verified admission requires `predictor = "model"` and, when responses
@@ -47,12 +50,34 @@ Without an `mi(x)` term, two kinds of fit take a response policy, as in drmTMB:
 - Bivariate: `response = "drop"` (the default when no `missing` is given) keeps complete
   cases, `response = "include"` keeps partly observed rows, and `response = "fail"`
   refuses data with a missing response.
+
+As in drmTMB, `response` and `predictor` may also be given by position, and `nothing`
+(R's `NULL`) means `"drop"` for `response` and `"fail"` for `predictor`. An argument that is
+left out is `"fail"`. The control does not record which arguments were given, so unlike
+drmTMB a univariate Gaussian fit with an explicit `predictor = "fail"` and
+`response = "drop"` still drops rows with a missing predictor. drmTMB's `engine` argument
+is not available.
 """
-function miss_control(; response = "fail", predictor = "fail")
+function miss_control(response_position = _NotSupplied(), predictor_position = _NotSupplied();
+                      response = _NotSupplied(), predictor = _NotSupplied())
     return JointMissingControl(
-        _joint_control_value(response, "response", (:fail, :drop, :include)),
-        _joint_control_value(predictor, "predictor", (:fail, :model)),
+        _joint_control_value(_joint_control_argument(response_position, response,
+                                                     "response", "drop"),
+                             "response", (:fail, :drop, :include)),
+        _joint_control_value(_joint_control_argument(predictor_position, predictor,
+                                                     "predictor", "fail"),
+                             "predictor", (:fail, :model)),
     )
+end
+
+# One argument of `miss_control`, given by position, by name, or not at all. `nothing` stands
+# for R's `NULL`, which drmTMB reads as the first choice of that argument.
+function _joint_control_argument(by_position, by_name, name::String, on_nothing::String)
+    by_position isa _NotSupplied || by_name isa _NotSupplied || throw(ArgumentError(
+        "miss_control: `$name` is given both by position and by name"))
+    value = by_position isa _NotSupplied ? by_name : by_position
+    value isa _NotSupplied && return "fail"
+    return value === nothing ? on_nothing : value
 end
 
 """Predictor-only multinomial-logit marker for finite categorical imputation."""
