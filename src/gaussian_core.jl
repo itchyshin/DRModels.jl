@@ -725,7 +725,7 @@ fixed-effects fit), `Student`, `SkewNormal`, `Poisson`, `NegBinomial2`,
 `LogNormal`, `ZeroOneBeta`, `Tweedie`, `CumulativeLogit` — for their fixed-effects
 fit and, where the family has one *and the fitter attaches a count*, its scalar
 `(1 | g)` random-intercept, correlated `(1 + x | g)`, zero-inflated (`zi`),
-hurdle (`hu`, NB2 only), and (Poisson only) AGHQ / coordinate-spatial-range variants.
+hurdle (`hu`, NB2 and truncated Poisson), and (Poisson only) AGHQ / coordinate-spatial-range variants.
 The default method on counted `_ctl_optimize` routes is LBFGS. It is not the
 only method: `DRMControl(optimizer = :bfgs)` selects BFGS on qualified routes
 (#1136); the fixed-effect `Beta` route may replace the initial result with an
@@ -3275,7 +3275,7 @@ response mean, exactly as drmTMB does (the component `μ` stays available as
 | `LogNormal` | `exp(μ + σ²/2)` (the arithmetic mean) | same (checked against an R fit); bivariate: one such vector per response, as an `n × 2` matrix in drmTMB |
 | zero-inflated Poisson / NB2 (`zi`) | `(1 - π) μ` | same (checked against an R fit) |
 | zero-truncated NB2, truncated Poisson | `μ / (1 - P(0))` | same (checked against an R fit for NB2 only) |
-| hurdle NB2 (`hu`) | `(1 - π) μ / (1 - P(0))` | same (checked against an R fit) |
+| hurdle Poisson / NB2 (`hu`) | `(1 - π) μ / (1 - P(0))` | same (checked against an R fit) |
 | `ZeroOneBeta` | `(1 - zoi) μ + zoi coi` | same formula (not checked against an R fit) |
 | `CumulativeLogit` | expected category score | same formula (not checked against an R fit) |
 
@@ -3494,8 +3494,9 @@ function _fitted_mean(fit::DrmFit, mu = fit.means[:mu]; sigma = nothing)
 end
 
 """
-    residuals(fit; type = :response, rng = Random.default_rng(),
-              re = :conditional, quantile_reference = :marginal)
+    residuals(fit; type = :response, rng = Random.default_rng(), re = :conditional,
+              quantile_reference = :marginal, rule = :native)
+    residuals(fit, :pearson; rule = :drmtmb)
 
 Model residuals. `type` selects the kind:
 
@@ -3590,7 +3591,7 @@ Tweedie (no closed-form CDF in `Distributions.jl`) and SkewNormal:
   CumulativeLogit (ordinal);
 - **atomic** (point-mass mixture; the mass is randomized across): ZeroOneBeta.
 
-Zero-inflated Poisson / NegBinomial2 (`zi ~ …`) and hurdle NegBinomial2 (`hu ~ …`) fits are
+Zero-inflated Poisson / NegBinomial2 (`zi ~ …`) and hurdle Poisson / NegBinomial2 (`hu ~ …`) fits are
 randomized within the jumps of the whole mixture CDF, zero part included:
 `F(y) = π + (1 − π)·F_c(y)` with zero-inflation probability `π`, and
 `F(0) = p₀`, `F(y) = p₀ + (1 − p₀)·F_t(y)` for `y ≥ 1` with hurdle probability
@@ -3601,7 +3602,7 @@ The per-family parameter → distribution map lives in `_conditional_dist`
 (reused by future `simulate`/PIT checks). Tweedie and SkewNormal throw an
 `ArgumentError`.
 
-`type = :pearson` returns `(y − E[Y]) / √Var[Y]` with the mean and variance of the fitted
+By default, `type = :pearson` returns `(y − E[Y]) / √Var[Y]` with the mean and variance of the fitted
 distribution of each observation, as drmTMB's `residuals(fit, type = "pearson")`. It is
 implemented for fixed-effect fits of the families for which drmTMB defines it: Gaussian,
 Student, SkewNormal, LogNormal, Gamma, Tweedie, Beta, ZeroOneBeta, Binomial, BetaBinomial,
@@ -3621,6 +3622,12 @@ structured or temporal terms throw an `ArgumentError` that names the family. A d
 `meta_V(v)` without a random effect is a fixed-effect fit and is supported. The result has
 one entry per kept row, as for `:response` and `:quantile` and as in drmTMB: rows dropped for
 a missing response are not returned.
+
+For fixed-effect bivariate Gaussian ML fits, use
+`residuals(fit; type=:pearson, rule=:drmtmb)` to whiten each pair in response
+order. The two columns use the Cholesky factor of the total covariance,
+including any known sampling covariance. Zero-weight rows return two
+`missing` values. The native Pearson rule still requires a univariate fit.
 
 `temporal()` fits (as drmTMB's Pearson residuals; for AR1 and OU, drmTMB's
 quantile residuals are the same numbers):
@@ -3654,8 +3661,17 @@ the mean the two agree. `:plugin` throws where the modes are not kept per row (a
 does), for a random effect on `sigma`, and for `ZeroOneBeta` / `CumulativeLogit` with a random effect.
 AR1 / OU fits are already plug-in under both settings.
 """
-function residuals(fit::DrmFit; type::Symbol = :response, rng = Random.default_rng(),
-                   re::Symbol = :conditional, quantile_reference::Symbol = :marginal)
+function residuals(fit::DrmFit; type = :response, rng = Random.default_rng(),
+                   re::Symbol = :conditional, quantile_reference::Symbol = :marginal,
+                   rule = :native)
+    if rule === :drmtmb
+        type in (:pearson, "pearson") || throw(ArgumentError(
+            "residuals: the drmTMB rule supports bivariate Gaussian Pearson residuals"))
+        re === :conditional && quantile_reference === :marginal || throw(ArgumentError(
+            "residuals: re and quantile_reference do not apply to Pearson residuals"))
+        return _biv_pearson_residuals(fit)
+    end
+    rule === :native || throw(ArgumentError("residuals: rule must be :native or :drmtmb"))
     if type === :response
         _check_fitted_re(re, :residuals)
         if haskey(fit.means, :mu)
@@ -3691,6 +3707,35 @@ function residuals(fit::DrmFit; type::Symbol = :response, rng = Random.default_r
     else
         throw(ArgumentError("residuals: `type` must be :response, :quantile or :pearson (got :$type)"))
     end
+end
+
+residuals(fit::DrmFit, type; kwargs...) = residuals(fit; type, kwargs...)
+
+function _biv_pearson_residuals(fit)
+    V = _biv_sampling_covariance(fit)
+    e = residuals(fit)
+    s1, s2, rho = (fit.scales[k] for k in (:sigma1, :sigma2, :rho12))
+    if V !== nothing
+        all(isfinite, e[:mu1]) && all(isfinite, e[:mu2]) || throw(ArgumentError(
+            "Pearson residuals with sampling covariance require both responses on every row"))
+        cov12 = V.cov12 .+ rho .* s1 .* s2
+        s1 = hypot.(s1, sqrt.(V.v1))
+        s2 = hypot.(s2, sqrt.(V.v2))
+        rho = cov12 ./ (s1 .* s2)
+    end
+    # Forward substitution for each 2 x 2 block. With only response 2
+    # observed its marginal standardisation is already the whole solve.
+    z = hcat(e[:mu1] ./ s1, e[:mu2] ./ s2)
+    w = weights(fit)
+    for i in eachindex(rho)
+        if w !== nothing && iszero(w[i])
+            z[i, :] .= NaN
+        elseif !isnan(z[i, 1])
+            r = rho[i]
+            z[i, 2] = (z[i, 2] - r * z[i, 1]) / sqrt((1 - r) * (1 + r))
+        end
+    end
+    return any(isnan, z) ? map(x -> isnan(x) ? missing : x, z) : z
 end
 
 # Shared predicate: `fit.scales` keys that are fit context or bookkeeping, not
@@ -4966,7 +5011,7 @@ length-`nsim` `Vector` of such `Dict`s for `nsim > 1` (a matrix of paired
 responses is not well defined).
 
 Supported families: Gaussian (univariate & bivariate), Student-t, SkewNormal,
-Poisson (+ zero-inflated), NegBinomial2 (+ zero-inflated / hurdle /
+Poisson (+ zero-inflated), TruncatedPoisson (+ hurdle), NegBinomial2 (+ zero-inflated / hurdle /
 truncated), Beta, BetaBinomial, Binomial, Gamma, LogNormal, ZeroOneBeta,
 Tweedie, and CumulativeLogit.
 
@@ -5353,6 +5398,10 @@ function _simulate_once(fit::DrmFit, rng; mu = nothing, sigma = nothing)
         end
         return Float64[rand(rng, Distributions.NegativeBinomial(θ[i], θ[i] / (θ[i] + μ[i]))) for i in 1:n]
     elseif fam isa TruncatedPoisson
+        if haskey(fit.scales, :hu)
+            hu = fit.scales[:hu]
+            return Float64[rand(rng) < hu[i] ? 0 : _rand_positive_poisson(rng, max(μ[i], eps())) for i in 1:n]
+        end
         return Float64[_rand_positive_poisson(rng, μ[i]) for i in 1:n]
     elseif fam isa TruncatedNegBinomial2
         σ = sigma === nothing ? _scale_vector(fit, :sigma) : sigma
@@ -5950,6 +5999,9 @@ function re_sd(fit::DrmFit; scale::Symbol = :native, tree = nothing)
             for (j, nm) in enumerate(nms)
                 d[Symbol(nm)] = exp(fit.theta[r[j]])
             end
+        elseif p === :resd_mu || p === :resd_sigma
+            name, sd = _phylo_block_sd(fit, p, r)
+            d[name] = sd
         elseif p === :recov && (scalar = _recov_scalar_logsd(fit, r)) !== nothing
             d[Symbol(scalar.group)] = scalar.sd
         elseif p === :recov && _recov_is_sd_corr(fit)
@@ -5978,6 +6030,14 @@ function re_sd(fit::DrmFit; scale::Symbol = :native, tree = nothing)
     phy = tree isa AugmentedPhy ? tree : augmented_phy(tree)
     factor = sqrt(phylo_tree_height(phy))
     return Dict(k => v * factor for (k, v) in d)
+end
+
+# The one log-SD of a Gaussian phylo location-scale block, keyed as the `:resd` routes key it:
+# the grouping factor for the field on `mu`, `<group>_logsigma` for the field on `sigma` (#2167).
+function _phylo_block_sd(fit::DrmFit, p::Symbol, r)
+    nm = first(cn[2] for cn in fit.coefnames if cn[1] === p)[1]   # "g:sd_mu" / "g:sd_sigma"
+    grp = first(rsplit(nm, ":"; limit = 2))
+    return Symbol(grp, p === :resd_sigma ? "_logsigma" : ""), exp(fit.theta[first(r)])
 end
 
 """

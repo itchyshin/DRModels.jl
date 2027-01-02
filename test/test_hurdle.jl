@@ -9,10 +9,9 @@ _logis(η) = 1 / (1 + exp(-η))
 rtpois(λ) = (while true; k = rand(Distributions.Poisson(λ)); k > 0 && return k; end)
 rtnb(r, p) = (while true; k = rand(Distributions.NegativeBinomial(r, p)); k > 0 && return k; end)
 
-# #726: there is no hurdle Poisson (drmTMB refuses it, and so does DRModels.jl).
-# The Poisson-hu recovery and R-pinned likelihood testsets were removed with the
-# route; the refusal is asserted here and in test_refuse_poisson_hu_726.jl.
-@testset "Hurdle Poisson is refused (#726)" begin
+# #726: `Poisson()` + `hu` is refused (as drmTMB refuses it); the hurdle Poisson is
+# `TruncatedPoisson()` + `hu` (test_hurdle_poisson_1267.jl).
+@testset "Poisson() + hu is refused (#726)" begin
     Random.seed!(20260620)
     n = 200; x = randn(n)
     y = Float64.(rand(0:4, n))

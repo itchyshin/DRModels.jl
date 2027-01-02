@@ -72,6 +72,7 @@ end
 # drmTMB refuses `zi ~ 0` by name; Gaussian `sigma ~ 0` is refused here too.
 _models_dpar(fam, p::Symbol) = (a = _family_dpars(fam); a !== nothing && p in a)
 _models_dpar(::TruncatedNegBinomial2, p::Symbol) = p === :sigma || p === :hu
+_models_dpar(::TruncatedPoisson, p::Symbol) = p === :hu
 
 function _has_no_fixed_effects(rhs)
     terms = _rhs_terms(rhs)

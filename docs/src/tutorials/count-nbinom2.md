@@ -5,8 +5,8 @@
     **In DRModels.jl today:** the **Poisson** family `Poisson()`, the
     **negative-binomial** family `NegBinomial2()` (overdispersed counts), and both
     the **`zi` zero-inflation** modifier on either count family (ZIP / ZINB)
-    and the **`hu` hurdle** modifier on `NegBinomial2()` (hurdle NB). There is no
-    hurdle Poisson: `hu` on `Poisson()` is refused, as in drmTMB (#726).
+    and the **`hu` hurdle** modifier on `NegBinomial2()` (hurdle NB). The hurdle Poisson is
+    `TruncatedPoisson()` with `hu`; `hu` on `Poisson()` is refused, as in drmTMB (#726).
 
 Counts — abundances, visit tallies, event counts — are non-negative integers, so
 a Gaussian model is the wrong shape. The **Poisson** family models the log of the
