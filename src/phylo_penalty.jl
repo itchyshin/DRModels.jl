@@ -67,13 +67,16 @@ Base.showerror(io::IO, e::PhyloCorPenaltyNeedsTwoSD) = print(io, e.msg)
 
 """
     drm_phylo_penalty(; sd_u = 1.0, sd_alpha = 0.05, cor_sd = nothing)
+    drm_phylo_penalty(sd_u, sd_alpha = 0.05; cor_sd = nothing)
+    drm_phylo_penalty(sd_u, sd_alpha, cor_sd)
 
 A PC-prior-style penalty on phylogenetic variance components — the Julia twin of
 drmTMB's `drm_phylo_penalty()`. Passing it to [`drm`](@ref) as `penalty = …`
 turns the fit into a **MAP** estimate.
 
 - `sd_u`, `sd_alpha`: an exponential prior on each phylogenetic SD, calibrated so
-  that a priori `P(sd > sd_u) = sd_alpha`. Smaller `sd_u` shrinks harder.
+  that a priori `P(sd > sd_u) = sd_alpha`. Use a finite positive `sd_u` and
+  `0 < sd_alpha < 1`. Smaller `sd_u` shrinks harder.
 - `cor_sd`: optional SD of a mean-zero normal prior on the *unconstrained*
   (Fisher-z) phylogenetic correlation. Only meaningful for a route that actually
   estimates a correlation — the coupled mean↔σ block. Requesting it elsewhere
@@ -131,6 +134,12 @@ function drm_phylo_penalty(; sd_u::Real = 1.0, sd_alpha::Real = 0.05,
     return PhyloPenalty(Float64(sd_u), Float64(sd_alpha), rate,
                         cor_sd === nothing ? nothing : Float64(cor_sd))
 end
+
+drm_phylo_penalty(sd_u::Real, sd_alpha::Real = 0.05; cor_sd::Union{Nothing,Real} = nothing) =
+    drm_phylo_penalty(; sd_u, sd_alpha, cor_sd)
+
+drm_phylo_penalty(sd_u::Real, sd_alpha::Real, cor_sd::Union{Nothing,Real}) =
+    drm_phylo_penalty(; sd_u, sd_alpha, cor_sd)
 
 # ---------------------------------------------------------------------------
 # The two penalty terms, each returning (value, derivative).
@@ -237,13 +246,17 @@ end
 # ---------------------------------------------------------------------------
 
 """
-    drm_phylo_penalty_sweep(f, fam; data, cor_sd = [0.25, 0.5, 1.0],
+    drm_phylo_penalty_sweep(f; data, family = Gaussian(), cor_sd = [0.25, 0.5, 1.0],
                             sd_u = 1.0, sd_alpha = 0.05,
                             phylo_coupled = true, kwargs...)
+    drm_phylo_penalty_sweep(f, fam; data, kwargs...)
 
 Prior-sensitivity sweep over the phylogenetic-correlation penalty — the Julia
 twin of drmTMB's `drm_phylo_penalty_sweep()`. Refits the model once per `cor_sd`
 value and reports whether the conclusion moves as the prior tightens.
+
+The family defaults to `Gaussian()`. You can also pass it as the second positional
+argument. [`drm_phylo_penalty`](@ref) validates `sd_u` and `sd_alpha` before the first fit.
 
 Returns `(; summary, fits)`. `summary` is a `Vector{NamedTuple}` with fields
 `cor_sd`, `converged`, `vcov_posdef`, `loglik`, `cor`, and `error` — a failed fit
@@ -264,8 +277,8 @@ Extra `kwargs...` are forwarded to [`drm`](@ref) (`tree`, `g_tol`, …).
 ```julia
 sw = drm_phylo_penalty_sweep(
         bf(@formula(y ~ x + phylo(1 | species)),
-            @formula(sigma ~ 1 + phylo(1 | species))),
-        Gaussian(); data = dat, tree = tree, cor_sd = [0.25, 0.5, 1.0])
+            @formula(sigma ~ 1 + phylo(1 | species)));
+        data = dat, tree = tree, cor_sd = [0.25, 0.5, 1.0])
 sw.summary          # one row per cor_sd
 ```
 """
@@ -314,4 +327,12 @@ function drm_phylo_penalty_sweep(f, fam; data,
         end
     end
     return (; summary, fits)
+end
+
+function drm_phylo_penalty_sweep(f; data, family = Gaussian(),
+                                 cor_sd = [0.25, 0.5, 1.0],
+                                 sd_u::Real = 1.0, sd_alpha::Real = 0.05,
+                                 phylo_coupled::Bool = true, kwargs...)
+    return drm_phylo_penalty_sweep(f, family; data, cor_sd, sd_u, sd_alpha,
+                                   phylo_coupled, kwargs...)
 end
