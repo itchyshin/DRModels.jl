@@ -426,8 +426,10 @@ function _fit_lognormal(fam::LogNormal, y, Xμ, Xσ, nmμ, nmσ, g_tol; offset =
         ημ = _eta_with_offset(Xμ, βμ, offset); ησ = Xσ * βσ                   # ησ = log σ
         s = zero(eltype(θ))
         @inbounds for i in 1:n
-            r = ly[i] - ημ[i]
-            s += w[i] * (ησ[i] + 0.5 * r * r * exp(-2 * ησ[i]))
+            iszero(w[i]) && continue
+            # Standardize first: σ can be representable even when 1/σ² overflows.
+            z = (ly[i] - ημ[i]) / exp(ησ[i])
+            s += w[i] * (ησ[i] + 0.5 * z * z)
         end
         return s + 0.5 * sw * log(2π) + sumlogy        # Gaussian-on-log-y nll + Σ log y
     end
