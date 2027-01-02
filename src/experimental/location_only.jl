@@ -35,12 +35,44 @@
 # sampling variability (β non-intercept rel_err < 0.15; variance params < 0.2).
 #
 # Run:
-#   cd .../drm-julia-poc/julia/drm_q4
-#   ~/.juliaup/bin/julia --project=".../drm-julia-poc/julia" location_only.jl
+#   julia --project=. src/experimental/location_only.jl
 
-using LinearAlgebra, SparseArrays, Random, Statistics, Printf, Optim
-include(joinpath(@__DIR__, "sparse_phy.jl"))
-include(joinpath(@__DIR__, "takahashi_selinv.jl"))
+using LinearAlgebra, SparseArrays, Random, Statistics, Printf
+import DRModels: AugmentedPhy, random_balanced_tree, takahashi_selinv, Optim
+
+function _loc_positive(x, name)
+    x isa Real && !(x isa Bool) || throw(ArgumentError("$name must be real"))
+    value = Float64(x)
+    isfinite(value) && value > 0 || throw(DomainError(x, "$name must be finite and positive"))
+    return value
+end
+
+# A tolerance of zero is a valid request to run until no further progress.
+function _loc_tolerance(x, name)
+    x isa Real && !(x isa Bool) || throw(ArgumentError("$name must be real"))
+    value = Float64(x)
+    isfinite(value) && value >= 0 || throw(DomainError(x, "$name must be finite and non-negative"))
+    return value
+end
+
+# Whole numbers stored as floats (e.g. `maxiter=1e3`) are valid counts.
+function _loc_count(x, name; minimum=1)
+    x isa Real && !(x isa Bool) && isinteger(x) && minimum <= x < typemax(Int) ||
+        throw(ArgumentError("$name must be an integer ≥ $minimum in Int range"))
+    return Int(x)
+end
+
+function _loc_data(x, name)
+    all(t -> t isa Real && isfinite(Float64(t)), x) ||
+        throw(ArgumentError("$name must contain only finite real numbers"))
+    return Array{Float64}(x)
+end
+
+function _loc_coefficients(β, k, name)
+    β isa AbstractVector && length(β) == k && k > 0 ||
+        throw(ArgumentError("$name must be a nonempty vector of length $k"))
+    return _loc_data(β, name)
+end
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Problem struct (location-only)
@@ -63,6 +95,21 @@ struct LocOnlyProblem
 end
 
 function make_loc_problem(phy::AugmentedPhy, y, X; species=1:phy.n_leaves)
+    phy.n_leaves >= 2 || throw(ArgumentError("a root-conditioned tree needs at least two tips"))
+    (y isa AbstractVector || (y isa AbstractMatrix && size(y, 2) == 1)) && !isempty(y) ||
+        throw(ArgumentError("y must be a nonempty vector or one-column matrix"))
+    y = vec(y)
+    species = collect(species)
+    X isa AbstractMatrix && size(X, 1) == length(y) && size(X, 2) > 0 ||
+        throw(ArgumentError("X must have one row per response and at least one column"))
+    length(species) == length(y) ||
+        throw(ArgumentError("species must have one index per response"))
+    # Whole numbers stored as floats (e.g. read from a file) are valid indices.
+    all(i -> i isa Real && isinteger(i) && 1 <= i <= phy.n_leaves, species) ||
+        throw(ArgumentError("species indices must be integers in 1:$(phy.n_leaves)"))
+    y = _loc_data(y, "y")
+    X = _loc_data(X, "X")
+    all(isfinite, nonzeros(phy.Q_topology)) || throw(ArgumentError("tree precision must be finite"))
     n_total = phy.n_total
     keep    = setdiff(1:n_total, [phy.root_index])
     Q_cond  = phy.Q_topology[keep, keep]
@@ -86,7 +133,7 @@ function make_loc_problem(phy::AugmentedPhy, y, X; species=1:phy.n_leaves)
 
     return LocOnlyProblem(phy, length(keep), phy.n_leaves, n,
                          Q_cond, leaf_pos, sp,
-                         Float64.(y), Float64.(X), k, S, STS_d)
+                         y, X, k, S, STS_d)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -94,10 +141,12 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-Build M = P + (1/σ²) S'S.  Return (chM, chP).
-chP = chol(P + ridge) for logdet P; chM = chol(M) for the Woodbury solves.
+Build M = P + (1/σ²) S'S.  Return (P, M, chM, chP).
+chP = chol(P) for logdet P; chM = chol(M) for the Woodbury solves.
 """
-function build_M(prob::LocOnlyProblem, σ²_phy::Float64, σ²::Float64)
+function build_M(prob::LocOnlyProblem, σ²_phy, σ²)
+    σ²_phy = _loc_positive(σ²_phy, "σ²_phy")
+    σ² = _loc_positive(σ², "σ²")
     n_keep = prob.n_keep
     # P (sparse diagonal scaling of Q_cond)
     P = (1/σ²_phy) * prob.Q_cond
@@ -108,10 +157,9 @@ function build_M(prob::LocOnlyProblem, σ²_phy::Float64, σ²::Float64)
             M[j, j] += prob.STS_diag[j] / σ²
         end
     end
-    chM = cholesky(Symmetric(M); check=false)
-    issuccess(chM) || (M += 1e-8*I; chM = cholesky(Symmetric(M)))
-    chP = cholesky(Symmetric(P + 1e-10*I); check=false)
-    issuccess(chP) || (chP = cholesky(Symmetric(P + 1e-6*I)))
+    all(isfinite, nonzeros(M)) || throw(DomainError((σ²_phy, σ²), "precision overflow"))
+    chM = cholesky(Symmetric(M))
+    chP = cholesky(Symmetric(P))
     return P, M, chM, chP
 end
 
@@ -130,15 +178,31 @@ end
 # Marginal log-likelihood
 # ─────────────────────────────────────────────────────────────────────────────
 
-function marginal_loglik(prob::LocOnlyProblem, β::AbstractVector,
-                         σ²_phy::Float64, σ²::Float64)
-    (σ²_phy <= 0 || σ² <= 0) && return -Inf
-    P, M, chM, chP = build_M(prob, σ²_phy, σ²)
+function marginal_loglik(prob::LocOnlyProblem, β, σ²_phy, σ²)
+    β = _loc_coefficients(β, prob.k, "β")
+    # A non-positive variance is outside the model: the log-likelihood is -Inf there.
+    any(v -> v isa Real && !(v isa Bool) && v <= 0, (σ²_phy, σ²)) && return -Inf
+    σ² = _loc_positive(σ², "σ²")
+    _, _, chM, chP = build_M(prob, σ²_phy, σ²)
     e    = prob.y .- prob.X * β
     Ve   = Vinv_mul(prob, chM, σ², e)
     quad = dot(e, Ve)
     ldV  = logdetV_val(prob, σ², chM, chP)
-    return -0.5 * (prob.n * log(2π) + ldV + quad)
+    ll = -0.5 * (prob.n * log(2π) + ldV + quad)
+    isfinite(ll) || throw(DomainError(ll, "nonfinite marginal log-likelihood"))
+    return ll
+end
+
+function _loc_start(prob, β0, σ²_phy0, σ²0)
+    β = β0 === nothing ? zeros(prob.k) : _loc_coefficients(β0, prob.k, "β0")
+    rank(prob.X) == prob.k || throw(ArgumentError("X must have full column rank to fit"))
+    return β, _loc_positive(σ²_phy0, "σ²_phy0"), _loc_positive(σ²0, "σ²0")
+end
+
+function _loc_result(prob, β, σ²_phy, σ², iterations, converged)
+    # Re-evaluate at the returned point, even after a failed line search.
+    loglik = marginal_loglik(prob, β, σ²_phy, σ²)
+    return (; β, σ²_phy, σ², loglik, iterations=Int(iterations), converged)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -195,14 +259,16 @@ end
 # M-step (σ²):     [||y - Xβ - Sμ||² + Tr(S M^{-1} S')] / n
 # ─────────────────────────────────────────────────────────────────────────────
 
+"Fit by EM. Use max_iter (maxiter) and reltol (tol) for the iteration limit and relative likelihood tolerance."
 function em_fit(prob::LocOnlyProblem;
                 β0=nothing, σ²_phy0=0.5, σ²0=0.5,
-                max_iter=200, reltol=1e-8, verbose=false)
-    n = prob.n; k = prob.k; n_keep = prob.n_keep
-
-    β      = β0 === nothing ? zeros(k) : copy(Float64.(β0))
-    σ²_phy = σ²_phy0
-    σ²     = σ²0
+                maxiter=200, tol=1e-8, max_iter=maxiter, reltol=tol, verbose=false)
+    max_iter = _loc_count(max_iter, "max_iter"; minimum=0)
+    reltol = _loc_tolerance(reltol, "reltol")
+    verbose isa Bool || throw(ArgumentError("verbose must be a Bool"))
+    n = prob.n; n_keep = prob.n_keep
+    β, σ²_phy, σ² = _loc_start(prob, β0, σ²_phy0, σ²0)
+    converged = false
 
     # Marginal at the starting parameters; the loop only accepts non-decreasing
     # updates (monotonicity guard, #306).
@@ -211,7 +277,7 @@ function em_fit(prob::LocOnlyProblem;
 
     for it in 1:max_iter
         iter = it
-        P, M, chM, chP = build_M(prob, σ²_phy, σ²)
+        _, _, chM, _ = build_M(prob, σ²_phy, σ²)
 
         # ── E-step: posterior mean at the CURRENT β ─────────────────────────
         e      = prob.y .- prob.X * β
@@ -263,14 +329,13 @@ function em_fit(prob::LocOnlyProblem;
             @printf "  EM %3d: LL=%.5f  σ²_phy=%.5f  σ²=%.5f\n" it ll σ²_phy σ²
         end
         if abs(ll - ll_prev) < reltol * (1 + abs(ll_prev))
-            ll_prev = ll
+            converged = true
             break
         end
         ll_prev = ll
     end
 
-    ll_final = marginal_loglik(prob, β, σ²_phy, σ²)
-    return (β=β, σ²_phy=σ²_phy, σ²=σ², loglik=ll_final, iterations=iter)
+    return _loc_result(prob, β, σ²_phy, σ², iter, converged)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -280,24 +345,27 @@ end
 # Gradient uses Woodbury + EXACT Takahashi Tr(V^{-1}) (deterministic in θ).
 # ─────────────────────────────────────────────────────────────────────────────
 
+"Fit by L-BFGS. Use iterations (maxiter) and g_tol (tol) for the iteration limit and gradient tolerance."
 function lbfgs_fit(prob::LocOnlyProblem;
                    β0=nothing, σ²_phy0=0.5, σ²0=0.5,
-                   g_tol=1e-6, iterations=300)
+                   tol=1e-6, maxiter=300, g_tol=tol, iterations=maxiter)
+    g_tol = _loc_tolerance(g_tol, "g_tol")
+    iterations = _loc_count(iterations, "iterations"; minimum=0)
     k = prob.k
-    β_init = β0 === nothing ? zeros(k) : copy(Float64.(β0))
+    β_init, σ²_phy0, σ²0 = _loc_start(prob, β0, σ²_phy0, σ²0)
     θ_init = vcat(β_init, [log(σ²_phy0), log(σ²0)])
 
     function fg!(F, G, θ)
         β_v    = θ[1:k]
         σ²_phy = exp(θ[k+1])
         σ²     = exp(θ[k+2])
-        (σ²_phy <= 1e-12 || σ² <= 1e-12) &&
-            (G !== nothing && fill!(G, 0.0); return F !== nothing ? 1e20 : nothing)
+        if !all(isfinite, β_v) || !isfinite(σ²_phy) || !isfinite(σ²) ||
+           σ²_phy <= 0 || σ² <= 0
+            G === nothing || fill!(G, NaN)
+            return F === nothing ? nothing : Inf
+        end
 
-        P, M, chM, chP = build_M(prob, σ²_phy, σ²)
-        !issuccess(chM) &&
-            (G !== nothing && fill!(G, 0.0); return F !== nothing ? 1e20 : nothing)
-
+        _, _, chM, chP = build_M(prob, σ²_phy, σ²)
         e  = prob.y .- prob.X * β_v
         Ve = Vinv_mul(prob, chM, σ², e)     # V^{-1} e
         quad = dot(e, Ve)
@@ -337,7 +405,7 @@ function lbfgs_fit(prob::LocOnlyProblem;
     od  = Optim.NLSolversBase.only_fg!(fg!)
     res = Optim.optimize(
         od, θ_init,
-        LBFGS(alphaguess = Optim.LineSearches.InitialStatic(scaled=true),
+        Optim.LBFGS(alphaguess = Optim.LineSearches.InitialStatic(scaled=true),
               linesearch  = Optim.LineSearches.MoreThuente()),
         Optim.Options(g_tol=g_tol, f_reltol=1e-8, successive_f_tol=3,
                       iterations=iterations, show_trace=false)
@@ -345,13 +413,8 @@ function lbfgs_fit(prob::LocOnlyProblem;
 
     θ_opt  = Optim.minimizer(res)
     β_opt  = θ_opt[1:k]
-    ll_opt = -Optim.minimum(res)
-    return (β=β_opt,
-            σ²_phy=exp(θ_opt[k+1]),
-            σ²=exp(θ_opt[k+2]),
-            loglik=ll_opt,
-            iterations=Optim.iterations(res),
-            converged=Optim.converged(res))
+    return _loc_result(prob, β_opt, exp(θ_opt[k+1]), exp(θ_opt[k+2]),
+                       Optim.iterations(res), Optim.converged(res))
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -361,14 +424,23 @@ end
 function gen_loc(p; seed=42, nrep=6,
                  β_true=[1.0, -0.8, 0.4],
                  σ²_phy_true=0.3, σ²_true=0.2)
-    Random.seed!(seed)
+    p = _loc_count(p, "p"; minimum=2)
+    nrep = _loc_count(nrep, "nrep")
+    p <= typemax(Int) ÷ nrep || throw(ArgumentError("p * nrep exceeds Int range"))
+    seed isa Integer && !(seed isa Bool) || throw(ArgumentError("seed must be an integer"))
+    β_true isa AbstractVector || throw(ArgumentError("β_true must be a vector"))
+    β_true = _loc_coefficients(β_true, length(β_true), "β_true")
+    σ²_phy_true = _loc_positive(σ²_phy_true, "σ²_phy_true")
+    σ²_true = _loc_positive(σ²_true, "σ²_true")
+    rng = Random.Xoshiro(seed)
     phy = random_balanced_tree(p; branch_length=0.1)   # shorter branches → lower phylo var
 
     keep    = setdiff(1:phy.n_total, [phy.root_index])
     Q_cond  = phy.Q_topology[keep, keep]
     P       = (1/σ²_phy_true) * Q_cond
+    all(isfinite, nonzeros(P)) || throw(DomainError(σ²_phy_true, "precision overflow"))
     F       = cholesky(Symmetric(P))
-    u_aug   = F.UP \ randn(size(P, 1))   # u ~ N(0, P^{-1}), O(p)
+    u_aug   = F.UP \ randn(rng, size(P, 1))   # u ~ N(0, P^{-1}), O(p)
 
     pos      = Dict(node => i for (i, node) in enumerate(keep))
     leaf_pos = [pos[phy.leaf_indices[t]] for t in 1:p]
@@ -377,11 +449,11 @@ function gen_loc(p; seed=42, nrep=6,
     species = repeat(1:p, inner=nrep)
     n = length(species)
     kk = length(β_true)
-    X = hcat(ones(n), randn(n, kk-1))
+    X = hcat(ones(n), randn(rng, n, kk-1))
     y = zeros(n)
     for i in 1:n
         sp  = species[i]
-        y[i] = dot(X[i,:], β_true) + u_leaf[sp] + sqrt(σ²_true) * randn()
+        y[i] = dot(X[i,:], β_true) + u_leaf[sp] + sqrt(σ²_true) * randn(rng)
     end
 
     prob = make_loc_problem(phy, y, X; species=species)
@@ -511,4 +583,6 @@ function main()
             lb_200=(wall=t_lb, iters=r_lb.iterations, loglik=r_lb.loglik))
 end
 
-main()
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
+end
