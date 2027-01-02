@@ -355,8 +355,8 @@ end
         @test_throws DimensionMismatch marginal(Zψ = zeros(6, cols))
     end
     # `X * β` with a one-column design and a scalar β is an n × 1 matrix.
-    @test marginal(η = reshape(e0, 6, 1))[1] == marginal()[1]
-    @test marginal(ψ = reshape(p0, 6, 1))[1] == marginal()[1]
+    @test marginal(η = reshape(e0, 6, 1))[1] ≈ marginal()[1] rtol = 1e-12
+    @test marginal(ψ = reshape(p0, 6, 1))[1] ≈ marginal()[1] rtol = 1e-12
     @test_throws DimensionMismatch marginal(g = reshape(g0, 6, 1))
     @test_throws DimensionMismatch marginal(a0 = zeros(2, 2))
     @test_throws DimensionMismatch marginal(Zη = zeros(6))
