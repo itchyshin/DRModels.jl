@@ -30,9 +30,11 @@ Public random-effect labels match drmTMB's vocabulary on the natural scale:
 `sd:<dpar>:<term>` (positive standard deviation, e.g. `"sd:mu:(1 | g)"`,
 `"sd:sigma:(1 | g)"`, `"sd:mu:(1 + x | g):(Intercept)"`, `"sd:mu:(1 + x | g):x"`),
 `cor:<dpar>:<term>` (correlation in `(-1, 1)`, e.g. `"cor:mu:cor((Intercept),x | g)"`),
-and `phylo_sd:<axis>` (positive standard deviation for a structured intercept,
-e.g. `"phylo_sd:mu"`). A MAP fit is evaluated on the unpenalized data objective
-when that objective was retained.
+and `phylo_sd:<axis>` (positive standard deviation for a structured intercept
+on `fit`'s own `re_sd(fit)` scale, e.g. `"phylo_sd:mu"`, matching `drmTMB`
+directly on unit-height trees and Gaussian/spatial/relmat/animal fits). A MAP
+fit is evaluated on the unpenalized data objective when that objective was
+retained.
 
 This function is experimental.
 
@@ -187,16 +189,31 @@ function _objective_at_ordinary_re_terms(fit::DrmFit, dpar::Symbol)
     return out
 end
 
-function _objective_at_resd_index(fit::DrmFit, dpar::Symbol, grp::Symbol)
-    target_name = dpar === :sigma ? "$(grp)_logsigma" : String(grp)
+function _objective_at_resd_index(fit::DrmFit, dpar::Symbol, grp::Symbol;
+                                  kind::Symbol = :intercept, var = nothing)
     range, names = _objective_at_block_and_names(fit, :resd)
+    if kind === :slope
+        var === nothing && return nothing
+        candidates = dpar === :sigma ?
+            ("$(grp)_$(var)_logsigma", "$(grp):$(var)_logsigma") :
+            ("$(grp):$(var)",)
+        if range !== nothing && names !== nothing
+            for cand in candidates
+                i = findfirst(==(cand), names)
+                i !== nothing && return first(range) + i - 1
+            end
+        end
+        return nothing
+    end
+    target_name = dpar === :sigma ? "$(grp)_logsigma" : String(grp)
     if range !== nothing && names !== nothing
         i = findfirst(==(target_name), names)
         i !== nothing && return first(range) + i - 1
     end
     if dpar === :sigma
         r_sig, n_sig = _objective_at_block_and_names(fit, :resd_sigma)
-        if r_sig !== nothing && length(r_sig) == 1
+        if r_sig !== nothing && length(r_sig) == 1 &&
+           (n_sig === nothing || first(n_sig) in (String(grp), "$(grp)_logsigma"))
             return first(r_sig)
         end
     end
@@ -234,7 +251,7 @@ function _apply_objective_at_sd!(θ::Vector{Float64}, recov_updates, fit::DrmFit
                 end
             end
         elseif target == tlabel
-            idx = _objective_at_resd_index(fit, dpar, grp)
+            idx = _objective_at_resd_index(fit, dpar, grp; kind = kind, var = var)
             if idx !== nothing
                 θ[idx] = log(val)
                 return nothing

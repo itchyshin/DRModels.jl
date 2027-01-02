@@ -113,6 +113,24 @@ end
         @test objective_at(fit, Dict("sd:sigma:(1 | p | g)" => 0.35)) ≈ 37.353697638509942 atol = 1e-5
     end
 
+    @testset "Same-group independent slope (1 | g) + (0 + x | g): distinct sd targets" begin
+        fit_ind = drm(bf(@formula(y ~ x + (1 | g) + (0 + x | g)), @formula(sigma ~ 1)),
+                      Gaussian(); data = d)
+        sd_int = re_sd(fit_ind)[:g]
+        sd_slp = re_sd(fit_ind)[Symbol("g:x")]
+        @test objective_at(fit_ind, Dict("sd:mu:(1 | g)" => sd_int,
+                                         "sd:mu:(0 + x | g)" => sd_slp)) ≈ -loglikelihood(fit_ind) atol = 1e-6
+        o_int = objective_at(fit_ind, Dict("sd:mu:(1 | g)" => 0.9))
+        o_slp = objective_at(fit_ind, Dict("sd:mu:(0 + x | g)" => 0.9))
+        @test abs(o_int - o_slp) > 1.0
+        # Manual theta verification: sd:mu:(0 + x | g) must move ONLY the g:x coordinate.
+        θ_slp = copy(fit_ind.theta)
+        r_resd = only(r for (p, r) in fit_ind.blocks if p === :resd)
+        nms_resd = only(n for (p, n) in fit_ind.coefnames if p === :resd)
+        θ_slp[first(r_resd) + findfirst(==("g:x"), nms_resd) - 1] = log(0.9)
+        @test o_slp ≈ fit_ind.nll(θ_slp) atol = 1e-12
+    end
+
     @testset "validation errors on malformed, out-of-range, or unknown sd:/cor:/phylo_sd: labels" begin
         fit_re = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), Gaussian(); data = d)
         fit_cs = drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1)), Gaussian(); data = d)

@@ -1,0 +1,1 @@
+| 2027-01-02 | **Review fix for `objective_at` independent slope `sd:` target** (Refs #2138; review of `04dbb59f5`) | Totoro Julia 1.10.12 (`test_2138_objective_at_sd_cor.jl`, `test_objective_at.jl`, `test_reml_objective_at.jl`) | PASS 90/0/0 (40 + 19 + 26 + 5); `sd:mu:(0 + x \| g)` matches drmTMB 0.9.0 to 4.48e-11 | Antigravity |
