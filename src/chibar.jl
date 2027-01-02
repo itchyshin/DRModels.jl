@@ -76,6 +76,21 @@ function _first_present_property(obj, names::Tuple{Vararg{Symbol}})
     return nothing
 end
 
+# `lrt_boundary` does not store `df_diff`, and `df_diff > q` is allowed. Recover it
+# from the stored p-values, so the labels never describe a different reference from
+# the one used. `nothing` when they do not single out one value (for example a
+# negative statistic with `df_diff > q`, where both p-values are 1).
+function _lrt_boundary_df(statistic, q, pvalue, pvalue_naive)
+    (q == 1 || q == 2) && isfinite(statistic) || return nothing
+    same(a, b) = isapprox(a, b; rtol = 1e-8)
+    hits = filter(q:(q + 200)) do df
+        same(_chibar_shifted_pvalue(statistic, q, df - q), pvalue) &&
+            (pvalue_naive === nothing ||
+             same(ccdf(Chisq(df), max(statistic, 0.0)), pvalue_naive))
+    end
+    return length(hits) == 1 ? only(hits) : nothing
+end
+
 function _extract_lrt_boundary_fields(res, df_diff_override::Union{Nothing,Integer})
     stat_raw = _first_present_property(res, (:statistic, :stat))
     (stat_raw isa Real && !(stat_raw isa Bool)) || throw(ArgumentError(
@@ -104,9 +119,9 @@ function _extract_lrt_boundary_fields(res, df_diff_override::Union{Nothing,Integ
             throw(ArgumentError(
                 "format_lrt_boundary: `df_diff` must be an integer (got Bool)"))
         end
-        df_diff = df_diff_override === nothing ? q : Int(df_diff_override)
+        df_diff = df_diff_override === nothing ? nothing : Int(df_diff_override)
     end
-    df_diff >= q || throw(ArgumentError(
+    df_diff === nothing || df_diff >= q || throw(ArgumentError(
         "format_lrt_boundary: parameter-count difference `df_diff` must satisfy " *
         "df_diff >= q (got df_diff = $df_diff, q = $q)"))
 
@@ -122,6 +137,8 @@ function _extract_lrt_boundary_fields(res, df_diff_override::Union{Nothing,Integ
             "(got $(typeof(pn_raw)))"))
     end
     pvalue_naive = pn_raw === nothing ? nothing : Float64(pn_raw)
+
+    df_diff === nothing && (df_diff = _lrt_boundary_df(statistic, q, pvalue, pvalue_naive))
 
     return (; statistic, q, df_diff, pvalue, pvalue_naive)
 end
@@ -139,7 +156,8 @@ The formatted text labels:
 - the number of boundary variance components (`q`),
 - the parameter-count difference (`df_diff`, also read from `df` or `dof` on a
   `NamedTuple`, or passed via the `df_diff` keyword when absent; when neither is
-  given it defaults to `q`),
+  given it is recovered from the stored p-values, and reported as "not recorded"
+  when they do not determine it),
 - the chi-bar-square (`χ̄²`) reference distribution and p-value (`pvalue`),
 - the standard `χ²(df_diff)` p-value (`pvalue_naive`, when present), and
 - an explanation of how the p-values are calculated when `statistic < 0`.
@@ -152,19 +170,22 @@ println(format_lrt_boundary(t))
 """
 function format_lrt_boundary(io::IO, res; df_diff::Union{Nothing,Integer} = nothing)
     f = _extract_lrt_boundary_fields(res, df_diff)
-    r = f.df_diff - f.q
-    df_label = r == 0 ? string(f.df_diff) :
+    r = f.df_diff === nothing ? nothing : f.df_diff - f.q
+    df_label = r === nothing ? "not recorded (pass `df_diff`)" :
+               r == 0 ? string(f.df_diff) :
                         string(f.df_diff, " (", r, " regular + ", f.q, " boundary)")
+    naive_label = r === nothing ? "p-value (standard χ²)" : "p-value (standard χ²($(f.df_diff)))"
 
     rows = Pair{String,String}[
         "LR statistic"                         => _format_lrt_stat(f.statistic),
         "Boundary variance components (q)"     => string(f.q),
         "Parameter-count difference (df_diff)" => df_label,
-        "Reference distribution"               => _lrt_boundary_reference_label(f.q, r),
+        "Reference distribution"               =>
+            r === nothing ? "not recorded (pass `df_diff`)" : _lrt_boundary_reference_label(f.q, r),
         "p-value (chi-bar-square)"             => _format_lrt_pvalue(f.pvalue),
     ]
     if f.pvalue_naive !== nothing
-        push!(rows, "p-value (standard χ²($(f.df_diff)))" => _format_lrt_pvalue(f.pvalue_naive))
+        push!(rows, naive_label => _format_lrt_pvalue(f.pvalue_naive))
     end
     w = maximum(length ∘ first, rows)
 
@@ -177,7 +198,9 @@ function format_lrt_boundary(io::IO, res; df_diff::Union{Nothing,Integer} = noth
         push!(lines,
               "  Note: LR statistic is negative (the reduced model achieved a higher",
               "        log-likelihood; check nesting and convergence).")
-        if r == 0
+        if r === nothing
+            push!(lines, "        The p-values are calculated with the statistic clamped to 0.")
+        elseif r == 0
             atom_note = f.q == 1 ? " (giving 0.5 for q = 1)" :
                         f.q == 2 ? " (giving 0.75 for q = 2)" : ""
             if f.pvalue_naive !== nothing

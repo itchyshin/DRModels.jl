@@ -148,7 +148,9 @@ end
         @test res.pvalue == 0.5 * ccdf(Chisq(1), s) + 0.5 * ccdf(Chisq(2), s)
         @test res.pvalue_naive == ccdf(Chisq(2), s)
 
-        # The NamedTuple does not store df_diff, so pass it to the display helper.
+        # The NamedTuple does not store df_diff. Without the keyword the helper must
+        # not label the result as df_diff = q: it recovers df_diff from the p-values.
+        @test format_lrt_boundary(res) == format_lrt_boundary(res; df_diff = Δdof)
         txt = format_lrt_boundary(res; df_diff = Δdof)
         @test _lrt_disp_value_for(txt, "LR statistic") == @sprintf("%.4f", res.statistic)
         @test _lrt_disp_value_for(txt, "Boundary variance components (q)") == "1"
@@ -234,6 +236,14 @@ end
         @test occursin("negative", txt_shift)
         @test occursin("no", txt_shift) && occursin("χ²(0) point mass", txt_shift)
         @test occursin("1 regular parameter", txt_shift)
+
+        # With r > 0 and a negative statistic both p-values are 1, which does not
+        # determine df_diff. Nothing that depends on it is claimed.
+        unknown = format_lrt_boundary(res_shift)
+        @test startswith(_lrt_disp_value_for(unknown, "Parameter-count difference (df_diff)"), "not recorded")
+        @test startswith(_lrt_disp_value_for(unknown, "Reference distribution"), "not recorded")
+        @test _lrt_disp_value_for(unknown, "p-value (standard χ²)") == "1"
+        @test !occursin("χ²(0)", unknown)
 
         # Tiny negative statistic preserves sign rather than rounding to "-0.0000".
         tiny_neg = (statistic = -1e-6, q = 1, pvalue = 0.5, pvalue_naive = 1.0)
