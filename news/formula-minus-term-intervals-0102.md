@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `formula_minus_term` (`bf(y ~ x + z - z, sigma ~ 1), family = gaussian()`), closing the interval evidence gap for a term-removal (`x + z - z`) formula on `mu` (Refs #563, Refs #473).
