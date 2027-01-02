@@ -4915,6 +4915,10 @@ column out, each row is its own group.
 `nu` returns the full degrees of freedom `2 + exp(η)`, floored at `nextfloat(2.0)`
 for finite `η` when `2 + exp(η)` would round to `2.0` in `Float64`; SkewNormal `nu` returns
 the slant on its identity link; Tweedie `nu` returns `1 + logistic(η)`.
+On **LogNormal** fits, `:mu` with `type = :response` is `exp(η)` (median on
+the natural scale), not the log-scale location that [`predict`](@ref) returns
+with `type = :response` or `:link` (drmTMB `predict(dpar = "mu")` parity).
+Use `type = :link` for log-scale μ, or [`predict`](@ref) / `predict(...; type = :mean)` for E[Y] (#1354 option B).
 ZeroOneBeta `mu` uses the logistic link and returns the interior beta-component
 mean, rather than the zero/one-inflated mixture mean. Do not assume in-sample
 equality with [`marginal_parameters`](@ref) or [`fitted`](@ref): stored values
