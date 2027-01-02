@@ -364,13 +364,11 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
         end
     end
     Λ̂ = _ls_lc_to_Λ(θ̂[pμ+pψ+1:pμ+pψ+3])
-    nll(θ̂)                       # ensure warm[] holds the mode at θ̂ for the SE solve
-    # #1005: `Optim.converged` of a Nelder-Mead run is a simplex-spread test, not
-    # a stationarity test. Certify that route with a fresh exact gradient at θ̂
-    # (the same certificate the refinement ladder uses). Gradient-based routes
-    # keep their own flag, which already includes the `g_tol` criterion.
-    converged = _ls_converged_flag(optimizer, Optim.converged(res), g!, θ̂, g_tol)
-    optimizer === :nelder_mead && nll(θ̂)   # restore warm[] at θ̂ after the gradient call
+    # The shared rule (#1430): the Newton step at θ̂ in standard-error units,
+    # whatever the optimiser said about its own stopping.
+    nll_val = nll(θ̂)
+    converged = _ls_converged_flag(g!, h!, θ̂, nll_val, _optim_capped(res))
+    nll(θ̂)                       # leave warm[] at θ̂ for the SE solve
     # Wald inference (opt-in): observed information = Hessian of the exact gradient.
     V = !se ? nothing : whitened ?
         _ls_whitened_vcov(kind, y, Xμ, Xψ, gidx, G, Q, θ̂, Zη, Zψ; seed=warm[]) :
@@ -382,30 +380,29 @@ function _fit_locscale(kind, y, Xμ, Xψ, gidx, G, Q;
             components = _ls_components(Λ̂),
             vcov = V,
             se = _ls_se(V),
-            nll = nll(θ̂),
+            nll = nll_val,
             converged = converged,
             optimizer = optimizer)
 end
 
-# The `converged` decision of `_fit_locscale` (#1005): a gradient-based route
-# keeps Optim's own flag; a Nelder-Mead result (simplex-spread test only) also
-# needs an exact-gradient certificate at θ̂.
-function _ls_converged_flag(optimizer::Symbol, optim_converged::Bool, g!, θ̂, g_tol)
-    optimizer === :nelder_mead || return optim_converged
-    return optim_converged && _ls_gradient_certified(g!, θ̂, g_tol)
-end
-
-# Exact-gradient stationarity certificate for a derivative-free result (#1005).
-function _ls_gradient_certified(g!, θ̂, g_tol)
-    gr = similar(θ̂, Float64)
-    ok = try
-        g!(gr, θ̂)
-        true
+# The `converged` decision of `_fit_locscale` (#1005, #1430): a finite objective,
+# no iteration limit, and `_unitfree_converged` on the exact gradient and the
+# observed information at θ̂ (the relative gradient where that is not finite).
+function _ls_converged_flag(g!, h!, θ̂, nll_val::Real, capped::Bool)
+    (!capped && isfinite(nll_val) && nll_val < 1e17 && all(isfinite, θ̂)) || return false
+    n = length(θ̂)
+    g = fill(NaN, n); H = fill(NaN, n, n)
+    try
+        g!(g, θ̂)
+        h!(H, θ̂)
     catch err
         err isa InterruptException && rethrow(err)
-        false
+        return false
     end
-    return ok && all(isfinite, gr) && maximum(abs, gr) <= g_tol
+    # A collapsed variance can overflow the observed information. No standard
+    # error exists there, so the relative gradient is what can be judged.
+    all(isfinite, H) || return _scale_relative_stationary(g, θ̂, nll_val)
+    return _unitfree_converged(H, g)
 end
 
 # Convenience: derive (Q, gidx, G) for the PHYLOGENETIC case from a tree and the
