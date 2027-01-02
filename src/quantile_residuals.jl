@@ -108,7 +108,7 @@ end
 # two routes. Any non-Gamma or non-location–scale fit returns `false`.
 function _gamma_sigma_is_shape(fit::DrmFit)
     fit.family isa Gamma || return false
-    obj = fit.nll
+    obj = _locscale_engine(fit.nll)
     return obj isa LocScaleObjective && obj.kind isa Val{:gamma}
 end
 

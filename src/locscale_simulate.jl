@@ -56,11 +56,12 @@ end
 
 function _ls_bootstrap_prepared_state(fit::DrmFit, data;
                                       K=nothing, A=nothing, tree=nothing, coords=nothing)
-    fit.nll isa LocScaleObjective ||
+    engine = _locscale_engine(fit.nll)
+    engine isa LocScaleObjective ||
         throw(ArgumentError("coupled location-scale bootstrap requires a LocScaleObjective"))
     fit.formula isa DrmFormula ||
         throw(ArgumentError("coupled location-scale bootstrap requires the original formula"))
-    obj = fit.nll::LocScaleObjective
+    obj = engine::LocScaleObjective
     _ls_bootstrap_family_matches(obj.kind, fit.family) ||
         throw(ArgumentError("coupled location-scale bootstrap family does not match its stored objective"))
 

@@ -65,7 +65,7 @@ _public_phylo_gamma_draw(ημ, ηψ) = (α = exp(ηψ); μ = exp(ημ);
         @test sd_psi > 0.18
         @test isfinite(cor_mu_psi) && -1.0 ≤ cor_mu_psi ≤ 1.0
         # Named group-level summary path (never residual rho12).
-        @test fit.nll isa DRModels.LocScaleObjective
+        @test DRModels._locscale_engine(fit.nll) isa DRModels.LocScaleObjective
     end
 
     @testset "Gamma grammar B: public route reaches phylo locscale" begin
@@ -89,7 +89,7 @@ _public_phylo_gamma_draw(ημ, ηψ) = (α = exp(ηψ); μ = exp(ημ);
         @test size(Λ) == (2, 2)
         @test isfinite(loglik(fit))
         @test sqrt(Λ[2, 2]) > 0.05
-        @test fit.nll isa DRModels.LocScaleObjective
+        @test DRModels._locscale_engine(fit.nll) isa DRModels.LocScaleObjective
     end
 
     @testset "grammar A dual phylo(1|sp) still rejected on NB2" begin

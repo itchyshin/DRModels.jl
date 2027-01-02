@@ -11,11 +11,12 @@ returns: in `coef(fit)` order, named by `coefnames(fit)`, on the scale `coef`
 reports (for example `log σ` for a `sigma` block, link-scale coefficients for
 the mean). `vcov(fit)` uses the same order and scale.
 
-The internal function `fit.nll` takes the parameters in this order too, with one
-exception (#1660). For a location-scale fit with linked random effects,
-`(1 | p | g)` in both `mu` and `sigma`, it takes the last three values as
-`L11, L21, L22`, while `coef(fit)` gives `L11, L22, L21`. So `fit.nll(fit.theta)` is not
-`-loglik(fit)` there. `gradient` and `hessian` allow for this.
+The stored function `fit.nll` takes the parameters in this order too. This
+includes Gamma and NegBinomial2 location-scale fits with linked random effects,
+`(1 | p | g)` in both `mu` and `sigma`, where `fit.nll(fit.theta)` equals
+`-loglik(fit)` up to rounding (#1660). Their engine `LocScaleObjective` still
+reads the last three values as `L11, L21, L22`. A coupled Gaussian REML fit
+stores no `fit.nll`.
 
 **Objective.** The objective is the negative log-likelihood the optimiser
 minimised: the ML negative log-likelihood on ML fits, including the prior-weighted

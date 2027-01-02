@@ -471,7 +471,7 @@ function profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm
     # does not have.
     _ci_validate_parm(fit, parm)
     _wald_withheld(fit) && (parm = _homtoep_profile_parm(fit, parm))
-    fit.nll isa LocScaleObjective && return _ls_profile_result(
+    _locscale_engine(fit.nll) isa LocScaleObjective && return _ls_profile_result(
         fit; level=level, threads=threads, parm=parm
     )
     if fit.nll isa LocOnlyObjective
@@ -734,7 +734,7 @@ end
 # the last two covariance entries) maps a DrmFit coefficient index to the engine
 # index the profiler expects, and the engine θ̂ back from the stored `theta`.
 function _ls_profile_result(fit::DrmFit; level::Real=0.95, threads::Bool=false, parm=nothing)
-    obj = fit.nll::LocScaleObjective
+    obj = _locscale_engine(fit.nll)::LocScaleObjective
     base = size(obj.Xμ, 2) + size(obj.Xψ, 2)
     perm = _ls_recov_perm(obj)  # involution
     θengine = fit.theta[perm]
@@ -4380,7 +4380,7 @@ function _marginal_simulator_build(fit::DrmFit, data; K=nothing, A=nothing,
     let sim = _sigma_blocks_marginal_simulator(fit, data)
         sim === nothing || return sim
     end
-    fit.nll isa LocScaleObjective &&
+    _locscale_engine(fit.nll) isa LocScaleObjective &&
         return _ls_marginal_simulator(fit, data; K, A, tree, coords)
     # NB2/Gamma structured sigma fields (src/sigma_structured_laplace.jl)
     if fit isa DrmFit && fit.formula isa DrmFormula && fit.family isa Union{NegBinomial2,Gamma} &&
@@ -5272,7 +5272,7 @@ function _bootstrap_summary_rows(fit0, draws, est, level, attempted = size(draws
 end
 
 # Max |d nll / d theta| at the estimate, AND where the number came from. A
-# location-scale fit carries a `LocScaleObjective` whose inner mode-solve is
+# location-scale fit carries the engine `LocScaleObjective` whose inner mode-solve is
 # Float64-only (not dual-number safe), so ForwardDiff can't differentiate it --
 # use its exact analytic outer gradient instead (which also upgrades the
 # diagnostic from NaN to a real gradient norm). Sparse q=4 fits can store a
@@ -5379,12 +5379,13 @@ function _check_max_abs_grad(fit::DrmFit)
         isnan(m) || return (magnitude = m, source = :forward)
         return _check_grad_fallback(isolated, fit.theta)
     end
-    if nll isa LocScaleObjective
-        perm = _ls_recov_perm(nll)  # recov->engine
+    engine = _locscale_engine(nll)
+    if engine isa LocScaleObjective
+        perm = _ls_recov_perm(engine)  # recov->engine
         theta = fit.theta[perm]
-        m = _check_grad_attempt(() -> maximum(abs, _ls_objective_gradient(nll, theta)))
+        m = _check_grad_attempt(() -> maximum(abs, _ls_objective_gradient(engine, theta)))
         isnan(m) || return (magnitude = m, source = :locscale)
-        return _check_grad_fallback(nll, theta)
+        return _check_grad_fallback(engine, theta)
     end
     if fit.nllgrad !== nothing
         m = _check_grad_attempt(function ()

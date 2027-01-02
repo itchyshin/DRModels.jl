@@ -189,8 +189,9 @@ end
             end
             @test parallel_draws == serial_draws
             @test serial_draws[1] != serial_draws[2]
-            @test state.Xmu !== fx.fit.nll.Xμ
-            @test state.Xpsi !== fx.fit.nll.Xψ
+            engine = DRModels._locscale_engine(fx.fit.nll)
+            @test state.Xmu !== engine.Xμ
+            @test state.Xpsi !== engine.Xψ
 
             effects = DRModels._ls_bootstrap_effect(state, MersenneTwister(seed))
             eta = state.Xmu * state.beta_mu .+ effects[state.gidx, 1]

@@ -109,7 +109,8 @@ end
                                       drm(f, fam; data, A = fx.K, se = false)
         @test fit.converged
         # The engine precision is the inverse of the RAW K (not of its correlation).
-        Q = Matrix(fit.nll.Q)
+        engine = DRModels._locscale_engine(fit.nll)
+        Q = Matrix(engine.Q)
         @test Q ≈ inv(Symmetric(fx.K)) rtol = 1e-10
         bmu, bpsi, rc = coef(fit, :mu), coef(fit, :sigma), coef(fit, :recov)
         # public recov order is [log L11, log L22, L21]; engine packing [log L11, L21, log L22]
@@ -118,11 +119,11 @@ end
         Lambda = L * L'
         Xmu = hcat(ones(length(y)), fx.x)
         oracle = _lsraw_oracle(kind, y, Xmu * bmu, Xmu * bpsi, fx.gidx, fx.K, Lambda)
-        @test fit.nll(theta) ≈ oracle atol = 1e-6
+        @test engine(theta) ≈ oracle atol = 1e-6
         d = sqrt.(diag(fx.K))
         wrong = _lsraw_oracle(kind, y, Xmu * bmu, Xmu * bpsi, fx.gidx, fx.K ./ (d * d'), Lambda)
         @test abs(wrong - oracle) > 0.05
-        @test abs(fit.nll(theta) - wrong) > 0.05
+        @test abs(engine(theta) - wrong) > 0.05
     end
 end
 

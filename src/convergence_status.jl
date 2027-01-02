@@ -458,10 +458,11 @@ function _fit_objective_gradient(fit::DrmFit)
         return nothing
     end
 
-    if nll isa LocScaleObjective
-        perm = _ls_recov_perm(nll)
+    engine = _locscale_engine(nll)
+    if engine isa LocScaleObjective
+        perm = _ls_recov_perm(engine)
         g = zeros(length(θ))
-        g[perm] = _ls_objective_gradient(nll, θ[perm])
+        g[perm] = _ls_objective_gradient(engine, θ[perm])
         return all(isfinite, g) ? g : nothing
     end
 
@@ -655,8 +656,9 @@ function _twin_objective_curvature(fit::DrmFit)
     nll = fit.nll
     nll === nothing && return _integrated_reml_curvature(fit)
     reml = nll isa _FitObjectiveGradient && fit.estim_method !== :MAP
+    engine = _locscale_engine(nll)
     score! = fit.estim_method === :MAP ? nothing : reml ? nll.gradient! :
-        nll isa LocScaleObjective ? _ls_public_score(nll) : fit.nllgrad
+        engine isa LocScaleObjective ? _ls_public_score(engine) : fit.nllgrad
     try
         H = _objective_hessian(_fitting_objective(fit), score!, fit.theta)
         H === nothing && return nothing
