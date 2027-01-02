@@ -190,7 +190,8 @@ function _objective_at_ordinary_re_terms(fit::DrmFit, dpar::Symbol)
 end
 
 function _objective_at_resd_index(fit::DrmFit, dpar::Symbol, grp::Symbol;
-                                  kind::Symbol = :intercept, var = nothing)
+                                  kind::Symbol = :intercept, var = nothing,
+                                  allow_bare_slope::Bool = false)
     range, names = _objective_at_block_and_names(fit, :resd)
     if kind === :slope
         var === nothing && return nothing
@@ -200,6 +201,14 @@ function _objective_at_resd_index(fit::DrmFit, dpar::Symbol, grp::Symbol;
         if range !== nothing && names !== nothing
             for cand in candidates
                 i = findfirst(==(cand), names)
+                i !== nothing && return first(range) + i - 1
+            end
+            # A single-term `(0 + x | g)` mean fit stores its log-SD under the
+            # bare group name `"g"` (`gaussian_ranef.jl:1080`). Allow that
+            # fallback only when no other ordinary or structured term on `dpar`
+            # shares `grp`, so `(1 | g) + (0 + x | g)` can never collide.
+            if allow_bare_slope && dpar === :mu
+                i = findfirst(==(String(grp)), names)
                 i !== nothing && return first(range) + i - 1
             end
         end
@@ -251,7 +260,14 @@ function _apply_objective_at_sd!(θ::Vector{Float64}, recov_updates, fit::DrmFit
                 end
             end
         elseif target == tlabel
-            idx = _objective_at_resd_index(fit, dpar, grp; kind = kind, var = var)
+            allow_bare_slope = false
+            if kind === :slope && dpar === :mu
+                rhs = _objective_at_dpar_rhs(fit, dpar)
+                has_struct_same = rhs !== nothing && any(st -> st[2] === grp, _collect_structured(rhs))
+                allow_bare_slope = !has_struct_same && count(t -> t[2] === grp, terms) == 1
+            end
+            idx = _objective_at_resd_index(fit, dpar, grp; kind = kind, var = var,
+                                           allow_bare_slope = allow_bare_slope)
             if idx !== nothing
                 θ[idx] = log(val)
                 return nothing

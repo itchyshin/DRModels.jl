@@ -131,6 +131,29 @@ end
         @test o_slp ≈ fit_ind.nll(θ_slp) atol = 1e-12
     end
 
+    @testset "Single-term independent slope (0 + x | g): bare group :resd name" begin
+        fit_slp = drm(bf(@formula(y ~ x + (0 + x | g)), @formula(sigma ~ 1)),
+                      Gaussian(); data = d)
+        @test objective_at(fit_slp, Dict("sd:mu:(0 + x | g)" => 0.5)) ≈ 62.649039484546 atol = 1e-6
+        θ_chk = copy(fit_slp.theta)
+        r_s = only(r for (p, r) in fit_slp.blocks if p === :resd)
+        θ_chk[first(r_s)] = log(0.5)
+        @test objective_at(fit_slp, Dict("sd:mu:(0 + x | g)" => 0.5)) ≈ fit_slp.nll(θ_chk) atol = 1e-12
+        # Confirm REML single-term (0 + x | g) also resolves cleanly
+        fit_slp_reml = drm(bf(@formula(y ~ x + (0 + x | g)), @formula(sigma ~ 1)),
+                           Gaussian(); data = d, method = :REML)
+        @test objective_at(fit_slp_reml, Dict("sd:mu:(0 + x | g)" => re_sd(fit_slp_reml)[:g])) ≈
+              -loglikelihood(fit_slp_reml) atol = 1e-6
+        # Confirm multi-slope (0 + x | g) + (0 + z | g) does not fall back to bare "g"
+        z_cov = [cos(i * 0.7) for i in 1:length(d.y)]
+        d_z = (; y = d.y, x = d.x, z = z_cov, g = d.g)
+        fit_two_slp = drm(bf(@formula(y ~ x + z + (0 + x | g) + (0 + z | g)), @formula(sigma ~ 1)),
+                          Gaussian(); data = d_z)
+        o_x = objective_at(fit_two_slp, Dict("sd:mu:(0 + x | g)" => 0.6))
+        o_z = objective_at(fit_two_slp, Dict("sd:mu:(0 + z | g)" => 0.6))
+        @test abs(o_x - o_z) > 1e-3
+    end
+
     @testset "validation errors on malformed, out-of-range, or unknown sd:/cor:/phylo_sd: labels" begin
         fit_re = drm(bf(@formula(y ~ x + (1 | g)), @formula(sigma ~ 1)), Gaussian(); data = d)
         fit_cs = drm(bf(@formula(y ~ x + (1 + x | g)), @formula(sigma ~ 1)), Gaussian(); data = d)
