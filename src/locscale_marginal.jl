@@ -43,12 +43,14 @@ function _ls_check_response(kind, y)
        applicable(_ls_hess, kind, 0.0, 0.0, 0.0)
         _ls_finite_real(y) ||
             throw(DomainError(y, "Gaussian responses must be finite real numbers"))
+    # The public frontends require integer counts. The kernels also evaluate a
+    # non-integer value (through `loggamma`), and internal callers use that.
     elseif kind isa Val{:nb2}
-        _ls_finite_real(y) && y >= 0 && isinteger(y) ||
-            throw(DomainError(y, "NB2 responses must be finite non-negative integer counts"))
+        _ls_finite_real(y) && y >= 0 ||
+            throw(DomainError(y, "NB2 responses must be finite and non-negative"))
     elseif kind isa Val{:poisson}
-        _ls_finite_real(y) && y >= 0 && isinteger(y) ||
-            throw(DomainError(y, "Poisson responses must be finite non-negative integer counts"))
+        _ls_finite_real(y) && y >= 0 ||
+            throw(DomainError(y, "Poisson responses must be finite and non-negative"))
     elseif kind isa Val{:gamma}
         _ls_finite_real(y) && y > 0 ||
             throw(DomainError(y, "Gamma responses must be finite and strictly positive"))

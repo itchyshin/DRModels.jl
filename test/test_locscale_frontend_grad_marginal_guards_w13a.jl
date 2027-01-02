@@ -354,8 +354,9 @@ end
         @test_throws DimensionMismatch marginal(Zη = zeros(6, cols))
         @test_throws DimensionMismatch marginal(Zψ = zeros(6, cols))
     end
-    @test_throws DimensionMismatch marginal(η = reshape(e0, 6, 1))
-    @test_throws DimensionMismatch marginal(ψ = reshape(p0, 6, 1))
+    # `X * β` with a one-column design and a scalar β is an n × 1 matrix.
+    @test marginal(η = reshape(e0, 6, 1))[1] == marginal()[1]
+    @test marginal(ψ = reshape(p0, 6, 1))[1] == marginal()[1]
     @test_throws DimensionMismatch marginal(g = reshape(g0, 6, 1))
     @test_throws DimensionMismatch marginal(a0 = zeros(2, 2))
     @test_throws DimensionMismatch marginal(Zη = zeros(6))
@@ -372,7 +373,7 @@ end
     for idx in (Float64.(g0), fill(true, 6), fill(missing, 6), fill(1.5, 6))
         @test_throws ArgumentError marginal(g = idx)
     end
-    for bad in (-1.0, 0.5, Inf, -Inf, NaN)
+    for bad in (-1.0, Inf, -Inf, NaN)
         y = copy(y0)
         y[3] = bad
         @test_throws DomainError marginal(y = y)
@@ -424,7 +425,7 @@ end
     badθ = copy(θ)
     badθ[1] = NaN
     for (kind, y, invalid) in ((Val(:gaussian_mean), y0 .- 1.0, (NaN, Inf, -Inf)),
-                               (Val(:poisson), y0, (-1.0, 0.5, NaN, Inf, -Inf)),
+                               (Val(:poisson), y0, (-1.0, NaN, Inf, -Inf)),
                                (Val(:lognormal), y0 .+ 0.5, (-1.0, 0.0, NaN, Inf, -Inf)))
         @test all(isfinite, D._ls_third(kind, y[1], 0.0, 0.0))
         value, _, ok = marginal(kind = kind, y = y)
