@@ -1,0 +1,1 @@
+| 2027-01-01 | **drm_phylo_penalty constructor** (Refs #2138) | drmTMB `58d51ecda` on Totoro and three local Julia tests on one thread | 175/175 passed, including positional and mixed calls, Boolean rejection and R rates at relative tolerance `1e-14` | Codex |
