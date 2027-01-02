@@ -241,12 +241,16 @@ fitbb = drm(bf(@formula(cbind(s, f) ~ x), @formula(sigma ~ 1)), BetaBinomial(); 
 (slope = coef(fitbb, :mu)[2], precision = exp(-2 * coef(fitbb, :sigma)[1]))   # φ ≈ 5
 ```
 
-!!! note "Differs from drmTMB: structured effects on `BetaBinomial()`"
-    DRModels.jl admits structured random effects (e.g. `tree=` phylogenetic
-    terms) on `BetaBinomial()`. drmTMB refuses structured markers on
-    `beta_binomial` (planned there), so a phylogenetic beta-binomial fit has no
-    drmTMB comparator and no R-parity claim (twin track, #740). Plain
-    fixed-effect beta-binomial fits are available on both sides.
+!!! note "`phylo(1 | group)` on `BetaBinomial()` and drmTMB"
+    DRModels.jl fits one `phylo(1 | group)` intercept on the mean of
+    `BetaBinomial()`, with `tree = ...`, a constant `sigma` and no other random
+    effect. It is the only structured marker this family accepts here. The
+    drmTMB development version (after the 0.9.0 release) also fits this model;
+    drmTMB 0.9.0 and earlier refuse it. A drmTMB test compares one such fit with
+    stored DRModels.jl values (log-likelihood, coefficients and phylogenetic
+    SD) and they agree. That is one data set, not a parity row in
+    [drmTMB parity](drmtmb-parity.md), and `engine = "julia"` does not send this
+    model to DRModels.jl (twin track, #740).
 
 ### Zero-one-inflated beta — `ZeroOneBeta()`
 

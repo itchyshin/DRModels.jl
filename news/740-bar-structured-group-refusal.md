@@ -1,0 +1,1 @@
+- **A random-effect term grouped by a structured marker, such as `(1 | p | phylo(species))`, is now refused by name on routes that do not have that spelling (refs #740).** `BetaBinomial()` used to fail there with `type FunctionTerm has no field sym`.

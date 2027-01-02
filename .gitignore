@@ -43,3 +43,7 @@ deps/deps.jl
 
 # Parity scorecard scratch data and per-row outputs (run_scorecard.sh default WORK).
 /docs/dev-log/parity-scorecard/work-*/
+
+# Compiled Python files embed local paths; never commit them.
+__pycache__/
+*.py[co]
