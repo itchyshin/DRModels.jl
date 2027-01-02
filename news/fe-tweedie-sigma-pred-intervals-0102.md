@@ -1,0 +1,1 @@
+- Added R-bridge Wald, profile, and parametric bootstrap interval parity receipts (`tools/parity_fe_tweedie_sigma_pred.R`, `docs/dev-log/evidence/parity-intervals.tsv`, `test/test_parity_fe_tweedie_sigma_pred.jl`) for `fe_tweedie_sigma_pred` (`bf(y ~ x, sigma ~ z), family = tweedie()`) against installed `drmTMB 0.9.0` (Refs #563).
