@@ -287,6 +287,16 @@ and `upper`: `:log_sd` for a random-effect SD row on the log SD scale (the scale
 boundary row above), and `:link` for every other row. The numbers of a row do not
 depend on this field.
 
+drmTMB's Wald `confint` defaults `small_sample_df` and `bias_correct` to
+`"location"`: for location-axis structured random-effect SDs (`phylo()`, `spatial()`,
+`animal()`, `relmat()`), R uses a `t` quantile with `g - 1` degrees of freedom and
+shifts the log-SD centre by `log(g / (g - 1))`. DRModels.jl Wald rows always use
+`estimate ± z·se` from the stored covariance for every coefficient, with no
+small-sample or bias correction — the same interval construction as drmTMB with
+`small_sample_df = "none", bias_correct = "none"`. drmTMB also accepts
+`method = "bootstrap"`; use [`bootstrap_ci`](@ref) for bootstrap intervals here,
+because `confint` supports only `:wald` and `:profile`.
+
 Mirrors drmTMB's `confint(fit, method = "wald" | "profile")`.
 """
 function confint(
