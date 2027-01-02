@@ -47,7 +47,7 @@ function _contract_checks(fit, data, y, k, ll_ref; support)
     @test length(rp) == n && all(isfinite, rp)
     if fit.family isa LogNormal
         pp = predict_parameters(fit, data)
-        @test rp ≈ (log.(y) .- log.(pp[:mu])) ./ pp[:sigma] rtol = 1e-12
+        @test rp ≈ (log.(y) .- pp[:mu]) ./ pp[:sigma] rtol = 1e-12
     else
         @test sign.(rp) == sign.(y .- fitted(fit))
         fit.family isa Poisson && @test rp ≈ (y .- fitted(fit)) ./ sqrt.(fitted(fit)) rtol = 1e-12
@@ -78,22 +78,24 @@ end
         fit = drm(f, LogNormal(); data = data)
         pp = _contract_checks(fit, data, y, 3,
             (pp, y) -> sum(Distributions.logpdf.(
-                Distributions.LogNormal.(log.(pp[:mu]), pp[:sigma]), y));
+                Distributions.LogNormal.(pp[:mu], pp[:sigma]), y));
             support = >(0))
         @test coef(fit, :mu) ≈ [0.5, 0.3] atol = 0.15
         @test exp(coef(fit, :sigma)[1]) ≈ 0.4 atol = 0.08
 
-        # response scale is exp(η); link scale is η; σ is exp(ησ)
+        # LogNormal mu uses the identity link on the log scale (drmTMB parity, #1354);
+        # both :response and :link return η, while σ is exp(ησ).
         pl = predict_parameters(fit, data; type = :link)
-        @test pl[:mu] ≈ log.(pp[:mu])
-        @test pp[:mu] ≈ exp.(coef(fit, :mu)[1] .+ coef(fit, :mu)[2] .* x)
+        @test pl[:mu] ≈ pp[:mu]
+        @test pp[:mu] ≈ coef(fit, :mu)[1] .+ coef(fit, :mu)[2] .* x
         @test all(pl[:sigma] .≈ coef(fit, :sigma)[1])
         @test pp[:sigma] ≈ exp.(pl[:sigma])
         # fitted() is the arithmetic mean exp(mu + sigma^2/2) (drmTMB); the median
-        # exp(mu) is pp[:mu] and predict(type = :median); predict(:response) is
-        # the log-scale mu, as in drmTMB.
-        @test fitted(fit) ≈ pp[:mu] .* exp.(pp[:sigma] .^ 2 ./ 2)
-        @test predict(fit, data; type = :median) ≈ pp[:mu]
+        # exp(mu) is predict(type = :median); predict(:response) and
+        # predict_parameters(:response)[:mu] both return the log-scale mu.
+        @test fitted(fit) ≈ exp.(pp[:mu] .+ pp[:sigma] .^ 2 ./ 2)
+        @test predict(fit, data; type = :median) ≈ exp.(pp[:mu])
+        @test predict(fit, data) ≈ pp[:mu]
         @test predict(fit, data) ≈ pl[:mu]
         @test predict(fit, data; type = :mean) ≈ fitted(fit)
         @test residuals(fit) ≈ y .- fitted(fit)
