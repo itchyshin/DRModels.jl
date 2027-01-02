@@ -3689,7 +3689,8 @@ function residuals(fit::DrmFit; type = :response, rule = :native, seed = nothing
         isempty(kwargs) || throw(ArgumentError("drmTMB residuals take only `type`, `seed` and `nsim`"))
         return _drmtmb_residuals(fit, type, seed, nsim)
     end
-    rule in (:native, :drmtmb) || throw(ArgumentError("residuals: rule must be :native or :drmtmb"))
+    rule === :native || rule === :drmtmb ||
+        throw(ArgumentError("residuals: rule must be :native or :drmtmb"))
     seed === nothing && nsim === 1 || throw(ArgumentError(
         "`seed` and `nsim` require `rule=:drmtmb` on a univariate fit. Use `rng` for native residuals."))
     return _residuals_native(fit; type, rule, kwargs...)
