@@ -1,0 +1,1 @@
+- **`coeftable` headings keep fractional confidence levels (#2010).** `level = 0.975` was headed `98%` and `0.999` was headed `100%`; they now read `97.5%` and `99.9%`. Interval values are unchanged.

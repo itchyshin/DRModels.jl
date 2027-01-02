@@ -89,8 +89,9 @@ start, so the vectors of a `multi_start` fit can be replayed as explicit starts.
   `(1 | g)` on the mean** and no other random term, for `Gaussian` (ML or REML),
   `Poisson` (ML), `NegBinomial2`, `Gamma`, `Beta`, `LogNormal`, `Student` and
   `Binomial`, on the default fitting route (#1219). There
-  the first start of `multi_start` is the default fit itself, and the other
-  starts are compared with it. A Gaussian ML fit of a response whose SD is
+  the first start of `multi_start` is the default fit itself (under REML, the fit
+  with `algorithm = :lbfgs`, since these options belong to that search), and the
+  other starts are compared with it. A Gaussian ML fit of a response whose SD is
   outside 0.01 to 100 runs on the rescaled response there, as the default fit
   does; `start` stays on the scale of the data. Any other model with random, structured
   (`phylo`, `relmat`, `spatial`, …) or `meta_V` terms, a bivariate model, and a
@@ -1058,15 +1059,15 @@ macro drm_entry(fdef)
         pre = nothing
     end
     # `data` is a named keyword on some routes and travels inside `kwargs...` on others.
-    record = if :data in names
-        :(_record_factor_levels!($fname, data))
+    input_data = if :data in names
+        :data
     elseif splat !== nothing
         # `insert!` above moved the splat, so find it again.
         kwsplat = params.args[findfirst(a -> a isa Expr && a.head === :..., params.args)].args[1]
-        :(haskey($kwsplat, :data) && _record_factor_levels!($fname, $kwsplat[:data]))
+        :(get($kwsplat, :data, nothing))
     else
         # the extra-keyword splat added above is named `_drm_extra_kw`
-        :(haskey(_drm_extra_kw, :data) && _record_factor_levels!($fname, _drm_extra_kw[:data]))
+        :(get(_drm_extra_kw, :data, nothing))
     end
     # The fixed-effect design rank check (#1110) for every route but the Gaussian one, which
     # makes its own call; `_apply_design_rank` flags the finished fit when the check found an alias.
@@ -1087,13 +1088,15 @@ macro drm_entry(fdef)
         $extra_check
         $pre
         let $fname = _fit_formula($fname)
-            $record
+            $input_data === nothing || _record_factor_levels!($fname, $input_data)
             $precheck
-            return _apply_design_rank(task_local_storage(_FIT_FORMULA_KEY, $fname) do
+            _drm_fit = _apply_design_rank(task_local_storage(_FIT_FORMULA_KEY, $fname) do
                 _drm_run_controlled($fname, $famname, control, weights) do
                     $body
                 end
             end)
+            control === nothing || _record_pair_source!(_drm_fit, $input_data)
+            return _drm_fit
         end
     end
     return esc(:(Base.@__doc__ $fdef))
