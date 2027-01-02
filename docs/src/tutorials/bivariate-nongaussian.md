@@ -178,6 +178,23 @@ assoc = associate_pairs(m1, m2; kernel = latent_normal())
 The kernel must be passed explicitly — there is no implicit association model,
 exactly as in drmTMB.
 
+### What can I predict after fitting the pair?
+
+Use `association(assoc).eta` for the latent correlation. For a predicted
+response at a given value of `x`, ask the corresponding margin. For example,
+the second fit gives the probability of a positive binary outcome.
+
+```@example bivng
+newrows = (x = [-1.0, 0.0, 1.0],)
+predict(m2, newrows; type = :response)
+```
+
+In R, `emmeans::recover_data()` and `emmeans::emm_basis()` both stop when
+given a staged `drmTMB` pair. The pair holds the two fitted margins fixed
+while estimating their association. It supplies no reference grid for
+estimated marginal means. DRModels.jl has no `emmeans` interface for the
+pair. The predictions above are for the three specified values of `x`.
+
 !!! warning "The uncertainty is conditional on the frozen margins"
     This is a **two-stage estimator, not a joint model**. The margins are treated
     as exact, so the association's standard error ignores margin estimation
