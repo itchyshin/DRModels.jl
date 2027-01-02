@@ -1,0 +1,1 @@
+- Parity evidence: add R-bridge Wald, profile, and parametric bootstrap interval parity receipts for `base_gaussian_intercept_only` (`bf(y ~ 1, sigma ~ 1), family = gaussian()`), closing the interval evidence gap for the intercept-only Gaussian location-scale model (`y ~ 1, sigma ~ 1`) (Refs #563, Refs #473).
