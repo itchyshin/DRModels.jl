@@ -10,6 +10,23 @@
 # λ1 λ2. Hence the rotation-invariant latent-scale correlation is
 #     ρ = λ1 λ2 / sqrt((λ1² + v1) (λ2² + v2)).
 
+# A variance or mean outside its range has no meaning and is refused. NaN and the
+# limits 0 and Inf pass through: optimiser, profile and bootstrap trial points
+# reach them.
+function _link_residual_parameter(x, label; upper = Inf)
+    x isa Real || throw(ArgumentError("$label must be a real scalar"))
+    (x < 0 || x > upper) && throw(DomainError(x, "$label is outside its range"))
+    return x
+end
+
+# Dispersion or precision of Beta, Gamma and NegBinomial2. The limits 0 and Inf
+# give the limiting variance (Inf or 0).
+function _link_residual_dispersion(x, label)
+    x isa Real || throw(ArgumentError("$label must be a real scalar"))
+    signbit(x) && !isnan(x) && throw(DomainError(x, "$label must be non-negative"))
+    return float(x)
+end
+
 """
     link_residual(fam, μ̂; dispersion) -> Float64
 
@@ -22,19 +39,44 @@ Distribution-specific observation variance `v` of `fam` on its link (latent) sca
 - `Gamma`        → `trigamma(1/φ)`; log link, `dispersion = φ` (the variance σ²).
 - `NegBinomial2` → `trigamma(θ)`; log link, `dispersion = θ` (the size/dispersion).
 
+A negative Gaussian variance, Poisson mean or dispersion, and a Beta mean outside
+`[0, 1]`, are refused. The Poisson mean is floored at `1e-12` for reporting. `NaN`
+propagates and the limits 0 and `Inf` give the limiting variance. Arguments unused
+by a family's formula are ignored.
+
 Feeds the cross-family latent correlation `ρ = λ1 λ2 / sqrt((λ1²+v1)(λ2²+v2))`.
 """
-link_residual(::Gaussian, μ̂ = 0.0; dispersion) = float(dispersion)
+function link_residual(::Gaussian, μ̂ = 0.0; dispersion)
+    _link_residual_parameter(dispersion, "Gaussian dispersion")
+    return float(dispersion)
+end
 # NB: in this shared-latent model the Gaussian axis carries its residual variance
 # σ² in `v` directly — there is no separate Ψ as in GLLVM/gllvmTMB (which report 0
 # for Gaussian because the residual lives in Ψ). So `v = σ²` is correct for THIS
 # parameterisation; verified by the Gaussian×Gaussian ≡ rho12 parity (using 0 here
 # would force ρ = 1).
-link_residual(::Poisson, μ̂; dispersion = nothing) = log1p(inv(max(μ̂, 1e-12)))
+function link_residual(::Poisson, μ̂; dispersion = nothing)
+    _link_residual_parameter(μ̂, "Poisson mean")
+    return log1p(inv(max(μ̂, 1e-12)))
+end
+
 link_residual(::Binomial, μ̂ = 0.0; dispersion = nothing) = (π^2) / 3
-link_residual(::Beta, μ̂; dispersion) =
-    trigamma(μ̂ * dispersion) + trigamma((1 - μ̂) * dispersion)
-link_residual(::Gamma, μ̂ = 0.0; dispersion) = trigamma(inv(dispersion))
+
+function link_residual(::Beta, μ̂; dispersion)
+    _link_residual_parameter(μ̂, "Beta mean"; upper = 1)
+    φ = _link_residual_dispersion(dispersion, "Beta dispersion")
+    return trigamma(μ̂ * φ) + trigamma((1 - μ̂) * φ)
+end
+
+function link_residual(::Gamma, μ̂ = 0.0; dispersion)
+    φ = _link_residual_dispersion(dispersion, "Gamma dispersion")
+    shape = inv(φ)
+    # At a reciprocal overflow, trigamma(1/φ) = φ + O(φ²). The correction is
+    # below floating-point resolution, but φ itself is representable.
+    return isinf(shape) ? φ : trigamma(shape)
+end
+
 # NB2 (log link): the lognormal-approximation distribution-specific variance term
 # contributed by the size/dispersion θ, matching gllvmTMB's `nbinom2` entry.
-link_residual(::NegBinomial2, μ̂ = 0.0; dispersion) = trigamma(float(dispersion))
+link_residual(::NegBinomial2, μ̂ = 0.0; dispersion) =
+    trigamma(_link_residual_dispersion(dispersion, "NegBinomial2 dispersion"))
