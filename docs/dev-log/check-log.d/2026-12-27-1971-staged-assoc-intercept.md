@@ -1,0 +1,1 @@
+| 2026-12-27 | **Staged association intercept refusal** (refs #1971) | targeted associate_pairs tests (`OPENBLAS_NUM_THREADS=1`) | 14 + 53 + 10 pass; `~ 0` / `~ 0 + x` refused; intercept-only `~ 1` still accepted | Shannon |
