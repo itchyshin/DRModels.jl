@@ -10,20 +10,20 @@
 # λ1 λ2. Hence the rotation-invariant latent-scale correlation is
 #     ρ = λ1 λ2 / sqrt((λ1² + v1) (λ2² + v2)).
 
-function _link_residual_parameter(x, label; allow_zero = false)
+# A variance or mean outside its range has no meaning and is refused. NaN and the
+# limits 0 and Inf pass through: optimiser, profile and bootstrap trial points
+# reach them.
+function _link_residual_parameter(x, label; upper = Inf)
     x isa Real || throw(ArgumentError("$label must be a real scalar"))
-    isfinite(x) && (allow_zero ? x >= 0 : x > 0) ||
-        throw(DomainError(x, allow_zero ? "$label must be finite and non-negative" :
-                                          "$label must be finite and strictly positive"))
+    (x < 0 || x > upper) && throw(DomainError(x, "$label is outside its range"))
     return x
 end
 
 # Dispersion or precision of Beta, Gamma and NegBinomial2. The limits 0 and Inf
-# are kept: a fit at a dispersion boundary can reach them, and trigamma there
-# gives the limiting variance (Inf or 0). Negative and NaN values have no meaning.
+# give the limiting variance (Inf or 0).
 function _link_residual_dispersion(x, label)
     x isa Real || throw(ArgumentError("$label must be a real scalar"))
-    !isnan(x) && !signbit(x) || throw(DomainError(x, "$label must be non-negative"))
+    signbit(x) && !isnan(x) && throw(DomainError(x, "$label must be non-negative"))
     return float(x)
 end
 
@@ -39,18 +39,16 @@ Distribution-specific observation variance `v` of `fam` on its link (latent) sca
 - `Gamma`        → `trigamma(1/φ)`; log link, `dispersion = φ` (the variance σ²).
 - `NegBinomial2` → `trigamma(θ)`; log link, `dispersion = θ` (the size/dispersion).
 
-Gaussian variance and Poisson means must be finite and non-negative. The
-Poisson mean is floored at `1e-12` for reporting. Beta requires `0 < μ̂ < 1`.
-Beta, Gamma and NegBinomial2 require a non-negative, non-`NaN` dispersion; the
-limits 0 and `Inf` give the limiting variance. Arguments unused by a family's formula are ignored.
+A negative Gaussian variance, Poisson mean or dispersion, and a Beta mean outside
+`[0, 1]`, are refused. The Poisson mean is floored at `1e-12` for reporting. `NaN`
+propagates and the limits 0 and `Inf` give the limiting variance. Arguments unused
+by a family's formula are ignored.
 
 Feeds the cross-family latent correlation `ρ = λ1 λ2 / sqrt((λ1²+v1)(λ2²+v2))`.
 """
 function link_residual(::Gaussian, μ̂ = 0.0; dispersion)
-    _link_residual_parameter(dispersion, "Gaussian dispersion"; allow_zero = true)
-    v = float(dispersion)
-    isfinite(v) || throw(DomainError(dispersion, "Gaussian variance is not representable"))
-    return v
+    _link_residual_parameter(dispersion, "Gaussian dispersion")
+    return float(dispersion)
 end
 # NB: in this shared-latent model the Gaussian axis carries its residual variance
 # σ² in `v` directly — there is no separate Ψ as in GLLVM/gllvmTMB (which report 0
@@ -58,15 +56,14 @@ end
 # parameterisation; verified by the Gaussian×Gaussian ≡ rho12 parity (using 0 here
 # would force ρ = 1).
 function link_residual(::Poisson, μ̂; dispersion = nothing)
-    _link_residual_parameter(μ̂, "Poisson mean"; allow_zero = true)
+    _link_residual_parameter(μ̂, "Poisson mean")
     return log1p(inv(max(μ̂, 1e-12)))
 end
 
 link_residual(::Binomial, μ̂ = 0.0; dispersion = nothing) = (π^2) / 3
 
 function link_residual(::Beta, μ̂; dispersion)
-    _link_residual_parameter(μ̂, "Beta mean")
-    μ̂ < 1 || throw(DomainError(μ̂, "Beta mean must be strictly between zero and one"))
+    _link_residual_parameter(μ̂, "Beta mean"; upper = 1)
     φ = _link_residual_dispersion(dispersion, "Beta dispersion")
     return trigamma(μ̂ * φ) + trigamma((1 - μ̂) * φ)
 end
