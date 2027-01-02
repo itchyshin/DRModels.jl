@@ -379,6 +379,23 @@ function _finite_joint_blocks(model::PreparedFiniteJointModel)
     return blocks, names
 end
 
+# The Hessian is evaluated here rather than taken from _joint_hessian_covariance,
+# so that the verdict does not depend on how that helper differentiates.
+function _finite_joint_converged(res, nll, theta, nll_value)
+    _optim_capped(res) && return false
+    all(isfinite, theta) || return false
+    isfinite(nll_value) && nll_value < 1e18 || return false
+    try
+        H = ForwardDiff.hessian(nll, theta)
+        g = ForwardDiff.gradient(nll, theta)
+        all(isfinite, H) && all(isfinite, g) || return false
+        return _unitfree_converged(H, g)
+    catch err
+        err isa InterruptException && rethrow()
+        return false
+    end
+end
+
 """Fit the finite-state joint likelihood by forward-mode AD and LBFGS."""
 function fit_prepared_joint(model::PreparedFiniteJointModel;
                             initial::AbstractVector = prepared_joint_initial(model),
@@ -391,11 +408,20 @@ function fit_prepared_joint(model::PreparedFiniteJointModel;
     nll = theta -> prepared_joint_nll(frozen, theta)
     result = Optim.optimize(nll, theta0, Optim.LBFGS(), Optim.Options(g_tol = g_tol); autodiff = :forward)
     theta = Float64.(Optim.minimizer(result))
-    nll_value = nll(theta)
-    converged = drm_optim_converged(result) && isfinite(nll_value) && all(isfinite, theta)
+    finite_theta = all(isfinite, theta)
+    nll_value = finite_theta ? nll(theta) : Inf
+    converged = _finite_joint_converged(result, nll, theta, nll_value)
     optimizer_status = converged ? :converged : :not_converged
     covariance, covariance_status = _joint_hessian_covariance(nll, theta)
-    moments = prepared_joint_conditional_moments(frozen, theta)
+    moments = if finite_theta && isfinite(nll_value)
+        prepared_joint_conditional_moments(frozen, theta)
+    else
+        # Posterior probabilities are unavailable at invalid likelihood points.
+        # Do not substitute a different parameter vector to conceal a failed fit.
+        n = length(frozen.y)
+        (probabilities = fill(NaN, n, length(frozen.levels)), mean = fill(NaN, n),
+         variance = fill(NaN, n), status = fill(:unavailable, n))
+    end
     state_means = _finite_joint_state_means(frozen, @view theta[_finite_joint_ranges(frozen).beta])
     mu = [sum(moments.probabilities[i, k] * state_means[i, k] for k in 1:length(frozen.levels))
           for i in eachindex(frozen.y)]
