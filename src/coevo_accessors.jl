@@ -126,25 +126,66 @@ function coevolution_vc(fit::DrmFit)
 end
 
 """
-    coevolution_summary(fit) -> NamedTuple
+    coevolution_summary(fit; rule = :native) -> NamedTuple
 
 Tidy summary of a q=4 coevolution fit's among-axis structure, combining
-[`coevolution_vc`](@ref) and [`coevolution_cor`](@ref) into long-form vectors
-convenient for printing or assembling a table.
+[`coevolution_vc`](@ref) and [`coevolution_cor`](@ref) into long-form
+containers convenient for printing or assembling a table.
 
-Returns a `NamedTuple`:
+By default (`rule = :native`), reports variances and covariances on the fitted
+scale:
 
 - `axes`        — the axis labels `(:mu1, :mu2, :sigma1, :sigma2)`;
-- `variance`    — per-axis phylo variances, in `axes` order;
-- `sd`          — per-axis phylo SDs, in `axes` order;
+- `variance`    — per-axis variances as a `Vector{Float64}`, in `axes` order;
+- `sd`          — per-axis SDs as a `Vector{Float64}`, in `axes` order;
 - `pair`        — the 6 unordered axis pairs as `Tuple{Symbol,Symbol}` (upper
   triangle of the correlation matrix);
 - `correlation` — the among-axis correlation for each `pair`, in matching order;
 - `covariance`  — the among-axis covariance for each `pair`, in matching order;
 - `cor`         — the full `4×4` correlation matrix;
 - `cov`         — the full `4×4` covariance matrix `Σ_a`.
+
+Pass `rule = :drmtmb` to report on `drmTMB`'s scale and named layout: for an
+ultrametric phylogenetic tree of height `h`, `cov`, `variance`, and
+`covariance` are multiplied by `h` and `sd` by `sqrt(h)`, while `cor` and
+`correlation` remain unchanged. The `relmat`, `animal`, and `spatial` providers
+keep their fitted scale. Under `rule = :drmtmb`, `variance` and `sd` are
+`NamedTuple`s keyed by axis, and `correlation` and `covariance` are
+`NamedTuple`s keyed by `Symbol("from:to")` (such as `Symbol("mu1:mu2")`),
+matching `drmTMB::coevolution_summary()`. The fit itself is never mutated, and
+layouts or non-ultrametric trees that `drmTMB` refuses raise `ArgumentError`.
 """
-function coevolution_summary(fit::DrmFit)
+function coevolution_summary(fit::DrmFit; rule = :native)
+    rule === :native || rule === :drmtmb ||
+        throw(ArgumentError("`rule` must be :native or :drmtmb"))
+    if rule === :drmtmb
+        Σ, labels = _coevo_summary_drmtmb_sigma(fit)
+        R = coevolution_cor(fit).cor
+        pair = Tuple{Symbol,Symbol}[]
+        pair_names = Symbol[]
+        cor_vals = Float64[]
+        cov_vals = Float64[]
+        @inbounds for i in 1:4, j in (i+1):4
+            a, b = labels[i], labels[j]
+            push!(pair, (a, b))
+            push!(pair_names, Symbol(a, ":", b))
+            push!(cor_vals, R[i, j])
+            push!(cov_vals, Σ[i, j])
+        end
+        variance = NamedTuple{labels}(Tuple(diag(Σ)))
+        sd = map(sqrt, variance)
+        pkeys = Tuple(pair_names)
+        return (;
+            axes = labels,
+            variance = variance,
+            sd = sd,
+            pair = pair,
+            correlation = NamedTuple{pkeys}(Tuple(cor_vals)),
+            covariance = NamedTuple{pkeys}(Tuple(cov_vals)),
+            cor = R,
+            cov = Σ,
+        )
+    end
     vcres = coevolution_vc(fit)
     corres = coevolution_cor(fit)
     Σ = vcres.cov
@@ -171,4 +212,28 @@ function coevolution_summary(fit::DrmFit)
         cor = R,
         cov = Σ,
     )
+end
+
+function _coevo_summary_drmtmb_sigma(fit::DrmFit)
+    Σ, axes = _coevo_sigma_a(fit)
+    labels = Tuple(axes)
+    fit.family isa Gaussian && labels == (:mu1, :mu2, :sigma1, :sigma2) ||
+        throw(ArgumentError("drmTMB requires a four-axis bivariate Gaussian fit"))
+    rhs = Dict(fit.formula.forms)
+    tags = map(axes) do axis
+        _, marker = _split_bivariate_q4_rhs(rhs[axis], axis)
+        last(marker)
+    end
+    tags[1] == tags[2] && tags[3] == tags[4] || throw(ArgumentError(
+        "Unsupported drmTMB block layout. Use one shared block or separate " *
+        "blocks for mu1/mu2 and sigma1/sigma2."))
+    phy = fit.ranef.phy
+    if phy !== nothing
+        shortest, height = extrema(_phylo_tip_depths(phy))
+        if !isfinite(height) || height <= 0 || height - shortest > sqrt(eps(Float64)) * height
+            throw(ArgumentError("drmTMB requires an ultrametric tree for unit-height reporting"))
+        end
+        Σ .*= height
+    end
+    return Σ, labels
 end
