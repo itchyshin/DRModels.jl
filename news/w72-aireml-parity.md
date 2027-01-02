@@ -1,0 +1,1 @@
+- The Gaussian benchmark now identifies the REML solver that finished and keeps each time with its fitted estimates. It compares ML and REML separately with drmTMB, including standard errors for residual and group correlations (#2065).

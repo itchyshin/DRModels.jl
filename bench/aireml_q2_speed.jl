@@ -1,9 +1,9 @@
 # Whole-fit time of REML models with two responses and one shared phylogenetic or relatedness effect:
-# present engine against the AI-REML loop (#2065). 10 data sets x 5 repeats per size (fewer at the
-# largest), engines in random order, after a warm-up at the same number of coefficients.
-#   julia --project=<env with DRModels> bench/aireml_q2_speed.jl out.csv kind levels rows_per_level
-using DRModels, LinearAlgebra, Random, Statistics, Printf
-BLAS.set_num_threads(1)
+# L-BFGS against the AI-REML loop, with ML as a separate timing control (#2065). 10 data sets x 5 repeats per size;
+# engines in random order, after a warm-up at the same number of coefficients.
+#   julia --project=<env with DRModels> bench/aireml_q2_speed.jl out.csv kind levels rows_per_level [--smoke]
+using DRModels, LinearAlgebra, Random, Statistics
+include("aireml_parity.jl")
 const D = DRModels
 function make(kind, G, m, seed)
     rng = MersenneTwister(seed); g = repeat(1:G, inner = m); n = G * m; x = randn(rng, n)
@@ -19,11 +19,10 @@ function make(kind, G, m, seed)
 end
 forms = Dict("phylo" => (@formula(y1 ~ x + phylo(1 | id)), @formula(y2 ~ x + phylo(1 | id))),
              "relmat" => (@formula(y1 ~ x + relmat(1 | id)), @formula(y2 ~ x + relmat(1 | id))))
-function fit((tab, extra), kind, new)
-    f1, f2 = forms[kind]; e = D._REMLEngine(:fast)
+function q2_fit((tab, extra), kind)
+    f1, f2 = forms[kind]
     form = bf(mu1 = f1, mu2 = f2, sigma1 = @formula(sigma1 ~ 1), sigma2 = @formula(sigma2 ~ 1), rho12 = @formula(rho12 ~ 1))
-    t = @elapsed f = D._with_reml_engine(() -> drm(form, Gaussian(); data = tab, method = :REML, algorithm = new ? :auto : :lbfgs, extra...), e)
-    return t, f, new ? e.finished : :lbfgs
+    return (method, algorithm) -> drm(form, Gaussian(); data = tab, method, algorithm, extra...)
 end
 # With AIREML_DATA set, the data go to that folder for bench/aireml_drmtmb_speed.R.
 const DATA = get(ENV, "AIREML_DATA", "")
@@ -42,19 +41,31 @@ function save_data(name, tab, extra)
     write_rows(name * ".csv", zip(tab...), keys(tab))
     haskey(extra, :tree) ? write(joinpath(DATA, name * ".nwk"), newick(extra.tree)) : write_rows(name * "_K.csv", eachrow(extra.K))
 end
-out, kind, G, m = ARGS[1], ARGS[2], parse(Int, ARGS[3]), parse(Int, ARGS[4])
-nr = 5; rng = MersenneTwister(1)
-for new in (false, true); fit(make(kind, 16, 4, 1), kind, new); end
-rows = ["kind,levels,rows,dataset,present_s,new_s,ratio,loglik_new_minus_present,max_rel_se_gap,finished,present_converged,new_converged,new_loglik"]
-r = Float64[]
-for k in 1:10
-    d = make(kind, G, m, 100G + k); save_data("two_$(kind)_$(G)_$k", d...); T = [Inf, Inf]; F = Any[nothing, nothing]; fin = :none
-    for _ in 1:nr, i in shuffle(rng, 1:2)
-        t, F[i], e = fit(d, kind, i == 2); T[i] = min(T[i], t); i == 2 && (fin = e)
+function run_q2(args)
+    BLAS.set_num_threads(1)
+    out, kind, G, m = args[1], args[2], parse(Int, args[3]), parse(Int, args[4])
+    haskey(forms, kind) || error("kind must be phylo or relmat")
+    isempty(DATA) || mkpath(DATA)
+    nd, nr = "--smoke" in args ? (1, 2) : (10, 5)
+    rng = MersenneTwister(1)
+    warm = make(kind, 16, 4, 1)
+    paired_trials(q2_fit(warm, kind), :aireml, 1, rng)
+    rows = ["kind,levels,rows,dataset,present_s,new_s,ratio,loglik_new_minus_present,max_rel_se_gap,finished,present_converged,new_converged,new_loglik,max_abs_theta_gap,ml_s,ml_loglik,ml_converged,present_rep,new_rep,ml_rep"]
+    r = Float64[]
+    for k in 1:nd
+        d = make(kind, G, m, 100G + k)
+        name = "two_$(kind)_$(G)_$k"
+        save_data(name, d...)
+        result = paired_trials(q2_fit(d, kind), :aireml, nr, rng)
+        (; a, b, ml, ratio, ll_gap, theta_gap, se_gap) = result
+        isempty(DATA) || save_parameters(joinpath(DATA, name * "_julia.csv"), result, ["x"], true)
+        push!(r, ratio)
+        push!(rows, join((kind, G, G*m, k, a.total, b.total, ratio, ll_gap, se_gap, b.engine,
+            a.fit.converged, b.fit.converged, b.fit.reml_loglik, theta_gap, ml.total,
+            loglikelihood(ml.fit), ml.fit.converged, a.rep, b.rep, ml.rep), ","))
+        write(out, join(rows, "\n") * "\n")
     end
-    push!(r, T[1] / T[2]); se(f) = sqrt.(abs.(diag(f.vcov)))
-    push!(rows, @sprintf("%s,%d,%d,%d,%.6f,%.6f,%.2f,%.2e,%.2e,%s,%s,%s,%.12f", kind, G, G * m, k, T..., r[end],
-        F[2].reml_loglik - F[1].reml_loglik, maximum(abs, se(F[1]) ./ se(F[2]) .- 1), fin, F[1].converged, F[2].converged, F[2].reml_loglik))
-    write(out, join(rows, "\n") * "\n")
+    report_ratios(r)
 end
-l = log.(r); @printf("%s %d: geometric mean ratio %.1f, lower 95%% limit %.1f, lowest %.1f\n", kind, G, exp(mean(l)), exp(mean(l) - 2.262 * std(l) / sqrt(10)), minimum(r))
+
+abspath(PROGRAM_FILE) == (@__FILE__) && run_q2(ARGS)
